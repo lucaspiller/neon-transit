@@ -67,31 +67,13 @@ public static class PedestrianPathGenerator
         surfaceTool.SetNormal(Vector3.Up);
         surfaceTool.AddVertex(d);
 
-        StandardMaterial3D material = kind switch
-        {
-            PedestrianEdgeKind.Sidewalk => MakeMaterial(new Color(0.05f, 0.65f, 0.85f, 0.34f), 1.0f),
-            PedestrianEdgeKind.Crossing => MakeMaterial(new Color(0.15f, 0.95f, 0.95f, 0.45f), 1.4f),
-            _ => MakeMaterial(new Color(0.0f, 0.75f, 0.55f, 0.28f), 0.9f),
-        };
+        StandardMaterial3D material = NeonMaterials.PedestrianPath(kind);
 
         surfaceTool.SetMaterial(material);
         return new MeshInstance3D
         {
             Mesh = surfaceTool.Commit(),
             MaterialOverride = material,
-        };
-    }
-
-    private static StandardMaterial3D MakeMaterial(Color color, float energy)
-    {
-        return new StandardMaterial3D
-        {
-            AlbedoColor = color,
-            EmissionEnabled = true,
-            Emission = new Color(color.R, color.G, color.B),
-            EmissionEnergyMultiplier = energy,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
         };
     }
 }

@@ -58,7 +58,7 @@ public static class RoadGenerator
         var root = new Node3D { Name = "Roads" };
 
         var surfaceMat = NeonMaterials.RoadSurface();
-        var lineMat = NeonMaterials.RoadCentreLine();
+        var lineMat = NeonMaterials.RoadLaneLine();
 
         // Horizontal segments
         foreach (var (row, col) in hSegments)
@@ -154,14 +154,14 @@ public static class RoadGenerator
 
         // Lane 1 (left of centre)
         float offset1 = -(laneWidth / 2.0f + laneGap / 2.0f);
-        AddLaneQuad(parent, start, end, dir, perp, offset1, laneWidth * 0.35f, h0 + 0.03f, h1 + 0.03f, lineMat);
+        AddLaneQuad(parent, start, end, dir, perp, offset1, laneWidth * 0.22f, h0 + 0.03f, h1 + 0.03f, lineMat);
 
         // Lane 2 (right of centre)
         float offset2 = laneWidth / 2.0f + laneGap / 2.0f;
-        AddLaneQuad(parent, start, end, dir, perp, offset2, laneWidth * 0.35f, h0 + 0.03f, h1 + 0.03f, lineMat);
+        AddLaneQuad(parent, start, end, dir, perp, offset2, laneWidth * 0.22f, h0 + 0.03f, h1 + 0.03f, lineMat);
 
         // Centre line (thin emissive strip)
-        AddLaneQuad(parent, start, end, dir, perp, 0, Mathf.Max(0.12f, laneGap * 0.75f), h0 + 0.04f, h1 + 0.04f, lineMat);
+        AddLaneQuad(parent, start, end, dir, perp, 0, Mathf.Max(0.08f, laneGap * 0.5f), h0 + 0.04f, h1 + 0.04f, lineMat);
     }
 
     private static void AddLaneQuad(

@@ -42,15 +42,7 @@ public class CongestionOverlay
             surfaceTool.SetNormal(Vector3.Up);
             surfaceTool.AddVertex(d);
 
-            var material = new StandardMaterial3D
-            {
-                AlbedoColor = new Color(0.0f, 1.0f, 0.0f, 0.3f),
-                EmissionEnabled = true,
-                Emission = new Color(0.0f, 1.0f, 0.0f),
-                EmissionEnergyMultiplier = 1.0f,
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            };
+            var material = NeonMaterials.CongestionOverlay();
 
             surfaceTool.SetMaterial(material);
             var mesh = new MeshInstance3D
@@ -87,12 +79,13 @@ public class CongestionOverlay
         {
             float value = congestion[i * 2];
             float t = Mathf.Clamp((value - 1.0f) / 4.0f, 0.0f, 1.0f);
-            var color = new Color(t, 1.0f - t, 0.0f, 0.3f);
 
             if (_segments[i].MaterialOverride is StandardMaterial3D material)
             {
-                material.AlbedoColor = color;
-                material.Emission = new Color(t, 1.0f - t, 0.0f);
+                Color tint = NeonMaterials.CoolEdge.Lerp(NeonMaterials.AmberHighlight, t);
+                material.AlbedoColor = new Color(tint.R, tint.G, tint.B, Mathf.Lerp(0.10f, 0.24f, t));
+                material.Emission = tint;
+                material.EmissionEnergyMultiplier = Mathf.Lerp(0.7f, 1.2f, t);
             }
         }
     }

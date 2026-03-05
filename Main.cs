@@ -2,7 +2,7 @@ using Godot;
 
 namespace NeonTransit;
 
-public partial class Main : Node2D
+public partial class Main : Node3D
 {
     public override void _Ready()
     {

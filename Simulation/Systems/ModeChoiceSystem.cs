@@ -1,5 +1,6 @@
 using Arch.Core;
 using Arch.Core.Extensions;
+using Godot;
 using System.Collections.Generic;
 
 namespace NeonTransit.Simulation;
@@ -23,10 +24,13 @@ public class ModeChoiceSystem
                 return;
             }
 
-            float walkTime = Pathfinder.EstimateWalkTime(
-                _sim.Graph,
-                intent.OriginNodeId,
-                intent.DestinationNodeId);
+            List<int> walkPath = Pathfinder.FindPath(
+                _sim.PedestrianGraph,
+                intent.OriginPedestrianNodeId,
+                intent.DestinationPedestrianNodeId);
+            float walkTime = walkPath.Count > 0
+                ? Pathfinder.EstimateWalkTime(_sim.PedestrianGraph, walkPath)
+                : float.MaxValue;
 
             List<int> drivePath = Pathfinder.FindPath(
                 _sim.Graph,
@@ -56,7 +60,11 @@ public class ModeChoiceSystem
             entity.Add(new Route
             {
                 EdgeIds = routeEdges,
+                Waypoints = mode == TravelMode.Walking
+                    ? Pathfinder.ToWaypointPositions(_sim.PedestrianGraph, walkPath)
+                    : new List<Vector3>(),
                 CurrentEdgeIndex = 0,
+                CurrentWaypointIndex = 0,
                 ProgressAlongEdge = 0.0f,
                 Mode = mode,
                 DestinationBuildingId = intent.DestinationBuildingId,

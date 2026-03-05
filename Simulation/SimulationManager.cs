@@ -8,6 +8,7 @@ public partial class SimulationManager : Node3D
 {
     public World EcsWorld { get; private set; } = null!;
     public RoadGraph Graph { get; private set; } = null!;
+    public PedestrianGraph PedestrianGraph { get; private set; } = null!;
     public BuildingRegistry Buildings { get; private set; } = null!;
     public float SimTime { get; private set; }
     public float TotalSimTime { get; private set; }
@@ -38,9 +39,10 @@ public partial class SimulationManager : Node3D
     public const float EveningStart = 420f;
     public const float NightStart = 540f;
 
-    public void Init(RoadGraph graph, BuildingRegistry buildings, uint seed)
+    public void Init(RoadGraph graph, PedestrianGraph pedestrianGraph, BuildingRegistry buildings, uint seed)
     {
         Graph = graph;
+        PedestrianGraph = pedestrianGraph;
         Buildings = buildings;
         EcsWorld = World.Create();
         Congestion = new float[graph.Edges.Count];
@@ -231,8 +233,22 @@ public partial class SimulationManager : Node3D
 
         if (route.EdgeIds.Count == 0 || route.Mode == TravelMode.Walking)
         {
-            mesh.SurfaceAddVertex(position.Value + Vector3.Up * 0.2f);
-            mesh.SurfaceAddVertex(route.DestinationPosition + Vector3.Up * 0.2f);
+            Vector3 cursor = position.Value + Vector3.Up * 0.2f;
+            if (route.Waypoints.Count == 0)
+            {
+                mesh.SurfaceAddVertex(cursor);
+                mesh.SurfaceAddVertex(route.DestinationPosition + Vector3.Up * 0.2f);
+            }
+            else
+            {
+                for (int i = route.CurrentWaypointIndex; i < route.Waypoints.Count; i++)
+                {
+                    Vector3 target = route.Waypoints[i] + Vector3.Up * 0.2f;
+                    mesh.SurfaceAddVertex(cursor);
+                    mesh.SurfaceAddVertex(target);
+                    cursor = target;
+                }
+            }
         }
         else
         {

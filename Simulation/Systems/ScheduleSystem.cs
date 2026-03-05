@@ -134,6 +134,8 @@ public class ScheduleSystem
             DestinationBuildingId = toBuildingId,
             OriginNodeId = fromBuilding.NearestNodeId,
             DestinationNodeId = toBuilding.NearestNodeId,
+            OriginPedestrianNodeId = fromBuilding.PedestrianNodeId,
+            DestinationPedestrianNodeId = toBuilding.PedestrianNodeId,
             EarliestDepartureTime = _sim.TotalSimTime + RandomDepartureDelay(period),
         };
 

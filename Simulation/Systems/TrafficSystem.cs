@@ -105,18 +105,37 @@ public class TrafficSystem
 
             if (route.CurrentEdgeIndex >= route.EdgeIds.Count)
             {
-                position.Value = route.DestinationPosition;
+                position.Value = GetArrivalStopPosition(edge, route.DestinationPosition, car.LaneIndex);
+                car.Speed = 0.0f;
                 velocity.Value = Vector3.Zero;
                 return;
             }
 
             float t = Mathf.Clamp(route.ProgressAlongEdge, 0.0f, 1.0f);
-            Vector3 worldPosition = edge.Start.Lerp(edge.End, t);
-            worldPosition += edge.Perpendicular * GetLaneOffset(car.LaneIndex, edge.LanesForward);
-
-            position.Value = worldPosition;
+            position.Value = GetEdgePosition(edge, t, car.LaneIndex);
             velocity.Value = edge.Direction * car.Speed;
         });
+    }
+
+    private Vector3 GetArrivalStopPosition(RoadGraph.Edge edge, Vector3 destinationPosition, int laneIndex)
+    {
+        Vector3 edgeVector = edge.End - edge.Start;
+        float edgeLengthSquared = edgeVector.LengthSquared();
+        float t = 1.0f;
+
+        if (edgeLengthSquared > 0.001f)
+        {
+            t = Mathf.Clamp(edgeVector.Dot(destinationPosition - edge.Start) / edgeLengthSquared, 0.0f, 1.0f);
+        }
+
+        return GetEdgePosition(edge, t, laneIndex);
+    }
+
+    private Vector3 GetEdgePosition(RoadGraph.Edge edge, float t, int laneIndex)
+    {
+        Vector3 worldPosition = edge.Start.Lerp(edge.End, t);
+        worldPosition += edge.Perpendicular * GetLaneOffset(laneIndex, edge.LanesForward);
+        return worldPosition;
     }
 
     private float GetLaneOffset(int laneIndex, int totalLanes)

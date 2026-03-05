@@ -131,11 +131,11 @@ public partial class Main : Node3D
             _simulationManager.QueueFree();
         }
 
-        if (_cityGenerator.Graph != null && _cityGenerator.BuildingRegistry != null)
+        if (_cityGenerator.Graph != null && _cityGenerator.PedestrianGraph != null && _cityGenerator.BuildingRegistry != null)
         {
             _simulationManager = new SimulationManager { Name = "SimulationRoot" };
             AddChild(_simulationManager);
-            _simulationManager.Init(_cityGenerator.Graph, _cityGenerator.BuildingRegistry, seed);
+            _simulationManager.Init(_cityGenerator.Graph, _cityGenerator.PedestrianGraph, _cityGenerator.BuildingRegistry, seed);
         }
 
         ApplyDebugPresentation();

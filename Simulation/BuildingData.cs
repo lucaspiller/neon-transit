@@ -17,6 +17,8 @@ public struct BuildingInfo
     public Vector3 Position;
     /// <summary>Nearest road graph node id.</summary>
     public int NearestNodeId;
+    /// <summary>Pedestrian graph access node id for entering this building.</summary>
+    public int PedestrianNodeId;
     /// <summary>How many people can live, work, or visit here.</summary>
     public int Capacity;
 }

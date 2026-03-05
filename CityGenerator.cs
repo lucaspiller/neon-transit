@@ -14,6 +14,7 @@ public partial class CityGenerator : Node3D
 
     public SceneDebugOptions DebugOptions { get; set; } = SceneDebugOptions.Disabled;
     public RoadGraph? Graph { get; private set; }
+    public PedestrianGraph? PedestrianGraph { get; private set; }
     public BuildingRegistry? BuildingRegistry { get; private set; }
 
     public void Generate(uint seed)
@@ -64,10 +65,11 @@ public partial class CityGenerator : Node3D
             AddChild(buildings);
         }
 
-        var pedestrianPaths = PedestrianPathGenerator.Generate(buildingRegistry, graph);
-        AddChild(PedestrianPathGenerator.Render(pedestrianPaths));
+        var pedestrianGraph = PedestrianGraphBuilder.Build(graph, buildingRegistry);
+        AddChild(PedestrianPathGenerator.Render(pedestrianGraph));
 
         Graph = graph;
+        PedestrianGraph = pedestrianGraph;
         BuildingRegistry = buildingRegistry;
 
         if (DebugOptions.Enabled)

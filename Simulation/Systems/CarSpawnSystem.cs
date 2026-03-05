@@ -23,8 +23,10 @@ public class CarSpawnSystem
             }
 
             var firstEdge = _sim.Graph.Edges[route.EdgeIds[0]];
+            int accentIndex = (person.ResidenceBuildingId * 397) ^ person.WorkplaceBuildingId;
             entity.Add(new Car
             {
+                AccentIndex = accentIndex,
                 LaneIndex = 0,
                 CurrentEdgeId = firstEdge.Id,
                 Speed = 0.0f,

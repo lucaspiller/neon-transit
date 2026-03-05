@@ -5,89 +5,93 @@ namespace NeonTransit.Simulation;
 
 public static class PedestrianPathGenerator
 {
-    public struct PedestrianPath
+    public static Node3D Render(PedestrianGraph graph)
     {
-        public Vector3 Start;
-        public Vector3 End;
-    }
+        var root = new Node3D { Name = "PedestrianPaths" };
+        var rendered = new HashSet<(int, int, PedestrianEdgeKind)>();
 
-    /// <summary>
-    /// Generate pedestrian connector paths between buildings and the nearest road node.
-    /// </summary>
-    public static List<PedestrianPath> Generate(BuildingRegistry buildings, RoadGraph graph)
-    {
-        var paths = new List<PedestrianPath>();
-
-        foreach (var building in buildings.All)
+        foreach (PedestrianGraph.Edge edge in graph.Edges)
         {
-            int nearestNode = building.NearestNodeId;
-            var nodePos = graph.Nodes[nearestNode].Position;
-            float distance = building.Position.DistanceTo(nodePos);
-
-            if (distance < 0.5f)
+            int a = Mathf.Min(edge.FromNodeId, edge.ToNodeId);
+            int b = Mathf.Max(edge.FromNodeId, edge.ToNodeId);
+            if (!rendered.Add((a, b, edge.Kind)))
             {
                 continue;
             }
 
-            paths.Add(new PedestrianPath
-            {
-                Start = building.Position,
-                End = nodePos,
-            });
-        }
-
-        return paths;
-    }
-
-    /// <summary>
-    /// Render pedestrian paths as faint emissive strips on the ground.
-    /// </summary>
-    public static Node3D Render(List<PedestrianPath> paths)
-    {
-        var root = new Node3D { Name = "PedestrianPaths" };
-        var material = new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.0f, 0.5f, 0.8f, 0.3f),
-            EmissionEnabled = true,
-            Emission = new Color(0.0f, 0.4f, 0.7f),
-            EmissionEnergyMultiplier = 0.8f,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-        };
-
-        foreach (var path in paths)
-        {
-            var surfaceTool = new SurfaceTool();
-            surfaceTool.Begin(Mesh.PrimitiveType.Triangles);
-
-            var direction = (path.End - path.Start).Normalized();
-            var perpendicular = new Vector3(-direction.Z, 0, direction.X);
-            float halfWidth = 0.15f;
-            float elevation = 0.12f;
-
-            var a = path.Start + perpendicular * halfWidth + Vector3.Up * elevation;
-            var b = path.Start - perpendicular * halfWidth + Vector3.Up * elevation;
-            var c = path.End - perpendicular * halfWidth + Vector3.Up * elevation;
-            var d = path.End + perpendicular * halfWidth + Vector3.Up * elevation;
-
-            surfaceTool.SetNormal(Vector3.Up);
-            surfaceTool.AddVertex(a);
-            surfaceTool.SetNormal(Vector3.Up);
-            surfaceTool.AddVertex(b);
-            surfaceTool.SetNormal(Vector3.Up);
-            surfaceTool.AddVertex(c);
-
-            surfaceTool.SetNormal(Vector3.Up);
-            surfaceTool.AddVertex(a);
-            surfaceTool.SetNormal(Vector3.Up);
-            surfaceTool.AddVertex(c);
-            surfaceTool.SetNormal(Vector3.Up);
-            surfaceTool.AddVertex(d);
-
-            surfaceTool.SetMaterial(material);
-            root.AddChild(new MeshInstance3D { Mesh = surfaceTool.Commit() });
+            Vector3 start = graph.Nodes[edge.FromNodeId].Position;
+            Vector3 end = graph.Nodes[edge.ToNodeId].Position;
+            root.AddChild(CreateStrip(start, end, edge.Kind));
         }
 
         return root;
+    }
+
+    private static MeshInstance3D CreateStrip(Vector3 start, Vector3 end, PedestrianEdgeKind kind)
+    {
+        var surfaceTool = new SurfaceTool();
+        surfaceTool.Begin(Mesh.PrimitiveType.Triangles);
+
+        Vector3 segment = end - start;
+        Vector3 direction = segment.LengthSquared() > 0.0001f ? segment.Normalized() : Vector3.Right;
+        Vector3 perpendicular = new Vector3(-direction.Z, 0, direction.X);
+        float halfWidth = kind switch
+        {
+            PedestrianEdgeKind.Sidewalk => 0.22f,
+            PedestrianEdgeKind.Crossing => 0.28f,
+            _ => 0.16f,
+        };
+        float elevation = kind switch
+        {
+            PedestrianEdgeKind.Sidewalk => 0.02f,
+            PedestrianEdgeKind.Crossing => 0.03f,
+            _ => 0.01f,
+        };
+
+        Vector3 a = start + perpendicular * halfWidth + Vector3.Up * elevation;
+        Vector3 b = start - perpendicular * halfWidth + Vector3.Up * elevation;
+        Vector3 c = end - perpendicular * halfWidth + Vector3.Up * elevation;
+        Vector3 d = end + perpendicular * halfWidth + Vector3.Up * elevation;
+
+        surfaceTool.SetNormal(Vector3.Up);
+        surfaceTool.AddVertex(a);
+        surfaceTool.SetNormal(Vector3.Up);
+        surfaceTool.AddVertex(b);
+        surfaceTool.SetNormal(Vector3.Up);
+        surfaceTool.AddVertex(c);
+
+        surfaceTool.SetNormal(Vector3.Up);
+        surfaceTool.AddVertex(a);
+        surfaceTool.SetNormal(Vector3.Up);
+        surfaceTool.AddVertex(c);
+        surfaceTool.SetNormal(Vector3.Up);
+        surfaceTool.AddVertex(d);
+
+        StandardMaterial3D material = kind switch
+        {
+            PedestrianEdgeKind.Sidewalk => MakeMaterial(new Color(0.05f, 0.65f, 0.85f, 0.34f), 1.0f),
+            PedestrianEdgeKind.Crossing => MakeMaterial(new Color(0.15f, 0.95f, 0.95f, 0.45f), 1.4f),
+            _ => MakeMaterial(new Color(0.0f, 0.75f, 0.55f, 0.28f), 0.9f),
+        };
+
+        surfaceTool.SetMaterial(material);
+        return new MeshInstance3D
+        {
+            Mesh = surfaceTool.Commit(),
+            MaterialOverride = material,
+        };
+    }
+
+    private static StandardMaterial3D MakeMaterial(Color color, float energy)
+    {
+        return new StandardMaterial3D
+        {
+            AlbedoColor = color,
+            EmissionEnabled = true,
+            Emission = new Color(color.R, color.G, color.B),
+            EmissionEnergyMultiplier = energy,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        };
     }
 }

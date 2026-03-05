@@ -15,6 +15,7 @@ public class RenderSyncSystem
     private readonly Dictionary<ulong, int> _personPickerToIndex = new();
 
     private readonly List<MeshInstance3D> _carNodes = new();
+    private readonly Dictionary<int, StandardMaterial3D> _carMaterials = new();
 
     private static readonly StandardMaterial3D MatCommuteWork = MakePersonMat(new Color(0.2f, 0.4f, 1.0f));
     private static readonly StandardMaterial3D MatCommuteLeisure = MakePersonMat(new Color(0.0f, 1.0f, 0.4f));
@@ -51,7 +52,7 @@ public class RenderSyncSystem
     private void SyncPeople()
     {
         int index = 0;
-        var query = new QueryDescription().WithAll<Person, SimPosition>();
+        var query = new QueryDescription().WithAll<Person, SimPosition>().WithNone<Car>();
         _sim.EcsWorld.Query(in query, (Entity entity, ref Person person, ref SimPosition position) =>
         {
             MeshInstance3D node = GetOrCreatePersonNode(index);
@@ -94,6 +95,7 @@ public class RenderSyncSystem
         {
             MeshInstance3D node = GetOrCreateCarNode(index);
             node.Position = position.Value + Vector3.Up * 0.3f;
+            node.MaterialOverride = GetCarMaterial(car.AccentIndex);
             node.Visible = true;
 
             int edgeId = car.CurrentEdgeId;
@@ -150,11 +152,9 @@ public class RenderSyncSystem
     {
         while (_carNodes.Count <= index)
         {
-            Color accent = NeonMaterials.PaletteColor(_carNodes.Count);
             var node = new MeshInstance3D
             {
                 Mesh = CarMesh,
-                MaterialOverride = NeonMaterials.BuildingEdge(accent),
             };
             _sim.CarVisuals.AddChild(node);
             _carNodes.Add(node);
@@ -173,5 +173,17 @@ public class RenderSyncSystem
             EmissionEnergyMultiplier = 1.5f,
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
         };
+    }
+
+    private StandardMaterial3D GetCarMaterial(int accentIndex)
+    {
+        if (!_carMaterials.TryGetValue(accentIndex, out StandardMaterial3D? material))
+        {
+            Color accent = NeonMaterials.PaletteColor(accentIndex);
+            material = NeonMaterials.BuildingEdge(accent);
+            _carMaterials[accentIndex] = material;
+        }
+
+        return material;
     }
 }

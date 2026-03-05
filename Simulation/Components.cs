@@ -33,13 +33,17 @@ public struct TravelIntent
     public int OriginBuildingId;
     public int OriginNodeId;
     public int DestinationNodeId;
+    public int OriginPedestrianNodeId;
+    public int DestinationPedestrianNodeId;
     public float EarliestDepartureTime;
 }
 
 public struct Route
 {
     public List<int> EdgeIds;
+    public List<Vector3> Waypoints;
     public int CurrentEdgeIndex;
+    public int CurrentWaypointIndex;
     public float ProgressAlongEdge;
     public TravelMode Mode;
     public int DestinationBuildingId;
@@ -48,9 +52,15 @@ public struct Route
 
 public struct Car
 {
+    public int AccentIndex;
     public int LaneIndex;
     public int CurrentEdgeId;
     public float Speed;
+}
+
+public struct CarExit
+{
+    public float RemainingTime;
 }
 
 public struct SimPosition

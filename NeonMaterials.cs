@@ -1,87 +1,219 @@
 using Godot;
+using NeonTransit.Simulation;
 
 namespace NeonTransit;
 
 public static class NeonMaterials
 {
-    // Curated neon palette
-    private static readonly Color[] NeonPalette = new[]
+    public static readonly Color SceneInk = new(0.01f, 0.02f, 0.05f);
+    public static readonly Color TerrainFill = new(0.04f, 0.09f, 0.15f);
+    public static readonly Color TerrainGlow = new(0.06f, 0.16f, 0.24f);
+    public static readonly Color CoolEdge = new(0.16f, 0.76f, 0.90f);
+    public static readonly Color CoolEdgeSecondary = new(0.08f, 0.46f, 0.66f);
+    public static readonly Color CoolRoadGlow = new(0.05f, 0.28f, 0.42f);
+    public static readonly Color AmberHighlight = new(0.97f, 0.58f, 0.14f);
+    public static readonly Color DimNeutral = new(0.22f, 0.30f, 0.38f);
+
+    private static readonly Color[] AccentPalette = new[]
     {
-        new Color(0.0f, 1.0f, 1.0f),   // cyan
-        new Color(1.0f, 0.0f, 0.8f),   // magenta
-        new Color(1.0f, 0.2f, 0.6f),   // hot pink
-        new Color(0.2f, 0.4f, 1.0f),   // electric blue
-        new Color(1.0f, 0.5f, 0.0f),   // orange
-        new Color(0.0f, 1.0f, 0.4f),   // green
+        CoolEdge,
+        new Color(0.12f, 0.62f, 0.86f),
+        new Color(0.10f, 0.40f, 0.58f),
+        CoolEdgeSecondary,
+        AmberHighlight,
     };
 
-    /// <summary>Pick a palette colour deterministically from an index.</summary>
     public static Color PaletteColor(int index)
     {
-        return NeonPalette[((index % NeonPalette.Length) + NeonPalette.Length) % NeonPalette.Length];
+        return AccentPalette[((index % AccentPalette.Length) + AccentPalette.Length) % AccentPalette.Length];
     }
 
-    /// <summary>Dark building body material with faint emissive tint.</summary>
-    public static StandardMaterial3D BuildingBody(Color accent)
+    public static StandardMaterial3D TerrainSurface()
     {
-        return new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.03f, 0.03f, 0.06f),
-            EmissionEnabled = true,
-            Emission = accent * 0.08f,
-            EmissionEnergyMultiplier = 1.0f,
-        };
+        return MakeMaterial(
+            TerrainFill,
+            TerrainGlow,
+            1.3f,
+            shadeless: false,
+            cullDisabled: true,
+            roughness: 0.92f);
     }
 
-    /// <summary>Bright emissive edge/accent material.</summary>
-    public static StandardMaterial3D BuildingEdge(Color accent)
+    public static StandardMaterial3D TerrainTriangleLines()
     {
-        return new StandardMaterial3D
-        {
-            AlbedoColor = accent,
-            EmissionEnabled = true,
-            Emission = accent,
-            EmissionEnergyMultiplier = 2.5f,
-        };
+        return MakeMaterial(
+            new Color(CoolEdgeSecondary.R, CoolEdgeSecondary.G, CoolEdgeSecondary.B, 0.82f),
+            CoolEdge,
+            1.45f,
+            transparency: BaseMaterial3D.TransparencyEnum.Alpha,
+            cullDisabled: true);
     }
 
-    /// <summary>Dark road surface.</summary>
     public static StandardMaterial3D RoadSurface()
     {
-        return new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.06f, 0.06f, 0.08f),
-            EmissionEnabled = true,
-            Emission = new Color(0.02f, 0.04f, 0.08f),
-            EmissionEnergyMultiplier = 0.6f,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-        };
+        return MakeMaterial(
+            new Color(0.02f, 0.05f, 0.08f),
+            CoolRoadGlow,
+            0.55f,
+            roughness: 0.95f);
     }
 
-    /// <summary>Glowing road centre line.</summary>
+    public static StandardMaterial3D RoadLaneLine()
+    {
+        return MakeMaterial(
+            new Color(0.10f, 0.44f, 0.62f),
+            CoolEdge,
+            1.4f);
+    }
+
     public static StandardMaterial3D RoadCentreLine()
     {
-        return new StandardMaterial3D
+        return RoadLaneLine();
+    }
+
+    public static StandardMaterial3D BuildingBody(bool useAmberAccent = false)
+    {
+        Color accent = useAmberAccent ? AmberHighlight : CoolEdgeSecondary;
+        return MakeMaterial(
+            new Color(0.03f, 0.05f, 0.09f, 0.72f),
+            accent * 0.22f,
+            0.95f,
+            transparency: BaseMaterial3D.TransparencyEnum.Alpha,
+            roughness: 0.88f);
+    }
+
+    public static StandardMaterial3D BuildingBody(Color accent)
+    {
+        Color tint = accent.Lerp(CoolEdgeSecondary, 0.65f);
+        return MakeMaterial(
+            new Color(0.03f, 0.05f, 0.09f, 0.72f),
+            tint * 0.22f,
+            0.95f,
+            transparency: BaseMaterial3D.TransparencyEnum.Alpha,
+            roughness: 0.88f);
+    }
+
+    public static StandardMaterial3D BuildingEdge(bool useAmberAccent = false)
+    {
+        Color accent = useAmberAccent ? AmberHighlight : CoolEdge;
+        return MakeMaterial(
+            new Color(accent.R, accent.G, accent.B, 0.12f),
+            accent,
+            useAmberAccent ? 1.75f : 1.35f,
+            transparency: BaseMaterial3D.TransparencyEnum.Alpha);
+    }
+
+    public static StandardMaterial3D BuildingEdge(Color accent)
+    {
+        bool useAmberAccent = ColorDistanceSquared(accent, AmberHighlight) < 0.05f;
+        Color edge = useAmberAccent ? AmberHighlight : accent.Lerp(CoolEdge, 0.55f);
+        return MakeMaterial(
+            new Color(edge.R, edge.G, edge.B, 0.12f),
+            edge,
+            useAmberAccent ? 1.75f : 1.35f,
+            transparency: BaseMaterial3D.TransparencyEnum.Alpha);
+    }
+
+    public static StandardMaterial3D PedestrianPath(PedestrianEdgeKind kind)
+    {
+        return kind switch
         {
-            AlbedoColor = new Color(0.0f, 0.6f, 1.0f),
-            EmissionEnabled = true,
-            Emission = new Color(0.0f, 0.6f, 1.0f),
-            EmissionEnergyMultiplier = 2.0f,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            PedestrianEdgeKind.Crossing => MakeMaterial(
+                new Color(CoolEdge.R, CoolEdge.G, CoolEdge.B, 0.26f),
+                CoolEdge,
+                1.05f,
+                transparency: BaseMaterial3D.TransparencyEnum.Alpha),
+            PedestrianEdgeKind.BuildingAccess => MakeMaterial(
+                new Color(CoolEdgeSecondary.R, CoolEdgeSecondary.G, CoolEdgeSecondary.B, 0.18f),
+                CoolEdgeSecondary,
+                0.78f,
+                transparency: BaseMaterial3D.TransparencyEnum.Alpha),
+            _ => MakeMaterial(
+                new Color(CoolRoadGlow.R, CoolRoadGlow.G, CoolRoadGlow.B, 0.22f),
+                CoolRoadGlow,
+                0.74f,
+                transparency: BaseMaterial3D.TransparencyEnum.Alpha),
         };
     }
 
-    /// <summary>Dark terrain surface.</summary>
+    public static StandardMaterial3D CongestionOverlay(float intensity = 0.0f)
+    {
+        float t = Mathf.Clamp(intensity, 0.0f, 1.0f);
+        Color tint = CoolEdge.Lerp(AmberHighlight, t);
+        return MakeMaterial(
+            new Color(tint.R, tint.G, tint.B, Mathf.Lerp(0.10f, 0.24f, t)),
+            tint,
+            Mathf.Lerp(0.7f, 1.2f, t),
+            transparency: BaseMaterial3D.TransparencyEnum.Alpha);
+    }
+
+    public static StandardMaterial3D Person(ActivityState activity)
+    {
+        return activity switch
+        {
+            ActivityState.CommutingToWork => MakeMaterial(new Color(0.16f, 0.60f, 0.86f), new Color(0.16f, 0.60f, 0.86f), 1.15f),
+            ActivityState.CommutingToLeisure => MakeMaterial(new Color(0.14f, 0.72f, 0.72f), new Color(0.14f, 0.72f, 0.72f), 1.1f),
+            ActivityState.CommutingHome => MakeMaterial(new Color(0.38f, 0.74f, 0.88f), new Color(0.38f, 0.74f, 0.88f), 1.0f),
+            _ => MakeMaterial(DimNeutral, DimNeutral, 0.65f),
+        };
+    }
+
+    public static StandardMaterial3D CarMaterial(int accentIndex)
+    {
+        Color accent = PaletteColor(accentIndex);
+        bool useAmberAccent = ColorDistanceSquared(accent, AmberHighlight) < 0.05f;
+        Color body = useAmberAccent ? new Color(0.20f, 0.16f, 0.10f) : new Color(0.08f, 0.14f, 0.22f);
+        Color edge = useAmberAccent ? AmberHighlight : accent.Lerp(CoolEdge, 0.45f);
+        return MakeMaterial(body, edge, useAmberAccent ? 1.55f : 1.2f);
+    }
+
+    public static StandardMaterial3D RouteHighlight()
+    {
+        return MakeMaterial(AmberHighlight, AmberHighlight, 2.2f);
+    }
+
+    public static StandardMaterial3D TrafficLight(bool isGreen)
+    {
+        Color active = isGreen ? new Color(0.22f, 0.90f, 0.56f) : AmberHighlight;
+        return MakeMaterial(active, active, 1.8f);
+    }
+
     public static StandardMaterial3D Terrain()
+    {
+        return TerrainSurface();
+    }
+
+    private static float ColorDistanceSquared(Color a, Color b)
+    {
+        float dr = a.R - b.R;
+        float dg = a.G - b.G;
+        float db = a.B - b.B;
+        return dr * dr + dg * dg + db * db;
+    }
+
+    private static StandardMaterial3D MakeMaterial(
+        Color albedo,
+        Color emission,
+        float emissionEnergy,
+        BaseMaterial3D.TransparencyEnum transparency = BaseMaterial3D.TransparencyEnum.Disabled,
+        bool shadeless = true,
+        bool cullDisabled = false,
+        float roughness = 1.0f)
     {
         return new StandardMaterial3D
         {
-            AlbedoColor = new Color(0.12f, 0.16f, 0.26f),
+            AlbedoColor = albedo,
             EmissionEnabled = true,
-            Emission = new Color(0.10f, 0.16f, 0.28f),
-            EmissionEnergyMultiplier = 2.2f,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            Emission = emission,
+            EmissionEnergyMultiplier = emissionEnergy,
+            Transparency = transparency,
+            ShadingMode = shadeless
+                ? BaseMaterial3D.ShadingModeEnum.Unshaded
+                : BaseMaterial3D.ShadingModeEnum.PerPixel,
+            CullMode = cullDisabled
+                ? BaseMaterial3D.CullModeEnum.Disabled
+                : BaseMaterial3D.CullModeEnum.Back,
+            Roughness = roughness,
         };
     }
 }

@@ -73,14 +73,7 @@ public partial class SimulationManager : Node3D
         _selectedRouteVisual = new MeshInstance3D
         {
             Name = "SelectedRoute",
-            MaterialOverride = new StandardMaterial3D
-            {
-                AlbedoColor = new Color(1.0f, 0.4f, 0.9f),
-                EmissionEnabled = true,
-                Emission = new Color(1.0f, 0.4f, 0.9f),
-                EmissionEnergyMultiplier = 3.0f,
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            },
+            MaterialOverride = NeonMaterials.RouteHighlight(),
         };
         AddChild(_selectedRouteVisual);
     }

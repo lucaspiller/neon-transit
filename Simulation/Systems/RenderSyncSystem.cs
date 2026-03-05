@@ -17,10 +17,10 @@ public class RenderSyncSystem
     private readonly List<MeshInstance3D> _carNodes = new();
     private readonly Dictionary<int, StandardMaterial3D> _carMaterials = new();
 
-    private static readonly StandardMaterial3D MatCommuteWork = MakePersonMat(new Color(0.2f, 0.4f, 1.0f));
-    private static readonly StandardMaterial3D MatCommuteLeisure = MakePersonMat(new Color(0.0f, 1.0f, 0.4f));
-    private static readonly StandardMaterial3D MatCommuteHome = MakePersonMat(new Color(1.0f, 0.9f, 0.2f));
-    private static readonly StandardMaterial3D MatStationary = MakePersonMat(new Color(0.3f, 0.3f, 0.3f));
+    private static readonly StandardMaterial3D MatCommuteWork = NeonMaterials.Person(ActivityState.CommutingToWork);
+    private static readonly StandardMaterial3D MatCommuteLeisure = NeonMaterials.Person(ActivityState.CommutingToLeisure);
+    private static readonly StandardMaterial3D MatCommuteHome = NeonMaterials.Person(ActivityState.CommutingHome);
+    private static readonly StandardMaterial3D MatStationary = NeonMaterials.Person(ActivityState.AtHome);
 
     private static readonly CapsuleMesh PersonMesh = new() { Radius = 0.2f, Height = 0.5f };
     private static readonly BoxMesh CarMesh = new() { Size = new Vector3(1.0f, 0.6f, 2.0f) };
@@ -163,24 +163,11 @@ public class RenderSyncSystem
         return _carNodes[index];
     }
 
-    private static StandardMaterial3D MakePersonMat(Color color)
-    {
-        return new StandardMaterial3D
-        {
-            AlbedoColor = color,
-            EmissionEnabled = true,
-            Emission = color,
-            EmissionEnergyMultiplier = 1.5f,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-        };
-    }
-
     private StandardMaterial3D GetCarMaterial(int accentIndex)
     {
         if (!_carMaterials.TryGetValue(accentIndex, out StandardMaterial3D? material))
         {
-            Color accent = NeonMaterials.PaletteColor(accentIndex);
-            material = NeonMaterials.BuildingEdge(accent);
+            material = NeonMaterials.CarMaterial(accentIndex);
             _carMaterials[accentIndex] = material;
         }
 

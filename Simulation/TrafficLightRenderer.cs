@@ -8,23 +8,8 @@ public class TrafficLightRenderer
     private readonly List<(MeshInstance3D mesh, int nodeId)> _lights = new();
     private static readonly SphereMesh LightMesh = new() { Radius = 0.3f, Height = 0.6f };
 
-    private static readonly StandardMaterial3D RedMaterial = new()
-    {
-        AlbedoColor = new Color(1.0f, 0.0f, 0.0f),
-        EmissionEnabled = true,
-        Emission = new Color(1.0f, 0.0f, 0.0f),
-        EmissionEnergyMultiplier = 3.0f,
-        ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-    };
-
-    private static readonly StandardMaterial3D GreenMaterial = new()
-    {
-        AlbedoColor = new Color(0.0f, 1.0f, 0.0f),
-        EmissionEnabled = true,
-        Emission = new Color(0.0f, 1.0f, 0.0f),
-        EmissionEnergyMultiplier = 3.0f,
-        ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-    };
+    private static readonly StandardMaterial3D RedMaterial = NeonMaterials.TrafficLight(false);
+    private static readonly StandardMaterial3D GreenMaterial = NeonMaterials.TrafficLight(true);
 
     public Node3D CreateVisuals(RoadGraph graph)
     {

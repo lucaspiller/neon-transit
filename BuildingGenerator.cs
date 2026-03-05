@@ -78,9 +78,9 @@ public static class BuildingGenerator
                     float terrainY = TerrainGenerator.SampleHeight(noise, heightScale, cx, cz);
                     var buildingPos = new Vector3(cx, terrainY, cz);
 
-                    Color accent = NeonMaterials.PaletteColor(buildingIndex);
+                    bool isLandmark = IsLandmarkBuilding(buildingIndex, baseHeight, distFactor);
                     var building = CreateBuilding(lot.Width * BuildingFootprintScale, lot.Depth * BuildingFootprintScale, baseHeight,
-                        terrainY, accent, baseHeight > 15.0f);
+                        isLandmark, baseHeight > 15.0f);
 
                     building.Position = buildingPos;
                     root.AddChild(building);
@@ -144,6 +144,11 @@ public static class BuildingGenerator
         };
     }
 
+    private static bool IsLandmarkBuilding(int buildingIndex, float height, float distFactor)
+    {
+        return height > 18.0f && distFactor > 0.45f && buildingIndex % 9 == 0;
+    }
+
     private struct Lot
     {
         public float X, Z, Width, Depth;
@@ -177,8 +182,7 @@ public static class BuildingGenerator
         return lots;
     }
 
-    private static Node3D CreateBuilding(float width, float depth, float height,
-        float terrainY, Color accent, bool hasSetback)
+    private static Node3D CreateBuilding(float width, float depth, float height, bool isLandmark, bool hasSetback)
     {
         var building = new Node3D();
 
@@ -191,17 +195,17 @@ public static class BuildingGenerator
         var baseInst = new MeshInstance3D
         {
             Mesh = baseMesh,
-            MaterialOverride = NeonMaterials.BuildingBody(accent),
+            MaterialOverride = NeonMaterials.BuildingBody(),
             Position = new Vector3(0, baseHeight / 2.0f, 0),
         };
         building.AddChild(baseInst);
 
-        // Edge wireframe overlay for neon glow — use a slightly larger box with wireframe.
-        var edgeMesh = CreateBox(width + 0.05f, baseHeight + 0.05f, depth + 0.05f);
+        // Edge shell keeps the skyline crisp without turning every tower into a bright sign.
+        var edgeMesh = CreateBox(width + 0.03f, baseHeight + 0.03f, depth + 0.03f);
         var edgeInst = new MeshInstance3D
         {
             Mesh = edgeMesh,
-            MaterialOverride = CreateWireframeMaterial(accent),
+            MaterialOverride = NeonMaterials.BuildingEdge(isLandmark && !hasSetback),
             Position = new Vector3(0, baseHeight / 2.0f, 0),
         };
         building.AddChild(edgeInst);
@@ -213,22 +217,20 @@ public static class BuildingGenerator
             float sd = depth - setbackInset * 2;
             if (sw > 0.5f && sd > 0.5f)
             {
-                Color setbackAccent = NeonMaterials.PaletteColor(
-                    (int)(accent.R * 1000) + 1); // different accent
                 var setbackMesh = CreateBox(sw, setbackHeight, sd);
                 var setbackInst = new MeshInstance3D
                 {
                     Mesh = setbackMesh,
-                    MaterialOverride = NeonMaterials.BuildingBody(setbackAccent),
+                    MaterialOverride = NeonMaterials.BuildingBody(isLandmark),
                     Position = new Vector3(0, baseHeight + setbackHeight / 2.0f, 0),
                 };
                 building.AddChild(setbackInst);
 
-                var setbackEdge = CreateBox(sw + 0.05f, setbackHeight + 0.05f, sd + 0.05f);
+                var setbackEdge = CreateBox(sw + 0.03f, setbackHeight + 0.03f, sd + 0.03f);
                 var setbackEdgeInst = new MeshInstance3D
                 {
                     Mesh = setbackEdge,
-                    MaterialOverride = CreateWireframeMaterial(setbackAccent),
+                    MaterialOverride = NeonMaterials.BuildingEdge(isLandmark),
                     Position = new Vector3(0, baseHeight + setbackHeight / 2.0f, 0),
                 };
                 building.AddChild(setbackEdgeInst);
@@ -243,23 +245,6 @@ public static class BuildingGenerator
         return new BoxMesh
         {
             Size = new Vector3(width, height, depth),
-        };
-    }
-
-    private static StandardMaterial3D CreateWireframeMaterial(Color accent)
-    {
-        // Wireframe rendering: use a transparent material that only renders edges.
-        // In Godot, we can approximate this with a semi-transparent emissive material
-        // on a slightly-oversized mesh — not true wireframe, but reads as glowing edges
-        // from a distance with bloom.
-        return new StandardMaterial3D
-        {
-            AlbedoColor = new Color(accent.R, accent.G, accent.B, 0.15f),
-            EmissionEnabled = true,
-            Emission = accent,
-            EmissionEnergyMultiplier = 2.0f,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
         };
     }
 }

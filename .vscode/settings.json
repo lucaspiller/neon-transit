@@ -1,0 +1,13 @@
+{
+  "dotnet.defaultSolution": "NeonTransit.sln",
+  "files.exclude": {
+    "**/.godot": true,
+    "**/.mono": true
+  },
+  "files.watcherExclude": {
+    "**/.godot/**": true,
+    "**/.mono/**": true,
+    "**/bin/**": true,
+    "**/obj/**": true
+  }
+}

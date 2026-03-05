@@ -1,0 +1,15 @@
+.godot/
+.mono/
+.import/
+.DS_Store
+bin/
+obj/
+.vs/
+*.csproj.user
+*.suo
+*.user
+!.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+docs/chats/

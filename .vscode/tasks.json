@@ -1,0 +1,37 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "dotnet: restore",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "restore",
+        "NeonTransit.sln"
+      ],
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "dotnet: build",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "NeonTransit.sln"
+      ],
+      "dependsOn": "dotnet: restore",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "godot: run",
+      "type": "shell",
+      "command": "if command -v godot4 >/dev/null 2>&1; then godot4 --path .; elif command -v godot >/dev/null 2>&1; then godot --path .; elif [ -x /Applications/Godot.app/Contents/MacOS/Godot ]; then /Applications/Godot.app/Contents/MacOS/Godot --path .; else echo 'Godot is not installed or not on PATH.'; exit 1; fi",
+      "dependsOn": "dotnet: build",
+      "problemMatcher": []
+    }
+  ]
+}

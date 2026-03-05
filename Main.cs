@@ -1,4 +1,6 @@
 using Godot;
+using NeonTransit.Simulation;
+using System.IO;
 
 namespace NeonTransit;
 
@@ -6,7 +8,11 @@ public partial class Main : Node3D
 {
     private CityGenerator _cityGenerator = null!;
     private CityUI _ui = null!;
+    private SimulationManager? _simulationManager;
+    private SceneDebugOptions _sceneDebugOptions;
     private uint _currentSeed;
+    private int _debugFramesUntilCapture;
+    private double _debugElapsedSeconds;
 
     public override void _Ready()
     {
@@ -17,10 +23,14 @@ public partial class Main : Node3D
 
         _ui = new CityUI { Name = "UI" };
         _ui.GenerateRequested += OnGenerateRequested;
+        _ui.PauseToggled += OnPauseToggled;
+        _ui.TimeScaleRequested += OnTimeScaleRequested;
+        _ui.CongestionToggled += OnCongestionToggled;
         AddChild(_ui);
 
         // Check for --seed CLI argument.
         var args = OS.GetCmdlineUserArgs();
+        _sceneDebugOptions = SceneDebugOptions.Parse(args);
         _currentSeed = GD.Randi();
 
         for (int i = 0; i < args.Length - 1; i++)
@@ -35,6 +45,75 @@ public partial class Main : Node3D
         GenerateCity(_currentSeed);
     }
 
+    public override void _Process(double delta)
+    {
+        _debugElapsedSeconds += delta;
+
+        if (_simulationManager == null)
+        {
+            HandleDebugAutomation();
+            return;
+        }
+
+        var (totalPeople, driving, walking, stationary) = _simulationManager.GetPopulationStats();
+        _ui.UpdateSimInfo(
+            _simulationManager.CurrentPeriod(),
+            _simulationManager.SimTime,
+            totalPeople,
+            driving,
+            walking,
+            stationary);
+
+        if (_simulationManager.TryGetSelectedPersonInfo(out PersonDebugInfo info))
+        {
+            _ui.UpdateSelectedPerson(info);
+        }
+        else
+        {
+            _ui.UpdateSelectedPerson(null);
+        }
+
+        HandleDebugAutomation();
+    }
+
+    public override void _UnhandledInput(InputEvent @event)
+    {
+        if (_simulationManager == null)
+        {
+            return;
+        }
+
+        if (@event is not InputEventMouseButton mouseButton
+            || !mouseButton.Pressed
+            || mouseButton.ButtonIndex != MouseButton.Left)
+        {
+            return;
+        }
+
+        Camera3D? camera = GetViewport().GetCamera3D();
+        if (camera == null)
+        {
+            return;
+        }
+
+        Vector3 from = camera.ProjectRayOrigin(mouseButton.Position);
+        Vector3 to = from + camera.ProjectRayNormal(mouseButton.Position) * 1000.0f;
+        var query = PhysicsRayQueryParameters3D.Create(from, to);
+        var result = GetWorld3D().DirectSpaceState.IntersectRay(query);
+
+        if (result.Count > 0 && result.TryGetValue("collider", out Variant colliderVariant))
+        {
+            Node? collider = colliderVariant.AsGodotObject() as Node;
+            if (collider != null)
+            {
+                _simulationManager.TrySelectPersonCollider(collider);
+                return;
+            }
+        }
+
+        _simulationManager.ClearSelectedPerson();
+    }
+
     private void OnGenerateRequested()
     {
         GenerateCity(GD.Randi());
@@ -44,8 +123,117 @@ public partial class Main : Node3D
     {
         _currentSeed = seed;
         _ui.SetGenerating(true);
+        _cityGenerator.DebugOptions = _sceneDebugOptions;
         _cityGenerator.Generate(seed);
+
+        if (_simulationManager != null)
+        {
+            _simulationManager.QueueFree();
+        }
+
+        if (_cityGenerator.Graph != null && _cityGenerator.BuildingRegistry != null)
+        {
+            _simulationManager = new SimulationManager { Name = "SimulationRoot" };
+            AddChild(_simulationManager);
+            _simulationManager.Init(_cityGenerator.Graph, _cityGenerator.BuildingRegistry, seed);
+        }
+
+        ApplyDebugPresentation();
+
         _ui.ShowSeed(seed);
         _ui.SetGenerating(false);
+    }
+
+    private void OnPauseToggled()
+    {
+        if (_simulationManager != null)
+        {
+            _simulationManager.Paused = !_simulationManager.Paused;
+        }
+    }
+
+    private void OnTimeScaleRequested(float scale)
+    {
+        if (_simulationManager != null)
+        {
+            _simulationManager.Paused = false;
+            _simulationManager.TimeScale = scale;
+        }
+    }
+
+    private void OnCongestionToggled(bool visible)
+    {
+        _simulationManager?.SetCongestionOverlayVisible(visible);
+    }
+
+    private void ApplyDebugPresentation()
+    {
+        if (!_sceneDebugOptions.Enabled)
+        {
+            return;
+        }
+
+        GD.Print(
+            $"[debug-scene] options hide_buildings={_sceneDebugOptions.HideBuildings} " +
+            $"hide_roads={_sceneDebugOptions.HideRoads} frame_camera={_sceneDebugOptions.ApplyDebugFraming} " +
+            $"capture={_sceneDebugOptions.CapturePath ?? "<none>"} autoquit={_sceneDebugOptions.AutoQuitSeconds:0.##}");
+
+        if (_sceneDebugOptions.ApplyDebugFraming)
+        {
+            GetNodeOrNull<CameraRig>("CameraRig")?.ApplyDebugFraming();
+        }
+
+        if (!string.IsNullOrWhiteSpace(_sceneDebugOptions.CapturePath))
+        {
+            _debugFramesUntilCapture = 5;
+        }
+    }
+
+    private void HandleDebugAutomation()
+    {
+        if (!_sceneDebugOptions.Enabled)
+        {
+            return;
+        }
+
+        if (_debugFramesUntilCapture > 0)
+        {
+            _debugFramesUntilCapture--;
+            if (_debugFramesUntilCapture == 0)
+            {
+                CaptureDebugFrame();
+            }
+        }
+
+        if (_sceneDebugOptions.AutoQuitSeconds > 0.0 && _debugElapsedSeconds >= _sceneDebugOptions.AutoQuitSeconds)
+        {
+            GD.Print($"[debug-scene] auto-quit after {_debugElapsedSeconds:0.00}s");
+            GetTree().Quit();
+        }
+    }
+
+    private void CaptureDebugFrame()
+    {
+        if (string.IsNullOrWhiteSpace(_sceneDebugOptions.CapturePath))
+        {
+            return;
+        }
+
+        string outputPath = ResolveOutputPath(_sceneDebugOptions.CapturePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+
+        var image = GetViewport().GetTexture().GetImage();
+        Error error = image.SavePng(outputPath);
+        GD.Print($"[debug-scene] capture {(error == Error.Ok ? "saved" : "failed")} path={outputPath} error={error}");
+    }
+
+    private static string ResolveOutputPath(string path)
+    {
+        if (path.StartsWith("res://") || path.StartsWith("user://"))
+        {
+            return ProjectSettings.GlobalizePath(path);
+        }
+
+        return Path.IsPathRooted(path) ? path : Path.GetFullPath(path);
     }
 }

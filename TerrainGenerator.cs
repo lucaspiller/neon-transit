@@ -52,28 +52,32 @@ public static class TerrainGenerator
                 var c = new Vector3(x1, heights[x + 1, z + 1], z1);
                 var d = new Vector3(x0, heights[x, z + 1], z1);
 
-                // Triangle 1: a-b-c
-                st.SetNormal(TriangleNormal(a, b, c));
+                // Triangle 1: a-c-b
+                st.SetNormal(TriangleNormal(a, c, b));
                 st.AddVertex(a);
-                st.SetNormal(TriangleNormal(a, b, c));
+                st.AddVertex(c);
+                st.SetNormal(TriangleNormal(a, c, b));
                 st.AddVertex(b);
-                st.SetNormal(TriangleNormal(a, b, c));
-                st.AddVertex(c);
 
-                // Triangle 2: a-c-d
-                st.SetNormal(TriangleNormal(a, c, d));
+                // Triangle 2: a-d-c
+                st.SetNormal(TriangleNormal(a, d, c));
                 st.AddVertex(a);
-                st.SetNormal(TriangleNormal(a, c, d));
-                st.AddVertex(c);
-                st.SetNormal(TriangleNormal(a, c, d));
                 st.AddVertex(d);
+                st.SetNormal(TriangleNormal(a, d, c));
+                st.AddVertex(c);
             }
         }
 
-        st.SetMaterial(NeonMaterials.Terrain());
+        var terrainMaterial = NeonMaterials.Terrain();
+        st.SetMaterial(terrainMaterial);
         var mesh = st.Commit();
 
-        var instance = new MeshInstance3D { Mesh = mesh, Name = "Terrain" };
+        var instance = new MeshInstance3D
+        {
+            Mesh = mesh,
+            Name = "Terrain",
+            MaterialOverride = terrainMaterial,
+        };
         return instance;
     }
 

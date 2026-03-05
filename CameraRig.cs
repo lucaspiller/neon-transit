@@ -114,6 +114,17 @@ public partial class CameraRig : Node3D
         UpdateCameraTransform();
     }
 
+    public void ApplyDebugFraming()
+    {
+        Position = Vector3.Zero;
+        _currentZoom = MaxZoom;
+        _targetZoom = MaxZoom;
+        _currentYaw = 0.0f;
+        _targetYaw = 0.0f;
+        CameraPitch = -60.0f;
+        UpdateCameraTransform();
+    }
+
     private void UpdateCameraTransform()
     {
         RotationDegrees = new Vector3(0, _currentYaw, 0);

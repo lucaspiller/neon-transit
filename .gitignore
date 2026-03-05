@@ -13,3 +13,4 @@ obj/
 !.vscode/tasks.json
 !.vscode/launch.json
 docs/chats/
+.codex-task-logs

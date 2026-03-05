@@ -1,17 +1,28 @@
 using Godot;
+using NeonTransit.Simulation;
 using System.Collections.Generic;
 
 namespace NeonTransit;
 
 public static class BuildingGenerator
 {
+    private const float RoadSetback = 2.2f;
+    private const float BuildingFootprintScale = 0.72f;
+    private const float EmptyLotChance = 0.12f;
+
     /// <param name="roads">The road network (for grid lines and active segments).</param>
     /// <param name="citySize">City width/depth.</param>
     /// <param name="seed">Generation seed.</param>
     /// <param name="noise">Shared noise for terrain height.</param>
     /// <param name="heightScale">Terrain height scale.</param>
-    public static Node3D Generate(RoadGenerator.RoadNetwork roads, float citySize, uint seed,
-        FastNoiseLite noise, float heightScale)
+    public static Node3D Generate(
+        RoadGenerator.RoadNetwork roads,
+        float citySize,
+        uint seed,
+        FastNoiseLite noise,
+        float heightScale,
+        RoadGraph graph,
+        BuildingRegistry registry)
     {
         var root = new Node3D { Name = "Buildings" };
         var rng = new RandomNumberGenerator();
@@ -41,7 +52,7 @@ public static class BuildingGenerator
                 // Skip blocks that are too small.
                 if (blockW < 3.0f || blockD < 3.0f) continue;
 
-                float margin = 1.0f; // setback from road
+                float margin = RoadSetback; // setback from road
 
                 // Subdivide into lots.
                 var lots = SubdivideBlock(rng, x0 + margin, z0 + margin,
@@ -49,6 +60,11 @@ public static class BuildingGenerator
 
                 foreach (var lot in lots)
                 {
+                    if (rng.Randf() < EmptyLotChance)
+                    {
+                        continue;
+                    }
+
                     float cx = lot.X + lot.Width / 2.0f;
                     float cz = lot.Z + lot.Depth / 2.0f;
 
@@ -57,21 +73,75 @@ public static class BuildingGenerator
                                             (cz - cityCentreZ) * (cz - cityCentreZ));
                     float distFactor = Mathf.Clamp(1.0f - dist / maxDist, 0.1f, 1.0f);
                     float baseHeight = rng.RandfRange(3.0f, 8.0f) + distFactor * rng.RandfRange(5.0f, 25.0f);
+                    BuildingType buildingType = ChooseBuildingType(rng, noise, cx, cz, dist, maxDist);
 
                     float terrainY = TerrainGenerator.SampleHeight(noise, heightScale, cx, cz);
+                    var buildingPos = new Vector3(cx, terrainY, cz);
 
                     Color accent = NeonMaterials.PaletteColor(buildingIndex);
-                    var building = CreateBuilding(lot.Width * 0.9f, lot.Depth * 0.9f, baseHeight,
+                    var building = CreateBuilding(lot.Width * BuildingFootprintScale, lot.Depth * BuildingFootprintScale, baseHeight,
                         terrainY, accent, baseHeight > 15.0f);
 
-                    building.Position = new Vector3(cx, terrainY, cz);
+                    building.Position = buildingPos;
                     root.AddChild(building);
+
+                    int buildingId = registry.All.Count;
+                    registry.Add(new BuildingInfo
+                    {
+                        Id = buildingId,
+                        Type = buildingType,
+                        Position = buildingPos,
+                        NearestNodeId = graph.NearestNode(buildingPos),
+                        Capacity = CapacityFor(buildingType, rng),
+                    });
+
                     buildingIndex++;
                 }
             }
         }
 
         return root;
+    }
+
+    private static BuildingType ChooseBuildingType(
+        RandomNumberGenerator rng,
+        FastNoiseLite noise,
+        float x,
+        float z,
+        float dist,
+        float maxDist)
+    {
+        float distRatio = maxDist > 0.0f ? dist / maxDist : 1.0f;
+        float roll = Mathf.Clamp(rng.Randf() + noise.GetNoise2D(x, z) * 0.1f, 0.0f, 0.999f);
+
+        if (distRatio > 0.6f)
+        {
+            if (roll < 0.8f) return BuildingType.Residential;
+            if (roll < 0.9f) return BuildingType.Commercial;
+            return BuildingType.Leisure;
+        }
+
+        if (distRatio < 0.3f)
+        {
+            if (roll < 0.2f) return BuildingType.Residential;
+            if (roll < 0.8f) return BuildingType.Commercial;
+            return BuildingType.Leisure;
+        }
+
+        if (roll < 0.4f) return BuildingType.Residential;
+        if (roll < 0.7f) return BuildingType.Commercial;
+        return BuildingType.Leisure;
+    }
+
+    private static int CapacityFor(BuildingType buildingType, RandomNumberGenerator rng)
+    {
+        return buildingType switch
+        {
+            BuildingType.Residential => rng.RandiRange(2, 8),
+            BuildingType.Commercial => rng.RandiRange(5, 20),
+            BuildingType.Leisure => rng.RandiRange(10, 50),
+            _ => 0,
+        };
     }
 
     private struct Lot

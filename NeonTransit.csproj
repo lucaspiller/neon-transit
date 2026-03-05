@@ -9,4 +9,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Arch" Version="1.*" />
+  </ItemGroup>
+
 </Project>

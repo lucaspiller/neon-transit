@@ -1,0 +1,225 @@
+using Arch.Core;
+using Godot;
+
+namespace NeonTransit.Simulation;
+
+public class TrafficSystem
+{
+    private readonly SimulationManager _sim;
+
+    private const float FollowDistance = 3.0f;
+    private const float OvertakeGap = 5.0f;
+    private const float BrakingDeceleration = 8.0f;
+    private const float Acceleration = 4.0f;
+
+    public TrafficLightController Lights { get; } = new();
+
+    public TrafficSystem(SimulationManager sim)
+    {
+        _sim = sim;
+    }
+
+    public void InitLights(uint seed)
+    {
+        Lights.Init(_sim.Graph, seed);
+    }
+
+    public void Tick(float dt)
+    {
+        Lights.Tick(dt);
+        UpdateCongestion();
+        MoveCars(dt, BuildSnapshots());
+    }
+
+    private void MoveCars(float dt, Dictionary<int, List<CarSnapshot>> snapshotsByEdge)
+    {
+        var query = new QueryDescription().WithAll<Car, Route, SimPosition, SimVelocity>();
+        _sim.EcsWorld.Query(in query, (Entity entity, ref Car car, ref Route route, ref SimPosition position, ref SimVelocity velocity) =>
+        {
+            if (route.Mode != TravelMode.Driving || route.EdgeIds.Count == 0)
+            {
+                return;
+            }
+
+            if (route.CurrentEdgeIndex >= route.EdgeIds.Count)
+            {
+                car.Speed = 0.0f;
+                velocity.Value = Vector3.Zero;
+                return;
+            }
+
+            int edgeId = route.EdgeIds[route.CurrentEdgeIndex];
+            RoadGraph.Edge edge = _sim.Graph.Edges[edgeId];
+            float targetSpeed = edge.SpeedLimit;
+
+            if (snapshotsByEdge.TryGetValue(edgeId, out List<CarSnapshot>? snapshots))
+            {
+                CarSnapshot? ahead = FindCarAhead(snapshots, car.LaneIndex, route.ProgressAlongEdge);
+                if (ahead.HasValue)
+                {
+                    float gap = (ahead.Value.Progress - route.ProgressAlongEdge) * edge.Length;
+                    if (gap < FollowDistance)
+                    {
+                        targetSpeed = Mathf.Min(targetSpeed, ahead.Value.Speed);
+
+                        if (edge.LanesForward > 1)
+                        {
+                            int desiredLane = Mathf.Clamp(car.LaneIndex + 1, 0, edge.LanesForward - 1);
+                            if (desiredLane != car.LaneIndex && LaneHasGap(snapshots, desiredLane, route.ProgressAlongEdge, edge.Length))
+                            {
+                                car.LaneIndex = desiredLane;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (route.ProgressAlongEdge > 0.8f && !Lights.IsGreen(edge.ToNodeId, edgeId, _sim.Graph))
+            {
+                targetSpeed = 0.0f;
+            }
+
+            if (car.Speed < targetSpeed)
+            {
+                car.Speed = Mathf.Min(car.Speed + Acceleration * dt, targetSpeed);
+            }
+            else if (car.Speed > targetSpeed)
+            {
+                car.Speed = Mathf.Max(car.Speed - BrakingDeceleration * dt, targetSpeed);
+            }
+
+            float distanceThisFrame = car.Speed * dt;
+            route.ProgressAlongEdge += edge.Length > 0.0f ? distanceThisFrame / edge.Length : 1.0f;
+
+            while (route.ProgressAlongEdge >= 1.0f && route.CurrentEdgeIndex < route.EdgeIds.Count)
+            {
+                route.ProgressAlongEdge -= 1.0f;
+                route.CurrentEdgeIndex++;
+                if (route.CurrentEdgeIndex < route.EdgeIds.Count)
+                {
+                    edgeId = route.EdgeIds[route.CurrentEdgeIndex];
+                    edge = _sim.Graph.Edges[edgeId];
+                    car.CurrentEdgeId = edge.Id;
+                }
+            }
+
+            if (route.CurrentEdgeIndex >= route.EdgeIds.Count)
+            {
+                position.Value = route.DestinationPosition;
+                velocity.Value = Vector3.Zero;
+                return;
+            }
+
+            float t = Mathf.Clamp(route.ProgressAlongEdge, 0.0f, 1.0f);
+            Vector3 worldPosition = edge.Start.Lerp(edge.End, t);
+            worldPosition += edge.Perpendicular * GetLaneOffset(car.LaneIndex, edge.LanesForward);
+
+            position.Value = worldPosition;
+            velocity.Value = edge.Direction * car.Speed;
+        });
+    }
+
+    private float GetLaneOffset(int laneIndex, int totalLanes)
+    {
+        float laneWidth = 0.8f;
+        float roadHalfWidth = totalLanes * laneWidth * 0.5f;
+        return -roadHalfWidth + laneWidth * 0.5f + laneIndex * laneWidth;
+    }
+
+    private void UpdateCongestion()
+    {
+        var carCounts = new int[_sim.Graph.Edges.Count];
+
+        var query = new QueryDescription().WithAll<Car>();
+        _sim.EcsWorld.Query(in query, (ref Car car) =>
+        {
+            if (car.CurrentEdgeId >= 0 && car.CurrentEdgeId < carCounts.Length)
+            {
+                carCounts[car.CurrentEdgeId]++;
+            }
+        });
+
+        for (int i = 0; i < _sim.Congestion.Length; i++)
+        {
+            _sim.Congestion[i] = 1.0f + carCounts[i] * 0.3f;
+        }
+    }
+
+    private Dictionary<int, List<CarSnapshot>> BuildSnapshots()
+    {
+        var snapshotsByEdge = new Dictionary<int, List<CarSnapshot>>();
+        var query = new QueryDescription().WithAll<Car, Route>();
+        _sim.EcsWorld.Query(in query, (ref Car car, ref Route route) =>
+        {
+            if (route.Mode != TravelMode.Driving || route.CurrentEdgeIndex >= route.EdgeIds.Count)
+            {
+                return;
+            }
+
+            int edgeId = route.EdgeIds[route.CurrentEdgeIndex];
+            if (!snapshotsByEdge.TryGetValue(edgeId, out List<CarSnapshot>? list))
+            {
+                list = new List<CarSnapshot>();
+                snapshotsByEdge[edgeId] = list;
+            }
+
+            list.Add(new CarSnapshot
+            {
+                LaneIndex = car.LaneIndex,
+                Progress = route.ProgressAlongEdge,
+                Speed = car.Speed,
+            });
+        });
+
+        return snapshotsByEdge;
+    }
+
+    private static CarSnapshot? FindCarAhead(List<CarSnapshot> snapshots, int laneIndex, float progress)
+    {
+        CarSnapshot? best = null;
+        float bestDelta = float.MaxValue;
+
+        foreach (CarSnapshot snapshot in snapshots)
+        {
+            if (snapshot.LaneIndex != laneIndex || snapshot.Progress <= progress)
+            {
+                continue;
+            }
+
+            float delta = snapshot.Progress - progress;
+            if (delta < bestDelta)
+            {
+                best = snapshot;
+                bestDelta = delta;
+            }
+        }
+
+        return best;
+    }
+
+    private static bool LaneHasGap(List<CarSnapshot> snapshots, int laneIndex, float progress, float edgeLength)
+    {
+        foreach (CarSnapshot snapshot in snapshots)
+        {
+            if (snapshot.LaneIndex != laneIndex)
+            {
+                continue;
+            }
+
+            float gap = Mathf.Abs(snapshot.Progress - progress) * edgeLength;
+            if (gap < OvertakeGap)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private struct CarSnapshot
+    {
+        public int LaneIndex;
+        public float Progress;
+        public float Speed;
+    }
+}

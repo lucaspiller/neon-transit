@@ -51,6 +51,10 @@ public static class NeonMaterials
         return new StandardMaterial3D
         {
             AlbedoColor = new Color(0.06f, 0.06f, 0.08f),
+            EmissionEnabled = true,
+            Emission = new Color(0.02f, 0.04f, 0.08f),
+            EmissionEnergyMultiplier = 0.6f,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
         };
     }
 
@@ -63,6 +67,7 @@ public static class NeonMaterials
             EmissionEnabled = true,
             Emission = new Color(0.0f, 0.6f, 1.0f),
             EmissionEnergyMultiplier = 2.0f,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
         };
     }
 
@@ -71,10 +76,12 @@ public static class NeonMaterials
     {
         return new StandardMaterial3D
         {
-            AlbedoColor = new Color(0.02f, 0.02f, 0.04f),
+            AlbedoColor = new Color(0.12f, 0.16f, 0.26f),
             EmissionEnabled = true,
-            Emission = new Color(0.02f, 0.03f, 0.06f),
-            EmissionEnergyMultiplier = 0.3f,
+            Emission = new Color(0.10f, 0.16f, 0.28f),
+            EmissionEnergyMultiplier = 2.2f,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
         };
     }
 }

@@ -1,13 +1,20 @@
 using Godot;
+using NeonTransit.Simulation;
 
 namespace NeonTransit;
 
 public partial class CityGenerator : Node3D
 {
+    private const float TerrainFootprintScale = 1.35f;
+
     [Export] public float CitySize = 120.0f;
     [Export] public int GridLines = 10;
     [Export] public int TerrainSubdivisions = 64;
     [Export] public float TerrainHeightScale = 3.0f;
+
+    public SceneDebugOptions DebugOptions { get; set; } = SceneDebugOptions.Disabled;
+    public RoadGraph? Graph { get; private set; }
+    public BuildingRegistry? BuildingRegistry { get; private set; }
 
     public void Generate(uint seed)
     {
@@ -25,17 +32,73 @@ public partial class CityGenerator : Node3D
         noise.FractalOctaves = 3;
 
         // Pass 1: Terrain
-        var terrain = TerrainGenerator.Generate(CitySize, TerrainSubdivisions, TerrainHeightScale, seed);
+        var terrain = TerrainGenerator.Generate(
+            CitySize * TerrainFootprintScale,
+            TerrainSubdivisions,
+            TerrainHeightScale,
+            seed);
         AddChild(terrain);
 
         // Pass 2: Roads
         var roads = RoadGenerator.Generate(CitySize, GridLines, seed, noise, TerrainHeightScale);
-        AddChild(roads.RootNode);
+        if (!DebugOptions.HideRoads)
+        {
+            AddChild(roads.RootNode);
+        }
+
+        // Build simulation graph before placing buildings so building metadata can reference it.
+        var graph = RoadGraphBuilder.Build(roads, noise, TerrainHeightScale, seed);
+        var buildingRegistry = new BuildingRegistry();
 
         // Pass 3-4: Buildings (lot subdivision + placement)
-        var buildings = BuildingGenerator.Generate(roads, CitySize, seed, noise, TerrainHeightScale);
-        AddChild(buildings);
+        var buildings = BuildingGenerator.Generate(
+            roads,
+            CitySize,
+            seed,
+            noise,
+            TerrainHeightScale,
+            graph,
+            buildingRegistry);
+        if (!DebugOptions.HideBuildings)
+        {
+            AddChild(buildings);
+        }
+
+        var pedestrianPaths = PedestrianPathGenerator.Generate(buildingRegistry, graph);
+        AddChild(PedestrianPathGenerator.Render(pedestrianPaths));
+
+        Graph = graph;
+        BuildingRegistry = buildingRegistry;
+
+        if (DebugOptions.Enabled)
+        {
+            LogDebugSummary(terrain, roads.RootNode, buildings);
+        }
 
         GD.Print($"City generated with seed {seed}: terrain + roads + buildings.");
+    }
+
+    private void LogDebugSummary(MeshInstance3D terrain, Node3D roads, Node3D buildings)
+    {
+        int roadMeshCount = CountMeshInstances(roads);
+        int buildingMeshCount = CountMeshInstances(buildings);
+        string terrainInfo = terrain.Mesh is Mesh mesh
+            ? $"surfaces={mesh.GetSurfaceCount()} aabb={mesh.GetAabb()}"
+            : "mesh=null";
+
+        GD.Print($"[debug-scene] terrain: {terrainInfo}");
+        GD.Print($"[debug-scene] roads: children={roads.GetChildCount()} mesh_instances={roadMeshCount}");
+        GD.Print($"[debug-scene] buildings: children={buildings.GetChildCount()} mesh_instances={buildingMeshCount}");
+    }
+
+    private static int CountMeshInstances(Node node)
+    {
+        int count = node is MeshInstance3D ? 1 : 0;
+        foreach (Node child in node.GetChildren())
+        {
+            count += CountMeshInstances(child);
+        }
+
+        return count;
     }
 }

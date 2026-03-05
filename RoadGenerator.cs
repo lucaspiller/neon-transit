@@ -29,9 +29,10 @@ public static class RoadGenerator
         rng.Seed = seed ^ 0x523F;
 
         float halfSize = citySize / 2.0f;
-        float laneWidth = 0.8f;
-        float laneGap = 0.15f;     // gap between the two lane strips
-        float roadElevation = 0.1f; // slight offset above terrain to avoid z-fighting
+        float laneWidth = 1.1f;
+        float laneGap = 0.25f;      // gap between the two lane strips
+        float roadShoulder = 0.5f;
+        float roadElevation = 0.28f; // keep the road visibly above the terrain mesh
 
         // Generate grid line positions with randomized spacing.
         float[] xLines = GenerateGridLines(rng, gridLines, halfSize);
@@ -66,7 +67,7 @@ public static class RoadGenerator
             float x0 = xLines[col];
             float x1 = xLines[col + 1];
             AddRoadSegment(root, new Vector3(x0, 0, z), new Vector3(x1, 0, z),
-                laneWidth, laneGap, roadElevation, noise, heightScale, surfaceMat, lineMat);
+                laneWidth, laneGap, roadShoulder, roadElevation, noise, heightScale, surfaceMat, lineMat);
         }
 
         // Vertical segments
@@ -76,7 +77,7 @@ public static class RoadGenerator
             float z0 = zLines[row];
             float z1 = zLines[row + 1];
             AddRoadSegment(root, new Vector3(x, 0, z0), new Vector3(x, 0, z1),
-                laneWidth, laneGap, roadElevation, noise, heightScale, surfaceMat, lineMat);
+                laneWidth, laneGap, roadShoulder, roadElevation, noise, heightScale, surfaceMat, lineMat);
         }
 
         return new RoadNetwork
@@ -135,29 +136,32 @@ public static class RoadGenerator
 
     private static void AddRoadSegment(
         Node3D parent, Vector3 start, Vector3 end,
-        float laneWidth, float laneGap, float elevation,
+        float laneWidth, float laneGap, float shoulderWidth, float elevation,
         FastNoiseLite noise, float heightScale,
         StandardMaterial3D surfaceMat, StandardMaterial3D lineMat)
     {
         var dir = (end - start).Normalized();
         var perp = new Vector3(-dir.Z, 0, dir.X); // perpendicular on XZ plane
 
-        float totalWidth = laneWidth * 2 + laneGap;
+        float totalWidth = laneWidth * 2.0f + laneGap + shoulderWidth * 2.0f;
 
         // Sample terrain heights at endpoints.
         float h0 = TerrainGenerator.SampleHeight(noise, heightScale, start.X, start.Z) + elevation;
         float h1 = TerrainGenerator.SampleHeight(noise, heightScale, end.X, end.Z) + elevation;
 
+        // Full road bed so roads remain readable even at distance.
+        AddLaneQuad(parent, start, end, dir, perp, 0.0f, totalWidth, h0, h1, surfaceMat);
+
         // Lane 1 (left of centre)
         float offset1 = -(laneWidth / 2.0f + laneGap / 2.0f);
-        AddLaneQuad(parent, start, end, dir, perp, offset1, laneWidth, h0, h1, surfaceMat);
+        AddLaneQuad(parent, start, end, dir, perp, offset1, laneWidth * 0.35f, h0 + 0.03f, h1 + 0.03f, lineMat);
 
         // Lane 2 (right of centre)
         float offset2 = laneWidth / 2.0f + laneGap / 2.0f;
-        AddLaneQuad(parent, start, end, dir, perp, offset2, laneWidth, h0, h1, surfaceMat);
+        AddLaneQuad(parent, start, end, dir, perp, offset2, laneWidth * 0.35f, h0 + 0.03f, h1 + 0.03f, lineMat);
 
         // Centre line (thin emissive strip)
-        AddLaneQuad(parent, start, end, dir, perp, 0, laneGap * 0.5f, h0, h1, lineMat);
+        AddLaneQuad(parent, start, end, dir, perp, 0, Mathf.Max(0.12f, laneGap * 0.75f), h0 + 0.04f, h1 + 0.04f, lineMat);
     }
 
     private static void AddLaneQuad(
@@ -182,19 +186,23 @@ public static class RoadGenerator
         st.SetNormal(normal);
         st.AddVertex(a);
         st.SetNormal(normal);
-        st.AddVertex(b);
-        st.SetNormal(normal);
         st.AddVertex(c);
+        st.SetNormal(normal);
+        st.AddVertex(b);
 
         st.SetNormal(normal);
         st.AddVertex(a);
         st.SetNormal(normal);
-        st.AddVertex(c);
-        st.SetNormal(normal);
         st.AddVertex(d);
+        st.SetNormal(normal);
+        st.AddVertex(c);
 
         st.SetMaterial(mat);
         var mesh = st.Commit();
-        parent.AddChild(new MeshInstance3D { Mesh = mesh });
+        parent.AddChild(new MeshInstance3D
+        {
+            Mesh = mesh,
+            MaterialOverride = mat,
+        });
     }
 }

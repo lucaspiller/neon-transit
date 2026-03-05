@@ -21,7 +21,7 @@ dotnet restore NeonTransit.sln
 dotnet build NeonTransit.sln
 ```
 
-If Godot is installed locally, you can then open the folder in the editor or run it with one of these:
+Open the folder in the editor or run it with:
 
 ```bash
 godot --path .
@@ -29,6 +29,6 @@ godot --path .
 
 ## Assumptions
 
-Godot may not be installed on every machine. Treat `dotnet restore` and `dotnet build` as the baseline verification, and report clearly when the only missing piece is the Godot editor/runtime.
+Godot and Dotnet are installed on the machine.
 
 VS Code is the primary editor for this repo. Keep the committed `.vscode` tasks useful, small, and project-specific.

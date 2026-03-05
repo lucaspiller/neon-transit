@@ -10,6 +10,7 @@ public partial class CameraRig : Node3D
 {
     [Export] public float PanSpeed = 20.0f;
     [Export] public float ZoomSpeed = 2.0f;
+    [Export] public float ZoomSmoothing = 12.0f;
     [Export] public float MinZoom = 10.0f;
     [Export] public float MaxZoom = 80.0f;
     [Export] public float InitialZoom = 40.0f;
@@ -17,11 +18,13 @@ public partial class CameraRig : Node3D
 
     private Camera3D _camera = null!;
     private float _currentZoom;
+    private float _targetZoom;
     private bool _isPanning;
 
     public override void _Ready()
     {
         _currentZoom = InitialZoom;
+        _targetZoom = InitialZoom;
 
         // Create the camera as a child so the scene only needs the CameraRig node.
         _camera = new Camera3D();
@@ -38,14 +41,12 @@ public partial class CameraRig : Node3D
         {
             if (mb.ButtonIndex == MouseButton.WheelUp)
             {
-                _currentZoom = Mathf.Max(MinZoom, _currentZoom - ZoomSpeed);
-                UpdateCameraTransform();
+                _targetZoom = Mathf.Max(MinZoom, _targetZoom - ZoomSpeed);
                 GetViewport().SetInputAsHandled();
             }
             else if (mb.ButtonIndex == MouseButton.WheelDown)
             {
-                _currentZoom = Mathf.Min(MaxZoom, _currentZoom + ZoomSpeed);
-                UpdateCameraTransform();
+                _targetZoom = Mathf.Min(MaxZoom, _targetZoom + ZoomSpeed);
                 GetViewport().SetInputAsHandled();
             }
             else if (mb.ButtonIndex == MouseButton.Middle)
@@ -65,6 +66,9 @@ public partial class CameraRig : Node3D
 
     public override void _Process(double delta)
     {
+        float zoomWeight = 1.0f - Mathf.Exp(-ZoomSmoothing * (float)delta);
+        _currentZoom = Mathf.Lerp(_currentZoom, _targetZoom, zoomWeight);
+
         // WASD pan
         var input = Vector3.Zero;
         if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up))    input.Z -= 1;
@@ -77,13 +81,15 @@ public partial class CameraRig : Node3D
             input = input.Normalized();
             Position += input * PanSpeed * (float)delta;
         }
+
+        UpdateCameraTransform();
     }
 
     private void UpdateCameraTransform()
     {
         // Position camera at an offset from the pivot, looking down at CameraPitch.
         float pitchRad = Mathf.DegToRad(CameraPitch);
-        var offset = new Vector3(0, -Mathf.Sin(pitchRad) * _currentZoom, -Mathf.Cos(pitchRad) * _currentZoom);
+        var offset = new Vector3(0, -Mathf.Sin(pitchRad) * _currentZoom, Mathf.Cos(pitchRad) * _currentZoom);
         _camera.Position = offset;
         _camera.RotationDegrees = new Vector3(CameraPitch, 0, 0);
     }

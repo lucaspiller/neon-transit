@@ -5,16 +5,16 @@
 
 [sub_resource type="Environment" id="Environment_1"]
 background_mode = 1
-background_color = Color(0.02, 0.02, 0.05, 1)
+background_color = Color(0.005, 0.01, 0.028, 1)
 ambient_light_source = 0
 tonemap_mode = 3
 glow_enabled = true
-glow_intensity = 0.8
-glow_bloom = 0.3
+glow_intensity = 0.65
+glow_bloom = 0.18
 glow_blend_mode = 0
 volumetric_fog_enabled = true
-volumetric_fog_density = 0.02
-volumetric_fog_albedo = Color(0.05, 0.05, 0.1, 1)
+volumetric_fog_density = 0.03
+volumetric_fog_albedo = Color(0.03, 0.09, 0.14, 1)
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")

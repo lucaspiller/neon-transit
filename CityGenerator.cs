@@ -80,13 +80,15 @@ public partial class CityGenerator : Node3D
         GD.Print($"City generated with seed {seed}: terrain + roads + buildings.");
     }
 
-    private void LogDebugSummary(MeshInstance3D terrain, Node3D roads, Node3D buildings)
+    private void LogDebugSummary(Node3D terrain, Node3D roads, Node3D buildings)
     {
+        int terrainMeshCount = CountMeshInstances(terrain);
         int roadMeshCount = CountMeshInstances(roads);
         int buildingMeshCount = CountMeshInstances(buildings);
-        string terrainInfo = terrain.Mesh is Mesh mesh
-            ? $"surfaces={mesh.GetSurfaceCount()} aabb={mesh.GetAabb()}"
-            : "mesh=null";
+        MeshInstance3D? terrainSurface = terrain.GetNodeOrNull<MeshInstance3D>("TerrainSurface");
+        string terrainInfo = terrainSurface?.Mesh is Mesh mesh
+            ? $"children={terrain.GetChildCount()} mesh_instances={terrainMeshCount} surfaces={mesh.GetSurfaceCount()} aabb={mesh.GetAabb()}"
+            : $"children={terrain.GetChildCount()} mesh_instances={terrainMeshCount}";
 
         GD.Print($"[debug-scene] terrain: {terrainInfo}");
         GD.Print($"[debug-scene] roads: children={roads.GetChildCount()} mesh_instances={roadMeshCount}");

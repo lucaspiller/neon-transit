@@ -6,8 +6,8 @@ namespace NeonTransit;
 public static class NeonMaterials
 {
     public static readonly Color SceneInk = new(0.01f, 0.02f, 0.05f);
-    public static readonly Color TerrainFill = new(0.04f, 0.09f, 0.15f);
-    public static readonly Color TerrainGlow = new(0.06f, 0.16f, 0.24f);
+    public static readonly Color TerrainFill = new(0.04f, 0.12f, 0.10f);
+    public static readonly Color TerrainGlow = new(0.07f, 0.22f, 0.16f);
     public static readonly Color CoolEdge = new(0.16f, 0.76f, 0.90f);
     public static readonly Color CoolEdgeSecondary = new(0.08f, 0.46f, 0.66f);
     public static readonly Color CoolRoadGlow = new(0.05f, 0.28f, 0.42f);
@@ -42,9 +42,9 @@ public static class NeonMaterials
     public static StandardMaterial3D TerrainTriangleLines()
     {
         return MakeMaterial(
-            new Color(CoolEdgeSecondary.R, CoolEdgeSecondary.G, CoolEdgeSecondary.B, 0.82f),
-            CoolEdge,
-            1.45f,
+            new Color(0.18f, 0.58f, 0.38f, 0.52f),
+            new Color(0.22f, 0.68f, 0.44f),
+            0.92f,
             transparency: BaseMaterial3D.TransparencyEnum.Alpha,
             cullDisabled: true);
     }

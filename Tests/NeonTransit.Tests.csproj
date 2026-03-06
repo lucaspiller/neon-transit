@@ -28,11 +28,14 @@
   <ItemGroup>
     <Compile Include="..\Simulation\DecorationFootprints.cs" Link="DecorationFootprints.cs" />
     <Compile Include="..\Simulation\BranchDirectionPlanner.cs" Link="BranchDirectionPlanner.cs" />
+    <Compile Include="..\Simulation\BuildingData.cs" Link="BuildingData.cs" />
     <Compile Include="..\Simulation\CarSpawnTraits.cs" Link="CarSpawnTraits.cs" />
     <Compile Include="..\Simulation\Components.cs" Link="Components.cs" />
     <Compile Include="..\Simulation\GraphAlgorithms.cs" Link="GraphAlgorithms.cs" />
     <Compile Include="..\Simulation\IntersectionSpacingValidator.cs" Link="IntersectionSpacingValidator.cs" />
     <Compile Include="..\Simulation\OrganicRoadTopology.cs" Link="OrganicRoadTopology.cs" />
+    <Compile Include="..\Simulation\PedestrianGraph.cs" Link="PedestrianGraph.cs" />
+    <Compile Include="..\Simulation\PedestrianGraphBuilder.cs" Link="PedestrianGraphBuilder.cs" />
     <Compile Include="..\Simulation\PedestrianAccessRules.cs" Link="PedestrianAccessRules.cs" />
     <Compile Include="..\Simulation\PoissonDiskSampler.cs" Link="PoissonDiskSampler.cs" />
     <Compile Include="..\Simulation\RoadClearanceValidator.cs" Link="RoadClearanceValidator.cs" />

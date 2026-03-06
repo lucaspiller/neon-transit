@@ -62,7 +62,7 @@ public static class PedestrianPathGenerator
         float halfWidth = kind switch
         {
             PedestrianEdgeKind.Sidewalk => 0.22f,
-            PedestrianEdgeKind.Crossing => 0.28f,
+            PedestrianEdgeKind.Crossing => 0.22f,
             _ => 0.16f,
         };
         float elevation = kind switch

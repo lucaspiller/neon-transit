@@ -5,14 +5,19 @@ namespace NeonTransit.Simulation;
 
 public static class PedestrianGraphBuilder
 {
-    private const float RoadHalfWidth = 1.75f;
     private const float SidewalkLateralOffset = 0.95f;
     private const float SidewalkNodeSpacing = 8.0f;
+
+    private sealed class ApproachCrossing
+    {
+        public int? FirstSidewalkNodeId { get; set; }
+        public int? SecondSidewalkNodeId { get; set; }
+    }
 
     public static PedestrianGraph Build(RoadGraph roadGraph, BuildingRegistry buildings)
     {
         var graph = new PedestrianGraph();
-        var intersectionSidewalkNodes = new Dictionary<int, List<int>>();
+        var intersectionSidewalkNodes = new Dictionary<(int nodeId, int a, int b), ApproachCrossing>();
         var segmentKeys = new HashSet<(int a, int b)>();
 
         foreach (RoadGraph.Edge edge in roadGraph.Edges)
@@ -36,11 +41,12 @@ public static class PedestrianGraphBuilder
 
     private static void BuildSidewalkLine(
         PedestrianGraph graph,
-        Dictionary<int, List<int>> intersectionSidewalkNodes,
+        Dictionary<(int nodeId, int a, int b), ApproachCrossing> intersectionSidewalkNodes,
         RoadGraph.Edge edge,
         float sideSign)
     {
-        Vector3 offset = edge.Perpendicular * (RoadHalfWidth + SidewalkLateralOffset) * sideSign;
+        float roadHalfWidth = edge.RenderWidth > 0.0f ? edge.RenderWidth * 0.5f : 1.75f;
+        Vector3 offset = edge.Perpendicular * (roadHalfWidth + SidewalkLateralOffset) * sideSign;
         Vector3 start = edge.Start + offset + Vector3.Up * SceneElevations.SidewalkBaseClearance;
         Vector3 end = edge.End + offset + Vector3.Up * SceneElevations.SidewalkBaseClearance;
 
@@ -60,8 +66,8 @@ public static class PedestrianGraphBuilder
             nodeIds.Add(nodeId);
         }
 
-        AddIntersectionNode(intersectionSidewalkNodes, edge.FromNodeId, nodeIds[0]);
-        AddIntersectionNode(intersectionSidewalkNodes, edge.ToNodeId, nodeIds[^1]);
+        AddIntersectionNode(intersectionSidewalkNodes, edge.FromNodeId, edge, nodeIds[0]);
+        AddIntersectionNode(intersectionSidewalkNodes, edge.ToNodeId, edge, nodeIds[^1]);
 
         for (int i = 0; i < nodeIds.Count - 1; i++)
         {
@@ -72,35 +78,51 @@ public static class PedestrianGraphBuilder
     private static void BuildIntersectionCrossings(
         PedestrianGraph graph,
         RoadGraph roadGraph,
-        Dictionary<int, List<int>> intersectionSidewalkNodes)
+        Dictionary<(int nodeId, int a, int b), ApproachCrossing> intersectionSidewalkNodes)
     {
-        foreach ((int roadNodeId, List<int> sidewalkNodes) in intersectionSidewalkNodes)
+        foreach (var entry in intersectionSidewalkNodes)
         {
-            var unique = new List<int>();
-            var seen = new HashSet<int>();
-            foreach (int nodeId in sidewalkNodes)
+            int roadNodeId = entry.Key.nodeId;
+            ApproachCrossing crossing = entry.Value;
+            if (!IsJunction(roadGraph, roadNodeId))
             {
-                if (seen.Add(nodeId))
-                {
-                    unique.Add(nodeId);
-                }
+                continue;
             }
 
-            for (int i = 0; i < unique.Count; i++)
+            if (!crossing.FirstSidewalkNodeId.HasValue || !crossing.SecondSidewalkNodeId.HasValue)
             {
-                for (int j = i + 1; j < unique.Count; j++)
-                {
-                    Vector3 a = graph.Nodes[unique[i]].Position;
-                    Vector3 b = graph.Nodes[unique[j]].Position;
-                    if (a.DistanceSquaredTo(b) < 0.01f)
-                    {
-                        continue;
-                    }
+                continue;
+            }
 
-                    AddBidirectionalEdge(graph, unique[i], unique[j], PedestrianEdgeKind.Crossing);
-                }
+            int first = crossing.FirstSidewalkNodeId.Value;
+            int second = crossing.SecondSidewalkNodeId.Value;
+            Vector3 a = graph.Nodes[first].Position;
+            Vector3 b = graph.Nodes[second].Position;
+            if (a.DistanceSquaredTo(b) < 0.01f)
+            {
+                continue;
+            }
+
+            AddBidirectionalEdge(graph, first, second, PedestrianEdgeKind.Crossing);
+        }
+    }
+
+    private static bool IsJunction(RoadGraph roadGraph, int roadNodeId)
+    {
+        var connected = new HashSet<int>();
+        foreach (RoadGraph.Edge edge in roadGraph.Edges)
+        {
+            if (edge.FromNodeId == roadNodeId)
+            {
+                connected.Add(edge.ToNodeId);
+            }
+            else if (edge.ToNodeId == roadNodeId)
+            {
+                connected.Add(edge.FromNodeId);
             }
         }
+
+        return connected.Count >= 2;
     }
 
     private static void AttachBuildings(PedestrianGraph graph, BuildingRegistry buildings)
@@ -139,17 +161,29 @@ public static class PedestrianGraphBuilder
     }
 
     private static void AddIntersectionNode(
-        Dictionary<int, List<int>> intersectionSidewalkNodes,
+        Dictionary<(int nodeId, int a, int b), ApproachCrossing> intersectionSidewalkNodes,
         int roadNodeId,
+        RoadGraph.Edge edge,
         int pedestrianNodeId)
     {
-        if (!intersectionSidewalkNodes.TryGetValue(roadNodeId, out List<int>? list))
+        int a = Mathf.Min(edge.FromNodeId, edge.ToNodeId);
+        int b = Mathf.Max(edge.FromNodeId, edge.ToNodeId);
+        var key = (roadNodeId, a, b);
+
+        if (!intersectionSidewalkNodes.TryGetValue(key, out ApproachCrossing? crossing))
         {
-            list = new List<int>();
-            intersectionSidewalkNodes[roadNodeId] = list;
+            crossing = new ApproachCrossing();
+            intersectionSidewalkNodes[key] = crossing;
         }
 
-        list.Add(pedestrianNodeId);
+        if (!crossing.FirstSidewalkNodeId.HasValue)
+        {
+            crossing.FirstSidewalkNodeId = pedestrianNodeId;
+        }
+        else
+        {
+            crossing.SecondSidewalkNodeId = pedestrianNodeId;
+        }
     }
 
     private static void AddBidirectionalEdge(

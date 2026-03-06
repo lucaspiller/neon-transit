@@ -23,11 +23,40 @@ public struct Vector3
         return dx * dx + dy * dy + dz * dz;
     }
 
+    public float DistanceTo(Vector3 other)
+    {
+        return MathF.Sqrt(DistanceSquaredTo(other));
+    }
+
+    public Vector3 Lerp(Vector3 other, float t)
+    {
+        return new Vector3(
+            X + (other.X - X) * t,
+            Y + (other.Y - Y) * t,
+            Z + (other.Z - Z) * t);
+    }
+
     public static Vector3 Zero => new Vector3(0f, 0f, 0f);
+    public static Vector3 Up => new Vector3(0f, 1f, 0f);
 
     public static Vector3 operator -(Vector3 value)
     {
         return new Vector3(-value.X, -value.Y, -value.Z);
+    }
+
+    public static Vector3 operator +(Vector3 a, Vector3 b)
+    {
+        return new Vector3(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+    }
+
+    public static Vector3 operator -(Vector3 a, Vector3 b)
+    {
+        return new Vector3(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+    }
+
+    public static Vector3 operator *(Vector3 value, float scalar)
+    {
+        return new Vector3(value.X * scalar, value.Y * scalar, value.Z * scalar);
     }
 }
 
@@ -64,4 +93,7 @@ public sealed class RandomNumberGenerator
 public static class Mathf
 {
     public static float Abs(float value) => MathF.Abs(value);
+    public static int Min(int a, int b) => Math.Min(a, b);
+    public static int Max(int a, int b) => Math.Max(a, b);
+    public static int CeilToInt(float value) => (int)MathF.Ceiling(value);
 }

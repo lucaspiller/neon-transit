@@ -400,6 +400,9 @@ This task should remove the neon knot at intersections.
 **Files:**
 - Modify: `Simulation/PedestrianGraphBuilder.cs`
 - Modify: `Simulation/PedestrianPathGenerator.cs`
+- Modify: `Tests/GodotStubs.cs`
+- Modify: `Tests/NeonTransit.Tests.csproj`
+- Add: `Tests/PedestrianGraphBuilderTests.cs`
 - Test: `Tests/PedestrianGraphBuilderTests.cs`
 - Test: `Tests/Automation/LuaAutomationTests.cs`
 - Fixture: `Tests/Fixtures/Visual/hide-buildings.png`
@@ -437,7 +440,7 @@ Use the targeted unit test plus the hide-buildings automation test.
 **Step 5: Commit**
 
 ```bash
-git add Simulation/PedestrianGraphBuilder.cs Simulation/PedestrianPathGenerator.cs Tests/PedestrianGraphBuilderTests.cs Tests/Automation/LuaAutomationTests.cs Tests/Fixtures/Visual/hide-buildings.png
+git add Simulation/PedestrianGraphBuilder.cs Simulation/PedestrianPathGenerator.cs Tests/GodotStubs.cs Tests/NeonTransit.Tests.csproj Tests/PedestrianGraphBuilderTests.cs Tests/Automation/LuaAutomationTests.cs Tests/Fixtures/Visual/hide-buildings.png docs/plans/2026-03-06-traffic-and-road-readability.md
 git commit -m "Generate one pedestrian crossing per road approach"
 ```
 

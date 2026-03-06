@@ -2,27 +2,18 @@ namespace NeonTransit.Simulation;
 
 public readonly record struct SceneDebugOptions(
     bool Enabled,
-    bool HideBuildings,
-    bool HideRoads,
-    bool ApplyDebugFraming,
-    string? CapturePath,
+    string? ScriptFilePath,
     double AutoQuitSeconds)
 {
     public static SceneDebugOptions Disabled => new(
         Enabled: false,
-        HideBuildings: false,
-        HideRoads: false,
-        ApplyDebugFraming: false,
-        CapturePath: null,
+        ScriptFilePath: null,
         AutoQuitSeconds: 0.0);
 
     public static SceneDebugOptions Parse(string[] args)
     {
         bool enabled = false;
-        bool hideBuildings = false;
-        bool hideRoads = false;
-        bool applyDebugFraming = false;
-        string? capturePath = null;
+        string? scriptFilePath = null;
         double autoQuitSeconds = 0.0;
 
         for (int i = 0; i < args.Length; i++)
@@ -32,21 +23,9 @@ public readonly record struct SceneDebugOptions(
                 case "--debug-scene":
                     enabled = true;
                     break;
-                case "--debug-hide-buildings":
+                case "--debug-script-file" when i + 1 < args.Length:
                     enabled = true;
-                    hideBuildings = true;
-                    break;
-                case "--debug-hide-roads":
-                    enabled = true;
-                    hideRoads = true;
-                    break;
-                case "--debug-frame-camera":
-                    enabled = true;
-                    applyDebugFraming = true;
-                    break;
-                case "--debug-capture" when i + 1 < args.Length:
-                    enabled = true;
-                    capturePath = args[++i];
+                    scriptFilePath = args[++i];
                     break;
                 case "--debug-autoquit" when i + 1 < args.Length
                     && double.TryParse(args[i + 1], out double parsedSeconds):
@@ -59,10 +38,7 @@ public readonly record struct SceneDebugOptions(
 
         return new SceneDebugOptions(
             Enabled: enabled,
-            HideBuildings: hideBuildings,
-            HideRoads: hideRoads,
-            ApplyDebugFraming: applyDebugFraming,
-            CapturePath: capturePath,
+            ScriptFilePath: scriptFilePath,
             AutoQuitSeconds: autoQuitSeconds);
     }
 }

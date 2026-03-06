@@ -38,10 +38,7 @@ public partial class CityGenerator : Node3D
 
         // Pass 2: Roads
         var roads = RoadGenerator.Generate(CitySize, GridLines, seed, noise, TerrainHeightScale);
-        if (!DebugOptions.HideRoads)
-        {
-            AddChild(roads.RootNode);
-        }
+        AddChild(roads.RootNode);
 
         // Build simulation graph before placing buildings so building metadata can reference it.
         var graph = RoadGraphBuilder.Build(roads, noise, TerrainHeightScale, seed);
@@ -56,10 +53,7 @@ public partial class CityGenerator : Node3D
             TerrainHeightScale,
             graph,
             buildingRegistry);
-        if (!DebugOptions.HideBuildings)
-        {
-            AddChild(buildings);
-        }
+        AddChild(buildings);
 
         var pedestrianGraph = PedestrianGraphBuilder.Build(graph, buildingRegistry);
         AddChild(PedestrianPathGenerator.Render(pedestrianGraph));

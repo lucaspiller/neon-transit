@@ -1,6 +1,5 @@
 using Godot;
 using NeonTransit.Simulation;
-using System.IO;
 
 namespace NeonTransit;
 
@@ -11,7 +10,6 @@ public partial class Main : Node3D
     private SimulationManager? _simulationManager;
     private SceneDebugOptions _sceneDebugOptions;
     private uint _currentSeed;
-    private int _debugFramesUntilCapture;
     private double _debugElapsedSeconds;
 
     public override void _Ready()
@@ -174,19 +172,8 @@ public partial class Main : Node3D
         }
 
         GD.Print(
-            $"[debug-scene] options hide_buildings={_sceneDebugOptions.HideBuildings} " +
-            $"hide_roads={_sceneDebugOptions.HideRoads} frame_camera={_sceneDebugOptions.ApplyDebugFraming} " +
-            $"capture={_sceneDebugOptions.CapturePath ?? "<none>"} autoquit={_sceneDebugOptions.AutoQuitSeconds:0.##}");
-
-        if (_sceneDebugOptions.ApplyDebugFraming)
-        {
-            GetNodeOrNull<CameraRig>("CameraRig")?.ApplyDebugFraming();
-        }
-
-        if (!string.IsNullOrWhiteSpace(_sceneDebugOptions.CapturePath))
-        {
-            _debugFramesUntilCapture = 5;
-        }
+            $"[debug-scene] options script_file={_sceneDebugOptions.ScriptFilePath ?? "<none>"} " +
+            $"autoquit={_sceneDebugOptions.AutoQuitSeconds:0.##}");
     }
 
     private void HandleDebugAutomation()
@@ -196,44 +183,10 @@ public partial class Main : Node3D
             return;
         }
 
-        if (_debugFramesUntilCapture > 0)
-        {
-            _debugFramesUntilCapture--;
-            if (_debugFramesUntilCapture == 0)
-            {
-                CaptureDebugFrame();
-            }
-        }
-
         if (_sceneDebugOptions.AutoQuitSeconds > 0.0 && _debugElapsedSeconds >= _sceneDebugOptions.AutoQuitSeconds)
         {
             GD.Print($"[debug-scene] auto-quit after {_debugElapsedSeconds:0.00}s");
             GetTree().Quit();
         }
-    }
-
-    private void CaptureDebugFrame()
-    {
-        if (string.IsNullOrWhiteSpace(_sceneDebugOptions.CapturePath))
-        {
-            return;
-        }
-
-        string outputPath = ResolveOutputPath(_sceneDebugOptions.CapturePath);
-        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-
-        var image = GetViewport().GetTexture().GetImage();
-        Error error = image.SavePng(outputPath);
-        GD.Print($"[debug-scene] capture {(error == Error.Ok ? "saved" : "failed")} path={outputPath} error={error}");
-    }
-
-    private static string ResolveOutputPath(string path)
-    {
-        if (path.StartsWith("res://") || path.StartsWith("user://"))
-        {
-            return ProjectSettings.GlobalizePath(path);
-        }
-
-        return Path.IsPathRooted(path) ? path : Path.GetFullPath(path);
     }
 }

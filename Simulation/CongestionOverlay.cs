@@ -21,7 +21,7 @@ public class CongestionOverlay
             surfaceTool.Begin(Mesh.PrimitiveType.Triangles);
 
             float halfWidth = 1.0f;
-            float elevation = 0.15f;
+            float elevation = SceneElevations.CongestionOverlayLift;
             Vector3 perpendicular = edge.Perpendicular;
 
             Vector3 a = edge.Start + perpendicular * halfWidth + Vector3.Up * elevation;

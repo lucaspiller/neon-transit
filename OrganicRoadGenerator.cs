@@ -1,6 +1,8 @@
 using Godot;
 using NeonTransit.Simulation;
+using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace NeonTransit;
 
@@ -27,15 +29,22 @@ public static class OrganicRoadGenerator
         public Node3D RootNode;
         public List<RoadNode> Nodes;
         public List<RoadSegment> Segments;
+        public List<List<Vector3>> SegmentProfiles;
     }
 
-    private const float RoadElevation = 0.28f;
     private const float LaneWidth = 1.1f;
     private const float LaneGap = 0.25f;
     private const float RoadShoulder = 0.5f;
     private const float ArterialWaypointInterval = 30f;
     private const float LocalBranchLength = 25f;
     private const float SnapDistance = 15f;
+    private const float RoadRenderStepLength = 15f;
+
+    public static float SurfaceWidth(bool isArterial)
+    {
+        float totalWidth = LaneWidth * 2f + LaneGap + RoadShoulder * 2f;
+        return isArterial ? totalWidth : totalWidth * 0.75f;
+    }
 
     public static OrganicRoadNetwork Generate(
         float citySize,
@@ -43,8 +52,11 @@ public static class OrganicRoadGenerator
         uint seed,
         FastNoiseLite noise,
         float heightScale,
-        float waterLevel)
+        float waterLevel,
+        Func<float, float, float>? sampleTerrainHeight = null)
     {
+        sampleTerrainHeight ??= (x, z) => TerrainGenerator.SampleHeight(noise, heightScale, x, z);
+
         var rng = new RandomNumberGenerator();
         rng.Seed = seed ^ 0xACABu;
 
@@ -75,15 +87,22 @@ public static class OrganicRoadGenerator
                 districtNodeIds[edge.To],
                 districts[edge.From],
                 districts[edge.To],
-                noise,
-                heightScale,
+                sampleTerrainHeight,
                 waterLevel,
                 rng);
         }
 
-        for (int districtIndex = 0; districtIndex < districts.Count; districtIndex++)
+        var arterialAdjacency = BuildSegmentAdjacency(segments);
+        for (int nodeIndex = 0; nodeIndex < nodes.Count; nodeIndex++)
         {
-            int density = districts[districtIndex].Type switch
+            if (!nodes[nodeIndex].IsArterial)
+            {
+                continue;
+            }
+
+            int districtId = ResolveDistrictId(nodes[nodeIndex], districts);
+            District district = districts[districtId];
+            int density = district.Type switch
             {
                 DistrictType.Downtown => 6,
                 DistrictType.Commercial => 5,
@@ -93,26 +112,34 @@ public static class OrganicRoadGenerator
                 _ => 3,
             };
 
-            BranchLocalStreets(
-                nodes,
-                segments,
-                districtNodeIds[districtIndex],
-                districts[districtIndex],
-                density,
-                citySize,
-                noise,
-                heightScale,
-                waterLevel,
-                rng);
+            foreach (float heading in GetArterialHeadings(nodes, segments, arterialAdjacency, nodeIndex))
+            {
+                BranchLocalStreets(
+                    nodes,
+                    segments,
+                    nodes[nodeIndex].Position,
+                    districtId,
+                    heading,
+                    Math.Max(1, density / 2),
+                    citySize,
+                    sampleTerrainHeight,
+                    waterLevel,
+                    rng);
+            }
         }
 
         SnapNearbyEndpoints(nodes, segments, SnapDistance);
+        PlanarizeRoadNetwork(nodes, segments, sampleTerrainHeight);
+        SmoothRoadChains(nodes, segments, sampleTerrainHeight);
+        RaiseNodesForSurfaceClearance(nodes, segments, sampleTerrainHeight);
+        List<List<Vector3>> segmentProfiles = BuildSegmentProfiles(nodes, segments, sampleTerrainHeight);
 
         return new OrganicRoadNetwork
         {
-            RootNode = RenderRoadMeshes(nodes, segments),
+            RootNode = RenderRoadMeshes(segments, segmentProfiles),
             Nodes = nodes,
             Segments = segments,
+            SegmentProfiles = segmentProfiles,
         };
     }
 
@@ -120,21 +147,20 @@ public static class OrganicRoadGenerator
         List<District> districts,
         uint seed)
     {
-        var allEdges = new List<GraphAlgorithms.WeightedEdge>();
-        for (int i = 0; i < districts.Count; i++)
+        var districtPoints = new List<OrganicRoadTopology.DistrictPoint>(districts.Count);
+        foreach (District district in districts)
         {
-            for (int j = i + 1; j < districts.Count; j++)
-            {
-                float distance = districts[i].Position.DistanceTo(districts[j].Position);
-                allEdges.Add(new GraphAlgorithms.WeightedEdge(i, j, distance));
-            }
+            districtPoints.Add(new OrganicRoadTopology.DistrictPoint(
+                district.Id,
+                district.Position.X,
+                district.Position.Z));
         }
 
-        return GraphAlgorithms.MstPlusExtraEdges(
-            districts.Count,
-            allEdges,
-            0.30f,
-            seed ^ 0xA470u);
+        return OrganicRoadTopology.BuildArterialEdgeSet(
+            districtPoints,
+            seed,
+            maxNeighboursPerDistrict: Math.Min(3, Math.Max(1, districts.Count - 1)),
+            extraEdgeRatio: 0.30f);
     }
 
     private static void AddArterialPolyline(
@@ -144,8 +170,7 @@ public static class OrganicRoadGenerator
         int toDistrictNodeId,
         District fromDistrict,
         District toDistrict,
-        FastNoiseLite noise,
-        float heightScale,
+        Func<float, float, float> sampleTerrainHeight,
         float waterLevel,
         RandomNumberGenerator rng)
     {
@@ -164,7 +189,7 @@ public static class OrganicRoadGenerator
             Vector3 perpendicular = new Vector3(-direction.Z, 0f, direction.X);
             point += perpendicular * rng.RandfRange(-12f, 12f);
 
-            float height = TerrainGenerator.SampleHeight(noise, heightScale, point.X, point.Z);
+            float height = sampleTerrainHeight(point.X, point.Z);
             if (height < waterLevel)
             {
                 continue;
@@ -201,72 +226,281 @@ public static class OrganicRoadGenerator
     private static void BranchLocalStreets(
         List<RoadNode> nodes,
         List<RoadSegment> segments,
-        int centreNodeId,
-        District district,
-        int branchCount,
+        Vector3 origin,
+        int districtId,
+        float referenceHeading,
+        int branchPairs,
         float citySize,
-        FastNoiseLite noise,
-        float heightScale,
+        Func<float, float, float> sampleTerrainHeight,
         float waterLevel,
         RandomNumberGenerator rng)
     {
         float halfSize = citySize / 2f;
-        float angleStep = Mathf.Tau / branchCount;
-        float baseAngle = rng.RandfRange(0f, Mathf.Tau);
-
-        for (int branchIndex = 0; branchIndex < branchCount; branchIndex++)
+        int startNodeId = FindNodeId(nodes, origin);
+        if (startNodeId < 0)
         {
-            float angle = baseAngle + branchIndex * angleStep + rng.RandfRange(-0.3f, 0.3f);
-            Vector3 direction = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
-            int previousNodeId = centreNodeId;
-            Vector3 position = district.Position;
+            return;
+        }
 
-            int segmentCount = rng.RandiRange(2, 4);
+        int branchSeed = (int)(rng.Randi() ^ (uint)startNodeId ^ (uint)(districtId << 8));
+        foreach (float branchAngle in BranchDirectionPlanner.BuildPrimaryAngles(referenceHeading, branchPairs, branchSeed))
+        {
+            if (CreatesAcuteJunction(nodes, segments, startNodeId, branchAngle) ||
+                CorridorAlreadyExists(nodes, segments, startNodeId, branchAngle))
+            {
+                continue;
+            }
+
+            int previousNodeId = startNodeId;
+            Vector3 position = origin;
+            Vector3 direction = DirectionFromAngle(branchAngle);
+            int segmentCount = rng.RandiRange(2, 3);
+
             for (int segmentIndex = 0; segmentIndex < segmentCount; segmentIndex++)
             {
-                float length = LocalBranchLength + rng.RandfRange(-8f, 8f);
+                float length = LocalBranchLength + rng.RandfRange(-6f, 6f);
                 Vector3 nextPosition = position + direction * length;
-
-                float turn = rng.RandfRange(-0.4f, 0.4f);
-                direction = new Vector3(
-                    direction.X * Mathf.Cos(turn) - direction.Z * Mathf.Sin(turn),
-                    0f,
-                    direction.X * Mathf.Sin(turn) + direction.Z * Mathf.Cos(turn));
-
-                if (Mathf.Abs(nextPosition.X) > halfSize * 0.95f ||
-                    Mathf.Abs(nextPosition.Z) > halfSize * 0.95f)
+                if (!TryAddLocalSegment(
+                    nodes,
+                    segments,
+                    ref previousNodeId,
+                    ref position,
+                    nextPosition,
+                    districtId,
+                    halfSize,
+                    sampleTerrainHeight,
+                    waterLevel))
                 {
                     break;
                 }
 
-                float height = TerrainGenerator.SampleHeight(noise, heightScale, nextPosition.X, nextPosition.Z);
-                if (height < waterLevel)
+                if (segmentIndex == 0)
                 {
-                    break;
+                    float subAngle = BranchDirectionPlanner.BuildSubBranchAngle(
+                        Mathf.Atan2(direction.Z, direction.X),
+                        branchSeed ^ previousNodeId);
+                    if (!CreatesAcuteJunction(nodes, segments, previousNodeId, subAngle) &&
+                        !CorridorAlreadyExists(nodes, segments, previousNodeId, subAngle))
+                    {
+                        int subPreviousNodeId = previousNodeId;
+                        Vector3 subPosition = position;
+                        Vector3 subDirection = DirectionFromAngle(subAngle);
+                        Vector3 subNextPosition = subPosition + subDirection * (LocalBranchLength * 0.8f);
+                        TryAddLocalSegment(
+                            nodes,
+                            segments,
+                            ref subPreviousNodeId,
+                            ref subPosition,
+                            subNextPosition,
+                            districtId,
+                            halfSize,
+                            sampleTerrainHeight,
+                            waterLevel);
+                    }
                 }
 
-                nextPosition.Y = height;
-                int nodeId = nodes.Count;
-                nodes.Add(new RoadNode
-                {
-                    Id = nodeId,
-                    Position = nextPosition,
-                    IsArterial = false,
-                    IsDistrictCentre = false,
-                    DistrictId = district.Id,
-                });
-
-                segments.Add(new RoadSegment
-                {
-                    FromNodeId = previousNodeId,
-                    ToNodeId = nodeId,
-                    IsArterial = false,
-                });
-
-                previousNodeId = nodeId;
-                position = nextPosition;
+                float continuingAngle = BranchDirectionPlanner.BuildSubBranchAngle(
+                    Mathf.Atan2(direction.Z, direction.X),
+                    branchSeed ^ previousNodeId ^ segmentIndex);
+                direction = DirectionFromAngle(continuingAngle);
             }
         }
+    }
+
+    private static bool TryAddLocalSegment(
+        List<RoadNode> nodes,
+        List<RoadSegment> segments,
+        ref int previousNodeId,
+        ref Vector3 position,
+        Vector3 nextPosition,
+        int districtId,
+        float halfSize,
+        Func<float, float, float> sampleTerrainHeight,
+        float waterLevel)
+    {
+        if (Mathf.Abs(nextPosition.X) > halfSize * 0.95f ||
+            Mathf.Abs(nextPosition.Z) > halfSize * 0.95f)
+        {
+            return false;
+        }
+
+        float height = sampleTerrainHeight(nextPosition.X, nextPosition.Z);
+        if (height < waterLevel)
+        {
+            return false;
+        }
+
+        nextPosition.Y = height;
+        int nodeId = nodes.Count;
+        nodes.Add(new RoadNode
+        {
+            Id = nodeId,
+            Position = nextPosition,
+            IsArterial = false,
+            IsDistrictCentre = false,
+            DistrictId = districtId,
+        });
+
+        segments.Add(new RoadSegment
+        {
+            FromNodeId = previousNodeId,
+            ToNodeId = nodeId,
+            IsArterial = false,
+        });
+
+        previousNodeId = nodeId;
+        position = nextPosition;
+        return true;
+    }
+
+    private static Vector3 DirectionFromAngle(float angle)
+    {
+        return new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
+    }
+
+    private static int FindNodeId(List<RoadNode> nodes, Vector3 position)
+    {
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (nodes[i].Position.DistanceSquaredTo(position) < 0.0001f)
+            {
+                return nodes[i].Id;
+            }
+        }
+
+        return -1;
+    }
+
+    private static int ResolveDistrictId(RoadNode node, List<District> districts)
+    {
+        if (node.DistrictId >= 0 && node.DistrictId < districts.Count)
+        {
+            return node.DistrictId;
+        }
+
+        int bestId = 0;
+        float bestDistance = float.MaxValue;
+        for (int i = 0; i < districts.Count; i++)
+        {
+            float distance = node.Position.DistanceSquaredTo(districts[i].Position);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                bestId = i;
+            }
+        }
+
+        return bestId;
+    }
+
+    private static Dictionary<int, List<int>> BuildSegmentAdjacency(List<RoadSegment> segments)
+    {
+        var adjacency = new Dictionary<int, List<int>>();
+        for (int i = 0; i < segments.Count; i++)
+        {
+            RoadSegment segment = segments[i];
+            if (!adjacency.TryGetValue(segment.FromNodeId, out List<int>? fromList))
+            {
+                fromList = new List<int>();
+                adjacency[segment.FromNodeId] = fromList;
+            }
+
+            if (!adjacency.TryGetValue(segment.ToNodeId, out List<int>? toList))
+            {
+                toList = new List<int>();
+                adjacency[segment.ToNodeId] = toList;
+            }
+
+            fromList.Add(i);
+            toList.Add(i);
+        }
+
+        return adjacency;
+    }
+
+    private static List<float> GetArterialHeadings(
+        List<RoadNode> nodes,
+        List<RoadSegment> segments,
+        Dictionary<int, List<int>> adjacency,
+        int nodeId)
+    {
+        var headings = new List<float>();
+        if (!adjacency.TryGetValue(nodeId, out List<int>? connectedSegments))
+        {
+            return headings;
+        }
+
+        foreach (int segmentIndex in connectedSegments)
+        {
+            RoadSegment segment = segments[segmentIndex];
+            if (!segment.IsArterial)
+            {
+                continue;
+            }
+
+            int otherId = segment.FromNodeId == nodeId ? segment.ToNodeId : segment.FromNodeId;
+            Vector3 direction = nodes[otherId].Position - nodes[nodeId].Position;
+            direction.Y = 0f;
+            if (direction.LengthSquared() < 0.01f)
+            {
+                continue;
+            }
+
+            headings.Add(Mathf.Atan2(direction.Z, direction.X));
+        }
+
+        return headings;
+    }
+
+    private static bool CorridorAlreadyExists(
+        List<RoadNode> nodes,
+        List<RoadSegment> segments,
+        int originNodeId,
+        float candidateAngle)
+    {
+        foreach (RoadSegment segment in segments)
+        {
+            if (segment.FromNodeId != originNodeId && segment.ToNodeId != originNodeId)
+            {
+                continue;
+            }
+
+            int otherId = segment.FromNodeId == originNodeId ? segment.ToNodeId : segment.FromNodeId;
+            Vector3 direction = nodes[otherId].Position - nodes[originNodeId].Position;
+            float existingAngle = Mathf.Atan2(direction.Z, direction.X);
+            if (MathF.Abs(BranchDirectionPlanner.SmallestAngleDelta(existingAngle, candidateAngle)) < 0.30f)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool CreatesAcuteJunction(
+        List<RoadNode> nodes,
+        List<RoadSegment> segments,
+        int originNodeId,
+        float candidateAngle)
+    {
+        foreach (RoadSegment segment in segments)
+        {
+            if (segment.FromNodeId != originNodeId && segment.ToNodeId != originNodeId)
+            {
+                continue;
+            }
+
+            int otherId = segment.FromNodeId == originNodeId ? segment.ToNodeId : segment.FromNodeId;
+            Vector3 direction = nodes[otherId].Position - nodes[originNodeId].Position;
+            float existingAngle = Mathf.Atan2(direction.Z, direction.X);
+            float delta = MathF.Abs(BranchDirectionPlanner.SmallestAngleDelta(existingAngle, candidateAngle));
+            if (delta < Mathf.DegToRad(35f))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static void SnapNearbyEndpoints(
@@ -349,52 +583,328 @@ public static class OrganicRoadGenerator
         }
     }
 
-    private static Node3D RenderRoadMeshes(
+    private static void PlanarizeRoadNetwork(
         List<RoadNode> nodes,
-        List<RoadSegment> segments)
+        List<RoadSegment> segments,
+        Func<float, float, float> sampleTerrainHeight)
     {
-        var root = new Node3D { Name = "Roads" };
-        var surfaceMaterial = NeonMaterials.RoadSurface();
-        var lineMaterial = NeonMaterials.RoadLaneLine();
-        float totalWidth = LaneWidth * 2f + LaneGap + RoadShoulder * 2f;
-        var surfaceTool = new SurfaceTool();
-        surfaceTool.Begin(Mesh.PrimitiveType.Triangles);
-        var lineTool = new SurfaceTool();
-        lineTool.Begin(Mesh.PrimitiveType.Triangles);
-
-        foreach (var segment in segments)
+        var topologyNodes = new List<OrganicRoadTopology.TopologyNode>(nodes.Count);
+        foreach (RoadNode node in nodes)
         {
-            Vector3 start = nodes[segment.FromNodeId].Position;
-            Vector3 end = nodes[segment.ToNodeId].Position;
-            Vector3 direction = end - start;
-            direction.Y = 0f;
-            if (direction.LengthSquared() < 0.01f)
+            topologyNodes.Add(new OrganicRoadTopology.TopologyNode(node.Id, node.Position.X, node.Position.Z));
+        }
+
+        var topologySegments = new List<OrganicRoadTopology.TopologySegment>(segments.Count);
+        foreach (RoadSegment segment in segments)
+        {
+            topologySegments.Add(new OrganicRoadTopology.TopologySegment(
+                segment.FromNodeId,
+                segment.ToNodeId,
+                segment.IsArterial));
+        }
+
+        OrganicRoadTopology.PlanarizedNetwork planarized = OrganicRoadTopology.Planarize(
+            topologyNodes,
+            topologySegments,
+            snapTolerance: 1.0f);
+
+        var originalNodes = new Dictionary<int, RoadNode>();
+        foreach (RoadNode node in nodes)
+        {
+            originalNodes[node.Id] = node;
+        }
+
+        var rebuiltNodes = new List<RoadNode>(planarized.Nodes.Count);
+        foreach (OrganicRoadTopology.TopologyNode node in planarized.Nodes)
+        {
+            float y = sampleTerrainHeight(node.X, node.Z);
+            RoadNode rebuilt = originalNodes.TryGetValue(node.Id, out RoadNode existing)
+                ? existing
+                : new RoadNode
+                {
+                    Id = node.Id,
+                    IsDistrictCentre = false,
+                    DistrictId = -1,
+                };
+
+            rebuilt.Id = node.Id;
+            rebuilt.Position = new Vector3(node.X, y, node.Z);
+            rebuiltNodes.Add(rebuilt);
+        }
+
+        var arterialNodeIds = new HashSet<int>();
+        foreach (OrganicRoadTopology.TopologySegment segment in planarized.Segments)
+        {
+            if (!segment.IsArterial)
             {
                 continue;
             }
 
-            direction = direction.Normalized();
-            Vector3 perpendicular = new Vector3(-direction.Z, 0f, direction.X);
-
-            float h0 = start.Y + RoadElevation;
-            float h1 = end.Y + RoadElevation;
-            float width = segment.IsArterial ? totalWidth : totalWidth * 0.75f;
-
-            AddLaneQuad(surfaceTool, start, end, perpendicular, 0f, width, h0, h1);
-
-            float laneOffset = LaneWidth / 2f + LaneGap / 2f;
-            float lineWidth = LaneWidth * 0.22f;
-            AddLaneQuad(lineTool, start, end, perpendicular, -laneOffset, lineWidth, h0 + 0.03f, h1 + 0.03f);
-            AddLaneQuad(lineTool, start, end, perpendicular, laneOffset, lineWidth, h0 + 0.03f, h1 + 0.03f);
-            AddLaneQuad(lineTool, start, end, perpendicular, 0f, Mathf.Max(0.08f, LaneGap * 0.5f), h0 + 0.04f, h1 + 0.04f);
+            arterialNodeIds.Add(segment.FromId);
+            arterialNodeIds.Add(segment.ToId);
         }
 
-        surfaceTool.SetMaterial(surfaceMaterial);
+        for (int i = 0; i < rebuiltNodes.Count; i++)
+        {
+            RoadNode node = rebuiltNodes[i];
+            node.IsArterial = arterialNodeIds.Contains(node.Id) || node.IsDistrictCentre;
+            rebuiltNodes[i] = node;
+        }
+
+        nodes.Clear();
+        nodes.AddRange(rebuiltNodes.OrderBy(node => node.Id));
+
+        segments.Clear();
+        foreach (OrganicRoadTopology.TopologySegment segment in planarized.Segments)
+        {
+            segments.Add(new RoadSegment
+            {
+                FromNodeId = segment.FromId,
+                ToNodeId = segment.ToId,
+                IsArterial = segment.IsArterial,
+            });
+        }
+    }
+
+    private static void SmoothRoadChains(
+        List<RoadNode> nodes,
+        List<RoadSegment> segments,
+        Func<float, float, float> sampleTerrainHeight)
+    {
+        var smoothingNodes = nodes
+            .OrderBy(node => node.Id)
+            .Select(node => new RoadSmoothing.Point2(node.Position.X, node.Position.Z))
+            .ToList();
+        var smoothingSegments = segments
+            .Select(segment => new RoadSmoothing.Segment(segment.FromNodeId, segment.ToNodeId))
+            .ToList();
+
+        Dictionary<int, int> degreeMap = BuildDegreeMap(segments);
+        foreach (List<int> chain in RoadSmoothing.ExtractDegreeTwoChains(smoothingNodes, smoothingSegments))
+        {
+            List<RoadSmoothing.Point2> chainPoints = chain
+                .Select(nodeId => smoothingNodes[nodeId])
+                .ToList();
+            List<RoadSmoothing.Point2> smoothed = RoadSmoothing.SmoothChain(chainPoints);
+
+            for (int i = 1; i < chain.Count - 1; i++)
+            {
+                int nodeId = chain[i];
+                if (!degreeMap.TryGetValue(nodeId, out int degree) || degree != 2)
+                {
+                    continue;
+                }
+
+                RoadNode node = nodes[nodeId];
+                RoadSmoothing.Point2 point = smoothed[i];
+                float y = sampleTerrainHeight(point.X, point.Y);
+                node.Position = new Vector3(point.X, y, point.Y);
+                nodes[nodeId] = node;
+                smoothingNodes[nodeId] = point;
+            }
+        }
+    }
+
+    private static Dictionary<int, int> BuildDegreeMap(List<RoadSegment> segments)
+    {
+        var degreeMap = new Dictionary<int, int>();
+        foreach (RoadSegment segment in segments)
+        {
+            degreeMap[segment.FromNodeId] = degreeMap.GetValueOrDefault(segment.FromNodeId) + 1;
+            degreeMap[segment.ToNodeId] = degreeMap.GetValueOrDefault(segment.ToNodeId) + 1;
+        }
+
+        return degreeMap;
+    }
+
+    private static List<List<Vector3>> BuildSegmentProfiles(
+        List<RoadNode> nodes,
+        List<RoadSegment> segments,
+        Func<float, float, float> sampleTerrainHeight)
+    {
+        float totalWidth = LaneWidth * 2f + LaneGap + RoadShoulder * 2f;
+        var profiles = new List<List<Vector3>>(segments.Count);
+
+        foreach (RoadSegment segment in segments)
+        {
+            Vector3 start = nodes[segment.FromNodeId].Position;
+            Vector3 end = nodes[segment.ToNodeId].Position;
+            float width = segment.IsArterial ? totalWidth : totalWidth * 0.75f;
+            List<RoadSurfacePath.Point3> profile = RoadSurfacePath.BuildProfile(
+                start.X,
+                start.Z,
+                start.Y,
+                end.X,
+                end.Z,
+                end.Y,
+                RoadRenderStepLength,
+                SceneElevations.RoadSurfaceClearance,
+                sampleTerrainHeight,
+                lateralSampleHalfWidth: width * 0.5f);
+
+            profiles.Add(profile
+                .Select(point => new Vector3(point.X, point.Y, point.Z))
+                .ToList());
+        }
+
+        return profiles;
+    }
+
+    private static void RaiseNodesForSurfaceClearance(
+        List<RoadNode> nodes,
+        List<RoadSegment> segments,
+        Func<float, float, float> sampleTerrainHeight)
+    {
+        var requiredHeights = new float[nodes.Count];
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            requiredHeights[i] = nodes[i].Position.Y;
+        }
+
+        foreach (RoadSegment segment in segments)
+        {
+            Vector3 start = nodes[segment.FromNodeId].Position;
+            Vector3 end = nodes[segment.ToNodeId].Position;
+            float dx = end.X - start.X;
+            float dz = end.Z - start.Z;
+            float length = MathF.Sqrt(dx * dx + dz * dz);
+            if (length <= 0.0001f)
+            {
+                continue;
+            }
+
+            float invLength = 1f / length;
+            float perpX = -dz * invLength;
+            float perpZ = dx * invLength;
+            float halfWidth = SurfaceWidth(segment.IsArterial) * 0.5f;
+
+            requiredHeights[segment.FromNodeId] = MathF.Max(
+                requiredHeights[segment.FromNodeId],
+                SampleRequiredTerrainHeight(start.X, start.Z, perpX, perpZ, halfWidth, sampleTerrainHeight) +
+                SceneElevations.RoadSurfaceClearance);
+            requiredHeights[segment.ToNodeId] = MathF.Max(
+                requiredHeights[segment.ToNodeId],
+                SampleRequiredTerrainHeight(end.X, end.Z, perpX, perpZ, halfWidth, sampleTerrainHeight) +
+                SceneElevations.RoadSurfaceClearance);
+        }
+
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            RoadNode node = nodes[i];
+            node.Position = new Vector3(
+                node.Position.X,
+                MathF.Max(node.Position.Y, requiredHeights[i]),
+                node.Position.Z);
+            nodes[i] = node;
+        }
+    }
+
+    private static float SampleRequiredTerrainHeight(
+        float x,
+        float z,
+        float perpX,
+        float perpZ,
+        float lateralSampleHalfWidth,
+        Func<float, float, float> sampleTerrainHeight)
+    {
+        float maxHeight = sampleTerrainHeight(x, z);
+        if (lateralSampleHalfWidth <= 0.001f)
+        {
+            return maxHeight;
+        }
+
+        const int lateralSamples = 5;
+        for (int i = 0; i < lateralSamples; i++)
+        {
+            float t = lateralSamples == 1 ? 0.5f : (float)i / (lateralSamples - 1);
+            float offset = -lateralSampleHalfWidth + (lateralSampleHalfWidth * 2f) * t;
+            maxHeight = MathF.Max(
+                maxHeight,
+                sampleTerrainHeight(
+                    x + perpX * offset,
+                    z + perpZ * offset));
+        }
+
+        return maxHeight;
+    }
+
+    private static Node3D RenderRoadMeshes(
+        List<RoadSegment> segments,
+        List<List<Vector3>> segmentProfiles)
+    {
+        var root = new Node3D { Name = "Roads" };
+        var arterialSurfaceMaterial = NeonMaterials.RoadSurface();
+        var localSurfaceMaterial = NeonMaterials.LocalRoadSurface();
+        var lineMaterial = NeonMaterials.RoadLaneLine();
+        float totalWidth = LaneWidth * 2f + LaneGap + RoadShoulder * 2f;
+        var arterialSurfaceTool = new SurfaceTool();
+        arterialSurfaceTool.Begin(Mesh.PrimitiveType.Triangles);
+        var localSurfaceTool = new SurfaceTool();
+        localSurfaceTool.Begin(Mesh.PrimitiveType.Triangles);
+        var lineTool = new SurfaceTool();
+        lineTool.Begin(Mesh.PrimitiveType.Triangles);
+
+        for (int segmentIndex = 0; segmentIndex < segments.Count; segmentIndex++)
+        {
+            RoadSegment segment = segments[segmentIndex];
+            float width = segment.IsArterial ? totalWidth : totalWidth * 0.75f;
+            List<Vector3> profile = segmentProfiles[segmentIndex];
+            if (profile.Count < 2)
+            {
+                continue;
+            }
+
+            for (int profileIndex = 0; profileIndex < profile.Count - 1; profileIndex++)
+            {
+                Vector3 profileStart = new(profile[profileIndex].X, profile[profileIndex].Y, profile[profileIndex].Z);
+                Vector3 profileEnd = new(profile[profileIndex + 1].X, profile[profileIndex + 1].Y, profile[profileIndex + 1].Z);
+                Vector3 direction = profileEnd - profileStart;
+                direction.Y = 0f;
+                if (direction.LengthSquared() < 0.01f)
+                {
+                    continue;
+                }
+
+                direction = direction.Normalized();
+                Vector3 perpendicular = new Vector3(-direction.Z, 0f, direction.X);
+                SurfaceTool surfaceTool = segment.IsArterial ? arterialSurfaceTool : localSurfaceTool;
+                AddLaneQuad(
+                    surfaceTool,
+                    profileStart,
+                    profileEnd,
+                    perpendicular,
+                    0f,
+                    width,
+                    profileStart.Y,
+                    profileEnd.Y);
+
+                if (!segment.IsArterial)
+                {
+                    continue;
+                }
+
+                float laneOffset = LaneWidth / 2f + LaneGap / 2f;
+                float lineWidth = LaneWidth * 0.22f;
+                AddLaneQuad(lineTool, profileStart, profileEnd, perpendicular, -laneOffset, lineWidth, profileStart.Y + 0.03f, profileEnd.Y + 0.03f);
+                AddLaneQuad(lineTool, profileStart, profileEnd, perpendicular, laneOffset, lineWidth, profileStart.Y + 0.03f, profileEnd.Y + 0.03f);
+                AddLaneQuad(lineTool, profileStart, profileEnd, perpendicular, 0f, Mathf.Max(0.08f, LaneGap * 0.5f), profileStart.Y + 0.04f, profileEnd.Y + 0.04f);
+            }
+        }
+
+        arterialSurfaceTool.SetMaterial(arterialSurfaceMaterial);
         root.AddChild(new MeshInstance3D
         {
-            Name = "RoadSurface",
-            Mesh = surfaceTool.Commit(),
-            MaterialOverride = surfaceMaterial,
+            Name = "ArterialRoadSurface",
+            Mesh = arterialSurfaceTool.Commit(),
+            MaterialOverride = arterialSurfaceMaterial,
+        });
+
+        localSurfaceTool.SetMaterial(localSurfaceMaterial);
+        root.AddChild(new MeshInstance3D
+        {
+            Name = "LocalRoadSurface",
+            Mesh = localSurfaceTool.Commit(),
+            MaterialOverride = localSurfaceMaterial,
         });
 
         lineTool.SetMaterial(lineMaterial);

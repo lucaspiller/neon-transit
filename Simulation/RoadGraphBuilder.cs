@@ -31,49 +31,75 @@ public static class RoadGraphBuilder
             });
         }
 
+        int nextNodeId = graph.Nodes.Count;
         int nextEdgeId = 0;
-        foreach (var segment in network.Segments)
+        for (int segmentIndex = 0; segmentIndex < network.Segments.Count; segmentIndex++)
         {
-            var fromPos = network.Nodes[segment.FromNodeId].Position;
-            var toPos = network.Nodes[segment.ToNodeId].Position;
-            float length = fromPos.DistanceTo(toPos);
-            if (length < 0.01f)
+            var segment = network.Segments[segmentIndex];
+            int lanes = segment.IsArterial ? 2 : 1;
+            float speed = segment.IsArterial ? arterialSpeed : sideStreetSpeed;
+            var profile = network.SegmentProfiles[segmentIndex]
+                .Select(point => new RoadSurfacePath.Point3(point.X, point.Y, point.Z))
+                .ToList();
+            var profileSegments = RoadSurfacePath.BuildSegments(profile);
+            if (profileSegments.Count == 0)
             {
                 continue;
             }
 
-            var direction = (toPos - fromPos).Normalized();
-            var perpendicular = new Vector3(-direction.Z, 0, direction.X);
-            int lanes = segment.IsArterial ? 2 : 1;
-            float speed = segment.IsArterial ? arterialSpeed : sideStreetSpeed;
-
-            graph.AddEdge(new RoadGraph.Edge
+            var nodeIds = new List<int>(profile.Count) { segment.FromNodeId };
+            for (int i = 1; i < profile.Count - 1; i++)
             {
-                Id = nextEdgeId++,
-                FromNodeId = segment.FromNodeId,
-                ToNodeId = segment.ToNodeId,
-                LanesForward = lanes,
-                Length = length,
-                SpeedLimit = speed,
-                Start = fromPos,
-                End = toPos,
-                Direction = direction,
-                Perpendicular = perpendicular,
-            });
+                Vector3 position = network.SegmentProfiles[segmentIndex][i];
+                int nodeId = nextNodeId++;
+                graph.AddNode(new RoadGraph.Node
+                {
+                    Id = nodeId,
+                    Position = position,
+                    HasTrafficLight = false,
+                    IsArterial = segment.IsArterial,
+                });
+                nodeIds.Add(nodeId);
+            }
 
-            graph.AddEdge(new RoadGraph.Edge
+            nodeIds.Add(segment.ToNodeId);
+
+            for (int i = 0; i < profileSegments.Count; i++)
             {
-                Id = nextEdgeId++,
-                FromNodeId = segment.ToNodeId,
-                ToNodeId = segment.FromNodeId,
-                LanesForward = lanes,
-                Length = length,
-                SpeedLimit = speed,
-                Start = toPos,
-                End = fromPos,
-                Direction = -direction,
-                Perpendicular = -perpendicular,
-            });
+                RoadSurfacePath.ProfileSegment profileSegment = profileSegments[i];
+                var fromPos = new Vector3(profileSegment.Start.X, profileSegment.Start.Y, profileSegment.Start.Z);
+                var toPos = new Vector3(profileSegment.End.X, profileSegment.End.Y, profileSegment.End.Z);
+                var direction = new Vector3(profileSegment.DirectionX, 0f, profileSegment.DirectionZ);
+                var perpendicular = new Vector3(profileSegment.PerpendicularX, 0f, profileSegment.PerpendicularZ);
+
+                graph.AddEdge(new RoadGraph.Edge
+                {
+                    Id = nextEdgeId++,
+                    FromNodeId = nodeIds[i],
+                    ToNodeId = nodeIds[i + 1],
+                    LanesForward = lanes,
+                    Length = profileSegment.Length,
+                    SpeedLimit = speed,
+                    Start = fromPos,
+                    End = toPos,
+                    Direction = direction,
+                    Perpendicular = perpendicular,
+                });
+
+                graph.AddEdge(new RoadGraph.Edge
+                {
+                    Id = nextEdgeId++,
+                    FromNodeId = nodeIds[i + 1],
+                    ToNodeId = nodeIds[i],
+                    LanesForward = lanes,
+                    Length = profileSegment.Length,
+                    SpeedLimit = speed,
+                    Start = toPos,
+                    End = fromPos,
+                    Direction = -direction,
+                    Perpendicular = -perpendicular,
+                });
+            }
         }
 
         return graph;

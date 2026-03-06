@@ -12,6 +12,29 @@
 
 ---
 
+## Progress
+
+- [x] Task 1: Poisson Disk Sampling Utility
+- [x] Task 2: Minimum Spanning Tree Utility
+- [x] Task 3: District Seed Generator
+- [x] Task 4: Organic Road Network Generator
+- [x] Task 5: Water Plane
+- [x] Task 6: Tree Generator
+- [x] Task 7: Adapt RoadGraphBuilder for Organic Roads
+- [x] Task 8: Adapt BuildingGenerator for Road Proximity Scatter
+- [x] Task 9: Wire CityGenerator to New Pipeline
+- [x] Task 10: Camera Adjustment
+- [x] Task 11: Delete Old RoadGenerator
+- [x] Task 12: Integration Test — Build + Run + Capture
+- [x] Task 13: Constrain Arterial Topology To Nearby Districts
+- [x] Task 14: Resolve Geometric Crossings Into Real Junctions
+- [x] Task 15: Rewrite Local Branching Around Parent-Road Headings
+- [x] Task 16: Quiet Local-Road Rendering
+- [x] Task 17: Smooth Only Degree-2 Road Chains
+- [x] Task 18: Cap Pedestrian Building-Access Edge Distance
+
+---
+
 ### Task 1: Poisson Disk Sampling Utility
 
 Pure algorithm, no Godot dependency. This gets used for district seeds, building spacing, and tree placement.

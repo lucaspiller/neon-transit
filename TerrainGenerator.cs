@@ -1,4 +1,5 @@
 using Godot;
+using NeonTransit.Simulation;
 using System.Collections.Generic;
 
 namespace NeonTransit;
@@ -16,12 +17,44 @@ public static class TerrainGenerator
     /// <param name="seed">Generation seed.</param>
     public static Node3D Generate(float size, int subdivisions, float heightScale, uint seed)
     {
-        FastNoiseLite noise = CreateNoise(seed);
+        return Generate(CreateHeightField(size, subdivisions, heightScale, seed));
+    }
 
+    public static Node3D Generate(TriangulatedHeightField heightField)
+    {
+        float size = heightField.Size;
+        int subdivisions = heightField.Subdivisions;
+
+        var root = new Node3D { Name = "Terrain" };
+
+        var surfaceMaterial = NeonMaterials.TerrainSurface();
+        var surfaceInstance = new MeshInstance3D
+        {
+            Name = "TerrainSurface",
+            Mesh = CreateTerrainSurface(heightField),
+            MaterialOverride = surfaceMaterial,
+        };
+        root.AddChild(surfaceInstance);
+
+        var overlayMaterial = NeonMaterials.TerrainTriangleLines();
+        var overlayInstance = new MeshInstance3D
+        {
+            Name = "TerrainTriangles",
+            Mesh = CreateTriangleOverlay(heightField),
+            MaterialOverride = overlayMaterial,
+        };
+        root.AddChild(overlayInstance);
+
+        return root;
+    }
+
+    public static TriangulatedHeightField CreateHeightField(float size, int subdivisions, float heightScale, uint seed)
+    {
+        FastNoiseLite noise = CreateNoise(seed);
         float step = size / subdivisions;
         float halfSize = size / 2.0f;
-
         var heights = new float[subdivisions + 1, subdivisions + 1];
+
         for (int z = 0; z <= subdivisions; z++)
         {
             for (int x = 0; x <= subdivisions; x++)
@@ -32,27 +65,7 @@ public static class TerrainGenerator
             }
         }
 
-        var root = new Node3D { Name = "Terrain" };
-
-        var surfaceMaterial = NeonMaterials.TerrainSurface();
-        var surfaceInstance = new MeshInstance3D
-        {
-            Name = "TerrainSurface",
-            Mesh = CreateTerrainSurface(size, subdivisions, heights),
-            MaterialOverride = surfaceMaterial,
-        };
-        root.AddChild(surfaceInstance);
-
-        var overlayMaterial = NeonMaterials.TerrainTriangleLines();
-        var overlayInstance = new MeshInstance3D
-        {
-            Name = "TerrainTriangles",
-            Mesh = CreateTriangleOverlay(size, subdivisions, heights),
-            MaterialOverride = overlayMaterial,
-        };
-        root.AddChild(overlayInstance);
-
-        return root;
+        return new TriangulatedHeightField(size, subdivisions, heights);
     }
 
     /// <summary>Sample terrain height at a world XZ position.</summary>
@@ -72,22 +85,23 @@ public static class TerrainGenerator
         return noise;
     }
 
-    private static ArrayMesh CreateTerrainSurface(float size, int subdivisions, float[,] heights)
+    private static ArrayMesh CreateTerrainSurface(TriangulatedHeightField heightField)
     {
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
 
-        float step = size / subdivisions;
-        float halfSize = size / 2.0f;
+        float step = heightField.Step;
+        float halfSize = heightField.Size / 2.0f;
+        int subdivisions = heightField.Subdivisions;
 
         for (int z = 0; z < subdivisions; z++)
         {
             for (int x = 0; x < subdivisions; x++)
             {
-                var a = VertexFor(x, z, heights, halfSize, step);
-                var b = VertexFor(x + 1, z, heights, halfSize, step);
-                var c = VertexFor(x + 1, z + 1, heights, halfSize, step);
-                var d = VertexFor(x, z + 1, heights, halfSize, step);
+                var a = VertexFor(heightField, x, z, halfSize, step);
+                var b = VertexFor(heightField, x + 1, z, halfSize, step);
+                var c = VertexFor(heightField, x + 1, z + 1, halfSize, step);
+                var d = VertexFor(heightField, x, z + 1, halfSize, step);
 
                 Vector3 normal1 = TriangleNormal(a, c, b);
                 st.SetNormal(normal1);
@@ -111,24 +125,25 @@ public static class TerrainGenerator
         return st.Commit();
     }
 
-    private static ArrayMesh CreateTriangleOverlay(float size, int subdivisions, float[,] heights)
+    private static ArrayMesh CreateTriangleOverlay(TriangulatedHeightField heightField)
     {
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Lines);
 
-        float step = size / subdivisions;
-        float halfSize = size / 2.0f;
+        float step = heightField.Step;
+        float halfSize = heightField.Size / 2.0f;
+        int subdivisions = heightField.Subdivisions;
         var edges = new HashSet<(int x0, int z0, int x1, int z1)>();
 
         for (int z = 0; z < subdivisions; z++)
         {
             for (int x = 0; x < subdivisions; x++)
             {
-                AddEdge(x, z, x + 1, z, heights, halfSize, step, edges, st);
-                AddEdge(x + 1, z, x + 1, z + 1, heights, halfSize, step, edges, st);
-                AddEdge(x + 1, z + 1, x, z, heights, halfSize, step, edges, st);
-                AddEdge(x, z, x, z + 1, heights, halfSize, step, edges, st);
-                AddEdge(x, z + 1, x + 1, z + 1, heights, halfSize, step, edges, st);
+                AddEdge(heightField, x, z, x + 1, z, halfSize, step, edges, st);
+                AddEdge(heightField, x + 1, z, x + 1, z + 1, halfSize, step, edges, st);
+                AddEdge(heightField, x + 1, z + 1, x, z, halfSize, step, edges, st);
+                AddEdge(heightField, x, z, x, z + 1, halfSize, step, edges, st);
+                AddEdge(heightField, x, z + 1, x + 1, z + 1, halfSize, step, edges, st);
             }
         }
 
@@ -137,11 +152,11 @@ public static class TerrainGenerator
     }
 
     private static void AddEdge(
+        TriangulatedHeightField heightField,
         int x0,
         int z0,
         int x1,
         int z1,
-        float[,] heights,
         float halfSize,
         float step,
         HashSet<(int x0, int z0, int x1, int z1)> edges,
@@ -156,17 +171,17 @@ public static class TerrainGenerator
             return;
         }
 
-        Vector3 start = VertexFor(key.Item1, key.Item2, heights, halfSize, step) + Vector3.Up * TriangleOverlayLift;
-        Vector3 end = VertexFor(key.Item3, key.Item4, heights, halfSize, step) + Vector3.Up * TriangleOverlayLift;
+        Vector3 start = VertexFor(heightField, key.Item1, key.Item2, halfSize, step) + Vector3.Up * TriangleOverlayLift;
+        Vector3 end = VertexFor(heightField, key.Item3, key.Item4, halfSize, step) + Vector3.Up * TriangleOverlayLift;
         st.AddVertex(start);
         st.AddVertex(end);
     }
 
-    private static Vector3 VertexFor(int x, int z, float[,] heights, float halfSize, float step)
+    private static Vector3 VertexFor(TriangulatedHeightField heightField, int x, int z, float halfSize, float step)
     {
         return new Vector3(
             -halfSize + x * step,
-            heights[x, z],
+            heightField.HeightAtVertex(x, z),
             -halfSize + z * step);
     }
 

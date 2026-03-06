@@ -26,7 +26,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Simulation\BranchDirectionPlanner.cs" Link="BranchDirectionPlanner.cs" />
     <Compile Include="..\Simulation\GraphAlgorithms.cs" Link="GraphAlgorithms.cs" />
+    <Compile Include="..\Simulation\OrganicRoadTopology.cs" Link="OrganicRoadTopology.cs" />
+    <Compile Include="..\Simulation\PedestrianAccessRules.cs" Link="PedestrianAccessRules.cs" />
     <Compile Include="..\Simulation\PoissonDiskSampler.cs" Link="PoissonDiskSampler.cs" />
+    <Compile Include="..\Simulation\RoadClearanceValidator.cs" Link="RoadClearanceValidator.cs" />
+    <Compile Include="..\Simulation\SceneElevations.cs" Link="SceneElevations.cs" />
+    <Compile Include="..\Simulation\RoadSurfacePath.cs" Link="RoadSurfacePath.cs" />
+    <Compile Include="..\Simulation\RoadSmoothing.cs" Link="RoadSmoothing.cs" />
+    <Compile Include="..\Simulation\TriangulatedHeightField.cs" Link="TriangulatedHeightField.cs" />
   </ItemGroup>
 </Project>

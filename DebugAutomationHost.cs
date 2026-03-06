@@ -18,6 +18,7 @@ public sealed class DebugAutomationHost
     private readonly Action<float> _zoomByCamera;
     private readonly Action<float> _rotateCamera;
     private readonly Action<string> _profile;
+    private readonly Func<string?> _validateRoadClearance;
     private readonly Func<double> _getSimulationTime;
     private readonly Action<int> _exit;
     private readonly Queue<Command> _commands = new();
@@ -36,6 +37,7 @@ public sealed class DebugAutomationHost
         Action<float> zoomByCamera,
         Action<float> rotateCamera,
         Action<string> profile,
+        Func<string?> validateRoadClearance,
         Func<double> getSimulationTime,
         Action<int> exit)
     {
@@ -49,6 +51,7 @@ public sealed class DebugAutomationHost
         _zoomByCamera = zoomByCamera;
         _rotateCamera = rotateCamera;
         _profile = profile;
+        _validateRoadClearance = validateRoadClearance;
         _getSimulationTime = getSimulationTime;
         _exit = exit;
     }
@@ -117,6 +120,12 @@ public sealed class DebugAutomationHost
             {
                 RequireArity(arguments, 1, "scene.hide_roads(hidden)");
                 QueueSetRoadsVisible(!ReadBool(arguments, 0, "scene.hide_roads(hidden)"));
+                return DynValue.Nil;
+            });
+            sceneTable["validate_road_clearance"] = DynValue.NewCallback((context, arguments) =>
+            {
+                RequireArity(arguments, 0, "scene.validate_road_clearance()");
+                QueueValidateRoadClearance();
                 return DynValue.Nil;
             });
             script.Globals["scene"] = DynValue.NewTable(sceneTable);
@@ -214,6 +223,14 @@ public sealed class DebugAutomationHost
             case CommandKind.Profile:
                 _profile(command.Text!);
                 break;
+            case CommandKind.ValidateRoadClearance:
+                string? roadClearanceError = _validateRoadClearance();
+                if (!string.IsNullOrWhiteSpace(roadClearanceError))
+                {
+                    Fail(roadClearanceError);
+                    return;
+                }
+                break;
             case CommandKind.SetBuildingsVisible:
                 _setBuildingsVisible(command.Bool);
                 break;
@@ -266,6 +283,11 @@ public sealed class DebugAutomationHost
     private void QueueProfile(string tag)
     {
         _commands.Enqueue(new Command(CommandKind.Profile, tag, 0.0));
+    }
+
+    private void QueueValidateRoadClearance()
+    {
+        _commands.Enqueue(new Command(CommandKind.ValidateRoadClearance, null, 0.0));
     }
 
     private void QueueQuit()
@@ -388,6 +410,7 @@ public sealed class DebugAutomationHost
         WaitSimulationTime,
         Capture,
         Profile,
+        ValidateRoadClearance,
         SetBuildingsVisible,
         SetRoadsVisible,
         FrameCamera,

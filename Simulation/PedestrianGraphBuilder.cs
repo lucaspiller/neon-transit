@@ -7,7 +7,6 @@ public static class PedestrianGraphBuilder
 {
     private const float RoadHalfWidth = 1.75f;
     private const float SidewalkLateralOffset = 0.95f;
-    private const float SidewalkElevation = 0.32f;
     private const float SidewalkNodeSpacing = 8.0f;
 
     public static PedestrianGraph Build(RoadGraph roadGraph, BuildingRegistry buildings)
@@ -42,8 +41,8 @@ public static class PedestrianGraphBuilder
         float sideSign)
     {
         Vector3 offset = edge.Perpendicular * (RoadHalfWidth + SidewalkLateralOffset) * sideSign;
-        Vector3 start = edge.Start + offset + Vector3.Up * SidewalkElevation;
-        Vector3 end = edge.End + offset + Vector3.Up * SidewalkElevation;
+        Vector3 start = edge.Start + offset + Vector3.Up * SceneElevations.SidewalkBaseClearance;
+        Vector3 end = edge.End + offset + Vector3.Up * SceneElevations.SidewalkBaseClearance;
 
         float length = start.DistanceTo(end);
         int segments = Mathf.Max(1, Mathf.CeilToInt(length / SidewalkNodeSpacing));
@@ -115,6 +114,14 @@ public static class PedestrianGraphBuilder
 
             if (nearestSidewalkNodeId < 0)
             {
+                continue;
+            }
+
+            float dist = building.Position.DistanceTo(graph.Nodes[nearestSidewalkNodeId].Position);
+            if (!PedestrianAccessRules.IsWithinBuildingAccessDistance(dist))
+            {
+                building.PedestrianNodeId = -1;
+                buildings.All[i] = building;
                 continue;
             }
 

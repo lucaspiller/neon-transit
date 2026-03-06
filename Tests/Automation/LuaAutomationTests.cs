@@ -90,6 +90,19 @@ public sealed class LuaAutomationTests
         Assert.Contains("zoom-frame-08.png", result.Output);
     }
 
+    [Fact]
+    public async Task Road_clearance_script_reports_zero_violations()
+    {
+        GodotRunResult result = await _runner.RunScriptAsync(
+            "road-clearance.lua",
+            "road-clearance",
+            StableSeed,
+            TimeSpan.FromSeconds(12));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("[debug-road-clearance] violations=0", result.Output);
+    }
+
     private void AssertVisualMatch(GodotRunResult result, string fixtureRelativePath, string actualFileName)
     {
         string expectedPath = Path.Combine(_runner.RepoRoot, "Tests", "Fixtures", "Visual", fixtureRelativePath);

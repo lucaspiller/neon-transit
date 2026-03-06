@@ -59,7 +59,7 @@ public class RenderSyncSystem
             Area3D picker = _personPickers[index];
             CollisionShape3D shape = _personShapes[index];
 
-            node.Position = position.Value + Vector3.Up * 0.25f;
+            node.Position = position.Value + Vector3.Up * SceneElevations.PersonVisualLift;
             node.Visible = true;
             picker.CollisionLayer = 1;
             picker.CollisionMask = 1;
@@ -94,7 +94,7 @@ public class RenderSyncSystem
         _sim.EcsWorld.Query(in query, (ref Car car, ref SimPosition position) =>
         {
             MeshInstance3D node = GetOrCreateCarNode(index);
-            node.Position = position.Value + Vector3.Up * 0.3f;
+            node.Position = position.Value + Vector3.Up * SceneElevations.CarVisualLift;
             node.MaterialOverride = GetCarMaterial(car.AccentIndex);
             node.Visible = true;
 

@@ -58,6 +58,15 @@ public static class NeonMaterials
             roughness: 0.95f);
     }
 
+    public static StandardMaterial3D LocalRoadSurface()
+    {
+        return MakeMaterial(
+            new Color(0.015f, 0.035f, 0.055f),
+            CoolRoadGlow * 0.72f,
+            0.34f,
+            roughness: 0.98f);
+    }
+
     public static StandardMaterial3D RoadLaneLine()
     {
         return MakeMaterial(

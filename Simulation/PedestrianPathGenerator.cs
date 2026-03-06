@@ -67,9 +67,9 @@ public static class PedestrianPathGenerator
         };
         float elevation = kind switch
         {
-            PedestrianEdgeKind.Sidewalk => 0.02f,
-            PedestrianEdgeKind.Crossing => 0.03f,
-            _ => 0.01f,
+            PedestrianEdgeKind.Sidewalk => SceneElevations.SidewalkMeshLift,
+            PedestrianEdgeKind.Crossing => SceneElevations.CrossingMeshLift,
+            _ => SceneElevations.BuildingAccessMeshLift,
         };
 
         Vector3 a = start + perpendicular * halfWidth + Vector3.Up * elevation;

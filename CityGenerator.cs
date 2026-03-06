@@ -1,11 +1,15 @@
 using Godot;
 using NeonTransit.Simulation;
+using System.Globalization;
+using System.Collections.Generic;
 
 namespace NeonTransit;
 
 public partial class CityGenerator : Node3D
 {
     private const float TerrainFootprintScale = 1.35f;
+    private uint _lastSeed;
+    private TriangulatedHeightField _terrainHeightField = null!;
 
     [Export] public float CitySize = 400.0f;
     [Export] public float TerrainHeightScale = 8.0f;
@@ -17,9 +21,12 @@ public partial class CityGenerator : Node3D
     public RoadGraph? Graph { get; private set; }
     public PedestrianGraph? PedestrianGraph { get; private set; }
     public BuildingRegistry? BuildingRegistry { get; private set; }
+    public OrganicRoadGenerator.OrganicRoadNetwork? RoadNetwork { get; private set; }
 
     public void Generate(uint seed)
     {
+        _lastSeed = seed;
+
         // Clear previous city.
         foreach (var child in GetChildren())
         {
@@ -30,12 +37,13 @@ public partial class CityGenerator : Node3D
         FastNoiseLite noise = TerrainGenerator.CreateNoise(seed);
 
         float terrainSize = CitySize * TerrainFootprintScale;
-
-        var terrain = TerrainGenerator.Generate(
+        _terrainHeightField = TerrainGenerator.CreateHeightField(
             terrainSize,
             TerrainSubdivisions,
             TerrainHeightScale,
             seed);
+
+        var terrain = TerrainGenerator.Generate(_terrainHeightField);
         AddChild(terrain);
 
         var water = WaterGenerator.Generate(terrainSize, WaterLevel);
@@ -55,7 +63,8 @@ public partial class CityGenerator : Node3D
             seed,
             noise,
             TerrainHeightScale,
-            WaterLevel);
+            WaterLevel,
+            _terrainHeightField.Sample);
         AddChild(roads.RootNode);
 
         var graph = RoadGraphBuilder.Build(roads, seed);
@@ -90,6 +99,7 @@ public partial class CityGenerator : Node3D
         Graph = graph;
         PedestrianGraph = pedestrianGraph;
         BuildingRegistry = buildingRegistry;
+        RoadNetwork = roads;
 
         if (DebugOptions.Enabled)
         {
@@ -98,6 +108,69 @@ public partial class CityGenerator : Node3D
 
         GD.Print($"City generated with seed {seed}: terrain + water + roads + buildings + trees.");
     }
+
+    public RoadClearanceReport ValidateRoadClearance(
+        float longitudinalStep = 1.0f,
+        int lateralSamples = 7,
+        int maxViolations = 32)
+    {
+        if (!RoadNetwork.HasValue)
+        {
+            return new RoadClearanceReport(0, 0.0f, "[debug-road-clearance] no road network");
+        }
+
+        OrganicRoadGenerator.OrganicRoadNetwork network = RoadNetwork.Value;
+        var strips = new List<RoadClearanceValidator.RoadStrip>(network.Segments.Count);
+
+        for (int i = 0; i < network.Segments.Count; i++)
+        {
+            OrganicRoadGenerator.RoadSegment segment = network.Segments[i];
+            var profile = new List<RoadClearanceValidator.Point3>(network.SegmentProfiles[i].Count);
+            foreach (Vector3 point in network.SegmentProfiles[i])
+            {
+                profile.Add(new RoadClearanceValidator.Point3(point.X, point.Y, point.Z));
+            }
+
+            strips.Add(new RoadClearanceValidator.RoadStrip(
+                $"segment[{i}]",
+                profile,
+                OrganicRoadGenerator.SurfaceWidth(segment.IsArterial)));
+        }
+
+        List<RoadClearanceValidator.Violation> violations = RoadClearanceValidator.FindViolations(
+            strips,
+            _terrainHeightField.Sample,
+            longitudinalStep: longitudinalStep,
+            lateralSamples: lateralSamples,
+            terrainTolerance: 0.01f,
+            maxViolations: maxViolations);
+
+        float worstPenetration = 0.0f;
+        foreach (RoadClearanceValidator.Violation violation in violations)
+        {
+            worstPenetration = Mathf.Max(worstPenetration, violation.TerrainY - violation.RoadY);
+        }
+
+        string summary = violations.Count == 0
+            ? "[debug-road-clearance] violations=0"
+            : string.Format(
+                CultureInfo.InvariantCulture,
+                "[debug-road-clearance] violations={0} worst_penetration={1:0.###} first_strip={2} first_pos=({3:0.##},{4:0.##}) road_y={5:0.###} terrain_y={6:0.###}",
+                violations.Count,
+                worstPenetration,
+                violations[0].StripId,
+                violations[0].X,
+                violations[0].Z,
+                violations[0].RoadY,
+                violations[0].TerrainY);
+
+        return new RoadClearanceReport(violations.Count, worstPenetration, summary);
+    }
+
+    public readonly record struct RoadClearanceReport(
+        int ViolationCount,
+        float WorstPenetration,
+        string Summary);
 
     private void LogDebugSummary(Node3D terrain, Node3D roads, Node3D buildings)
     {

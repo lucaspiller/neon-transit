@@ -198,6 +198,7 @@ public partial class Main : Node3D
             ZoomCameraBy,
             RotateCamera,
             LogPerformanceSnapshot,
+            ValidateRoadClearance,
             () => _simulationManager?.TotalSimTime ?? 0.0,
             exitCode => GetTree().Quit(exitCode));
         _debugAutomationHost.Start();
@@ -295,5 +296,12 @@ public partial class Main : Node3D
             $"primitives={primitives:0} draw_calls={drawCalls:0} pedestrian_path_meshes={pedestrianPathMeshes} " +
             $"people_visuals={peopleVisuals} car_visuals={carVisuals} traffic_lights={trafficLights} " +
             $"congestion_segments={congestionSegments}");
+    }
+
+    private string? ValidateRoadClearance()
+    {
+        CityGenerator.RoadClearanceReport report = _cityGenerator.ValidateRoadClearance();
+        GD.Print(report.Summary);
+        return report.ViolationCount == 0 ? null : report.Summary;
     }
 }

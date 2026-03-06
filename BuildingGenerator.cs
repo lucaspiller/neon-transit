@@ -1,6 +1,7 @@
 using Godot;
 using NeonTransit.Simulation;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace NeonTransit;
 
@@ -28,7 +29,10 @@ public static class BuildingGenerator
         int buildingIndex = 0;
         var placedPositions = new List<Vector3>();
 
-        foreach (var segment in roads.Segments)
+        foreach (var segment in roads.Segments
+            .OrderByDescending(segment => segment.IsArterial)
+            .ThenBy(segment => Mathf.Min(segment.FromNodeId, segment.ToNodeId))
+            .ThenBy(segment => Mathf.Max(segment.FromNodeId, segment.ToNodeId)))
         {
             Vector3 start = roads.Nodes[segment.FromNodeId].Position;
             Vector3 end = roads.Nodes[segment.ToNodeId].Position;

@@ -760,6 +760,9 @@ public static partial class OrganicRoadGenerator
             topologyNodes,
             topologySegments,
             snapTolerance: 1.0f);
+        planarized = OrganicRoadTopology.EnforceMinimumIntersectionSpacing(
+            planarized,
+            minimumSpacing: MinimumIntersectionSpacing);
 
         var originalNodes = new Dictionary<int, RoadNode>();
         foreach (RoadNode node in nodes)
@@ -767,8 +770,13 @@ public static partial class OrganicRoadGenerator
             originalNodes[node.Id] = node;
         }
 
+        var remappedNodeIds = planarized.Nodes
+            .OrderBy(node => node.Id)
+            .Select((node, index) => new { node.Id, NewId = index })
+            .ToDictionary(pair => pair.Id, pair => pair.NewId);
+
         var rebuiltNodes = new List<RoadNode>(planarized.Nodes.Count);
-        foreach (OrganicRoadTopology.TopologyNode node in planarized.Nodes)
+        foreach (OrganicRoadTopology.TopologyNode node in planarized.Nodes.OrderBy(node => node.Id))
         {
             float y = sampleTerrainHeight(node.X, node.Z);
             RoadNode rebuilt = originalNodes.TryGetValue(node.Id, out RoadNode existing)
@@ -780,7 +788,7 @@ public static partial class OrganicRoadGenerator
                     DistrictId = -1,
                 };
 
-            rebuilt.Id = node.Id;
+            rebuilt.Id = remappedNodeIds[node.Id];
             rebuilt.Position = new Vector3(node.X, y, node.Z);
             rebuiltNodes.Add(rebuilt);
         }
@@ -793,8 +801,8 @@ public static partial class OrganicRoadGenerator
                 continue;
             }
 
-            arterialNodeIds.Add(segment.FromId);
-            arterialNodeIds.Add(segment.ToId);
+            arterialNodeIds.Add(remappedNodeIds[segment.FromId]);
+            arterialNodeIds.Add(remappedNodeIds[segment.ToId]);
         }
 
         for (int i = 0; i < rebuiltNodes.Count; i++)
@@ -812,8 +820,8 @@ public static partial class OrganicRoadGenerator
         {
             segments.Add(new RoadSegment
             {
-                FromNodeId = segment.FromId,
-                ToNodeId = segment.ToId,
+                FromNodeId = remappedNodeIds[segment.FromId],
+                ToNodeId = remappedNodeIds[segment.ToId],
                 IsArterial = segment.IsArterial,
                 Class = ResolveRoadClass(segment.IsArterial),
             });

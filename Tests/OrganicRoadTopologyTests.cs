@@ -144,4 +144,50 @@ public class OrganicRoadTopologyTests
         var result = OrganicRoadTopology.Planarize(nodes, segments, snapTolerance: 0.5f);
         Assert.False(OrganicRoadTopology.HasCrossingSegments(result.Nodes, result.Segments));
     }
+
+    [Fact]
+    public void EnforceMinimumIntersectionSpacing_RemovesTooCloseResolvedIntersections()
+    {
+        var nodes = new[]
+        {
+            new OrganicRoadTopology.TopologyNode(0, -12f, 0f),
+            new OrganicRoadTopology.TopologyNode(1, 12f, 0f),
+            new OrganicRoadTopology.TopologyNode(2, -2f, -8f),
+            new OrganicRoadTopology.TopologyNode(3, -2f, 8f),
+            new OrganicRoadTopology.TopologyNode(4, 2f, -8f),
+            new OrganicRoadTopology.TopologyNode(5, 2f, 8f),
+        };
+
+        var segments = new[]
+        {
+            new OrganicRoadTopology.TopologySegment(0, 1, true),
+            new OrganicRoadTopology.TopologySegment(2, 3, false),
+            new OrganicRoadTopology.TopologySegment(4, 5, false),
+        };
+
+        OrganicRoadTopology.PlanarizedNetwork planarized = OrganicRoadTopology.Planarize(nodes, segments, snapTolerance: 0.5f);
+        OrganicRoadTopology.PlanarizedNetwork resolved = OrganicRoadTopology.EnforceMinimumIntersectionSpacing(planarized, minimumSpacing: 6.0f);
+
+        var degreeMap = resolved.Segments
+            .SelectMany(segment => new[] { segment.FromId, segment.ToId })
+            .GroupBy(id => id)
+            .ToDictionary(group => group.Key, group => group.Count());
+
+        var intersectionNodes = resolved.Nodes
+            .Where(node => degreeMap.GetValueOrDefault(node.Id) >= 3)
+            .ToList();
+
+        Assert.All(intersectionNodes, nodeA =>
+            Assert.All(intersectionNodes.Where(nodeB => nodeB.Id != nodeA.Id), nodeB =>
+                Assert.True(
+                    Distance(nodeA, nodeB) >= 6.0f,
+                    $"intersections too close: {nodeA.Id} and {nodeB.Id}")));
+    }
+
+    private static float Distance(OrganicRoadTopology.TopologyNode a, OrganicRoadTopology.TopologyNode b)
+    {
+        float dx = a.X - b.X;
+        float dz = a.Z - b.Z;
+        return MathF.Sqrt(dx * dx + dz * dz);
+    }
 }

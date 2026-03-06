@@ -250,6 +250,128 @@ public static class OrganicRoadTopology
         return new PlanarizedNetwork(outputNodes.OrderBy(node => node.Id).ToList(), outputSegments);
     }
 
+    public static PlanarizedNetwork EnforceMinimumIntersectionSpacing(
+        PlanarizedNetwork network,
+        float minimumSpacing)
+    {
+        if (network.Nodes.Count == 0 || network.Segments.Count == 0)
+        {
+            return network;
+        }
+
+        float minimumSpacingSquared = minimumSpacing * minimumSpacing;
+        Dictionary<int, int> degreeMap = BuildDegreeMap(network.Segments);
+        List<TopologyNode> intersectionNodes = network.Nodes
+            .Where(node => degreeMap.GetValueOrDefault(node.Id) >= 3)
+            .OrderBy(node => node.Id)
+            .ToList();
+
+        if (intersectionNodes.Count < 2)
+        {
+            return network;
+        }
+
+        var clusterMembers = new Dictionary<int, List<int>>();
+        foreach (TopologyNode node in intersectionNodes)
+        {
+            clusterMembers[node.Id] = new List<int> { node.Id };
+        }
+
+        for (int i = 0; i < intersectionNodes.Count; i++)
+        {
+            for (int j = i + 1; j < intersectionNodes.Count; j++)
+            {
+                if (DistanceSquared(
+                    intersectionNodes[i].X,
+                    intersectionNodes[i].Z,
+                    intersectionNodes[j].X,
+                    intersectionNodes[j].Z) >= minimumSpacingSquared)
+                {
+                    continue;
+                }
+
+                MergeClusterLists(clusterMembers, intersectionNodes[i].Id, intersectionNodes[j].Id);
+            }
+        }
+
+        var clusteredIntersections = clusterMembers.Values
+            .Where(cluster => cluster.Count > 1)
+            .Select(cluster => cluster.OrderBy(id => id).ToList())
+            .Distinct(ClusterComparer.Instance)
+            .ToList();
+
+        if (clusteredIntersections.Count == 0)
+        {
+            return network;
+        }
+
+        var nodeLookup = network.Nodes.ToDictionary(node => node.Id);
+        var remappedNodeIds = new Dictionary<int, int>();
+        var remappedNodePositions = new Dictionary<int, TopologyNode>();
+
+        foreach (List<int> cluster in clusteredIntersections)
+        {
+            int anchorId = cluster[0];
+            float x = 0f;
+            float z = 0f;
+            foreach (int nodeId in cluster)
+            {
+                TopologyNode node = nodeLookup[nodeId];
+                x += node.X;
+                z += node.Z;
+                remappedNodeIds[nodeId] = anchorId;
+            }
+
+            remappedNodePositions[anchorId] = new TopologyNode(
+                anchorId,
+                x / cluster.Count,
+                z / cluster.Count);
+        }
+
+        foreach (TopologyNode node in network.Nodes)
+        {
+            if (remappedNodeIds.ContainsKey(node.Id))
+            {
+                continue;
+            }
+
+            remappedNodeIds[node.Id] = node.Id;
+            remappedNodePositions[node.Id] = node;
+        }
+
+        var mergedSegments = new Dictionary<(int From, int To), bool>();
+        foreach (TopologySegment segment in network.Segments)
+        {
+            int fromId = remappedNodeIds[segment.FromId];
+            int toId = remappedNodeIds[segment.ToId];
+            if (fromId == toId)
+            {
+                continue;
+            }
+
+            (int from, int to) = NormalizeEdge(fromId, toId);
+            mergedSegments[(from, to)] = mergedSegments.TryGetValue((from, to), out bool existingArterial)
+                ? existingArterial || segment.IsArterial
+                : segment.IsArterial;
+        }
+
+        var referencedNodeIds = mergedSegments.Keys
+            .SelectMany(edge => new[] { edge.From, edge.To })
+            .ToHashSet();
+
+        List<TopologyNode> nodes = remappedNodePositions.Values
+            .Where(node => referencedNodeIds.Contains(node.Id))
+            .OrderBy(node => node.Id)
+            .ToList();
+        List<TopologySegment> segments = mergedSegments
+            .OrderBy(pair => pair.Key.From)
+            .ThenBy(pair => pair.Key.To)
+            .Select(pair => new TopologySegment(pair.Key.From, pair.Key.To, pair.Value))
+            .ToList();
+
+        return new PlanarizedNetwork(nodes, segments);
+    }
+
     public static bool HasCrossingSegments(
         IReadOnlyList<TopologyNode> nodes,
         IReadOnlyList<TopologySegment> segments)
@@ -408,6 +530,42 @@ public static class OrganicRoadTopology
         splits.Add(new SplitPoint(t, x, z));
     }
 
+    private static Dictionary<int, int> BuildDegreeMap(IReadOnlyList<TopologySegment> segments)
+    {
+        var degreeMap = new Dictionary<int, int>();
+        foreach (TopologySegment segment in segments)
+        {
+            degreeMap[segment.FromId] = degreeMap.GetValueOrDefault(segment.FromId) + 1;
+            degreeMap[segment.ToId] = degreeMap.GetValueOrDefault(segment.ToId) + 1;
+        }
+
+        return degreeMap;
+    }
+
+    private static void MergeClusterLists(
+        Dictionary<int, List<int>> clusterMembers,
+        int a,
+        int b)
+    {
+        List<int> first = clusterMembers[a];
+        List<int> second = clusterMembers[b];
+        if (ReferenceEquals(first, second))
+        {
+            return;
+        }
+
+        var merged = first
+            .Concat(second)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+
+        foreach (int nodeId in merged)
+        {
+            clusterMembers[nodeId] = merged;
+        }
+    }
+
     private static bool SharesEndpoint(TopologySegment a, TopologySegment b)
     {
         return a.FromId == b.FromId ||
@@ -482,4 +640,43 @@ public static class OrganicRoadTopology
     private readonly record struct SplitPoint(float T, float X, float Z);
     private readonly record struct Intersection(float TOnFirst, float TOnSecond, float X, float Z);
     private readonly record struct ConnectorSegment(int FromId, float X, float Z, bool IsArterial);
+
+    private sealed class ClusterComparer : IEqualityComparer<List<int>>
+    {
+        public static readonly ClusterComparer Instance = new();
+
+        public bool Equals(List<int>? x, List<int>? y)
+        {
+            if (ReferenceEquals(x, y))
+            {
+                return true;
+            }
+
+            if (x is null || y is null || x.Count != y.Count)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < x.Count; i++)
+            {
+                if (x[i] != y[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        public int GetHashCode(List<int> obj)
+        {
+            var hash = new HashCode();
+            foreach (int value in obj)
+            {
+                hash.Add(value);
+            }
+
+            return hash.ToHashCode();
+        }
+    }
 }

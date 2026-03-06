@@ -192,6 +192,10 @@ public partial class Main : Node3D
             CaptureDebugFrame,
             SetBuildingsVisible,
             SetRoadsVisible,
+            FrameCamera,
+            PanCamera,
+            ZoomCamera,
+            RotateCamera,
             () => GetTree().Quit());
         _debugAutomationHost.Start();
     }
@@ -241,5 +245,25 @@ public partial class Main : Node3D
     private void SetRoadsVisible(bool visible)
     {
         _cityGenerator.GetNodeOrNull<Node3D>("Roads")?.SetDeferred(Node3D.PropertyName.Visible, visible);
+    }
+
+    private void FrameCamera()
+    {
+        GetNodeOrNull<CameraRig>("CameraRig")?.ApplyDebugFraming();
+    }
+
+    private void PanCamera(float x, float z)
+    {
+        GetNodeOrNull<CameraRig>("CameraRig")?.DebugPan(x, z);
+    }
+
+    private void ZoomCamera(float zoom)
+    {
+        GetNodeOrNull<CameraRig>("CameraRig")?.DebugZoomTo(zoom);
+    }
+
+    private void RotateCamera(float degrees)
+    {
+        GetNodeOrNull<CameraRig>("CameraRig")?.DebugRotate(degrees);
     }
 }

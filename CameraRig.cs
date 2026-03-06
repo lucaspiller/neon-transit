@@ -125,6 +125,26 @@ public partial class CameraRig : Node3D
         UpdateCameraTransform();
     }
 
+    public void DebugPan(float x, float z)
+    {
+        Position += new Vector3(x, 0.0f, z);
+    }
+
+    public void DebugZoomTo(float zoom)
+    {
+        _targetZoom = Mathf.Clamp(zoom, MinZoom, MaxZoom);
+    }
+
+    public void DebugZoomBy(float delta)
+    {
+        DebugZoomTo(_targetZoom + delta);
+    }
+
+    public void DebugRotate(float degrees)
+    {
+        _targetYaw += degrees;
+    }
+
     private void UpdateCameraTransform()
     {
         RotationDegrees = new Vector3(0, _currentYaw, 0);

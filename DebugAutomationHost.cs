@@ -12,6 +12,10 @@ public sealed class DebugAutomationHost
     private readonly Action<string> _capture;
     private readonly Action<bool> _setBuildingsVisible;
     private readonly Action<bool> _setRoadsVisible;
+    private readonly Action _frameCamera;
+    private readonly Action<float, float> _panCamera;
+    private readonly Action<float> _zoomCamera;
+    private readonly Action<float> _rotateCamera;
     private readonly Action _quit;
     private readonly Queue<Command> _commands = new();
     private State _state = State.NotStarted;
@@ -22,12 +26,20 @@ public sealed class DebugAutomationHost
         Action<string> capture,
         Action<bool> setBuildingsVisible,
         Action<bool> setRoadsVisible,
+        Action frameCamera,
+        Action<float, float> panCamera,
+        Action<float> zoomCamera,
+        Action<float> rotateCamera,
         Action quit)
     {
         _scriptFilePath = scriptFilePath;
         _capture = capture;
         _setBuildingsVisible = setBuildingsVisible;
         _setRoadsVisible = setRoadsVisible;
+        _frameCamera = frameCamera;
+        _panCamera = panCamera;
+        _zoomCamera = zoomCamera;
+        _rotateCamera = rotateCamera;
         _quit = quit;
     }
 
@@ -80,6 +92,28 @@ public sealed class DebugAutomationHost
                 return DynValue.Nil;
             });
             script.Globals["scene"] = DynValue.NewTable(sceneTable);
+            var cameraTable = new Table(script);
+            cameraTable["frame"] = DynValue.NewCallback((context, arguments) =>
+            {
+                QueueFrameCamera();
+                return DynValue.Nil;
+            });
+            cameraTable["pan"] = DynValue.NewCallback((context, arguments) =>
+            {
+                QueuePanCamera((float)arguments[0].Number, (float)arguments[1].Number);
+                return DynValue.Nil;
+            });
+            cameraTable["zoom"] = DynValue.NewCallback((context, arguments) =>
+            {
+                QueueZoomCamera((float)arguments[0].Number);
+                return DynValue.Nil;
+            });
+            cameraTable["rotate"] = DynValue.NewCallback((context, arguments) =>
+            {
+                QueueRotateCamera((float)arguments[0].Number);
+                return DynValue.Nil;
+            });
+            script.Globals["camera"] = DynValue.NewTable(cameraTable);
             script.DoString(File.ReadAllText(fullPath), codeFriendlyName: fullPath);
             _state = State.Running;
         }
@@ -130,6 +164,18 @@ public sealed class DebugAutomationHost
             case CommandKind.SetRoadsVisible:
                 _setRoadsVisible(command.Bool);
                 break;
+            case CommandKind.FrameCamera:
+                _frameCamera();
+                break;
+            case CommandKind.PanCamera:
+                _panCamera(command.X, command.Z);
+                break;
+            case CommandKind.ZoomCamera:
+                _zoomCamera(command.Float);
+                break;
+            case CommandKind.RotateCamera:
+                _rotateCamera(command.Float);
+                break;
             case CommandKind.Quit:
                 GD.Print("[debug-script] quit requested");
                 _quit();
@@ -168,6 +214,26 @@ public sealed class DebugAutomationHost
         _commands.Enqueue(new Command(CommandKind.SetRoadsVisible, null, 0.0, visible));
     }
 
+    private void QueueFrameCamera()
+    {
+        _commands.Enqueue(new Command(CommandKind.FrameCamera, null, 0.0));
+    }
+
+    private void QueuePanCamera(float x, float z)
+    {
+        _commands.Enqueue(new Command(CommandKind.PanCamera, null, 0.0, false, X: x, Z: z));
+    }
+
+    private void QueueZoomCamera(float zoom)
+    {
+        _commands.Enqueue(new Command(CommandKind.ZoomCamera, null, 0.0, false, Float: zoom));
+    }
+
+    private void QueueRotateCamera(float degrees)
+    {
+        _commands.Enqueue(new Command(CommandKind.RotateCamera, null, 0.0, false, Float: degrees));
+    }
+
     private void Fail(string message)
     {
         _state = State.Failed;
@@ -183,7 +249,14 @@ public sealed class DebugAutomationHost
         Failed,
     }
 
-    private readonly record struct Command(CommandKind Kind, string? Text, double Number, bool Bool = false);
+    private readonly record struct Command(
+        CommandKind Kind,
+        string? Text,
+        double Number,
+        bool Bool = false,
+        float X = 0.0f,
+        float Z = 0.0f,
+        float Float = 0.0f);
 
     private enum CommandKind
     {
@@ -192,6 +265,10 @@ public sealed class DebugAutomationHost
         Capture,
         SetBuildingsVisible,
         SetRoadsVisible,
+        FrameCamera,
+        PanCamera,
+        ZoomCamera,
+        RotateCamera,
         Quit,
     }
 }

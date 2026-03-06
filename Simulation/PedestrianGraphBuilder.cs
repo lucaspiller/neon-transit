@@ -9,6 +9,7 @@ public static class PedestrianGraphBuilder
     private const float SidewalkLateralOffset = 0.95f;
     private const float SidewalkNodeSpacing = 8.0f;
     private const float CornerMergeDistance = 4.1f;
+    private const float CrossingSetback = 1.0f;
 
     private sealed class ApproachCrossing
     {
@@ -38,8 +39,8 @@ public static class PedestrianGraphBuilder
                 continue;
             }
 
-            BuildSidewalkLine(graph, intersectionSidewalkNodes, edge, 1.0f);
-            BuildSidewalkLine(graph, intersectionSidewalkNodes, edge, -1.0f);
+            BuildSidewalkLine(graph, roadGraph, intersectionSidewalkNodes, edge, 1.0f);
+            BuildSidewalkLine(graph, roadGraph, intersectionSidewalkNodes, edge, -1.0f);
         }
 
         graph = MergeIntersectionCorners(graph, roadGraph, intersectionSidewalkNodes);
@@ -51,14 +52,26 @@ public static class PedestrianGraphBuilder
 
     private static void BuildSidewalkLine(
         PedestrianGraph graph,
+        RoadGraph roadGraph,
         Dictionary<(int nodeId, int a, int b), ApproachCrossing> intersectionSidewalkNodes,
         RoadGraph.Edge edge,
         float sideSign)
     {
         float roadHalfWidth = edge.RenderWidth > 0.0f ? edge.RenderWidth * 0.5f : 1.75f;
         Vector3 offset = edge.Perpendicular * (roadHalfWidth + SidewalkLateralOffset) * sideSign;
-        Vector3 start = edge.Start + offset + Vector3.Up * SceneElevations.SidewalkBaseClearance;
-        Vector3 end = edge.End + offset + Vector3.Up * SceneElevations.SidewalkBaseClearance;
+        float endpointSetback = roadHalfWidth + CrossingSetback;
+        Vector3 start = ResolveSidewalkEndpoint(
+            roadGraph,
+            edge,
+            atFromNode: true,
+            offset,
+            endpointSetback);
+        Vector3 end = ResolveSidewalkEndpoint(
+            roadGraph,
+            edge,
+            atFromNode: false,
+            offset,
+            endpointSetback);
 
         float length = start.DistanceTo(end);
         int segments = Mathf.Max(1, Mathf.CeilToInt(length / SidewalkNodeSpacing));
@@ -83,6 +96,24 @@ public static class PedestrianGraphBuilder
         {
             AddBidirectionalEdge(graph, nodeIds[i], nodeIds[i + 1], PedestrianEdgeKind.Sidewalk);
         }
+    }
+
+    private static Vector3 ResolveSidewalkEndpoint(
+        RoadGraph roadGraph,
+        RoadGraph.Edge edge,
+        bool atFromNode,
+        Vector3 offset,
+        float endpointSetback)
+    {
+        int nodeId = atFromNode ? edge.FromNodeId : edge.ToNodeId;
+        Vector3 basePosition = (atFromNode ? edge.Start : edge.End) + offset;
+        if (IsJunction(roadGraph, nodeId))
+        {
+            Vector3 inward = atFromNode ? edge.Direction : -edge.Direction;
+            basePosition += inward * endpointSetback;
+        }
+
+        return basePosition + Vector3.Up * SceneElevations.SidewalkBaseClearance;
     }
 
     private static void BuildIntersectionCrossings(

@@ -43,6 +43,16 @@ public class PedestrianGraphBuilderTests
         Assert.Equal(4, cornerNodeCount);
     }
 
+    [Fact]
+    public void Build_FourWayIntersectionKeepsSidewalkCornersOutOfJunctionCenter()
+    {
+        PedestrianGraph graph = PedestrianGraphBuilder.Build(BuildFourWayGraph(), new BuildingRegistry());
+
+        Assert.DoesNotContain(
+            graph.Nodes,
+            node => node.Kind == PedestrianNodeKind.Sidewalk && node.Position.DistanceTo(Vector3.Zero) < 2.0f);
+    }
+
     private static int CountUniqueCrossings(PedestrianGraph graph)
     {
         return graph.Edges

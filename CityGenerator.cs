@@ -36,7 +36,7 @@ public partial class CityGenerator : Node3D
         // Shared noise for terrain height sampling across all passes.
         FastNoiseLite noise = TerrainGenerator.CreateNoise(seed);
 
-        float terrainSize = CitySize * TerrainFootprintScale;
+        float terrainSize = DecorationFootprints.TreePlacementSize(CitySize, TerrainFootprintScale);
         _terrainHeightField = TerrainGenerator.CreateHeightField(
             terrainSize,
             TerrainSubdivisions,
@@ -86,6 +86,7 @@ public partial class CityGenerator : Node3D
         AddChild(PedestrianPathGenerator.Render(pedestrianGraph));
 
         var trees = TreeGenerator.Generate(
+            terrainSize,
             CitySize,
             seed,
             noise,
@@ -93,6 +94,7 @@ public partial class CityGenerator : Node3D
             WaterLevel,
             roads.Nodes,
             roads.Segments,
+            roads.SegmentProfiles,
             buildingRegistry);
         AddChild(trees);
 

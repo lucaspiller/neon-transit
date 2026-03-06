@@ -7,24 +7,50 @@ namespace NeonTransit;
 public static class TreeGenerator
 {
     private const float TreeMinDistance = 4f;
-    private const float MinRoadClearance = 5f;
+    private const float MinRoadNodeClearance = 5f;
     private const float MinBuildingClearance = 3f;
+    public const float RoadsideBuffer = 2f;
 
     public static Node3D Generate(
-        float citySize,
+        float placementSize,
+        float densityReferenceSize,
         uint seed,
         FastNoiseLite noise,
         float heightScale,
         float waterLevel,
         List<OrganicRoadGenerator.RoadNode> roadNodes,
         List<OrganicRoadGenerator.RoadSegment> roadSegments,
+        List<List<Vector3>> roadProfiles,
         BuildingRegistry buildings)
     {
-        float halfSize = citySize / 2f;
+        float halfSize = placementSize / 2f;
         var roadPositions = new List<Vector3>(roadNodes.Count);
         foreach (var roadNode in roadNodes)
         {
             roadPositions.Add(roadNode.Position);
+        }
+
+        var roadStrips = new List<(List<TreePlacementRules.Point2> Profile, float Width, TreePlacementRules.Bounds2 Bounds)>(roadSegments.Count);
+        for (int i = 0; i < roadSegments.Count; i++)
+        {
+            var profile = new List<TreePlacementRules.Point2>();
+            if (i < roadProfiles.Count && roadProfiles[i].Count > 0)
+            {
+                foreach (Vector3 point in roadProfiles[i])
+                {
+                    profile.Add(new TreePlacementRules.Point2(point.X, point.Z));
+                }
+            }
+            else
+            {
+                Vector3 start = roadNodes[roadSegments[i].FromNodeId].Position;
+                Vector3 end = roadNodes[roadSegments[i].ToNodeId].Position;
+                profile.Add(new TreePlacementRules.Point2(start.X, start.Z));
+                profile.Add(new TreePlacementRules.Point2(end.X, end.Z));
+            }
+
+            float width = OrganicRoadGenerator.SurfaceWidth(roadSegments[i].IsArterial);
+            roadStrips.Add((profile, width, TreePlacementRules.ExpandedBounds(profile, width, RoadsideBuffer)));
         }
 
         var buildingPositions = new List<Vector3>(buildings.All.Count);
@@ -33,10 +59,12 @@ public static class TreeGenerator
             buildingPositions.Add(building.Position);
         }
 
+        float densityScale = Mathf.Max(placementSize / Mathf.Max(densityReferenceSize, 1f), 1f);
+        float minDistance = TreeMinDistance * densityScale;
         var candidates = PoissonDiskSampler.Sample(
-            width: citySize,
-            height: citySize,
-            minDistance: TreeMinDistance,
+            width: placementSize,
+            height: placementSize,
+            minDistance: minDistance,
             seed: seed ^ 0x7733u,
             reject: point =>
             {
@@ -52,7 +80,21 @@ public static class TreeGenerator
                 {
                     float dx = worldX - roadPosition.X;
                     float dz = worldZ - roadPosition.Z;
-                    if (dx * dx + dz * dz < MinRoadClearance * MinRoadClearance)
+                    if (dx * dx + dz * dz < MinRoadNodeClearance * MinRoadNodeClearance)
+                    {
+                        return true;
+                    }
+                }
+
+                var worldPoint = new TreePlacementRules.Point2(worldX, worldZ);
+                foreach (var roadStrip in roadStrips)
+                {
+                    if (!roadStrip.Bounds.Contains(worldPoint))
+                    {
+                        continue;
+                    }
+
+                    if (TreePlacementRules.IsWithinRoadBuffer(worldPoint, roadStrip.Profile, roadStrip.Width, RoadsideBuffer))
                     {
                         return true;
                     }
@@ -145,14 +187,6 @@ public static class TreeGenerator
 
     private static StandardMaterial3D TreeMaterial()
     {
-        return new StandardMaterial3D
-        {
-            AlbedoColor = NeonMaterials.TerrainFill * 1.2f,
-            Emission = NeonMaterials.TerrainGlow * 0.4f,
-            EmissionEnabled = true,
-            EmissionEnergyMultiplier = 0.5f,
-            Roughness = 0.9f,
-            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-        };
+        return NeonMaterials.TreeFoliage();
     }
 }

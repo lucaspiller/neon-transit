@@ -189,6 +189,16 @@ public static class NeonMaterials
         return MakeMaterial(active, active, 1.8f);
     }
 
+    public static StandardMaterial3D TreeFoliage()
+    {
+        return MakeMaterial(
+            new Color(0.07f, 0.19f, 0.14f),
+            TerrainGlow.Lerp(CoolEdgeSecondary, 0.35f) * 1.15f,
+            1.65f,
+            cullDisabled: true,
+            roughness: 0.88f);
+    }
+
     public static StandardMaterial3D Terrain()
     {
         return TerrainSurface();

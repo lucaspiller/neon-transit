@@ -26,6 +26,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Simulation\DecorationFootprints.cs" Link="DecorationFootprints.cs" />
     <Compile Include="..\Simulation\BranchDirectionPlanner.cs" Link="BranchDirectionPlanner.cs" />
     <Compile Include="..\Simulation\GraphAlgorithms.cs" Link="GraphAlgorithms.cs" />
     <Compile Include="..\Simulation\IntersectionSpacingValidator.cs" Link="IntersectionSpacingValidator.cs" />
@@ -37,6 +38,7 @@
     <Compile Include="..\Simulation\SceneElevations.cs" Link="SceneElevations.cs" />
     <Compile Include="..\Simulation\RoadSurfacePath.cs" Link="RoadSurfacePath.cs" />
     <Compile Include="..\Simulation\RoadSmoothing.cs" Link="RoadSmoothing.cs" />
+    <Compile Include="..\Simulation\TreePlacementRules.cs" Link="TreePlacementRules.cs" />
     <Compile Include="..\Simulation\TriangulatedHeightField.cs" Link="TriangulatedHeightField.cs" />
   </ItemGroup>
 </Project>

@@ -65,16 +65,29 @@ public class TrafficSystem
 
                     if (targetSpeed < edge.SpeedLimit)
                     {
-                        if (edge.LanesForward > 1)
+                        float remainingDistanceBeforeConflict = (1.0f - route.ProgressAlongEdge) * edge.Length;
+                        if (TrafficLaneChangeModel.CanStartPass(
+                            edge,
+                            car.LaneIndex,
+                            gap,
+                            remainingDistanceBeforeConflict,
+                            LaneHasGap(snapshots, car.LaneIndex + 1, route.ProgressAlongEdge, edge.Length)))
                         {
-                            int desiredLane = Mathf.Clamp(car.LaneIndex + 1, 0, edge.LanesForward - 1);
-                            if (desiredLane != car.LaneIndex && LaneHasGap(snapshots, desiredLane, route.ProgressAlongEdge, edge.Length))
-                            {
-                                car.LaneIndex = desiredLane;
-                            }
+                            car.LaneIndex = 1;
+                            car.IsPassing = true;
                         }
                     }
                 }
+            }
+
+            float remainingDistance = (1.0f - route.ProgressAlongEdge) * edge.Length;
+            if (car.IsPassing && TrafficLaneChangeModel.ShouldMergeBack(
+                car.LaneIndex,
+                LaneHasGap(snapshotsByEdge.GetValueOrDefault(edgeId) ?? new List<CarSnapshot>(), 0, route.ProgressAlongEdge, edge.Length),
+                remainingDistance))
+            {
+                car.LaneIndex = 0;
+                car.IsPassing = false;
             }
 
             if (route.ProgressAlongEdge > 0.8f && !Lights.IsGreen(edge.ToNodeId, edgeId, _sim.Graph))
@@ -96,6 +109,11 @@ public class TrafficSystem
                     edgeId = route.EdgeIds[route.CurrentEdgeIndex];
                     edge = _sim.Graph.Edges[edgeId];
                     car.CurrentEdgeId = edge.Id;
+                    if (!edge.OvertakingAllowed || edge.LanesPerDirection < 2)
+                    {
+                        car.LaneIndex = 0;
+                        car.IsPassing = false;
+                    }
                 }
             }
 

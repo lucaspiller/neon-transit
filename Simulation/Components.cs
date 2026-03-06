@@ -54,6 +54,7 @@ public struct Car
 {
     public int AccentIndex;
     public int LaneIndex;
+    public bool IsPassing;
     public int CurrentEdgeId;
     public float Speed;
     public float PreferredCruiseMultiplier;

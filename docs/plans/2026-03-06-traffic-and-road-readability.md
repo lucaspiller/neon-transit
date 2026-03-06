@@ -242,6 +242,10 @@ This task fixes 3 symptoms at once: wrong-road overtaking, getting stranded in t
 
 **Files:**
 - Modify: `Simulation/Systems/TrafficSystem.cs`
+- Modify: `Simulation/Components.cs`
+- Modify: `Simulation/CarSpawnTraits.cs`
+- Add: `Simulation/TrafficLaneChangeModel.cs`
+- Modify: `Tests/NeonTransit.Tests.csproj`
 - Test: `Tests/TrafficSystemTests.cs`
 
 **Step 1: Write the failing tests**
@@ -276,7 +280,7 @@ Rerun the targeted `TrafficSystemTests`.
 **Step 5: Commit**
 
 ```bash
-git add Simulation/Systems/TrafficSystem.cs Tests/TrafficSystemTests.cs
+git add Simulation/Systems/TrafficSystem.cs Simulation/Components.cs Simulation/CarSpawnTraits.cs Simulation/TrafficLaneChangeModel.cs Tests/NeonTransit.Tests.csproj Tests/TrafficSystemTests.cs docs/plans/2026-03-06-traffic-and-road-readability.md
 git commit -m "Constrain overtaking to safe same-direction lane changes"
 ```
 

@@ -62,4 +62,89 @@ public class TrafficSystemTests
 
         Assert.Equal(14.0f, targetSpeed);
     }
+
+    [Fact]
+    public void LaneChangeModel_DoesNotAllowPassingOnSmallRoads()
+    {
+        var edge = new RoadGraph.Edge
+        {
+            Class = RoadGraph.RoadClass.Small,
+            LanesPerDirection = 1,
+            OvertakingAllowed = false,
+            Length = 40.0f,
+        };
+
+        bool canPass = TrafficLaneChangeModel.CanStartPass(
+            edge,
+            laneIndex: 0,
+            gapToLead: 3.0f,
+            remainingDistanceBeforeConflict: 30.0f,
+            adjacentLaneClear: true);
+
+        Assert.False(canPass);
+    }
+
+    [Fact]
+    public void LaneChangeModel_AllowsPassingOnlyOnMediumRoadsWithAdjacentSameDirectionLane()
+    {
+        var mediumEdge = new RoadGraph.Edge
+        {
+            Class = RoadGraph.RoadClass.Medium,
+            LanesPerDirection = 2,
+            OvertakingAllowed = true,
+            Length = 60.0f,
+        };
+        var narrowMediumEdge = new RoadGraph.Edge
+        {
+            Class = RoadGraph.RoadClass.Medium,
+            LanesPerDirection = 1,
+            OvertakingAllowed = true,
+            Length = 60.0f,
+        };
+
+        Assert.True(TrafficLaneChangeModel.CanStartPass(
+            mediumEdge,
+            laneIndex: 0,
+            gapToLead: 3.0f,
+            remainingDistanceBeforeConflict: 30.0f,
+            adjacentLaneClear: true));
+        Assert.False(TrafficLaneChangeModel.CanStartPass(
+            narrowMediumEdge,
+            laneIndex: 0,
+            gapToLead: 3.0f,
+            remainingDistanceBeforeConflict: 30.0f,
+            adjacentLaneClear: true));
+    }
+
+    [Fact]
+    public void LaneChangeModel_MergesBackWhenReturnLaneIsClear()
+    {
+        bool shouldMergeBack = TrafficLaneChangeModel.ShouldMergeBack(
+            laneIndex: 1,
+            returnLaneClear: true,
+            remainingDistanceBeforeConflict: 20.0f);
+
+        Assert.True(shouldMergeBack);
+    }
+
+    [Fact]
+    public void LaneChangeModel_DoesNotStartPassWithoutEnoughMergeBackDistance()
+    {
+        var edge = new RoadGraph.Edge
+        {
+            Class = RoadGraph.RoadClass.Medium,
+            LanesPerDirection = 2,
+            OvertakingAllowed = true,
+            Length = 30.0f,
+        };
+
+        bool canPass = TrafficLaneChangeModel.CanStartPass(
+            edge,
+            laneIndex: 0,
+            gapToLead: 3.0f,
+            remainingDistanceBeforeConflict: 8.0f,
+            adjacentLaneClear: true);
+
+        Assert.False(canPass);
+    }
 }

@@ -40,6 +40,7 @@
     <Compile Include="..\Simulation\RoadGraphBuilder.cs" Link="RoadGraphBuilder.cs" />
     <Compile Include="..\Simulation\RoadNetworkModel.cs" Link="RoadNetworkModel.cs" />
     <Compile Include="..\Simulation\TrafficFollowingModel.cs" Link="TrafficFollowingModel.cs" />
+    <Compile Include="..\Simulation\TrafficLaneChangeModel.cs" Link="TrafficLaneChangeModel.cs" />
     <Compile Include="..\Simulation\RoadProximityValidator.cs" Link="RoadProximityValidator.cs" />
     <Compile Include="..\Simulation\RoadSurfacePath.cs" Link="RoadSurfacePath.cs" />
     <Compile Include="..\Simulation\RoadSmoothing.cs" Link="RoadSmoothing.cs" />

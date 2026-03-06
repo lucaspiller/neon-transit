@@ -18,6 +18,7 @@ public static class CarSpawnTraits
         {
             AccentIndex = accentIndex,
             LaneIndex = 0,
+            IsPassing = false,
             CurrentEdgeId = currentEdgeId,
             Speed = 0.0f,
             PreferredCruiseMultiplier = Lerp(0.92f, 1.08f, UnitFloat(baseHash ^ 0x13579BDFu)),

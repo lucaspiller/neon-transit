@@ -23,6 +23,8 @@ public struct Vector3
         return dx * dx + dy * dy + dz * dz;
     }
 
+    public static Vector3 Zero => new Vector3(0f, 0f, 0f);
+
     public static Vector3 operator -(Vector3 value)
     {
         return new Vector3(-value.X, -value.Y, -value.Z);
@@ -52,4 +54,14 @@ public sealed class RandomNumberGenerator
     {
         return (float)_random.NextDouble();
     }
+
+    public float RandfRange(float min, float max)
+    {
+        return min + (max - min) * Randf();
+    }
+}
+
+public static class Mathf
+{
+    public static float Abs(float value) => MathF.Abs(value);
 }

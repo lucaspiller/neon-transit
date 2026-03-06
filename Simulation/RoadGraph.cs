@@ -23,6 +23,8 @@ public class RoadGraph
         public bool HasTrafficLight;
         /// <summary>True if this is an arterial intersection (row/col 0 or last).</summary>
         public bool IsArterial;
+        /// <summary>True if this node has unsignalised cross traffic that should trigger caution.</summary>
+        public bool HasCrossTrafficConflict;
     }
 
     public struct Edge
@@ -74,6 +76,17 @@ public class RoadGraph
     public List<int> GetOutgoingEdges(int nodeId)
     {
         return _adjacency.TryGetValue(nodeId, out var list) ? list : new List<int>();
+    }
+
+    public bool RequiresApproachCaution(int nodeId)
+    {
+        if ((uint)nodeId >= Nodes.Count)
+        {
+            return false;
+        }
+
+        Node node = Nodes[nodeId];
+        return node.HasTrafficLight || node.HasCrossTrafficConflict;
     }
 
     /// <summary>Find the graph node nearest to a world position.</summary>

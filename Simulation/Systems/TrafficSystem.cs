@@ -90,6 +90,10 @@ public class TrafficSystem
                 car.IsPassing = false;
             }
 
+            targetSpeed = Mathf.Min(
+                targetSpeed,
+                TrafficIntersectionCautionModel.GetApproachSpeedLimit(_sim.Graph, edge, route.ProgressAlongEdge));
+
             if (route.ProgressAlongEdge > 0.8f && !Lights.IsGreen(edge.ToNodeId, edgeId, _sim.Graph))
             {
                 targetSpeed = 0.0f;

@@ -114,6 +114,29 @@ public static class RoadGraphBuilder
             }
         }
 
+        var connectionCounts = new Dictionary<int, HashSet<int>>();
+        foreach (RoadGraph.Edge edge in graph.Edges)
+        {
+            if (!connectionCounts.TryGetValue(edge.ToNodeId, out HashSet<int>? incoming))
+            {
+                incoming = new HashSet<int>();
+                connectionCounts[edge.ToNodeId] = incoming;
+            }
+
+            incoming.Add(edge.FromNodeId);
+        }
+
+        for (int nodeIndex = 0; nodeIndex < graph.Nodes.Count; nodeIndex++)
+        {
+            RoadGraph.Node node = graph.Nodes[nodeIndex];
+            if (connectionCounts.TryGetValue(node.Id, out HashSet<int>? incoming))
+            {
+                node.HasCrossTrafficConflict = !node.HasTrafficLight && incoming.Count >= 3;
+            }
+
+            graph.Nodes[nodeIndex] = node;
+        }
+
         return graph;
     }
 

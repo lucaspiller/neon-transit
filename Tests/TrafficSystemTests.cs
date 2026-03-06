@@ -147,4 +147,43 @@ public class TrafficSystemTests
 
         Assert.False(canPass);
     }
+
+    [Fact]
+    public void IntersectionCautionModel_DoesNotSlowForTrivialNode()
+    {
+        var graph = new RoadGraph();
+        graph.AddNode(new RoadGraph.Node { Id = 0 });
+        graph.AddNode(new RoadGraph.Node { Id = 1, HasTrafficLight = false, HasCrossTrafficConflict = false });
+        graph.AddEdge(new RoadGraph.Edge { Id = 0, FromNodeId = 0, ToNodeId = 1, SpeedLimit = 12.0f });
+
+        float cautionSpeed = TrafficIntersectionCautionModel.GetApproachSpeedLimit(graph, graph.Edges[0], progressAlongEdge: 0.85f);
+
+        Assert.Equal(12.0f, cautionSpeed);
+    }
+
+    [Fact]
+    public void IntersectionCautionModel_SlowsForSignalisedIntersection()
+    {
+        var graph = new RoadGraph();
+        graph.AddNode(new RoadGraph.Node { Id = 0 });
+        graph.AddNode(new RoadGraph.Node { Id = 1, HasTrafficLight = true, HasCrossTrafficConflict = false });
+        graph.AddEdge(new RoadGraph.Edge { Id = 0, FromNodeId = 0, ToNodeId = 1, SpeedLimit = 12.0f });
+
+        float cautionSpeed = TrafficIntersectionCautionModel.GetApproachSpeedLimit(graph, graph.Edges[0], progressAlongEdge: 0.85f);
+
+        Assert.True(cautionSpeed < 12.0f, $"cautionSpeed={cautionSpeed}");
+    }
+
+    [Fact]
+    public void IntersectionCautionModel_SlowsForUnsignalisedCrossTraffic()
+    {
+        var graph = new RoadGraph();
+        graph.AddNode(new RoadGraph.Node { Id = 0 });
+        graph.AddNode(new RoadGraph.Node { Id = 1, HasTrafficLight = false, HasCrossTrafficConflict = true });
+        graph.AddEdge(new RoadGraph.Edge { Id = 0, FromNodeId = 0, ToNodeId = 1, SpeedLimit = 12.0f });
+
+        float cautionSpeed = TrafficIntersectionCautionModel.GetApproachSpeedLimit(graph, graph.Edges[0], progressAlongEdge: 0.85f);
+
+        Assert.True(cautionSpeed < 12.0f, $"cautionSpeed={cautionSpeed}");
+    }
 }

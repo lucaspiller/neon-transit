@@ -291,6 +291,9 @@ Cars should only slow when the upcoming node actually deserves caution.
 **Files:**
 - Modify: `Simulation/Systems/TrafficSystem.cs`
 - Modify: `Simulation/RoadGraph.cs`
+- Modify: `Simulation/RoadGraphBuilder.cs`
+- Add: `Simulation/TrafficIntersectionCautionModel.cs`
+- Modify: `Tests/NeonTransit.Tests.csproj`
 - Test: `Tests/TrafficSystemTests.cs`
 
 **Step 1: Write the failing tests**
@@ -323,7 +326,7 @@ Rerun the targeted tests.
 **Step 5: Commit**
 
 ```bash
-git add Simulation/Systems/TrafficSystem.cs Simulation/RoadGraph.cs Tests/TrafficSystemTests.cs
+git add Simulation/Systems/TrafficSystem.cs Simulation/RoadGraph.cs Simulation/RoadGraphBuilder.cs Simulation/TrafficIntersectionCautionModel.cs Tests/NeonTransit.Tests.csproj Tests/TrafficSystemTests.cs docs/plans/2026-03-06-traffic-and-road-readability.md
 git commit -m "Slow cars only for controlled or conflicting intersections"
 ```
 

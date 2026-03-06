@@ -4,7 +4,9 @@
 
 **Goal:** Replace the grid-based city layout with an organic district-driven road network on heightmap terrain, with water, trees, and configurable city size.
 
-**Architecture:** New road generation pipeline: Poisson disk sampling places district seeds, MST + extra edges connects them as arterials with terrain-following polylines, local streets branch from districts. Buildings scatter along roads by proximity. Trees fill open space via MultiMeshInstance3D. Water is a flat plane at a configurable height threshold. The `RoadGraph` and `PedestrianGraph` data models don't change; only how they're populated.
+**Architecture:** New road generation pipeline: Poisson disk sampling places district seeds, a constrained neighbour graph plus perimeter links selects arterial connections, a junction-resolution pass turns geometric crossings into real graph nodes, and local streets branch from parent-road headings instead of district centres. Buildings scatter along roads by proximity. Trees fill open space via `MultiMeshInstance3D`. Water is a flat plane at a configurable height threshold. The `RoadGraph` and `PedestrianGraph` data models don't change; only how they're populated.
+
+> **Update (post-implementation):** Tasks 13-18 below revise the first organic-road pass after visual review. The core fixes are constrained arterial topology, explicit junction resolution, local branching driven by parent-road headings, quieter local-road rendering, chain-only smoothing, and capped pedestrian access edges.
 
 **Tech Stack:** Godot 4 C#, FastNoiseLite (already in project), xUnit for pure algorithm tests.
 
@@ -1701,4 +1703,719 @@ Inspect the captured screenshots for:
 ```bash
 git add -A
 git commit -m "verified: organic city generator working end-to-end"
+```
+
+---
+
+### Task 13: Constrain Arterial Topology To Nearby Districts
+
+The current generator still picks arterial loops from an all-pairs district graph. That's where the long diagonal cuts come from. Fix that first, before touching smoothing or local branching.
+
+**Files:**
+- Create: `Simulation/OrganicRoadTopology.cs`
+- Create: `Tests/OrganicRoadTopologyTests.cs`
+- Modify: `OrganicRoadGenerator.cs`
+- Modify: `Tests/NeonTransit.Tests.csproj`
+
+**Step 1: Write failing tests for the pure topology helper**
+
+In `Tests/OrganicRoadTopologyTests.cs`, add focused tests around candidate selection and perimeter links:
+
+```csharp
+using System.Linq;
+using NeonTransit.Simulation;
+using Xunit;
+
+namespace NeonTransit.Tests;
+
+public class OrganicRoadTopologyTests
+{
+    [Fact]
+    public void CandidateEdges_OnlyUseNearbyNeighbours()
+    {
+        var districts = new[]
+        {
+            new OrganicRoadTopology.DistrictPoint(0, 0f, 0f),
+            new OrganicRoadTopology.DistrictPoint(1, 12f, 0f),
+            new OrganicRoadTopology.DistrictPoint(2, 24f, 0f),
+            new OrganicRoadTopology.DistrictPoint(3, 0f, 12f),
+            new OrganicRoadTopology.DistrictPoint(4, 120f, 120f),
+        };
+
+        var edges = OrganicRoadTopology.BuildCandidateEdges(
+            districts,
+            maxNeighboursPerDistrict: 2,
+            maxEdgeLength: 40f);
+
+        Assert.DoesNotContain(edges, e =>
+            (e.From == 0 && e.To == 4) || (e.From == 4 && e.To == 0));
+    }
+
+    [Fact]
+    public void PerimeterRing_ConnectsOuterDistrictsInAngleOrder()
+    {
+        var districts = new[]
+        {
+            new OrganicRoadTopology.DistrictPoint(0, 0f, 20f),
+            new OrganicRoadTopology.DistrictPoint(1, 20f, 0f),
+            new OrganicRoadTopology.DistrictPoint(2, 0f, -20f),
+            new OrganicRoadTopology.DistrictPoint(3, -20f, 0f),
+            new OrganicRoadTopology.DistrictPoint(4, 0f, 0f),
+        };
+
+        var ring = OrganicRoadTopology.BuildPerimeterRingEdges(districts, 4);
+
+        Assert.Equal(4, ring.Count);
+        Assert.All(ring, edge => Assert.NotEqual(4, edge.From));
+        Assert.All(ring, edge => Assert.NotEqual(4, edge.To));
+    }
+
+    [Fact]
+    public void ArterialEdgeSet_DoesNotInventAllPairsShortcuts()
+    {
+        var districts = new[]
+        {
+            new OrganicRoadTopology.DistrictPoint(0, -30f, 0f),
+            new OrganicRoadTopology.DistrictPoint(1, -10f, 18f),
+            new OrganicRoadTopology.DistrictPoint(2, 12f, 16f),
+            new OrganicRoadTopology.DistrictPoint(3, 30f, -2f),
+            new OrganicRoadTopology.DistrictPoint(4, 10f, -22f),
+            new OrganicRoadTopology.DistrictPoint(5, -16f, -20f),
+        };
+
+        var chosen = OrganicRoadTopology.BuildArterialEdgeSet(
+            districts,
+            seed: 42,
+            maxNeighboursPerDistrict: 3,
+            extraEdgeRatio: 0.2f);
+
+        var candidates = OrganicRoadTopology.BuildCandidateEdges(districts, 3, 90f)
+            .Concat(OrganicRoadTopology.BuildPerimeterRingEdges(districts, 5))
+            .Select(e => (Math.Min(e.From, e.To), Math.Max(e.From, e.To)))
+            .ToHashSet();
+
+        Assert.All(chosen, edge =>
+            Assert.Contains((Math.Min(edge.From, edge.To), Math.Max(edge.From, edge.To)), candidates));
+    }
+}
+```
+
+Add the pure helper to `Tests/NeonTransit.Tests.csproj`:
+
+```xml
+<Compile Include="..\Simulation\OrganicRoadTopology.cs" Link="OrganicRoadTopology.cs" />
+```
+
+**Step 2: Run the targeted tests**
+
+```bash
+dotnet test Tests/NeonTransit.Tests.csproj --filter "FullyQualifiedName~OrganicRoadTopology" -v m
+```
+
+Expected: fail because `OrganicRoadTopology` doesn't exist yet.
+
+**Step 3: Implement `Simulation/OrganicRoadTopology.cs`**
+
+Keep this file Godot-free so the test project can link it directly. It only needs enough logic to choose good arterial candidates.
+
+```csharp
+namespace NeonTransit.Simulation;
+
+public static class OrganicRoadTopology
+{
+    public readonly record struct DistrictPoint(int Id, float X, float Z);
+
+    public static List<GraphAlgorithms.WeightedEdge> BuildCandidateEdges(
+        IReadOnlyList<DistrictPoint> districts,
+        int maxNeighboursPerDistrict,
+        float maxEdgeLength)
+
+    public static List<GraphAlgorithms.WeightedEdge> BuildPerimeterRingEdges(
+        IReadOnlyList<DistrictPoint> districts,
+        int ringDistrictCount)
+
+    public static List<GraphAlgorithms.WeightedEdge> BuildArterialEdgeSet(
+        IReadOnlyList<DistrictPoint> districts,
+        uint seed,
+        int maxNeighboursPerDistrict,
+        float extraEdgeRatio)
+}
+```
+
+Implementation notes:
+- `BuildCandidateEdges(...)` should create a symmetric k-nearest-neighbour graph. A district can nominate its 3 closest dry neighbours, but the final edge list should be de-duplicated and undirected.
+- `BuildPerimeterRingEdges(...)` should pick the outer districts by radius from the city centre, sort them by polar angle, and connect adjacent items in that order.
+- `BuildArterialEdgeSet(...)` should run `GraphAlgorithms.MstPlusExtraEdges(...)` only on the constrained candidate set plus the perimeter ring edges. If the candidate graph is disconnected, increase neighbour count and rebuild until the MST succeeds.
+
+**Step 4: Integrate the helper into `OrganicRoadGenerator.cs`**
+
+Replace the current all-pairs `BuildArterialConnections(...)` implementation with a mapper that converts `District` to `OrganicRoadTopology.DistrictPoint`, calls `BuildArterialEdgeSet(...)`, and returns the chosen edges.
+
+Keep the signature the same:
+
+```csharp
+private static List<GraphAlgorithms.WeightedEdge> BuildArterialConnections(
+    List<District> districts,
+    uint seed)
+```
+
+The body changes. It should no longer build every possible district pair.
+
+**Step 5: Run build and tests**
+
+```bash
+dotnet build NeonTransit.sln
+dotnet test Tests/NeonTransit.Tests.csproj -v m
+```
+
+Expected: build succeeds, new topology tests pass.
+
+**Step 6: Visual verify**
+
+```bash
+/opt/homebrew/bin/timeout 10 '/Applications/Godot_mono.app/Contents/MacOS/Godot' \
+  --path . -- \
+  --debug-scene \
+  --debug-script-file docs/plans/fixtures/debug-script-repro.lua \
+  --debug-autoquit 5
+```
+
+Verify: the map still has loops, but the obvious district-to-district diagonal slash lines are gone.
+
+**Step 7: Commit**
+
+```bash
+git add Simulation/OrganicRoadTopology.cs Tests/OrganicRoadTopologyTests.cs Tests/NeonTransit.Tests.csproj OrganicRoadGenerator.cs
+git commit -m "fix: constrain arterial topology to nearby districts"
+```
+
+---
+
+### Task 14: Resolve Geometric Crossings Into Real Junctions
+
+Rejecting crossings isn't enough. Real roads need real junctions. Add a planarisation pass that splits crossing segments into proper nodes.
+
+**Files:**
+- Modify: `Simulation/OrganicRoadTopology.cs`
+- Modify: `Tests/OrganicRoadTopologyTests.cs`
+- Modify: `OrganicRoadGenerator.cs`
+
+**Step 1: Add failing planarisation tests**
+
+Extend `Tests/OrganicRoadTopologyTests.cs` with three cases:
+
+```csharp
+[Fact]
+public void Planarize_SplitsSimpleXCrossing()
+{
+    var nodes = new[]
+    {
+        new OrganicRoadTopology.TopologyNode(0, -10f, 0f),
+        new OrganicRoadTopology.TopologyNode(1, 10f, 0f),
+        new OrganicRoadTopology.TopologyNode(2, 0f, -10f),
+        new OrganicRoadTopology.TopologyNode(3, 0f, 10f),
+    };
+
+    var segments = new[]
+    {
+        new OrganicRoadTopology.TopologySegment(0, 1, true),
+        new OrganicRoadTopology.TopologySegment(2, 3, true),
+    };
+
+    var result = OrganicRoadTopology.Planarize(nodes, segments, snapTolerance: 0.5f);
+
+    Assert.Equal(5, result.Nodes.Count);
+    Assert.Equal(4, result.Segments.Count);
+}
+
+[Fact]
+public void Planarize_MergesEndpointOntoNearbySegment()
+{
+    var nodes = new[]
+    {
+        new OrganicRoadTopology.TopologyNode(0, -10f, 0f),
+        new OrganicRoadTopology.TopologyNode(1, 10f, 0f),
+        new OrganicRoadTopology.TopologyNode(2, 0f, -10f),
+        new OrganicRoadTopology.TopologyNode(3, 0.2f, -0.4f),
+    };
+
+    var segments = new[]
+    {
+        new OrganicRoadTopology.TopologySegment(0, 1, true),
+        new OrganicRoadTopology.TopologySegment(2, 3, false),
+    };
+
+    var result = OrganicRoadTopology.Planarize(nodes, segments, snapTolerance: 1.0f);
+
+    Assert.Equal(5, result.Nodes.Count);
+    Assert.Equal(4, result.Segments.Count);
+}
+
+[Fact]
+public void Planarize_ResultHasNoRemainingCrossings()
+{
+    var nodes = new[]
+    {
+        new OrganicRoadTopology.TopologyNode(0, -12f, 0f),
+        new OrganicRoadTopology.TopologyNode(1, 12f, 0f),
+        new OrganicRoadTopology.TopologyNode(2, 0f, -12f),
+        new OrganicRoadTopology.TopologyNode(3, 0f, 12f),
+        new OrganicRoadTopology.TopologyNode(4, -8f, -8f),
+        new OrganicRoadTopology.TopologyNode(5, 8f, 8f),
+    };
+
+    var segments = new[]
+    {
+        new OrganicRoadTopology.TopologySegment(0, 1, true),
+        new OrganicRoadTopology.TopologySegment(2, 3, true),
+        new OrganicRoadTopology.TopologySegment(4, 5, false),
+    };
+
+    var result = OrganicRoadTopology.Planarize(nodes, segments, snapTolerance: 0.5f);
+    Assert.False(OrganicRoadTopology.HasCrossingSegments(result.Nodes, result.Segments));
+}
+```
+
+**Step 2: Implement planarisation helpers in `Simulation/OrganicRoadTopology.cs`**
+
+Add these testable types and methods:
+
+```csharp
+public readonly record struct TopologyNode(int Id, float X, float Z);
+public readonly record struct TopologySegment(int FromId, int ToId, bool IsArterial);
+
+public readonly record struct PlanarizedNetwork(
+    List<TopologyNode> Nodes,
+    List<TopologySegment> Segments);
+
+public static PlanarizedNetwork Planarize(
+    IReadOnlyList<TopologyNode> nodes,
+    IReadOnlyList<TopologySegment> segments,
+    float snapTolerance);
+
+public static bool HasCrossingSegments(
+    IReadOnlyList<TopologyNode> nodes,
+    IReadOnlyList<TopologySegment> segments);
+```
+
+Implementation notes:
+- Detect proper XZ crossings between segment pairs that do not share endpoints.
+- Insert a junction node at each crossing, split both segments, and preserve the original `IsArterial` flag on the replacement pieces.
+- Snap a segment endpoint onto another segment when it's within tolerance of that segment, then split the target segment into a T-junction.
+- Deduplicate nearly identical nodes and prune zero-length or tiny duplicate segments before returning.
+
+**Step 3: Integrate planarisation into `OrganicRoadGenerator.Generate(...)`**
+
+Call the new helper after local roads have been generated and after `SnapNearbyEndpoints(...)`, because snapped shortcuts can create fresh crossings:
+
+```csharp
+SnapNearbyEndpoints(nodes, segments, SnapDistance);
+PlanarizeRoadNetwork(nodes, segments, noise, heightScale);
+```
+
+Implement a private `PlanarizeRoadNetwork(...)` adapter in `OrganicRoadGenerator.cs` that:
+- converts `RoadNode` and `RoadSegment` into the pure `TopologyNode` and `TopologySegment` types,
+- runs `OrganicRoadTopology.Planarize(...)`,
+- rebuilds the `nodes` and `segments` lists,
+- re-samples `Y` from `TerrainGenerator.SampleHeight(...)` for any inserted nodes.
+
+**Step 4: Run build and tests**
+
+```bash
+dotnet build NeonTransit.sln
+dotnet test Tests/NeonTransit.Tests.csproj --filter "FullyQualifiedName~OrganicRoadTopology" -v m
+dotnet test Tests/NeonTransit.Tests.csproj -v m
+```
+
+Expected: the new planarisation tests pass, full suite stays green.
+
+**Step 5: Visual verify**
+
+Run the usual bounded debug scene.
+
+Verify:
+- no visible X-crossings remain
+- T-junctions are real graph nodes, not lines drawn through each other
+- the city is still connected end-to-end
+
+**Step 6: Commit**
+
+```bash
+git add Simulation/OrganicRoadTopology.cs Tests/OrganicRoadTopologyTests.cs OrganicRoadGenerator.cs
+git commit -m "fix: resolve road crossings into junctions"
+```
+
+---
+
+### Task 15: Rewrite Local Branching Around Parent-Road Headings
+
+The current branch code can still produce little starbursts because the angles are picked from a free random base angle. Replace that with heading-aware branch planning.
+
+**Files:**
+- Create: `Simulation/BranchDirectionPlanner.cs`
+- Create: `Tests/BranchDirectionPlannerTests.cs`
+- Modify: `OrganicRoadGenerator.cs`
+- Modify: `Tests/NeonTransit.Tests.csproj`
+
+**Step 1: Write failing tests for branch direction selection**
+
+In `Tests/BranchDirectionPlannerTests.cs`:
+
+```csharp
+using NeonTransit.Simulation;
+using Xunit;
+
+namespace NeonTransit.Tests;
+
+public class BranchDirectionPlannerTests
+{
+    [Fact]
+    public void PrimaryBranchAngles_StayNearPerpendicularToParent()
+    {
+        var angles = BranchDirectionPlanner.BuildPrimaryAngles(
+            parentAngleRadians: 0f,
+            branchPairs: 2,
+            seed: 42);
+
+        Assert.All(angles, angle =>
+        {
+            float delta = BranchDirectionPlanner.SmallestAngleDelta(angle, MathF.PI * 0.5f);
+            float other = BranchDirectionPlanner.SmallestAngleDelta(angle, -MathF.PI * 0.5f);
+            Assert.True(MathF.Min(MathF.Abs(delta), MathF.Abs(other)) < 0.75f);
+        });
+    }
+
+    [Fact]
+    public void PrimaryBranchAngles_ArriveAsLeftRightPairs()
+    {
+        var angles = BranchDirectionPlanner.BuildPrimaryAngles(0f, 1, seed: 99);
+        Assert.Equal(2, angles.Count);
+        Assert.True(angles[0] * angles[1] < 0f);
+    }
+
+    [Fact]
+    public void SubBranchAngle_StaysCloseToIncomingDirection()
+    {
+        float angle = BranchDirectionPlanner.BuildSubBranchAngle(
+            incomingAngleRadians: 1.0f,
+            seed: 123);
+
+        float delta = MathF.Abs(BranchDirectionPlanner.SmallestAngleDelta(angle, 1.0f));
+        Assert.InRange(delta, 0f, 0.8f);
+    }
+}
+```
+
+Link the helper in `Tests/NeonTransit.Tests.csproj`:
+
+```xml
+<Compile Include="..\Simulation\BranchDirectionPlanner.cs" Link="BranchDirectionPlanner.cs" />
+```
+
+**Step 2: Run the targeted tests**
+
+```bash
+dotnet test Tests/NeonTransit.Tests.csproj --filter "FullyQualifiedName~BranchDirectionPlanner" -v m
+```
+
+Expected: fail because the helper doesn't exist yet.
+
+**Step 3: Implement `Simulation/BranchDirectionPlanner.cs`**
+
+Keep it pure. It only needs angle math and deterministic random numbers.
+
+```csharp
+namespace NeonTransit.Simulation;
+
+public static class BranchDirectionPlanner
+{
+    public static List<float> BuildPrimaryAngles(
+        float parentAngleRadians,
+        int branchPairs,
+        int seed);
+
+    public static float BuildSubBranchAngle(
+        float incomingAngleRadians,
+        int seed);
+
+    public static float SmallestAngleDelta(float a, float b);
+}
+```
+
+Implementation notes:
+- `BuildPrimaryAngles(...)` should emit left/right angles around the parent tangent, roughly `parent ± PI/2`, with a little jitter.
+- `BuildSubBranchAngle(...)` should stay closer to the incoming local-road direction, with a tighter turn range than the primary branch case.
+- The helper should be deterministic from the provided seed.
+
+**Step 4: Integrate the planner into `OrganicRoadGenerator.cs`**
+
+Rewrite local branching so the generator:
+- iterates arterial nodes and derives a parent tangent from connected arterial segments,
+- calls `BuildPrimaryAngles(...)` instead of `baseAngle + angleStep`,
+- uses the incoming segment direction for one level of local sub-branches,
+- rejects branch candidates that duplicate an existing corridor or create a very acute junction (for example, under 35 degrees).
+
+This will change the `BranchLocalStreets(...)` signature. It should now take the origin position, the district id, and the reference heading for the branch.
+
+**Step 5: Run build and tests**
+
+```bash
+dotnet build NeonTransit.sln
+dotnet test Tests/NeonTransit.Tests.csproj -v m
+```
+
+**Step 6: Visual verify**
+
+Run the bounded debug scene.
+
+Verify:
+- local streets peel off left and right from arterial corridors
+- there are no obvious radial starbursts around a single anchor
+- sub-branches look like neighbourhood streets, not fireworks
+
+**Step 7: Commit**
+
+```bash
+git add Simulation/BranchDirectionPlanner.cs Tests/BranchDirectionPlannerTests.cs Tests/NeonTransit.Tests.csproj OrganicRoadGenerator.cs
+git commit -m "fix: branch local streets from parent road headings"
+```
+
+---
+
+### Task 16: Quiet Local-Road Rendering
+
+Even with better topology, the scene still reads too busy if every local street gets the same bright lane treatment as an arterial. Tone that down.
+
+**Files:**
+- Modify: `OrganicRoadGenerator.cs`
+- Modify: `NeonMaterials.cs` (only if you need a distinct local-road surface colour)
+
+**Step 1: Split local-road and arterial rendering paths**
+
+Update `RenderRoadMeshes(...)` so it builds:
+- one surface mesh for arterials
+- one surface mesh for locals
+- one marking mesh for arterials only
+
+Local roads should still render as roads, just without the bright centre and lane stripes. If a separate material helps, add a slightly darker local-road surface in `NeonMaterials.cs`.
+
+**Step 2: Build**
+
+```bash
+dotnet build NeonTransit.sln
+```
+
+**Step 3: Visual verify**
+
+Run the bounded debug scene.
+
+Verify:
+- arterials still read clearly from far zoom
+- local streets are quieter and stop dominating the image
+- the scene still fits the existing palette
+
+**Step 4: Commit**
+
+```bash
+git add OrganicRoadGenerator.cs NeonMaterials.cs
+git commit -m "adjust: reduce local road visual noise"
+```
+
+---
+
+### Task 17: Smooth Only Degree-2 Road Chains
+
+Smoothing still matters, but it has to stay away from junction nodes. The old draft for this task was too tied to `OrganicRoadGenerator.cs` and would have been awkward to test. Extract the math into a pure helper instead.
+
+**Files:**
+- Create: `Simulation/RoadSmoothing.cs`
+- Create: `Tests/RoadSmoothingTests.cs`
+- Modify: `OrganicRoadGenerator.cs`
+- Modify: `Tests/NeonTransit.Tests.csproj`
+
+**Step 1: Write failing tests for the smoothing helper**
+
+In `Tests/RoadSmoothingTests.cs`:
+
+```csharp
+using NeonTransit.Simulation;
+using Xunit;
+
+namespace NeonTransit.Tests;
+
+public class RoadSmoothingTests
+{
+    [Fact]
+    public void SmoothChain_PreservesEndpoints()
+    {
+        var points = new[]
+        {
+            new RoadSmoothing.Point2(0f, 0f),
+            new RoadSmoothing.Point2(10f, 0f),
+            new RoadSmoothing.Point2(10f, 10f),
+        };
+
+        var result = RoadSmoothing.SmoothChain(points);
+
+        Assert.Equal(points[0], result[0]);
+        Assert.Equal(points[^1], result[^1]);
+    }
+
+    [Fact]
+    public void SmoothChain_LeavesStraightLineOnAxis()
+    {
+        var points = new[]
+        {
+            new RoadSmoothing.Point2(0f, 0f),
+            new RoadSmoothing.Point2(10f, 0f),
+            new RoadSmoothing.Point2(20f, 0f),
+        };
+
+        var result = RoadSmoothing.SmoothChain(points);
+        Assert.All(result, p => Assert.InRange(p.Y, -0.001f, 0.001f));
+    }
+
+    [Fact]
+    public void ExtractChains_SkipsJunctionNodes()
+    {
+        var nodes = new[]
+        {
+            new RoadSmoothing.Point2(0f, 0f),
+            new RoadSmoothing.Point2(10f, 0f),
+            new RoadSmoothing.Point2(20f, 0f),
+            new RoadSmoothing.Point2(10f, 10f),
+        };
+
+        var segments = new[]
+        {
+            new RoadSmoothing.Segment(0, 1),
+            new RoadSmoothing.Segment(1, 2),
+            new RoadSmoothing.Segment(1, 3),
+        };
+
+        var chains = RoadSmoothing.ExtractDegreeTwoChains(nodes, segments);
+
+        Assert.Single(chains);
+        Assert.Equal(new[] { 0, 1, 2 }, chains[0]);
+    }
+}
+```
+
+Add the helper to `Tests/NeonTransit.Tests.csproj`:
+
+```xml
+<Compile Include="..\Simulation\RoadSmoothing.cs" Link="RoadSmoothing.cs" />
+```
+
+**Step 2: Run the targeted tests**
+
+```bash
+dotnet test Tests/NeonTransit.Tests.csproj --filter "FullyQualifiedName~RoadSmoothing" -v m
+```
+
+Expected: fail because `RoadSmoothing` doesn't exist yet.
+
+**Step 3: Implement `Simulation/RoadSmoothing.cs`**
+
+Add a small pure helper with:
+
+```csharp
+namespace NeonTransit.Simulation;
+
+public static class RoadSmoothing
+{
+    public readonly record struct Point2(float X, float Y);
+    public readonly record struct Segment(int FromId, int ToId);
+
+    public static List<Point2> SmoothChain(IReadOnlyList<Point2> points);
+    public static List<List<int>> ExtractDegreeTwoChains(
+        IReadOnlyList<Point2> nodes,
+        IReadOnlyList<Segment> segments);
+}
+```
+
+Keep chain extraction pure too. The goal is that the geometry math is testable without pulling Godot into the test project.
+
+**Step 4: Integrate smoothing into `OrganicRoadGenerator.cs`**
+
+After planarisation is complete:
+- build adjacency for the road network,
+- extract only degree-2 chains,
+- smooth those chains in XZ,
+- keep junction nodes fixed,
+- re-sample terrain height for any new nodes before rendering.
+
+Do not smooth through a junction. That's how you get soft-looking intersections that don't match the graph.
+
+**Step 5: Run build and tests**
+
+```bash
+dotnet build NeonTransit.sln
+dotnet test Tests/NeonTransit.Tests.csproj -v m
+```
+
+**Step 6: Visual verify**
+
+Run the bounded debug scene.
+
+Verify: roads curve more naturally, but junctions stay crisp and readable.
+
+**Step 7: Commit**
+
+```bash
+git add Simulation/RoadSmoothing.cs Tests/RoadSmoothingTests.cs Tests/NeonTransit.Tests.csproj OrganicRoadGenerator.cs
+git commit -m "feat: smooth degree-2 road chains"
+```
+
+---
+
+### Task 18: Cap Pedestrian Building-Access Edge Distance
+
+Buildings far from any sidewalk currently get a long bright access line stretching across the map. Cap the building-access edge at about 20 units. If the nearest sidewalk node is further than that, skip the connection.
+
+See the design doc section "Impact on Existing Systems → PedestrianGraphBuilder."
+
+**Files:**
+- Modify: `Simulation/PedestrianGraphBuilder.cs`
+
+**Step 1: Add the distance cap in `AttachBuildings(...)`**
+
+At the top of the file:
+
+```csharp
+private const float MaxBuildingAccessDistance = 20f;
+```
+
+Then, inside `AttachBuildings(...)`, after `nearestSidewalkNodeId` is found:
+
+```csharp
+float dist = building.Position.DistanceTo(graph.Nodes[nearestSidewalkNodeId].Position);
+if (dist > MaxBuildingAccessDistance)
+{
+    building.PedestrianNodeId = -1;
+    buildings.All[i] = building;
+    continue;
+}
+```
+
+Keep the existing access-edge creation path unchanged for buildings that are close enough.
+
+**Step 2: Build and run tests**
+
+```bash
+dotnet build NeonTransit.sln
+dotnet test Tests/NeonTransit.Tests.csproj -v m
+```
+
+**Step 3: Visual verify**
+
+Run the bounded debug scene.
+
+Verify: no bright building-access lines stretch halfway across the map from isolated buildings.
+
+**Step 4: Commit**
+
+```bash
+git add Simulation/PedestrianGraphBuilder.cs
+git commit -m "fix: cap pedestrian building access edge distance"
 ```

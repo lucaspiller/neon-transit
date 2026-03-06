@@ -20,21 +20,27 @@ The mesh generation itself doesn't change structurally. Still a subdivided plane
 
 ## Road Network Generation
 
-This is the big change. The grid-based `RoadGenerator` gets replaced with a 4-phase district-seed generator.
+This is the big change. The grid-based `RoadGenerator` gets replaced with a multi-phase district-seed generator.
 
 **Phase 1: District seeds.** Poisson disk sampling scatters 8-15 district centres across the city (count scales with size). Each seed gets a district type (Downtown, Residential, Commercial, Industrial, Leisure) based on distance from city centre plus randomness. Seeds that land underwater or on steep terrain get rejected and resampled.
 
-**Phase 2: Main arterial network.** District seeds are connected via Delaunay triangulation, then pruned to a spanning tree plus ~30% extra edges for loops. Each arterial follows a polyline between its two seeds, sampling 2-4 intermediate waypoints that prefer lower-slope terrain. This gives natural curves without spline math. Arterials avoid underwater areas. A ring road connects perimeter districts for good circulation.
+**Phase 2: Arterial topology.** District seeds are connected through a constrained neighbour graph, not an all-pairs graph. In practice that means each district only considers a small set of nearby dry neighbours (roughly its 3 closest), then the generator runs a spanning tree plus a couple of extra loop edges on that candidate graph. Outer districts, chosen by distance from the city centre and sorted by polar angle, can get optional perimeter links to form a loose ring road where the hops are sensible. This is the main fix for the long diagonal cuts that currently slice across the city.
 
-**Phase 3: Local street branching.** Local streets branch off arterial waypoint nodes (and off existing local street nodes), not from district centres. After Phase 2, each arterial has intermediate waypoint nodes along it. Phase 3 walks those nodes and spawns local streets at varied angles (roughly perpendicular to the arterial ± random offset). Branched local streets can themselves spawn one level of sub-branches, creating a distributed tree of streets that grows outward from the arterials.
+The important constraint is that extra arterial loops can only come from that nearby-candidate graph. They can't appear as arbitrary district-to-district shortcuts just because the distance sort happened to like them.
 
-The district centre has no special role in local street generation. Instead, local street density is driven by whichever district is nearest to the arterial node being branched from. Downtown districts produce more branches per node; residential districts produce fewer. Where local roads from neighbouring districts get close (~15 units), they snap together to create cross-district shortcuts. All local roads terrain-follow and avoid water.
+**Phase 3: Arterial geometry.** Each chosen arterial edge becomes a terrain-following polyline between its two districts, with 2-4 intermediate waypoints that bias toward lower slope. If a waypoint lands very close to an existing road node, it snaps to that node. Otherwise the provisional geometry is kept and handed to the next phase for junction resolution. Arterials still avoid underwater areas.
 
-This matters because the previous design (branching from district centres) produced a spoke-and-star pattern that reads as a hub rather than a neighbourhood. Branching from arterials produces a more distributed layout that looks like a real city grew along its main roads.
+**Phase 4: Junction resolution.** Once the provisional arterial and local-road geometry exists, the generator planarises it. Any XZ crossing between segments gets split into a real junction node, near-miss endpoints get merged onto nearby segments, and tiny accidental stubs get pruned. After this phase, every visible road meeting is a graph node. There shouldn't be any rendered X-crossings that don't exist in the simulation graph.
 
-**Phase 4: Road graph construction.** Every waypoint and intersection becomes a `RoadGraph.Node`. Every segment between adjacent nodes becomes a pair of directional `RoadGraph.Edge`s, same as the current model. Arterials get 2 lanes and higher speed limits. Local streets get 1 lane and lower speed limits. The data model is identical to today's; only the topology changes.
+**Phase 5: Local street branching.** Local streets branch off arterial geometry, not from district centres. Each branch direction is derived from the parent road tangent, usually left or right of the parent road with some jitter, so neighbourhood streets leave a corridor in a believable way. One level of sub-branches can grow from local leaves, again using the incoming segment direction as the reference.
 
-Road rendering uses the same lane/bed/stripe approach from the retheme, just between arbitrary node positions instead of axis-aligned grid lines. Each segment is projected onto terrain (height sampled at each node, road elevation offset added).
+The district centre has no special role in local street generation. Local density is driven by the nearest district to the branch anchor. Downtown anchors produce more branches, residential anchors fewer. Candidate local segments are rejected if they duplicate an existing corridor, create a very awkward acute junction, run into water, or leave the map bounds. Nearby leaves can still snap together for cross-district shortcuts, but only after the network has been planarised.
+
+**Phase 6: Road graph construction.** Every waypoint and resolved junction becomes a `RoadGraph.Node`. Every segment between adjacent nodes becomes a pair of directional `RoadGraph.Edge`s, same as the current model. Arterials get 2 lanes and higher speed limits. Local streets get 1 lane and lower speed limits. The data model is identical to today's; only the topology changes.
+
+**Phase 7: Curve smoothing.** After topology is finalised, a Chaikin corner-cutting pass runs only over degree-2 polyline chains. Junction nodes stay fixed. One pass is enough to round off harsh bends so roads read as gentle curves instead of jagged line segments. The terrain height at each new smoothed node is re-sampled so roads still follow elevation.
+
+Road rendering still uses the same lane/bed/stripe approach from the retheme, just between arbitrary node positions instead of axis-aligned grid lines. Each segment is projected onto terrain (height sampled at each node, road elevation offset added). Rendering should respect hierarchy, though: arterials keep the bright lane markings, local streets render as darker ribbons with much quieter markings, or none at all. Otherwise the network still reads as a pile of glowing wires even when the topology is better.
 
 ## Building Placement
 
@@ -74,13 +80,15 @@ The simulation layer needs minimal changes because `RoadGraph` and `PedestrianGr
 
 ## Risks and Verification
 
-The main risk is connectivity. An organic network can produce disconnected subgraphs if the generation logic has bugs. The spanning tree in Phase 2 guarantees that all districts are reachable via arterials, and Phase 4 should validate that the final graph is connected before handing it to the simulation.
+The main risk is connectivity. An organic network can produce disconnected subgraphs if the generation logic has bugs, especially once junction resolution starts splitting and merging segments. The constrained spanning tree in Phase 2 should still guarantee district-to-district reachability, and Phase 6 should validate that the final graph is connected before handing it to the simulation.
 
-Second risk is performance at scale. A 400-unit city with dense branching produces more road segments, buildings, and trees than the current 120-unit grid. `MultiMeshInstance3D` for trees and the existing mesh-per-segment approach for roads should handle it, but it's worth profiling.
+Second risk is performance at scale. A 400-unit city with dense branching produces more road segments, buildings, and trees than the current 120-unit grid. Trees are already instanced, and road rendering is already batched, but it's still worth profiling wide zoom levels because the road graph and pedestrian graph both get denser.
 
-Third risk is the pedestrian graph. The current builder assumes grid-like road topology for crossing generation. It'll need care to handle T-junctions and odd angles gracefully.
+Third risk is junction quality. Planarising by brute force can produce a lot of tiny segments or ugly near-duplicate nodes if the tolerances are off. That's fixable, but it needs tests plus a visual pass.
 
-Fourth risk is visual noise from pedestrian building-access edges. With scattered buildings, some end up far from any sidewalk, and the access line renders as a bright streak across the terrain. The ~20 unit cap on access edge length (see Adapted section above) prevents this, but it means some buildings become pedestrian-unreachable. That's acceptable for V1.
+Fourth risk is the pedestrian graph. The current builder assumes grid-like road topology for crossing generation. It'll need care to handle T-junctions and odd angles gracefully.
+
+Fifth risk is visual noise from pedestrian building-access edges. With scattered buildings, some end up far from any sidewalk, and the access line renders as a bright streak across the terrain. The ~20 unit cap on access edge length (see Adapted section above) prevents this, but it means some buildings become pedestrian-unreachable. That's acceptable for V1.
 
 Verification stays the same pattern: build check plus visual check.
 
@@ -90,11 +98,14 @@ Verification stays the same pattern: build check plus visual check.
 
 Success means:
 1. The road network reads as an organic city layout, not a grid.
-2. Roads follow terrain elevation visibly.
-3. Buildings cluster along roads with district-appropriate density.
-4. Water fills low terrain areas, roads and buildings avoid it.
-5. Trees fill open spaces between roads and buildings.
-6. The simulation still runs (pathfinding works, cars drive, pedestrians walk).
+2. There are no long arbitrary diagonal arterials cutting across unrelated districts.
+3. There are no visible X-crossings without a resolved junction node.
+4. Local streets leave arterial corridors in believable left/right patterns instead of radial starbursts.
+5. Roads follow terrain elevation visibly.
+6. Buildings cluster along roads with district-appropriate density.
+7. Water fills low terrain areas, roads and buildings avoid it.
+8. Trees fill open spaces between roads and buildings.
+9. The simulation still runs (pathfinding works, cars drive, pedestrians walk).
 
 ## Scope Boundaries
 

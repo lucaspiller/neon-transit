@@ -1,4 +1,5 @@
 using Godot;
+using System;
 using System.Collections.Generic;
 
 namespace NeonTransit.Simulation;
@@ -7,11 +8,19 @@ public static class PedestrianGraphBuilder
 {
     private const float SidewalkLateralOffset = 0.95f;
     private const float SidewalkNodeSpacing = 8.0f;
+    private const float CornerMergeDistance = 4.1f;
 
     private sealed class ApproachCrossing
     {
         public int? FirstSidewalkNodeId { get; set; }
         public int? SecondSidewalkNodeId { get; set; }
+    }
+
+    private sealed class JunctionApproach
+    {
+        public required (int nodeId, int a, int b) Key { get; init; }
+        public required ApproachCrossing Crossing { get; init; }
+        public required float Angle { get; init; }
     }
 
     public static PedestrianGraph Build(RoadGraph roadGraph, BuildingRegistry buildings)
@@ -33,6 +42,7 @@ public static class PedestrianGraphBuilder
             BuildSidewalkLine(graph, intersectionSidewalkNodes, edge, -1.0f);
         }
 
+        graph = MergeIntersectionCorners(graph, roadGraph, intersectionSidewalkNodes);
         BuildIntersectionCrossings(graph, roadGraph, intersectionSidewalkNodes);
         AttachBuildings(graph, buildings);
 
@@ -105,6 +115,193 @@ public static class PedestrianGraphBuilder
 
             AddBidirectionalEdge(graph, first, second, PedestrianEdgeKind.Crossing);
         }
+    }
+
+    private static PedestrianGraph MergeIntersectionCorners(
+        PedestrianGraph graph,
+        RoadGraph roadGraph,
+        Dictionary<(int nodeId, int a, int b), ApproachCrossing> intersectionSidewalkNodes)
+    {
+        var canonicalNodeIds = new Dictionary<int, int>();
+        var canonicalPositions = new Dictionary<int, Vector3>();
+
+        foreach (int roadNodeId in intersectionSidewalkNodes.Keys.Select(key => key.nodeId).Distinct())
+        {
+            if (!IsJunction(roadGraph, roadNodeId))
+            {
+                continue;
+            }
+
+            Vector3 junctionPosition = roadGraph.Nodes[roadNodeId].Position;
+            List<JunctionApproach> approaches = intersectionSidewalkNodes
+                .Where(entry =>
+                    entry.Key.nodeId == roadNodeId &&
+                    entry.Value.FirstSidewalkNodeId.HasValue &&
+                    entry.Value.SecondSidewalkNodeId.HasValue)
+                .Select(entry =>
+                {
+                    int otherRoadNodeId = entry.Key.a == roadNodeId ? entry.Key.b : entry.Key.a;
+                    Vector3 outward = roadGraph.Nodes[otherRoadNodeId].Position - junctionPosition;
+                    return new JunctionApproach
+                    {
+                        Key = entry.Key,
+                        Crossing = entry.Value,
+                        Angle = MathF.Atan2(outward.Z, outward.X),
+                    };
+                })
+                .OrderBy(approach => approach.Angle)
+                .ToList();
+
+            if (approaches.Count < 2)
+            {
+                continue;
+            }
+
+            var usedEndpoints = approaches.ToDictionary(
+                approach => approach.Key,
+                _ => new HashSet<int>());
+
+            for (int i = 0; i < approaches.Count; i++)
+            {
+                JunctionApproach current = approaches[i];
+                JunctionApproach next = approaches[(i + 1) % approaches.Count];
+                List<int> currentCandidates = GetAvailableEndpoints(current, usedEndpoints[current.Key]);
+                List<int> nextCandidates = GetAvailableEndpoints(next, usedEndpoints[next.Key]);
+                if (currentCandidates.Count == 0 || nextCandidates.Count == 0)
+                {
+                    continue;
+                }
+
+                int currentEndpointId = -1;
+                int nextEndpointId = -1;
+                float bestDistanceSquared = float.MaxValue;
+                foreach (int currentCandidateId in currentCandidates)
+                {
+                    foreach (int nextCandidateId in nextCandidates)
+                    {
+                        float distanceSquared = graph.Nodes[currentCandidateId].Position
+                            .DistanceSquaredTo(graph.Nodes[nextCandidateId].Position);
+                        if (distanceSquared > CornerMergeDistance * CornerMergeDistance || distanceSquared >= bestDistanceSquared)
+                        {
+                            continue;
+                        }
+
+                        bestDistanceSquared = distanceSquared;
+                        currentEndpointId = currentCandidateId;
+                        nextEndpointId = nextCandidateId;
+                    }
+                }
+
+                if (currentEndpointId < 0 || nextEndpointId < 0)
+                {
+                    continue;
+                }
+
+                int canonicalNodeId = Mathf.Min(currentEndpointId, nextEndpointId);
+                canonicalNodeIds[currentEndpointId] = canonicalNodeId;
+                canonicalNodeIds[nextEndpointId] = canonicalNodeId;
+                canonicalPositions[canonicalNodeId] = (graph.Nodes[currentEndpointId].Position + graph.Nodes[nextEndpointId].Position) * 0.5f;
+                usedEndpoints[current.Key].Add(currentEndpointId);
+                usedEndpoints[next.Key].Add(nextEndpointId);
+            }
+        }
+
+        if (canonicalNodeIds.Count == 0)
+        {
+            return graph;
+        }
+
+        foreach (PedestrianGraph.Node node in graph.Nodes)
+        {
+            canonicalNodeIds.TryAdd(node.Id, node.Id);
+        }
+
+        var remappedEdges = new List<PedestrianGraph.Edge>(graph.Edges.Count);
+        var emittedEdges = new HashSet<(int from, int to, PedestrianEdgeKind kind)>();
+        foreach (PedestrianGraph.Edge edge in graph.Edges)
+        {
+            int fromNodeId = canonicalNodeIds[edge.FromNodeId];
+            int toNodeId = canonicalNodeIds[edge.ToNodeId];
+            if (fromNodeId == toNodeId || !emittedEdges.Add((fromNodeId, toNodeId, edge.Kind)))
+            {
+                continue;
+            }
+
+            remappedEdges.Add(new PedestrianGraph.Edge
+            {
+                FromNodeId = fromNodeId,
+                ToNodeId = toNodeId,
+                Kind = edge.Kind,
+            });
+        }
+
+        var referencedNodeIds = remappedEdges
+            .SelectMany(edge => new[] { edge.FromNodeId, edge.ToNodeId })
+            .Distinct()
+            .OrderBy(nodeId => nodeId)
+            .ToList();
+
+        var compactedNodeIds = new Dictionary<int, int>(referencedNodeIds.Count);
+        var remappedGraph = new PedestrianGraph();
+        foreach (int oldNodeId in referencedNodeIds)
+        {
+            Vector3 position = canonicalPositions.TryGetValue(oldNodeId, out Vector3 cornerPosition)
+                ? cornerPosition
+                : graph.Nodes[oldNodeId].Position;
+            int newNodeId = remappedGraph.Nodes.Count;
+            compactedNodeIds[oldNodeId] = newNodeId;
+            remappedGraph.AddNode(new PedestrianGraph.Node
+            {
+                Id = newNodeId,
+                Position = position,
+                Kind = graph.Nodes[oldNodeId].Kind,
+            });
+        }
+
+        foreach (PedestrianGraph.Edge edge in remappedEdges)
+        {
+            int fromNodeId = compactedNodeIds[edge.FromNodeId];
+            int toNodeId = compactedNodeIds[edge.ToNodeId];
+            Vector3 from = remappedGraph.Nodes[fromNodeId].Position;
+            Vector3 to = remappedGraph.Nodes[toNodeId].Position;
+
+            remappedGraph.AddEdge(new PedestrianGraph.Edge
+            {
+                Id = remappedGraph.Edges.Count,
+                FromNodeId = fromNodeId,
+                ToNodeId = toNodeId,
+                Length = from.DistanceTo(to),
+                Kind = edge.Kind,
+            });
+        }
+
+        foreach (ApproachCrossing crossing in intersectionSidewalkNodes.Values)
+        {
+            if (crossing.FirstSidewalkNodeId.HasValue)
+            {
+                int canonicalNodeId = canonicalNodeIds[crossing.FirstSidewalkNodeId.Value];
+                crossing.FirstSidewalkNodeId = compactedNodeIds[canonicalNodeId];
+            }
+
+            if (crossing.SecondSidewalkNodeId.HasValue)
+            {
+                int canonicalNodeId = canonicalNodeIds[crossing.SecondSidewalkNodeId.Value];
+                crossing.SecondSidewalkNodeId = compactedNodeIds[canonicalNodeId];
+            }
+        }
+
+        return remappedGraph;
+    }
+
+    private static List<int> GetAvailableEndpoints(JunctionApproach approach, HashSet<int> usedEndpointIds)
+    {
+        return new[]
+            {
+                approach.Crossing.FirstSidewalkNodeId!.Value,
+                approach.Crossing.SecondSidewalkNodeId!.Value,
+            }
+            .Where(nodeId => !usedEndpointIds.Contains(nodeId))
+            .ToList();
     }
 
     private static bool IsJunction(RoadGraph roadGraph, int roadNodeId)

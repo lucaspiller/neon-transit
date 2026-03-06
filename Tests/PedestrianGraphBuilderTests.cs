@@ -32,6 +32,17 @@ public class PedestrianGraphBuilderTests
         Assert.True(CountUniqueCrossings(graph) < 6, "unexpected all-to-all crossing clique");
     }
 
+    [Fact]
+    public void Build_FourWayIntersectionSharesFourCornerNodes()
+    {
+        PedestrianGraph graph = PedestrianGraphBuilder.Build(BuildFourWayGraph(), new BuildingRegistry());
+
+        int cornerNodeCount = graph.Nodes
+            .Count(node => node.Kind == PedestrianNodeKind.Sidewalk && node.Position.DistanceTo(Vector3.Zero) <= 4.0f);
+
+        Assert.Equal(4, cornerNodeCount);
+    }
+
     private static int CountUniqueCrossings(PedestrianGraph graph)
     {
         return graph.Edges

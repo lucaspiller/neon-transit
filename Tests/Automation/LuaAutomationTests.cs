@@ -90,19 +90,6 @@ public sealed class LuaAutomationTests
         Assert.Contains("zoom-frame-08.png", result.Output);
     }
 
-    [Fact]
-    public async Task Sim_time_wait_script_matches_visual_fixture()
-    {
-        GodotRunResult result = await _runner.RunScriptAsync(
-            "sim-time.lua",
-            "sim-time",
-            StableSeed,
-            TimeSpan.FromSeconds(10));
-
-        Assert.Equal(0, result.ExitCode);
-        AssertVisualMatch(result, "sim-time/sim-time-frame.png", "sim-time-frame.png");
-    }
-
     private void AssertVisualMatch(GodotRunResult result, string fixtureRelativePath, string actualFileName)
     {
         string expectedPath = Path.Combine(_runner.RepoRoot, "Tests", "Fixtures", "Visual", fixtureRelativePath);

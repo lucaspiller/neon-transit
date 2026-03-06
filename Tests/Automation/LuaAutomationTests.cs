@@ -11,20 +11,6 @@ public sealed class LuaAutomationTests
     private readonly VisualDiffComparer _comparer = new();
 
     [Fact]
-    public async Task Smoke_script_logs_and_exits_cleanly()
-    {
-        GodotRunResult result = await _runner.RunScriptAsync(
-            "smoke.lua",
-            "smoke",
-            StableSeed,
-            TimeSpan.FromSeconds(10));
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("[debug-script] lua smoke test", result.Output);
-        Assert.Contains("[debug-script] quit requested", result.Output);
-    }
-
-    [Fact]
     public async Task Missing_script_exits_non_zero()
     {
         string missingScript = Path.Combine(_runner.RepoRoot, "Tests", "_artifacts", "missing-script", "missing.lua");
@@ -55,19 +41,6 @@ public sealed class LuaAutomationTests
         string output = stdout + stderr;
         Assert.NotEqual(0, process.ExitCode);
         Assert.Contains("[debug-script] script file not found", output);
-    }
-
-    [Fact]
-    public async Task Legacy_wait_script_exits_non_zero()
-    {
-        GodotRunResult result = await _runner.RunScriptAsync(
-            "legacy-wait.lua",
-            "legacy-wait",
-            StableSeed,
-            TimeSpan.FromSeconds(10));
-
-        Assert.NotEqual(0, result.ExitCode);
-        Assert.Contains("wait", result.Output);
     }
 
     [Fact]

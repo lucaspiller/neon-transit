@@ -42,7 +42,6 @@ Use the custom flags after `--`, otherwise Godot won't pass them through to `OS.
 
 Useful fixtures:
 
-- `docs/plans/fixtures/debug-script-smoke.lua`: minimal Lua host smoke test
 - `docs/plans/fixtures/debug-script-hide-buildings.lua`: isolate terrain and roads
 - `docs/plans/fixtures/debug-script-repro.lua`: frame, pan, zoom, and capture a repro sequence
 - `docs/plans/fixtures/debug-script-flicker-repro.lua`: capture a short frame-by-frame zoom sequence for flicker investigation

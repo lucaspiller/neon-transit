@@ -26,7 +26,11 @@ This is the big change. The grid-based `RoadGenerator` gets replaced with a 4-ph
 
 **Phase 2: Main arterial network.** District seeds are connected via Delaunay triangulation, then pruned to a spanning tree plus ~30% extra edges for loops. Each arterial follows a polyline between its two seeds, sampling 2-4 intermediate waypoints that prefer lower-slope terrain. This gives natural curves without spline math. Arterials avoid underwater areas. A ring road connects perimeter districts for good circulation.
 
-**Phase 3: Local street branching.** From each district centre, local roads branch outward, forking at intervals (every ~30-50 units). This creates a tree-like structure within each district. Where local roads from neighbouring districts get close (~15 units), they snap together to create cross-district shortcuts. Downtown districts get denser branching; residential gets sparser. All local roads terrain-follow and avoid water.
+**Phase 3: Local street branching.** Local streets branch off arterial waypoint nodes (and off existing local street nodes), not from district centres. After Phase 2, each arterial has intermediate waypoint nodes along it. Phase 3 walks those nodes and spawns local streets at varied angles (roughly perpendicular to the arterial ± random offset). Branched local streets can themselves spawn one level of sub-branches, creating a distributed tree of streets that grows outward from the arterials.
+
+The district centre has no special role in local street generation. Instead, local street density is driven by whichever district is nearest to the arterial node being branched from. Downtown districts produce more branches per node; residential districts produce fewer. Where local roads from neighbouring districts get close (~15 units), they snap together to create cross-district shortcuts. All local roads terrain-follow and avoid water.
+
+This matters because the previous design (branching from district centres) produced a spoke-and-star pattern that reads as a hub rather than a neighbourhood. Branching from arterials produces a more distributed layout that looks like a real city grew along its main roads.
 
 **Phase 4: Road graph construction.** Every waypoint and intersection becomes a `RoadGraph.Node`. Every segment between adjacent nodes becomes a pair of directional `RoadGraph.Edge`s, same as the current model. Arterials get 2 lanes and higher speed limits. Local streets get 1 lane and lower speed limits. The data model is identical to today's; only the topology changes.
 
@@ -64,7 +68,7 @@ The simulation layer needs minimal changes because `RoadGraph` and `PedestrianGr
 
 **Adapted:**
 - `RoadGraphBuilder.cs`: rewritten to consume the new road network output (list of nodes and segments) instead of iterating over grid lines. Same `RoadGraph` output.
-- `PedestrianGraphBuilder.cs`: same sidewalk/crossing logic, just runs on non-grid road edges.
+- `PedestrianGraphBuilder.cs`: same sidewalk/crossing logic, just runs on non-grid road edges. Building-access edges get capped at ~20 units; if a building's nearest sidewalk node is further than that, the connection is skipped. The building still exists visually and in the `BuildingRegistry` but won't participate in pedestrian pathfinding. Without this cap, scattered buildings far from roads produce long bright access lines that clutter the scene.
 - `CityGenerator.cs`: orchestration changes to call the new road generator and pass output to graph builders.
 - `CameraRig.cs`: default camera distance adjusted for the larger city.
 
@@ -75,6 +79,8 @@ The main risk is connectivity. An organic network can produce disconnected subgr
 Second risk is performance at scale. A 400-unit city with dense branching produces more road segments, buildings, and trees than the current 120-unit grid. `MultiMeshInstance3D` for trees and the existing mesh-per-segment approach for roads should handle it, but it's worth profiling.
 
 Third risk is the pedestrian graph. The current builder assumes grid-like road topology for crossing generation. It'll need care to handle T-junctions and odd angles gracefully.
+
+Fourth risk is visual noise from pedestrian building-access edges. With scattered buildings, some end up far from any sidewalk, and the access line renders as a bright streak across the terrain. The ~20 unit cap on access edge length (see Adapted section above) prevents this, but it means some buildings become pedestrian-unreachable. That's acceptable for V1.
 
 Verification stays the same pattern: build check plus visual check.
 

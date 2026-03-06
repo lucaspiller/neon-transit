@@ -7,10 +7,7 @@ public class TrafficSystem
 {
     private readonly SimulationManager _sim;
 
-    private const float FollowDistance = 3.0f;
     private const float OvertakeGap = 5.0f;
-    private const float BrakingDeceleration = 8.0f;
-    private const float Acceleration = 4.0f;
 
     public TrafficLightController Lights { get; } = new();
 
@@ -58,10 +55,16 @@ public class TrafficSystem
                 if (ahead.HasValue)
                 {
                     float gap = (ahead.Value.Progress - route.ProgressAlongEdge) * edge.Length;
-                    if (gap < FollowDistance)
-                    {
-                        targetSpeed = Mathf.Min(targetSpeed, ahead.Value.Speed);
+                    float followSpeed = TrafficFollowingModel.ComputeTargetSpeed(
+                        edge.SpeedLimit,
+                        car.Speed,
+                        gap,
+                        ahead.Value.Speed,
+                        car.ComfortGapMultiplier);
+                    targetSpeed = Mathf.Min(targetSpeed, followSpeed);
 
+                    if (targetSpeed < edge.SpeedLimit)
+                    {
                         if (edge.LanesForward > 1)
                         {
                             int desiredLane = Mathf.Clamp(car.LaneIndex + 1, 0, edge.LanesForward - 1);
@@ -79,14 +82,7 @@ public class TrafficSystem
                 targetSpeed = 0.0f;
             }
 
-            if (car.Speed < targetSpeed)
-            {
-                car.Speed = Mathf.Min(car.Speed + Acceleration * dt, targetSpeed);
-            }
-            else if (car.Speed > targetSpeed)
-            {
-                car.Speed = Mathf.Max(car.Speed - BrakingDeceleration * dt, targetSpeed);
-            }
+            car.Speed = TrafficFollowingModel.AdvanceSpeed(car.Speed, targetSpeed, dt);
 
             float distanceThisFrame = car.Speed * dt;
             route.ProgressAlongEdge += edge.Length > 0.0f ? distanceThisFrame / edge.Length : 1.0f;

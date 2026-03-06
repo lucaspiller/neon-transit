@@ -193,6 +193,8 @@ This is the core of “cars should not touch.” Do not fold overtaking and junc
 
 **Files:**
 - Modify: `Simulation/Systems/TrafficSystem.cs`
+- Add: `Simulation/TrafficFollowingModel.cs`
+- Modify: `Tests/NeonTransit.Tests.csproj`
 - Test: `Tests/TrafficSystemTests.cs`
 
 **Step 1: Write the failing test**
@@ -230,7 +232,7 @@ Rerun the targeted test.
 **Step 5: Commit**
 
 ```bash
-git add Simulation/Systems/TrafficSystem.cs Tests/TrafficSystemTests.cs
+git add Simulation/Systems/TrafficSystem.cs Simulation/TrafficFollowingModel.cs Tests/NeonTransit.Tests.csproj Tests/TrafficSystemTests.cs docs/plans/2026-03-06-traffic-and-road-readability.md
 git commit -m "Use gap-based following distance for traffic"
 ```
 

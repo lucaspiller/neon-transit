@@ -7,10 +7,11 @@ public partial class CityGenerator : Node3D
 {
     private const float TerrainFootprintScale = 1.35f;
 
-    [Export] public float CitySize = 120.0f;
-    [Export] public int GridLines = 10;
-    [Export] public int TerrainSubdivisions = 64;
-    [Export] public float TerrainHeightScale = 4.2f;
+    [Export] public float CitySize = 400.0f;
+    [Export] public float TerrainHeightScale = 8.0f;
+    [Export] public int TerrainSubdivisions = 160;
+    [Export] public float WaterLevel = -2.0f;
+    [Export] public float MinDistrictSpacing = 60.0f;
 
     public SceneDebugOptions DebugOptions { get; set; } = SceneDebugOptions.Disabled;
     public RoadGraph? Graph { get; private set; }
@@ -28,35 +29,63 @@ public partial class CityGenerator : Node3D
         // Shared noise for terrain height sampling across all passes.
         FastNoiseLite noise = TerrainGenerator.CreateNoise(seed);
 
-        // Pass 1: Terrain
+        float terrainSize = CitySize * TerrainFootprintScale;
+
         var terrain = TerrainGenerator.Generate(
-            CitySize * TerrainFootprintScale,
+            terrainSize,
             TerrainSubdivisions,
             TerrainHeightScale,
             seed);
         AddChild(terrain);
 
-        // Pass 2: Roads
-        var roads = RoadGenerator.Generate(CitySize, GridLines, seed, noise, TerrainHeightScale);
+        var water = WaterGenerator.Generate(terrainSize, WaterLevel);
+        AddChild(water);
+
+        var districts = DistrictGenerator.Generate(
+            CitySize,
+            MinDistrictSpacing,
+            seed,
+            noise,
+            TerrainHeightScale,
+            WaterLevel);
+
+        var roads = OrganicRoadGenerator.Generate(
+            CitySize,
+            districts,
+            seed,
+            noise,
+            TerrainHeightScale,
+            WaterLevel);
         AddChild(roads.RootNode);
 
-        // Build simulation graph before placing buildings so building metadata can reference it.
-        var graph = RoadGraphBuilder.Build(roads, noise, TerrainHeightScale, seed);
+        var graph = RoadGraphBuilder.Build(roads, seed);
         var buildingRegistry = new BuildingRegistry();
 
-        // Pass 3-4: Buildings (lot subdivision + placement)
         var buildings = BuildingGenerator.Generate(
             roads,
+            districts,
             CitySize,
             seed,
             noise,
             TerrainHeightScale,
+            WaterLevel,
             graph,
             buildingRegistry);
         AddChild(buildings);
 
         var pedestrianGraph = PedestrianGraphBuilder.Build(graph, buildingRegistry);
         AddChild(PedestrianPathGenerator.Render(pedestrianGraph));
+
+        var trees = TreeGenerator.Generate(
+            CitySize,
+            seed,
+            noise,
+            TerrainHeightScale,
+            WaterLevel,
+            roads.Nodes,
+            roads.Segments,
+            buildingRegistry);
+        AddChild(trees);
 
         Graph = graph;
         PedestrianGraph = pedestrianGraph;
@@ -67,7 +96,7 @@ public partial class CityGenerator : Node3D
             LogDebugSummary(terrain, roads.RootNode, buildings);
         }
 
-        GD.Print($"City generated with seed {seed}: terrain + roads + buildings.");
+        GD.Print($"City generated with seed {seed}: terrain + water + roads + buildings + trees.");
     }
 
     private void LogDebugSummary(Node3D terrain, Node3D roads, Node3D buildings)

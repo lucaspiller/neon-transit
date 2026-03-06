@@ -137,6 +137,10 @@ public partial class Main : Node3D
             _simulationManager = new SimulationManager { Name = "SimulationRoot" };
             AddChild(_simulationManager);
             _simulationManager.Init(_cityGenerator.Graph, _cityGenerator.PedestrianGraph, _cityGenerator.BuildingRegistry, seed);
+            if (_sceneDebugOptions.Enabled)
+            {
+                _simulationManager.Paused = true;
+            }
         }
 
         ApplyDebugPresentation();

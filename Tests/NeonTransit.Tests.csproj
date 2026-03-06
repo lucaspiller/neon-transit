@@ -42,6 +42,7 @@
     <Compile Include="..\Simulation\TrafficFollowingModel.cs" Link="TrafficFollowingModel.cs" />
     <Compile Include="..\Simulation\TrafficIntersectionCautionModel.cs" Link="TrafficIntersectionCautionModel.cs" />
     <Compile Include="..\Simulation\TrafficLaneChangeModel.cs" Link="TrafficLaneChangeModel.cs" />
+    <Compile Include="..\Simulation\Systems\TrafficLightController.cs" Link="TrafficLightController.cs" />
     <Compile Include="..\Simulation\RoadProximityValidator.cs" Link="RoadProximityValidator.cs" />
     <Compile Include="..\Simulation\RoadSurfacePath.cs" Link="RoadSurfacePath.cs" />
     <Compile Include="..\Simulation\RoadSmoothing.cs" Link="RoadSmoothing.cs" />

@@ -162,4 +162,5 @@ public sealed class LuaAutomationTests
 
         return count;
     }
+
 }

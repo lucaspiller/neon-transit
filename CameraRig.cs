@@ -134,6 +134,8 @@ public partial class CameraRig : Node3D
     public void DebugZoomTo(float zoom)
     {
         _targetZoom = Mathf.Clamp(zoom, MinZoom, MaxZoom);
+        _currentZoom = _targetZoom;
+        UpdateCameraTransform();
     }
 
     public void DebugZoomBy(float delta)

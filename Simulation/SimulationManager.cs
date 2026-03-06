@@ -111,7 +111,7 @@ public partial class SimulationManager : Node3D
         TrafficSystem.Tick(dt);
         _movementSystem.Tick(dt);
         RenderSyncSystem.Tick(dt);
-        _trafficLightRenderer.Update(TrafficSystem.Lights);
+        _trafficLightRenderer.Update(TrafficSystem.Lights, Graph);
         _congestionOverlay.Update(Congestion);
         UpdateSelectedRouteVisual();
     }

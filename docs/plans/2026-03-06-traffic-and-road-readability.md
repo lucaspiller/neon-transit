@@ -338,8 +338,15 @@ This is the control-model and renderer pass together. Keep it narrow: 2 phases p
 - Modify: `Simulation/Systems/TrafficLightController.cs`
 - Modify: `Simulation/TrafficLightRenderer.cs`
 - Modify: `Simulation/RoadGraphBuilder.cs`
+- Modify: `Simulation/SimulationManager.cs`
+- Modify: `CameraRig.cs`
+- Modify: `Main.cs`
+- Modify: `NeonMaterials.cs`
+- Modify: `Tests/NeonTransit.Tests.csproj`
 - Test: `Tests/TrafficLightControllerTests.cs`
 - Test: `Tests/Automation/LuaAutomationTests.cs`
+- Fixture Script: `Tests/Fixtures/Scripts/repro.lua`
+- Fixture Script: `Tests/Fixtures/Scripts/flicker-sequence.lua`
 
 **Step 1: Write the failing tests**
 
@@ -382,7 +389,7 @@ Refresh fixtures if the stable-seed visual output changed as intended.
 **Step 5: Commit**
 
 ```bash
-git add Simulation/Systems/TrafficLightController.cs Simulation/TrafficLightRenderer.cs Simulation/RoadGraphBuilder.cs Tests/TrafficLightControllerTests.cs Tests/Automation/LuaAutomationTests.cs Tests/Fixtures/Visual/repro
+git add Simulation/Systems/TrafficLightController.cs Simulation/TrafficLightRenderer.cs Simulation/RoadGraphBuilder.cs Simulation/SimulationManager.cs CameraRig.cs Main.cs NeonMaterials.cs Tests/NeonTransit.Tests.csproj Tests/TrafficLightControllerTests.cs Tests/Automation/LuaAutomationTests.cs Tests/Fixtures/Scripts/repro.lua Tests/Fixtures/Scripts/flicker-sequence.lua Tests/Fixtures/Visual/repro docs/plans/2026-03-06-traffic-and-road-readability.md
 git commit -m "Add corridor-based directional traffic lights"
 ```
 

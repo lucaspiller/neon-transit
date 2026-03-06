@@ -188,7 +188,7 @@ public static class NeonMaterials
 
     public static StandardMaterial3D TrafficLight(bool isGreen)
     {
-        Color active = isGreen ? new Color(0.22f, 0.90f, 0.56f) : AmberHighlight;
+        Color active = isGreen ? new Color(0.22f, 0.90f, 0.56f) : new Color(0.95f, 0.18f, 0.16f);
         return MakeMaterial(active, active, 1.8f);
     }
 

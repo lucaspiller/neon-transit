@@ -8,14 +8,14 @@ namespace NeonTransit;
 /// </summary>
 public partial class CameraRig : Node3D
 {
-    [Export] public float PanSpeed = 20.0f;
-    [Export] public float ZoomSpeed = 2.0f;
+    [Export] public float PanSpeed = 72.0f;
+    [Export] public float ZoomSpeed = 6.0f;
     [Export] public float ZoomSmoothing = 12.0f;
     [Export] public float RotationStepDegrees = 45.0f;
     [Export] public float RotationSmoothing = 12.0f;
-    [Export] public float MinZoom = 10.0f;
-    [Export] public float MaxZoom = 80.0f;
-    [Export] public float InitialZoom = 40.0f;
+    [Export] public float MinZoom = 28.0f;
+    [Export] public float MaxZoom = 260.0f;
+    [Export] public float InitialZoom = 132.0f;
     [Export] public float CameraPitch = -45.0f;
 
     private Camera3D _camera = null!;

@@ -37,8 +37,11 @@ public class PedestrianGraphBuilderTests
     {
         PedestrianGraph graph = PedestrianGraphBuilder.Build(BuildFourWayGraph(), new BuildingRegistry());
 
-        int cornerNodeCount = graph.Nodes
-            .Count(node => node.Kind == PedestrianNodeKind.Sidewalk && node.Position.DistanceTo(Vector3.Zero) <= 4.0f);
+        int cornerNodeCount = graph.Edges
+            .Where(edge => edge.Kind == PedestrianEdgeKind.Crossing)
+            .SelectMany(edge => new[] { edge.FromNodeId, edge.ToNodeId })
+            .Distinct()
+            .Count();
 
         Assert.Equal(4, cornerNodeCount);
     }
@@ -51,6 +54,20 @@ public class PedestrianGraphBuilderTests
         Assert.DoesNotContain(
             graph.Nodes,
             node => node.Kind == PedestrianNodeKind.Sidewalk && node.Position.DistanceTo(Vector3.Zero) < 2.0f);
+    }
+
+    [Fact]
+    public void Build_FourWayIntersectionCrossingsDoNotPassThroughCenter()
+    {
+        PedestrianGraph graph = PedestrianGraphBuilder.Build(BuildFourWayGraph(), new BuildingRegistry());
+
+        var crossingMidpoints = graph.Edges
+            .Where(edge => edge.Kind == PedestrianEdgeKind.Crossing && edge.FromNodeId < edge.ToNodeId)
+            .Select(edge => graph.Nodes[edge.FromNodeId].Position.Lerp(graph.Nodes[edge.ToNodeId].Position, 0.5f))
+            .ToList();
+
+        Assert.Equal(4, crossingMidpoints.Count);
+        Assert.DoesNotContain(crossingMidpoints, midpoint => midpoint.DistanceTo(Vector3.Zero) < 2.0f);
     }
 
     private static int CountUniqueCrossings(PedestrianGraph graph)

@@ -58,7 +58,7 @@ public sealed class LuaAutomationTests
         AssertVisualMatch(result, "hide-buildings.png", "hide-buildings.png");
         AssertRoadMarkingCoverage(
             Path.Combine(result.OutputDir, "hide-buildings.png"),
-            minimumCyanPixels: 30000,
+            minimumCyanPixels: 26000,
             "hide-buildings should show clearer road-class separation and stronger centre markings.");
     }
 

@@ -28,6 +28,8 @@
   <ItemGroup>
     <Compile Include="..\Simulation\DecorationFootprints.cs" Link="DecorationFootprints.cs" />
     <Compile Include="..\Simulation\BranchDirectionPlanner.cs" Link="BranchDirectionPlanner.cs" />
+    <Compile Include="..\Simulation\CarSpawnTraits.cs" Link="CarSpawnTraits.cs" />
+    <Compile Include="..\Simulation\Components.cs" Link="Components.cs" />
     <Compile Include="..\Simulation\GraphAlgorithms.cs" Link="GraphAlgorithms.cs" />
     <Compile Include="..\Simulation\IntersectionSpacingValidator.cs" Link="IntersectionSpacingValidator.cs" />
     <Compile Include="..\Simulation\OrganicRoadTopology.cs" Link="OrganicRoadTopology.cs" />

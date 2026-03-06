@@ -56,6 +56,9 @@ public struct Car
     public int LaneIndex;
     public int CurrentEdgeId;
     public float Speed;
+    public float PreferredCruiseMultiplier;
+    public float AccelerationMultiplier;
+    public float ComfortGapMultiplier;
 }
 
 public struct CarExit

@@ -64,7 +64,7 @@ public partial class SimulationManager : Node3D
 
         _scheduleSystem = new ScheduleSystem(this, seed);
         _modeChoiceSystem = new ModeChoiceSystem(this);
-        _carSpawnSystem = new CarSpawnSystem(this);
+        _carSpawnSystem = new CarSpawnSystem(this, seed);
         TrafficSystem = new TrafficSystem(this);
         _movementSystem = new MovementSystem(this);
         RenderSyncSystem = new RenderSyncSystem(this);

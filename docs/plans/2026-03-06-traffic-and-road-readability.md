@@ -142,7 +142,10 @@ The traffic system needs a tiny bit of individuality before the speed-control ch
 
 **Files:**
 - Modify: `Simulation/Components.cs`
+- Add: `Simulation/CarSpawnTraits.cs`
 - Modify: `Simulation/Systems/CarSpawnSystem.cs`
+- Modify: `Simulation/SimulationManager.cs`
+- Modify: `Tests/NeonTransit.Tests.csproj`
 - Test: `Tests/CarSpawnSystemTests.cs`
 
 **Step 1: Write the failing test**
@@ -180,7 +183,7 @@ Rerun the targeted test.
 **Step 5: Commit**
 
 ```bash
-git add Simulation/Components.cs Simulation/Systems/CarSpawnSystem.cs Tests/CarSpawnSystemTests.cs
+git add Simulation/Components.cs Simulation/CarSpawnTraits.cs Simulation/Systems/CarSpawnSystem.cs Simulation/SimulationManager.cs Tests/NeonTransit.Tests.csproj Tests/CarSpawnSystemTests.cs docs/plans/2026-03-06-traffic-and-road-readability.md
 git commit -m "Add subtle per-car driving traits"
 ```
 

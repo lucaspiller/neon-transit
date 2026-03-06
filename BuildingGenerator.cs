@@ -6,21 +6,18 @@ namespace NeonTransit;
 
 public static class BuildingGenerator
 {
-    private const float RoadSetback = 2.2f;
-    private const float BuildingFootprintScale = 0.72f;
-    private const float EmptyLotChance = 0.12f;
+    private const float RoadSetback = 4.0f;
+    private const float MinBuildingSpacing = 4.5f;
+    private const float MaxSlope = 0.45f;
 
-    /// <param name="roads">The road network (for grid lines and active segments).</param>
-    /// <param name="citySize">City width/depth.</param>
-    /// <param name="seed">Generation seed.</param>
-    /// <param name="noise">Shared noise for terrain height.</param>
-    /// <param name="heightScale">Terrain height scale.</param>
     public static Node3D Generate(
-        RoadGenerator.RoadNetwork roads,
+        OrganicRoadGenerator.OrganicRoadNetwork roads,
+        List<District> districts,
         float citySize,
         uint seed,
         FastNoiseLite noise,
         float heightScale,
+        float waterLevel,
         RoadGraph graph,
         BuildingRegistry registry)
     {
@@ -28,62 +25,69 @@ public static class BuildingGenerator
         var rng = new RandomNumberGenerator();
         rng.Seed = seed ^ 0xB1D1;
 
-        float[] xLines = roads.XLines;
-        float[] zLines = roads.ZLines;
-        float cityCentreX = 0;
-        float cityCentreZ = 0;
-        float maxDist = citySize * 0.6f; // for height falloff
-
         int buildingIndex = 0;
+        var placedPositions = new List<Vector3>();
 
-        // Iterate over each block (space between adjacent grid lines).
-        for (int bz = 0; bz < zLines.Length - 1; bz++)
+        foreach (var segment in roads.Segments)
         {
-            for (int bx = 0; bx < xLines.Length - 1; bx++)
+            Vector3 start = roads.Nodes[segment.FromNodeId].Position;
+            Vector3 end = roads.Nodes[segment.ToNodeId].Position;
+            Vector3 direction = end - start;
+            direction.Y = 0f;
+            float segmentLength = direction.Length();
+            if (segmentLength < 1f)
             {
-                float x0 = xLines[bx];
-                float x1 = xLines[bx + 1];
-                float z0 = zLines[bz];
-                float z1 = zLines[bz + 1];
+                continue;
+            }
 
-                float blockW = x1 - x0;
-                float blockD = z1 - z0;
+            direction /= segmentLength;
+            Vector3 perpendicular = new Vector3(-direction.Z, 0f, direction.X);
+            int nearestDistrict = FindNearestDistrict(start.Lerp(end, 0.5f), districts);
+            DistrictType districtType = nearestDistrict >= 0 ? districts[nearestDistrict].Type : DistrictType.Residential;
+            float density = DensityForDistrict(districtType);
+            float spacing = Mathf.Clamp(6f / density, 2.5f, 10f);
+            int count = Mathf.Max(1, Mathf.FloorToInt(segmentLength / spacing));
 
-                // Skip blocks that are too small.
-                if (blockW < 3.0f || blockD < 3.0f) continue;
-
-                float margin = RoadSetback; // setback from road
-
-                // Subdivide into lots.
-                var lots = SubdivideBlock(rng, x0 + margin, z0 + margin,
-                    blockW - margin * 2, blockD - margin * 2);
-
-                foreach (var lot in lots)
+            for (int side = -1; side <= 1; side += 2)
+            {
+                for (int i = 0; i < count; i++)
                 {
-                    if (rng.Randf() < EmptyLotChance)
+                    if (rng.Randf() > density)
                     {
                         continue;
                     }
 
-                    float cx = lot.X + lot.Width / 2.0f;
-                    float cz = lot.Z + lot.Depth / 2.0f;
+                    float t = (i + 0.5f) / count;
+                    Vector3 roadPosition = start.Lerp(end, t);
+                    float setback = RoadSetback + rng.RandfRange(0f, 2f);
+                    Vector3 buildingPos = roadPosition + perpendicular * side * setback;
+                    float terrainY = TerrainGenerator.SampleHeight(noise, heightScale, buildingPos.X, buildingPos.Z);
+                    if (terrainY < waterLevel || IsTooSteep(noise, heightScale, buildingPos.X, buildingPos.Z))
+                    {
+                        continue;
+                    }
 
-                    // Height driven by distance from centre + noise.
-                    float dist = Mathf.Sqrt((cx - cityCentreX) * (cx - cityCentreX) +
-                                            (cz - cityCentreZ) * (cz - cityCentreZ));
-                    float distFactor = Mathf.Clamp(1.0f - dist / maxDist, 0.1f, 1.0f);
-                    float baseHeight = rng.RandfRange(3.0f, 8.0f) + distFactor * rng.RandfRange(5.0f, 25.0f);
-                    BuildingType buildingType = ChooseBuildingType(rng, noise, cx, cz, dist, maxDist);
+                    buildingPos.Y = terrainY;
+                    if (IsTooClose(buildingPos, placedPositions, MinBuildingSpacing))
+                    {
+                        continue;
+                    }
 
-                    float terrainY = TerrainGenerator.SampleHeight(noise, heightScale, cx, cz);
-                    var buildingPos = new Vector3(cx, terrainY, cz);
+                    Vector2 footprint = FootprintForDistrict(districtType, rng);
+                    float height = HeightForDistrict(districtType, rng);
+                    bool isLandmark = districtType == DistrictType.Downtown && height > 18f && buildingIndex % 7 == 0;
+                    BuildingType buildingType = ChooseBuildingType(districtType, rng);
 
-                    bool isLandmark = IsLandmarkBuilding(buildingIndex, baseHeight, distFactor);
-                    var building = CreateBuilding(lot.Width * BuildingFootprintScale, lot.Depth * BuildingFootprintScale, baseHeight,
-                        isLandmark, baseHeight > 15.0f);
+                    var building = CreateBuilding(
+                        footprint.X,
+                        footprint.Y,
+                        height,
+                        isLandmark,
+                        height > 15.0f);
 
                     building.Position = buildingPos;
                     root.AddChild(building);
+                    placedPositions.Add(buildingPos);
 
                     int buildingId = registry.All.Count;
                     registry.Add(new BuildingInfo
@@ -103,34 +107,71 @@ public static class BuildingGenerator
         return root;
     }
 
-    private static BuildingType ChooseBuildingType(
-        RandomNumberGenerator rng,
-        FastNoiseLite noise,
-        float x,
-        float z,
-        float dist,
-        float maxDist)
+    private static int FindNearestDistrict(Vector3 position, List<District> districts)
     {
-        float distRatio = maxDist > 0.0f ? dist / maxDist : 1.0f;
-        float roll = Mathf.Clamp(rng.Randf() + noise.GetNoise2D(x, z) * 0.1f, 0.0f, 0.999f);
-
-        if (distRatio > 0.6f)
+        int nearestIndex = -1;
+        float nearestDistanceSquared = float.MaxValue;
+        for (int i = 0; i < districts.Count; i++)
         {
-            if (roll < 0.8f) return BuildingType.Residential;
-            if (roll < 0.9f) return BuildingType.Commercial;
-            return BuildingType.Leisure;
+            float distanceSquared = position.DistanceSquaredTo(districts[i].Position);
+            if (distanceSquared < nearestDistanceSquared)
+            {
+                nearestDistanceSquared = distanceSquared;
+                nearestIndex = i;
+            }
         }
 
-        if (distRatio < 0.3f)
-        {
-            if (roll < 0.2f) return BuildingType.Residential;
-            if (roll < 0.8f) return BuildingType.Commercial;
-            return BuildingType.Leisure;
-        }
+        return nearestIndex;
+    }
 
-        if (roll < 0.4f) return BuildingType.Residential;
-        if (roll < 0.7f) return BuildingType.Commercial;
-        return BuildingType.Leisure;
+    private static float DensityForDistrict(DistrictType districtType)
+    {
+        return districtType switch
+        {
+            DistrictType.Downtown => 0.85f,
+            DistrictType.Commercial => 0.72f,
+            DistrictType.Residential => 0.55f,
+            DistrictType.Industrial => 0.45f,
+            DistrictType.Leisure => 0.35f,
+            _ => 0.5f,
+        };
+    }
+
+    private static BuildingType ChooseBuildingType(DistrictType districtType, RandomNumberGenerator rng)
+    {
+        float roll = rng.Randf();
+        return districtType switch
+        {
+            DistrictType.Downtown => roll < 0.75f ? BuildingType.Commercial : BuildingType.Leisure,
+            DistrictType.Commercial => roll < 0.65f ? BuildingType.Commercial : BuildingType.Leisure,
+            DistrictType.Industrial => roll < 0.60f ? BuildingType.Commercial : BuildingType.Residential,
+            DistrictType.Leisure => roll < 0.70f ? BuildingType.Leisure : BuildingType.Commercial,
+            _ => roll < 0.75f ? BuildingType.Residential : BuildingType.Commercial,
+        };
+    }
+
+    private static Vector2 FootprintForDistrict(DistrictType districtType, RandomNumberGenerator rng)
+    {
+        return districtType switch
+        {
+            DistrictType.Downtown => new Vector2(rng.RandfRange(4.0f, 7.5f), rng.RandfRange(4.0f, 7.5f)),
+            DistrictType.Commercial => new Vector2(rng.RandfRange(3.5f, 6.5f), rng.RandfRange(3.5f, 6.5f)),
+            DistrictType.Industrial => new Vector2(rng.RandfRange(5.0f, 8.5f), rng.RandfRange(4.5f, 8.0f)),
+            DistrictType.Leisure => new Vector2(rng.RandfRange(3.0f, 5.5f), rng.RandfRange(3.0f, 5.5f)),
+            _ => new Vector2(rng.RandfRange(3.5f, 6.0f), rng.RandfRange(3.5f, 6.0f)),
+        };
+    }
+
+    private static float HeightForDistrict(DistrictType districtType, RandomNumberGenerator rng)
+    {
+        return districtType switch
+        {
+            DistrictType.Downtown => rng.RandfRange(14f, 34f),
+            DistrictType.Commercial => rng.RandfRange(10f, 22f),
+            DistrictType.Industrial => rng.RandfRange(6f, 14f),
+            DistrictType.Leisure => rng.RandfRange(4f, 10f),
+            _ => rng.RandfRange(5f, 13f),
+        };
     }
 
     private static int CapacityFor(BuildingType buildingType, RandomNumberGenerator rng)
@@ -144,42 +185,29 @@ public static class BuildingGenerator
         };
     }
 
-    private static bool IsLandmarkBuilding(int buildingIndex, float height, float distFactor)
+    private static bool IsTooSteep(FastNoiseLite noise, float heightScale, float x, float z)
     {
-        return height > 18.0f && distFactor > 0.45f && buildingIndex % 9 == 0;
+        const float sampleStep = 2f;
+        float east = TerrainGenerator.SampleHeight(noise, heightScale, x + sampleStep, z);
+        float west = TerrainGenerator.SampleHeight(noise, heightScale, x - sampleStep, z);
+        float north = TerrainGenerator.SampleHeight(noise, heightScale, x, z + sampleStep);
+        float south = TerrainGenerator.SampleHeight(noise, heightScale, x, z - sampleStep);
+        float slope = (Mathf.Abs(east - west) + Mathf.Abs(north - south)) / (4f * sampleStep);
+        return slope > MaxSlope;
     }
 
-    private struct Lot
+    private static bool IsTooClose(Vector3 position, List<Vector3> others, float minDistance)
     {
-        public float X, Z, Width, Depth;
-    }
-
-    private static List<Lot> SubdivideBlock(RandomNumberGenerator rng, float x, float z, float w, float d)
-    {
-        var lots = new List<Lot>();
-
-        // Decide how many subdivisions (1-3 per axis based on block size).
-        int xDivs = w > 12.0f ? rng.RandiRange(2, 3) : (w > 6.0f ? rng.RandiRange(1, 2) : 1);
-        int zDivs = d > 12.0f ? rng.RandiRange(2, 3) : (d > 6.0f ? rng.RandiRange(1, 2) : 1);
-
-        float lotW = w / xDivs;
-        float lotD = d / zDivs;
-
-        for (int iz = 0; iz < zDivs; iz++)
+        float minDistanceSquared = minDistance * minDistance;
+        foreach (var other in others)
         {
-            for (int ix = 0; ix < xDivs; ix++)
+            if (position.DistanceSquaredTo(other) < minDistanceSquared)
             {
-                lots.Add(new Lot
-                {
-                    X = x + ix * lotW,
-                    Z = z + iz * lotD,
-                    Width = lotW,
-                    Depth = lotD,
-                });
+                return true;
             }
         }
 
-        return lots;
+        return false;
     }
 
     private static Node3D CreateBuilding(float width, float depth, float height, bool isLandmark, bool hasSetback)

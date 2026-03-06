@@ -32,6 +32,7 @@
     <Compile Include="..\Simulation\PedestrianAccessRules.cs" Link="PedestrianAccessRules.cs" />
     <Compile Include="..\Simulation\PoissonDiskSampler.cs" Link="PoissonDiskSampler.cs" />
     <Compile Include="..\Simulation\RoadClearanceValidator.cs" Link="RoadClearanceValidator.cs" />
+    <Compile Include="..\Simulation\RoadProximityValidator.cs" Link="RoadProximityValidator.cs" />
     <Compile Include="..\Simulation\SceneElevations.cs" Link="SceneElevations.cs" />
     <Compile Include="..\Simulation\RoadSurfacePath.cs" Link="RoadSurfacePath.cs" />
     <Compile Include="..\Simulation\RoadSmoothing.cs" Link="RoadSmoothing.cs" />

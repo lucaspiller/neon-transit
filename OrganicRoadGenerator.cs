@@ -39,6 +39,9 @@ public static class OrganicRoadGenerator
     private const float LocalBranchLength = 25f;
     private const float SnapDistance = 15f;
     private const float RoadRenderStepLength = 15f;
+    private const float ParallelRoadEndpointExclusionDistance = 7.5f;
+    private const float ParallelRoadSpacingBuffer = 0.35f;
+    private const float ParallelRoadAngleThreshold = Mathf.Pi / 8f;
 
     public static float SurfaceWidth(bool isArterial)
     {
@@ -324,6 +327,16 @@ public static class OrganicRoadGenerator
             return false;
         }
 
+        if (WouldConflictWithExistingRoad(
+            nodes,
+            segments,
+            previousNodeId,
+            nextPosition,
+            isArterial: false))
+        {
+            return false;
+        }
+
         float height = sampleTerrainHeight(nextPosition.X, nextPosition.Z);
         if (height < waterLevel)
         {
@@ -572,6 +585,16 @@ public static class OrganicRoadGenerator
 
             if (bestTarget >= 0)
             {
+                if (WouldConflictWithExistingRoad(
+                    nodes,
+                    segments,
+                    leafId,
+                    nodes[bestTarget].Position,
+                    isArterial: false))
+                {
+                    continue;
+                }
+
                 segments.Add(new RoadSegment
                 {
                     FromNodeId = leafId,
@@ -581,6 +604,54 @@ public static class OrganicRoadGenerator
                 snapped.Add(leafId);
             }
         }
+    }
+
+    private static bool WouldConflictWithExistingRoad(
+        List<RoadNode> nodes,
+        List<RoadSegment> segments,
+        int fromNodeId,
+        Vector3 candidateEnd,
+        bool isArterial)
+    {
+        Vector3 candidateStart = nodes[fromNodeId].Position;
+        float candidateWidth = SurfaceWidth(isArterial);
+        var candidateStart2 = new RoadProximityValidator.Point2(candidateStart.X, candidateStart.Z);
+        var candidateEnd2 = new RoadProximityValidator.Point2(candidateEnd.X, candidateEnd.Z);
+
+        foreach (RoadSegment segment in segments)
+        {
+            Vector3 existingStart = nodes[segment.FromNodeId].Position;
+            Vector3 existingEnd = nodes[segment.ToNodeId].Position;
+            if (SharesSameRoad(candidateStart, candidateEnd, existingStart, existingEnd))
+            {
+                continue;
+            }
+
+            bool conflict = RoadProximityValidator.HasParallelConflict(
+                candidateStart2,
+                candidateEnd2,
+                candidateWidth,
+                new RoadProximityValidator.Point2(existingStart.X, existingStart.Z),
+                new RoadProximityValidator.Point2(existingEnd.X, existingEnd.Z),
+                SurfaceWidth(segment.IsArterial),
+                ParallelRoadEndpointExclusionDistance,
+                ParallelRoadSpacingBuffer,
+                ParallelRoadAngleThreshold);
+            if (conflict)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool SharesSameRoad(Vector3 candidateStart, Vector3 candidateEnd, Vector3 existingStart, Vector3 existingEnd)
+    {
+        return (candidateStart.DistanceSquaredTo(existingStart) < 0.0001f &&
+                candidateEnd.DistanceSquaredTo(existingEnd) < 0.0001f) ||
+               (candidateStart.DistanceSquaredTo(existingEnd) < 0.0001f &&
+                candidateEnd.DistanceSquaredTo(existingStart) < 0.0001f);
     }
 
     private static void PlanarizeRoadNetwork(

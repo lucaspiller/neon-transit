@@ -377,7 +377,8 @@ public static class OrganicRoadTopology
         float minimumLeafSegmentLength,
         int maximumIntersectionDegree)
     {
-        PlanarizedNetwork cleaned = DeduplicateSegments(network);
+        PlanarizedNetwork cleaned = CollapseNearDuplicateCorridors(network);
+        cleaned = DeduplicateSegments(cleaned);
         cleaned = PruneShortLeafSegments(cleaned, minimumLeafSegmentLength);
         cleaned = CapIntersectionDegree(cleaned, maximumIntersectionDegree);
         cleaned = PruneShortLeafSegments(cleaned, minimumLeafSegmentLength);
@@ -562,6 +563,271 @@ public static class OrganicRoadTopology
                 .ToList());
     }
 
+    private static PlanarizedNetwork CollapseNearDuplicateCorridors(PlanarizedNetwork network)
+    {
+        const float endpointSnapDistance = 3.5f;
+        const float endpointSnapDistanceSquared = endpointSnapDistance * endpointSnapDistance;
+        Dictionary<int, TopologyNode> nodeLookup = network.Nodes.ToDictionary(node => node.Id);
+        Dictionary<int, int> degreeMap = BuildDegreeMap(network.Segments);
+        List<TopologyNode> anchorNodes = network.Nodes
+            .Where(node => degreeMap.GetValueOrDefault(node.Id) != 2)
+            .OrderBy(node => node.Id)
+            .ToList();
+
+        var remappedNodeIds = network.Nodes.ToDictionary(node => node.Id, node => node.Id);
+        float cellSize = endpointSnapDistance;
+        var anchorBuckets = new Dictionary<(int X, int Z), List<TopologyNode>>();
+        foreach (TopologyNode anchorNode in anchorNodes)
+        {
+            int anchorId = ResolveNodeId(remappedNodeIds, anchorNode.Id);
+            (int cellX, int cellZ) = ((int)MathF.Floor(anchorNode.X / cellSize), (int)MathF.Floor(anchorNode.Z / cellSize));
+
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                for (int dz = -1; dz <= 1; dz++)
+                {
+                    if (!anchorBuckets.TryGetValue((cellX + dx, cellZ + dz), out List<TopologyNode>? candidates))
+                    {
+                        continue;
+                    }
+
+                    foreach (TopologyNode candidateNode in candidates)
+                    {
+                        int candidateId = ResolveNodeId(remappedNodeIds, candidateNode.Id);
+                        if (anchorId == candidateId)
+                        {
+                            continue;
+                        }
+
+                        TopologyNode anchor = nodeLookup[anchorId];
+                        TopologyNode candidate = nodeLookup[candidateId];
+                        if (DistanceSquared(anchor.X, anchor.Z, candidate.X, candidate.Z) > endpointSnapDistanceSquared)
+                        {
+                            continue;
+                        }
+
+                        remappedNodeIds[candidateId] = anchorId;
+                    }
+                }
+            }
+
+            if (!anchorBuckets.TryGetValue((cellX, cellZ), out List<TopologyNode>? bucket))
+            {
+                bucket = new List<TopologyNode>();
+                anchorBuckets[(cellX, cellZ)] = bucket;
+            }
+
+            bucket.Add(anchorNode);
+        }
+
+        List<TopologySegment> remappedSegments = network.Segments
+            .Select(segment => new TopologySegment(
+                ResolveNodeId(remappedNodeIds, segment.FromId),
+                ResolveNodeId(remappedNodeIds, segment.ToId),
+                segment.IsArterial))
+            .Where(segment => segment.FromId != segment.ToId)
+            .ToList();
+
+        PlanarizedNetwork collapsed = FinalizeNetwork(network.Nodes, remappedSegments);
+        return RemoveBypassPaths(collapsed);
+    }
+
+    private static PlanarizedNetwork RemoveBypassPaths(PlanarizedNetwork network)
+    {
+        Dictionary<int, TopologyNode> nodeLookup = network.Nodes.ToDictionary(node => node.Id);
+        Dictionary<int, int> degreeMap = BuildDegreeMap(network.Segments);
+        var adjacency = BuildAdjacency(network.Segments);
+        var removedSegments = new HashSet<(int From, int To)>();
+
+        foreach (TopologySegment directSegment in network.Segments
+            .OrderByDescending(segment => segment.IsArterial)
+            .ThenBy(segment => Math.Min(segment.FromId, segment.ToId))
+            .ThenBy(segment => Math.Max(segment.FromId, segment.ToId)))
+        {
+            if (removedSegments.Contains(NormalizeEdge(directSegment.FromId, directSegment.ToId)))
+            {
+                continue;
+            }
+
+            if (!TryFindBypassPath(
+                directSegment,
+                adjacency,
+                nodeLookup,
+                degreeMap,
+                removedSegments,
+                out List<TopologySegment>? bypassSegments))
+            {
+                continue;
+            }
+
+            foreach (TopologySegment bypassSegment in bypassSegments!)
+            {
+                removedSegments.Add(NormalizeEdge(bypassSegment.FromId, bypassSegment.ToId));
+            }
+        }
+
+        List<TopologySegment> keptSegments = network.Segments
+            .Where(segment => !removedSegments.Contains(NormalizeEdge(segment.FromId, segment.ToId)))
+            .ToList();
+
+        return FinalizeNetwork(network.Nodes, keptSegments);
+    }
+
+    private static bool TryFindBypassPath(
+        TopologySegment directSegment,
+        Dictionary<int, List<TopologySegment>> adjacency,
+        IReadOnlyDictionary<int, TopologyNode> nodeLookup,
+        Dictionary<int, int> degreeMap,
+        HashSet<(int From, int To)> removedSegments,
+        out List<TopologySegment>? bypassSegments)
+    {
+        const int maximumBypassHops = 4;
+        const float maximumBypassLengthRatio = 2.05f;
+        const float maximumIntermediateDeviation = 12.0f;
+
+        bypassSegments = null;
+        float directLength = SegmentLength(nodeLookup, directSegment);
+        if (directLength <= 0.0001f)
+        {
+            return false;
+        }
+
+        var currentPath = new List<TopologySegment>(maximumBypassHops);
+        var visitedNodes = new HashSet<int> { directSegment.FromId };
+        return TryFindBypassPathRecursive(
+            directSegment,
+            directSegment.FromId,
+            adjacency,
+            nodeLookup,
+            degreeMap,
+            removedSegments,
+            visitedNodes,
+            currentPath,
+            currentLength: 0f,
+            directLength,
+            maximumBypassHops,
+            maximumBypassLengthRatio,
+            maximumIntermediateDeviation,
+            out bypassSegments);
+    }
+
+    private static bool TryFindBypassPathRecursive(
+        TopologySegment directSegment,
+        int currentNodeId,
+        Dictionary<int, List<TopologySegment>> adjacency,
+        IReadOnlyDictionary<int, TopologyNode> nodeLookup,
+        Dictionary<int, int> degreeMap,
+        HashSet<(int From, int To)> removedSegments,
+        HashSet<int> visitedNodes,
+        List<TopologySegment> currentPath,
+        float currentLength,
+        float directLength,
+        int remainingHops,
+        float maximumBypassLengthRatio,
+        float maximumIntermediateDeviation,
+        out List<TopologySegment>? bypassSegments)
+    {
+        bypassSegments = null;
+        if (remainingHops == 0)
+        {
+            return false;
+        }
+
+        (int from, int to) directKey = NormalizeEdge(directSegment.FromId, directSegment.ToId);
+        foreach (TopologySegment candidate in adjacency.GetValueOrDefault(currentNodeId) ?? new List<TopologySegment>())
+        {
+            (int from, int to) candidateKey = NormalizeEdge(candidate.FromId, candidate.ToId);
+            if (candidateKey == directKey || removedSegments.Contains(candidateKey))
+            {
+                continue;
+            }
+
+            int nextNodeId = candidate.FromId == currentNodeId ? candidate.ToId : candidate.FromId;
+            if (visitedNodes.Contains(nextNodeId))
+            {
+                continue;
+            }
+
+            float nextLength = currentLength + SegmentLength(nodeLookup, candidate);
+            if (nextLength > directLength * maximumBypassLengthRatio)
+            {
+                continue;
+            }
+
+            bool reachesTarget = nextNodeId == directSegment.ToId;
+            if (!reachesTarget)
+            {
+                if (degreeMap.GetValueOrDefault(nextNodeId) > 3 ||
+                    DistancePointToSegment(nodeLookup[nextNodeId], nodeLookup[directSegment.FromId], nodeLookup[directSegment.ToId]) > maximumIntermediateDeviation)
+                {
+                    continue;
+                }
+            }
+
+            currentPath.Add(candidate);
+            if (reachesTarget)
+            {
+                if (currentPath.Count >= 2)
+                {
+                    bypassSegments = currentPath.ToList();
+                    return true;
+                }
+
+                currentPath.RemoveAt(currentPath.Count - 1);
+                continue;
+            }
+
+            visitedNodes.Add(nextNodeId);
+            if (TryFindBypassPathRecursive(
+                directSegment,
+                nextNodeId,
+                adjacency,
+                nodeLookup,
+                degreeMap,
+                removedSegments,
+                visitedNodes,
+                currentPath,
+                nextLength,
+                directLength,
+                remainingHops - 1,
+                maximumBypassLengthRatio,
+                maximumIntermediateDeviation,
+                out bypassSegments))
+            {
+                return true;
+            }
+
+            visitedNodes.Remove(nextNodeId);
+            currentPath.RemoveAt(currentPath.Count - 1);
+        }
+
+        return false;
+    }
+
+    private static Dictionary<int, List<TopologySegment>> BuildAdjacency(IReadOnlyList<TopologySegment> segments)
+    {
+        var adjacency = new Dictionary<int, List<TopologySegment>>();
+        foreach (TopologySegment segment in segments)
+        {
+            if (!adjacency.TryGetValue(segment.FromId, out List<TopologySegment>? fromList))
+            {
+                fromList = new List<TopologySegment>();
+                adjacency[segment.FromId] = fromList;
+            }
+
+            if (!adjacency.TryGetValue(segment.ToId, out List<TopologySegment>? toList))
+            {
+                toList = new List<TopologySegment>();
+                adjacency[segment.ToId] = toList;
+            }
+
+            fromList.Add(segment);
+            toList.Add(segment);
+        }
+
+        return adjacency;
+    }
+
     private static PlanarizedNetwork PruneShortLeafSegments(
         PlanarizedNetwork network,
         float minimumLeafSegmentLength)
@@ -661,6 +927,26 @@ public static class OrganicRoadTopology
         return MathF.Sqrt(DistanceSquared(from.X, from.Z, to.X, to.Z));
     }
 
+    private static float DistancePointToSegment(
+        TopologyNode point,
+        TopologyNode from,
+        TopologyNode to)
+    {
+        float dx = to.X - from.X;
+        float dz = to.Z - from.Z;
+        float lengthSquared = dx * dx + dz * dz;
+        if (lengthSquared <= 0.0001f)
+        {
+            return MathF.Sqrt(DistanceSquared(point.X, point.Z, from.X, from.Z));
+        }
+
+        float t = ((point.X - from.X) * dx + (point.Z - from.Z) * dz) / lengthSquared;
+        t = Math.Clamp(t, 0f, 1f);
+        float projectedX = from.X + dx * t;
+        float projectedZ = from.Z + dz * t;
+        return MathF.Sqrt(DistanceSquared(point.X, point.Z, projectedX, projectedZ));
+    }
+
     private static PlanarizedNetwork FinalizeNetwork(
         IReadOnlyList<TopologyNode> allNodes,
         List<TopologySegment> segments)
@@ -747,6 +1033,17 @@ public static class OrganicRoadTopology
         return true;
     }
 
+    private static int ResolveNodeId(Dictionary<int, int> remappedNodeIds, int nodeId)
+    {
+        int current = nodeId;
+        while (remappedNodeIds.TryGetValue(current, out int next) && next != current)
+        {
+            current = next;
+        }
+
+        return current;
+    }
+
     private static bool TryIntersect(
         TopologyNode a0,
         TopologyNode a1,
@@ -826,4 +1123,5 @@ public static class OrganicRoadTopology
             return hash.ToHashCode();
         }
     }
+
 }

@@ -2,6 +2,7 @@ using Godot;
 using NeonTransit.Simulation;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 
 namespace NeonTransit;
@@ -743,6 +744,7 @@ public static partial class OrganicRoadGenerator
         List<RoadSegment> segments,
         Func<float, float, float> sampleTerrainHeight)
     {
+        var phaseTimer = Stopwatch.StartNew();
         var topologyNodes = new List<OrganicRoadTopology.TopologyNode>(nodes.Count);
         foreach (RoadNode node in nodes)
         {
@@ -762,13 +764,16 @@ public static partial class OrganicRoadGenerator
             topologyNodes,
             topologySegments,
             snapTolerance: 1.0f);
+        GD.Print($"[topology] planarize nodes={planarized.Nodes.Count} segments={planarized.Segments.Count} elapsed_ms={phaseTimer.ElapsedMilliseconds}");
         planarized = OrganicRoadTopology.EnforceMinimumIntersectionSpacing(
             planarized,
             minimumSpacing: MinimumIntersectionSpacing);
+        GD.Print($"[topology] spacing nodes={planarized.Nodes.Count} segments={planarized.Segments.Count} elapsed_ms={phaseTimer.ElapsedMilliseconds}");
         planarized = OrganicRoadTopology.CleanupResolvedTopology(
             planarized,
             minimumLeafSegmentLength: MinimumResolvedLeafSegmentLength,
             maximumIntersectionDegree: MaximumResolvedIntersectionDegree);
+        GD.Print($"[topology] cleanup nodes={planarized.Nodes.Count} segments={planarized.Segments.Count} elapsed_ms={phaseTimer.ElapsedMilliseconds}");
 
         var originalNodes = new Dictionary<int, RoadNode>();
         foreach (RoadNode node in nodes)

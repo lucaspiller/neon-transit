@@ -209,6 +209,171 @@ public class OrganicRoadTopologyTests
     }
 
     [Fact]
+    public void CleanupResolvedTopology_CollapsesNearParallelDuplicateCorridors()
+    {
+        var network = new OrganicRoadTopology.PlanarizedNetwork(
+            new[]
+            {
+                new OrganicRoadTopology.TopologyNode(0, 0f, 0f),
+                new OrganicRoadTopology.TopologyNode(1, 20f, 0f),
+                new OrganicRoadTopology.TopologyNode(2, 1.5f, 1.0f),
+                new OrganicRoadTopology.TopologyNode(3, 21.0f, 1.2f),
+            }.ToList(),
+            new[]
+            {
+                new OrganicRoadTopology.TopologySegment(0, 1, true),
+                new OrganicRoadTopology.TopologySegment(2, 3, false),
+            }.ToList());
+
+        OrganicRoadTopology.PlanarizedNetwork cleaned = OrganicRoadTopology.CleanupResolvedTopology(
+            network,
+            minimumLeafSegmentLength: 4.0f,
+            maximumIntersectionDegree: 4);
+
+        Assert.Single(cleaned.Segments);
+        Assert.True(cleaned.Segments[0].IsArterial);
+        Assert.Equal(2, cleaned.Nodes.Count);
+    }
+
+    [Fact]
+    public void CleanupResolvedTopology_RemovesDuplicateCorridorChainsBetweenSameAnchors()
+    {
+        var network = new OrganicRoadTopology.PlanarizedNetwork(
+            new[]
+            {
+                new OrganicRoadTopology.TopologyNode(0, 0f, 0f),
+                new OrganicRoadTopology.TopologyNode(1, 20f, 0f),
+                new OrganicRoadTopology.TopologyNode(2, 1.5f, 1.0f),
+                new OrganicRoadTopology.TopologyNode(3, 10f, 1.2f),
+                new OrganicRoadTopology.TopologyNode(4, 21.0f, 1.1f),
+            }.ToList(),
+            new[]
+            {
+                new OrganicRoadTopology.TopologySegment(0, 1, true),
+                new OrganicRoadTopology.TopologySegment(2, 3, false),
+                new OrganicRoadTopology.TopologySegment(3, 4, false),
+            }.ToList());
+
+        OrganicRoadTopology.PlanarizedNetwork cleaned = OrganicRoadTopology.CleanupResolvedTopology(
+            network,
+            minimumLeafSegmentLength: 4.0f,
+            maximumIntersectionDegree: 4);
+
+        Assert.Single(cleaned.Segments);
+        Assert.Equal(2, cleaned.Nodes.Count);
+    }
+
+    [Fact]
+    public void CleanupResolvedTopology_RemovesDuplicateCorridorChainWhenOneEndIsSplitByTinyNode()
+    {
+        var network = new OrganicRoadTopology.PlanarizedNetwork(
+            new[]
+            {
+                new OrganicRoadTopology.TopologyNode(0, 0f, 0f),
+                new OrganicRoadTopology.TopologyNode(1, 20f, 0f),
+                new OrganicRoadTopology.TopologyNode(2, 1.2f, 0.8f),
+                new OrganicRoadTopology.TopologyNode(3, 10f, 1.1f),
+                new OrganicRoadTopology.TopologyNode(4, 21.0f, 1.0f),
+            }.ToList(),
+            new[]
+            {
+                new OrganicRoadTopology.TopologySegment(0, 1, true),
+                new OrganicRoadTopology.TopologySegment(0, 2, false),
+                new OrganicRoadTopology.TopologySegment(2, 3, false),
+                new OrganicRoadTopology.TopologySegment(3, 4, false),
+            }.ToList());
+
+        OrganicRoadTopology.PlanarizedNetwork cleaned = OrganicRoadTopology.CleanupResolvedTopology(
+            network,
+            minimumLeafSegmentLength: 4.0f,
+            maximumIntersectionDegree: 4);
+
+        Assert.Single(cleaned.Segments);
+        Assert.True(cleaned.Segments[0].IsArterial);
+        Assert.Equal(2, cleaned.Nodes.Count);
+    }
+
+    [Fact]
+    public void CleanupResolvedTopology_RemovesLoggedArterialTriangleDuplicate()
+    {
+        var network = new OrganicRoadTopology.PlanarizedNetwork(
+            new[]
+            {
+                new OrganicRoadTopology.TopologyNode(26, -136.352f, 197.072f),
+                new OrganicRoadTopology.TopologyNode(48, -117.73f, 188.71f),
+                new OrganicRoadTopology.TopologyNode(92, -111.154f, 178.978f),
+            }.ToList(),
+            new[]
+            {
+                new OrganicRoadTopology.TopologySegment(26, 92, true),
+                new OrganicRoadTopology.TopologySegment(26, 48, true),
+                new OrganicRoadTopology.TopologySegment(48, 92, true),
+            }.ToList());
+
+        OrganicRoadTopology.PlanarizedNetwork cleaned = OrganicRoadTopology.CleanupResolvedTopology(
+            network,
+            minimumLeafSegmentLength: 4.0f,
+            maximumIntersectionDegree: 4);
+
+        Assert.Single(cleaned.Segments);
+        Assert.Contains(cleaned.Segments, segment => segment.FromId == 26 && segment.ToId == 92 && segment.IsArterial);
+    }
+
+    [Fact]
+    public void CleanupResolvedTopology_RemovesLoggedLocalTriangleDuplicate()
+    {
+        var network = new OrganicRoadTopology.PlanarizedNetwork(
+            new[]
+            {
+                new OrganicRoadTopology.TopologyNode(303, -11.653f, 149.165f),
+                new OrganicRoadTopology.TopologyNode(307, -24.583f, 149.828f),
+                new OrganicRoadTopology.TopologyNode(313, -31.428f, 156.614f),
+            }.ToList(),
+            new[]
+            {
+                new OrganicRoadTopology.TopologySegment(303, 307, false),
+                new OrganicRoadTopology.TopologySegment(307, 313, false),
+                new OrganicRoadTopology.TopologySegment(303, 313, false),
+            }.ToList());
+
+        OrganicRoadTopology.PlanarizedNetwork cleaned = OrganicRoadTopology.CleanupResolvedTopology(
+            network,
+            minimumLeafSegmentLength: 4.0f,
+            maximumIntersectionDegree: 4);
+
+        Assert.Single(cleaned.Segments);
+        Assert.Contains(cleaned.Segments, segment => segment.FromId == 303 && segment.ToId == 313 && !segment.IsArterial);
+    }
+
+    [Fact]
+    public void CleanupResolvedTopology_RemovesLoggedLocalThreeHopDuplicate()
+    {
+        var network = new OrganicRoadTopology.PlanarizedNetwork(
+            new[]
+            {
+                new OrganicRoadTopology.TopologyNode(20, -81.728f, 151.099f),
+                new OrganicRoadTopology.TopologyNode(315, -86.274f, 161.216f),
+                new OrganicRoadTopology.TopologyNode(91, -81.802f, 179.24f),
+                new OrganicRoadTopology.TopologyNode(142, -79.795f, 170.834f),
+            }.ToList(),
+            new[]
+            {
+                new OrganicRoadTopology.TopologySegment(20, 315, false),
+                new OrganicRoadTopology.TopologySegment(91, 315, false),
+                new OrganicRoadTopology.TopologySegment(91, 142, false),
+                new OrganicRoadTopology.TopologySegment(20, 142, false),
+            }.ToList());
+
+        OrganicRoadTopology.PlanarizedNetwork cleaned = OrganicRoadTopology.CleanupResolvedTopology(
+            network,
+            minimumLeafSegmentLength: 4.0f,
+            maximumIntersectionDegree: 4);
+
+        Assert.Single(cleaned.Segments);
+        Assert.Contains(cleaned.Segments, segment => segment.FromId == 20 && segment.ToId == 142 && !segment.IsArterial);
+    }
+
+    [Fact]
     public void CleanupResolvedTopology_PrunesShortDeadEndSpurs()
     {
         var network = new OrganicRoadTopology.PlanarizedNetwork(

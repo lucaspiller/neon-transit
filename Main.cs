@@ -78,20 +78,27 @@ public partial class Main : Node3D
 
     public override void _UnhandledInput(InputEvent @event)
     {
-        if (_simulationManager == null)
-        {
-            return;
-        }
-
         if (@event is not InputEventMouseButton mouseButton
-            || !mouseButton.Pressed
-            || mouseButton.ButtonIndex != MouseButton.Left)
+            || !mouseButton.Pressed)
         {
             return;
         }
 
         Camera3D? camera = GetViewport().GetCamera3D();
         if (camera == null)
+        {
+            return;
+        }
+
+        if (_sceneDebugOptions.Enabled
+            && mouseButton.ButtonIndex == MouseButton.Right
+            && TryLogRoadAtCursor(camera, mouseButton.Position))
+        {
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
+        if (_simulationManager == null || mouseButton.ButtonIndex != MouseButton.Left)
         {
             return;
         }
@@ -112,6 +119,61 @@ public partial class Main : Node3D
         }
 
         _simulationManager.ClearSelectedPerson();
+    }
+
+    private bool TryLogRoadAtCursor(Camera3D camera, Vector2 screenPosition)
+    {
+        if (!_cityGenerator.RoadNetwork.HasValue)
+        {
+            return false;
+        }
+
+        OrganicRoadGenerator.OrganicRoadNetwork network = _cityGenerator.RoadNetwork.Value;
+        var projectedProfiles = new List<IReadOnlyList<Vector2>>(network.SegmentProfiles.Count);
+        var segmentIndices = new List<int>(network.SegmentProfiles.Count);
+
+        for (int segmentIndex = 0; segmentIndex < network.SegmentProfiles.Count; segmentIndex++)
+        {
+            List<Vector3> profile = network.SegmentProfiles[segmentIndex];
+            var projectedProfile = new List<Vector2>(profile.Count);
+            bool visiblePointFound = false;
+
+            foreach (Vector3 point in profile)
+            {
+                if (camera.IsPositionBehind(point))
+                {
+                    continue;
+                }
+
+                projectedProfile.Add(camera.UnprojectPosition(point));
+                visiblePointFound = true;
+            }
+
+            if (!visiblePointFound || projectedProfile.Count < 2)
+            {
+                continue;
+            }
+
+            projectedProfiles.Add(projectedProfile);
+            segmentIndices.Add(segmentIndex);
+        }
+
+        if (!OrganicRoadGenerator.TryFindClosestRoadInScreenSpace(
+            projectedProfiles,
+            screenPosition,
+            maxDistancePixels: 12f,
+            out int projectedSegmentIndex,
+            out float distancePixels))
+        {
+            GD.Print($"[debug-road] no_match screen=({screenPosition.X:0.##},{screenPosition.Y:0.##})");
+            return false;
+        }
+
+        int roadSegmentIndex = segmentIndices[projectedSegmentIndex];
+        GD.Print(
+            $"{OrganicRoadGenerator.DescribeRoadForDebug(network, roadSegmentIndex)} " +
+            $"screen_distance={distancePixels:0.##}");
+        return true;
     }
 
     private void OnGenerateRequested()

@@ -21,6 +21,7 @@ public sealed class DebugAutomationHost
     private readonly Queue<Command> _commands = new();
     private State _state = State.NotStarted;
     private double _remainingWaitSeconds;
+    private int _remainingWaitFrames;
 
     public DebugAutomationHost(
         string scriptFilePath,
@@ -73,6 +74,12 @@ public sealed class DebugAutomationHost
             {
                 RequireArity(arguments, 1, "wait(seconds)");
                 QueueWait(ReadNumber(arguments, 0, "wait(seconds)"));
+                return DynValue.Nil;
+            });
+            script.Globals["wait_frames"] = DynValue.NewCallback((context, arguments) =>
+            {
+                RequireArity(arguments, 1, "wait_frames(count)");
+                QueueWaitFrames(ReadFrameCount(arguments, 0, "wait_frames(count)"));
                 return DynValue.Nil;
             });
             script.Globals["capture"] = DynValue.NewCallback((context, arguments) =>
@@ -161,6 +168,12 @@ public sealed class DebugAutomationHost
             return;
         }
 
+        if (_remainingWaitFrames > 0)
+        {
+            _remainingWaitFrames--;
+            return;
+        }
+
         if (_commands.Count == 0)
         {
             _state = State.Complete;
@@ -175,6 +188,9 @@ public sealed class DebugAutomationHost
                 break;
             case CommandKind.Wait:
                 _remainingWaitSeconds = Math.Max(0.0, command.Number);
+                break;
+            case CommandKind.WaitFrames:
+                _remainingWaitFrames = Math.Max(0, (int)command.Number);
                 break;
             case CommandKind.Capture:
                 _capture(command.Text!);
@@ -216,6 +232,11 @@ public sealed class DebugAutomationHost
     private void QueueWait(double seconds)
     {
         _commands.Enqueue(new Command(CommandKind.Wait, null, seconds));
+    }
+
+    private void QueueWaitFrames(int frameCount)
+    {
+        _commands.Enqueue(new Command(CommandKind.WaitFrames, null, frameCount));
     }
 
     private void QueueCapture(string path)
@@ -288,6 +309,17 @@ public sealed class DebugAutomationHost
         return arguments[index].Number;
     }
 
+    private static int ReadFrameCount(CallbackArguments arguments, int index, string signature)
+    {
+        double value = ReadNumber(arguments, index, signature);
+        if (value < 0 || value != Math.Truncate(value))
+        {
+            throw new ScriptRuntimeException($"{signature} expects argument {index + 1} to be a non-negative integer.");
+        }
+
+        return (int)value;
+    }
+
     private static string ReadString(CallbackArguments arguments, int index, string signature)
     {
         if (arguments[index].Type != DataType.String)
@@ -329,6 +361,7 @@ public sealed class DebugAutomationHost
     {
         Log,
         Wait,
+        WaitFrames,
         Capture,
         SetBuildingsVisible,
         SetRoadsVisible,

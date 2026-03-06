@@ -19,6 +19,7 @@ Use these commands when changing the C# side of the repo:
 ```bash
 dotnet restore NeonTransit.sln
 dotnet build NeonTransit.sln
+dotnet test Tests/NeonTransit.Tests.csproj
 ```
 
 Open the folder in the editor or run it with:
@@ -27,7 +28,7 @@ Open the folder in the editor or run it with:
 godot --path .
 ```
 
-For rendering bugs, use the built-in scene automation mode instead of guessing. It logs terrain/road/building counts, loads a Lua script, and can auto-quit so the run is bounded.
+For rendering bugs, use the built-in scene automation mode instead of guessing. It logs terrain/road/building counts, loads a Lua script, and can auto-quit so the run is bounded. The full scripting and test-suite workflow is documented in `docs/lua-automation.md`.
 
 Use the custom flags after `--`, otherwise Godot won't pass them through to `OS.GetCmdlineUserArgs()`.
 
@@ -44,12 +45,14 @@ Useful fixtures:
 - `docs/plans/fixtures/debug-script-smoke.lua`: minimal Lua host smoke test
 - `docs/plans/fixtures/debug-script-hide-buildings.lua`: isolate terrain and roads
 - `docs/plans/fixtures/debug-script-repro.lua`: frame, pan, zoom, and capture a repro sequence
+- `docs/plans/fixtures/debug-script-flicker-repro.lua`: capture a short frame-by-frame zoom sequence for flicker investigation
 - `--debug-autoquit <seconds>`: exit cleanly after a bounded run
 
 The Lua API currently exposes:
 
 - `log(message)`
 - `wait(seconds)`
+- `wait_frames(count)`
 - `capture(path)`
 - `quit()`
 - `scene.hide_buildings(hidden)`
@@ -59,6 +62,8 @@ The Lua API currently exposes:
 - `camera.zoom(value)`
 - `camera.zoom_by(delta)`
 - `camera.rotate(degrees)`
+
+For suite-driven automation, use `Tests/AGENTS.md` and `dotnet test Tests/NeonTransit.Tests.csproj`. Visual tests compare captured screenshots against fixtures under `Tests/Fixtures/Visual/`.
 
 ## Assumptions
 

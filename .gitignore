@@ -14,3 +14,4 @@ obj/
 !.vscode/launch.json
 docs/chats/
 .codex-task-logs
+Tests/_artifacts/

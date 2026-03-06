@@ -1,0 +1,8 @@
+camera.frame()
+wait(1.0)
+camera.zoom(25)
+wait_frames(1)
+capture("{{OUTPUT_DIR}}/zoom-frame-01.png")
+wait_frames(7)
+capture("{{OUTPUT_DIR}}/zoom-frame-08.png")
+quit()

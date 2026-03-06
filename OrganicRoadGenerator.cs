@@ -6,35 +6,8 @@ using System.Linq;
 
 namespace NeonTransit;
 
-public static class OrganicRoadGenerator
+public static partial class OrganicRoadGenerator
 {
-    public struct RoadNode
-    {
-        public int Id;
-        public Vector3 Position;
-        public bool IsArterial;
-        public bool IsDistrictCentre;
-        public int DistrictId;
-    }
-
-    public struct RoadSegment
-    {
-        public int FromNodeId;
-        public int ToNodeId;
-        public bool IsArterial;
-    }
-
-    public struct OrganicRoadNetwork
-    {
-        public Node3D RootNode;
-        public List<RoadNode> Nodes;
-        public List<RoadSegment> Segments;
-        public List<List<Vector3>> SegmentProfiles;
-    }
-
-    private const float LaneWidth = 1.1f;
-    private const float LaneGap = 0.25f;
-    private const float RoadShoulder = 0.5f;
     private const float ArterialWaypointInterval = 30f;
     private const float LocalBranchLength = 25f;
     private const float SnapDistance = 15f;
@@ -44,12 +17,6 @@ public static class OrganicRoadGenerator
     private const float ParallelRoadAngleThreshold = Mathf.Pi / 8f;
     private const float MinimumIntersectionSpacing = 14f;
     private const float IntersectionApproachIgnoreDistance = 7.5f;
-
-    public static float SurfaceWidth(bool isArterial)
-    {
-        float totalWidth = LaneWidth * 2f + LaneGap + RoadShoulder * 2f;
-        return isArterial ? totalWidth : totalWidth * 0.75f;
-    }
 
     public static OrganicRoadNetwork Generate(
         float citySize,
@@ -216,6 +183,7 @@ public static class OrganicRoadGenerator
                 FromNodeId = previousNodeId,
                 ToNodeId = nodeId,
                 IsArterial = true,
+                Class = RoadClass.Medium,
             });
             previousNodeId = nodeId;
         }
@@ -225,6 +193,7 @@ public static class OrganicRoadGenerator
             FromNodeId = previousNodeId,
             ToNodeId = toDistrictNodeId,
             IsArterial = true,
+            Class = RoadClass.Medium,
         });
     }
 
@@ -366,6 +335,7 @@ public static class OrganicRoadGenerator
             FromNodeId = previousNodeId,
             ToNodeId = nodeId,
             IsArterial = false,
+            Class = RoadClass.Small,
         });
 
         previousNodeId = nodeId;
@@ -617,6 +587,7 @@ public static class OrganicRoadGenerator
                     FromNodeId = leafId,
                     ToNodeId = bestTarget,
                     IsArterial = false,
+                    Class = RoadClass.Small,
                 });
                 snapped.Add(leafId);
             }
@@ -844,6 +815,7 @@ public static class OrganicRoadGenerator
                 FromNodeId = segment.FromId,
                 ToNodeId = segment.ToId,
                 IsArterial = segment.IsArterial,
+                Class = ResolveRoadClass(segment.IsArterial),
             });
         }
     }

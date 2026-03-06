@@ -36,8 +36,12 @@ public static class RoadGraphBuilder
         for (int segmentIndex = 0; segmentIndex < network.Segments.Count; segmentIndex++)
         {
             var segment = network.Segments[segmentIndex];
-            int lanes = segment.IsArterial ? 2 : 1;
+            OrganicRoadGenerator.RoadClass sourceRoadClass = segment.Class;
+            RoadGraph.RoadClass roadClass = ToGraphRoadClass(sourceRoadClass);
+            int lanesPerDirection = sourceRoadClass == OrganicRoadGenerator.RoadClass.Medium ? 2 : 1;
             float speed = segment.IsArterial ? arterialSpeed : sideStreetSpeed;
+            bool overtakingAllowed = sourceRoadClass == OrganicRoadGenerator.RoadClass.Medium;
+            float renderedWidth = OrganicRoadGenerator.SurfaceWidth(sourceRoadClass);
             var profile = network.SegmentProfiles[segmentIndex]
                 .Select(point => new RoadSurfacePath.Point3(point.X, point.Y, point.Z))
                 .ToList();
@@ -77,13 +81,17 @@ public static class RoadGraphBuilder
                     Id = nextEdgeId++,
                     FromNodeId = nodeIds[i],
                     ToNodeId = nodeIds[i + 1],
-                    LanesForward = lanes,
+                    Class = roadClass,
+                    LanesForward = lanesPerDirection,
+                    LanesPerDirection = lanesPerDirection,
+                    OvertakingAllowed = overtakingAllowed,
                     Length = profileSegment.Length,
                     SpeedLimit = speed,
                     Start = fromPos,
                     End = toPos,
                     Direction = direction,
                     Perpendicular = perpendicular,
+                    RenderWidth = renderedWidth,
                 });
 
                 graph.AddEdge(new RoadGraph.Edge
@@ -91,17 +99,28 @@ public static class RoadGraphBuilder
                     Id = nextEdgeId++,
                     FromNodeId = nodeIds[i + 1],
                     ToNodeId = nodeIds[i],
-                    LanesForward = lanes,
+                    Class = roadClass,
+                    LanesForward = lanesPerDirection,
+                    LanesPerDirection = lanesPerDirection,
+                    OvertakingAllowed = overtakingAllowed,
                     Length = profileSegment.Length,
                     SpeedLimit = speed,
                     Start = toPos,
                     End = fromPos,
                     Direction = -direction,
                     Perpendicular = -perpendicular,
+                    RenderWidth = renderedWidth,
                 });
             }
         }
 
         return graph;
+    }
+
+    private static RoadGraph.RoadClass ToGraphRoadClass(OrganicRoadGenerator.RoadClass roadClass)
+    {
+        return roadClass == OrganicRoadGenerator.RoadClass.Medium
+            ? RoadGraph.RoadClass.Medium
+            : RoadGraph.RoadClass.Small;
     }
 }

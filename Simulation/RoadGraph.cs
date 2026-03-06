@@ -9,6 +9,12 @@ namespace NeonTransit.Simulation;
 /// </summary>
 public class RoadGraph
 {
+    public enum RoadClass
+    {
+        Small,
+        Medium,
+    }
+
     public struct Node
     {
         public int Id;
@@ -24,10 +30,15 @@ public class RoadGraph
         public int Id;
         public int FromNodeId;
         public int ToNodeId;
+        public RoadClass Class;
         /// <summary>Lanes in the direction From→To.</summary>
         public int LanesForward;
+        /// <summary>Lanes in the road's travel direction family.</summary>
+        public int LanesPerDirection;
+        public bool OvertakingAllowed;
         /// <summary>World-space length of this segment.</summary>
         public float Length;
+        public float RenderWidth;
         /// <summary>Speed limit in world units per second.</summary>
         public float SpeedLimit;
         /// <summary>Start position in world space.</summary>

@@ -33,6 +33,9 @@ This task makes the rest of the plan easier. Right now a lot of traffic behaviou
 - Modify: `OrganicRoadGenerator.cs`
 - Modify: `Simulation/RoadGraph.cs`
 - Modify: `Simulation/RoadGraphBuilder.cs`
+- Add: `Simulation/RoadNetworkModel.cs`
+- Modify: `Tests/NeonTransit.Tests.csproj`
+- Add: `Tests/GodotStubs.cs`
 - Test: `Tests/RoadGraphBuilderTests.cs`
 
 **Step 1: Write the failing test**
@@ -74,7 +77,7 @@ Run the targeted test again and make sure it passes.
 **Step 5: Commit**
 
 ```bash
-git add Tests/RoadGraphBuilderTests.cs Simulation/RoadGraph.cs Simulation/RoadGraphBuilder.cs OrganicRoadGenerator.cs
+git add Tests/RoadGraphBuilderTests.cs Tests/NeonTransit.Tests.csproj Tests/GodotStubs.cs Simulation/RoadGraph.cs Simulation/RoadGraphBuilder.cs Simulation/RoadNetworkModel.cs OrganicRoadGenerator.cs docs/plans/2026-03-06-traffic-and-road-readability.md
 git commit -m "Add explicit road class metadata to road graph"
 ```
 

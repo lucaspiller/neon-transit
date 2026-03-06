@@ -78,7 +78,7 @@ public static class NeonMaterials
             new Color(0.03f, 0.05f, 0.09f, 0.72f),
             accent * 0.22f,
             0.95f,
-            transparency: BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass,
+            transparency: BaseMaterial3D.TransparencyEnum.AlphaHash,
             roughness: 0.88f);
     }
 
@@ -89,7 +89,7 @@ public static class NeonMaterials
             new Color(0.03f, 0.05f, 0.09f, 0.72f),
             tint * 0.22f,
             0.95f,
-            transparency: BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass,
+            transparency: BaseMaterial3D.TransparencyEnum.AlphaHash,
             roughness: 0.88f);
     }
 
@@ -100,7 +100,7 @@ public static class NeonMaterials
             new Color(accent.R, accent.G, accent.B, 0.12f),
             accent,
             useAmberAccent ? 1.75f : 1.35f,
-            transparency: BaseMaterial3D.TransparencyEnum.Alpha);
+            transparency: BaseMaterial3D.TransparencyEnum.AlphaHash);
     }
 
     public static StandardMaterial3D BuildingEdge(Color accent)
@@ -111,7 +111,7 @@ public static class NeonMaterials
             new Color(edge.R, edge.G, edge.B, 0.12f),
             edge,
             useAmberAccent ? 1.75f : 1.35f,
-            transparency: BaseMaterial3D.TransparencyEnum.Alpha);
+            transparency: BaseMaterial3D.TransparencyEnum.AlphaHash);
     }
 
     public static StandardMaterial3D PedestrianPath(PedestrianEdgeKind kind)

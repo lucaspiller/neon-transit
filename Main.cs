@@ -8,6 +8,7 @@ public partial class Main : Node3D
     private CityGenerator _cityGenerator = null!;
     private CityUI _ui = null!;
     private SimulationManager? _simulationManager;
+    private DebugAutomationHost? _debugAutomationHost;
     private SceneDebugOptions _sceneDebugOptions;
     private uint _currentSeed;
     private double _debugElapsedSeconds;
@@ -49,7 +50,7 @@ public partial class Main : Node3D
 
         if (_simulationManager == null)
         {
-            HandleDebugAutomation();
+            HandleDebugAutomation(delta);
             return;
         }
 
@@ -71,7 +72,7 @@ public partial class Main : Node3D
             _ui.UpdateSelectedPerson(null);
         }
 
-        HandleDebugAutomation();
+        HandleDebugAutomation(delta);
     }
 
     public override void _UnhandledInput(InputEvent @event)
@@ -120,6 +121,7 @@ public partial class Main : Node3D
     private void GenerateCity(uint seed)
     {
         _currentSeed = seed;
+        _debugAutomationHost = null;
         _ui.SetGenerating(true);
         _cityGenerator.DebugOptions = _sceneDebugOptions;
         _cityGenerator.Generate(seed);
@@ -137,6 +139,7 @@ public partial class Main : Node3D
         }
 
         ApplyDebugPresentation();
+        StartDebugAutomationIfNeeded();
 
         _ui.ShowSeed(seed);
         _ui.SetGenerating(false);
@@ -176,7 +179,18 @@ public partial class Main : Node3D
             $"autoquit={_sceneDebugOptions.AutoQuitSeconds:0.##}");
     }
 
-    private void HandleDebugAutomation()
+    private void StartDebugAutomationIfNeeded()
+    {
+        if (!_sceneDebugOptions.Enabled || string.IsNullOrWhiteSpace(_sceneDebugOptions.ScriptFilePath))
+        {
+            return;
+        }
+
+        _debugAutomationHost = new DebugAutomationHost(_sceneDebugOptions.ScriptFilePath, () => GetTree().Quit());
+        _debugAutomationHost.Start();
+    }
+
+    private void HandleDebugAutomation(double delta)
     {
         if (!_sceneDebugOptions.Enabled)
         {
@@ -187,6 +201,9 @@ public partial class Main : Node3D
         {
             GD.Print($"[debug-scene] auto-quit after {_debugElapsedSeconds:0.00}s");
             GetTree().Quit();
+            return;
         }
+
+        _debugAutomationHost?.Tick(delta);
     }
 }

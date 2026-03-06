@@ -372,6 +372,18 @@ public static class OrganicRoadTopology
         return new PlanarizedNetwork(nodes, segments);
     }
 
+    public static PlanarizedNetwork CleanupResolvedTopology(
+        PlanarizedNetwork network,
+        float minimumLeafSegmentLength,
+        int maximumIntersectionDegree)
+    {
+        PlanarizedNetwork cleaned = DeduplicateSegments(network);
+        cleaned = PruneShortLeafSegments(cleaned, minimumLeafSegmentLength);
+        cleaned = CapIntersectionDegree(cleaned, maximumIntersectionDegree);
+        cleaned = PruneShortLeafSegments(cleaned, minimumLeafSegmentLength);
+        return cleaned;
+    }
+
     public static bool HasCrossingSegments(
         IReadOnlyList<TopologyNode> nodes,
         IReadOnlyList<TopologySegment> segments)
@@ -528,6 +540,141 @@ public static class OrganicRoadTopology
         }
 
         splits.Add(new SplitPoint(t, x, z));
+    }
+
+    private static PlanarizedNetwork DeduplicateSegments(PlanarizedNetwork network)
+    {
+        var mergedSegments = new Dictionary<(int From, int To), bool>();
+        foreach (TopologySegment segment in network.Segments)
+        {
+            (int from, int to) = NormalizeEdge(segment.FromId, segment.ToId);
+            mergedSegments[(from, to)] = mergedSegments.TryGetValue((from, to), out bool existingArterial)
+                ? existingArterial || segment.IsArterial
+                : segment.IsArterial;
+        }
+
+        return FinalizeNetwork(
+            network.Nodes,
+            mergedSegments
+                .OrderBy(pair => pair.Key.From)
+                .ThenBy(pair => pair.Key.To)
+                .Select(pair => new TopologySegment(pair.Key.From, pair.Key.To, pair.Value))
+                .ToList());
+    }
+
+    private static PlanarizedNetwork PruneShortLeafSegments(
+        PlanarizedNetwork network,
+        float minimumLeafSegmentLength)
+    {
+        if (network.Segments.Count == 0)
+        {
+            return network;
+        }
+
+        List<TopologySegment> segments = network.Segments.ToList();
+        Dictionary<int, TopologyNode> nodeLookup = network.Nodes.ToDictionary(node => node.Id);
+
+        bool changed;
+        do
+        {
+            changed = false;
+            Dictionary<int, int> degreeMap = BuildDegreeMap(segments);
+            var keptSegments = new List<TopologySegment>(segments.Count);
+
+            foreach (TopologySegment segment in segments)
+            {
+                float length = SegmentLength(nodeLookup, segment);
+                bool isLeaf = degreeMap.GetValueOrDefault(segment.FromId) <= 1 || degreeMap.GetValueOrDefault(segment.ToId) <= 1;
+                if (isLeaf && length < minimumLeafSegmentLength)
+                {
+                    changed = true;
+                    continue;
+                }
+
+                keptSegments.Add(segment);
+            }
+
+            segments = keptSegments;
+        }
+        while (changed);
+
+        return FinalizeNetwork(network.Nodes, segments);
+    }
+
+    private static PlanarizedNetwork CapIntersectionDegree(
+        PlanarizedNetwork network,
+        int maximumIntersectionDegree)
+    {
+        if (network.Segments.Count == 0)
+        {
+            return network;
+        }
+
+        Dictionary<int, TopologyNode> nodeLookup = network.Nodes.ToDictionary(node => node.Id);
+        List<TopologySegment> segments = network.Segments.ToList();
+
+        bool changed;
+        do
+        {
+            changed = false;
+            Dictionary<int, int> degreeMap = BuildDegreeMap(segments);
+            foreach (int nodeId in degreeMap
+                .Where(pair => pair.Value > maximumIntersectionDegree)
+                .OrderByDescending(pair => pair.Value)
+                .ThenBy(pair => pair.Key)
+                .Select(pair => pair.Key)
+                .ToList())
+            {
+                while (degreeMap.GetValueOrDefault(nodeId) > maximumIntersectionDegree)
+                {
+                    TopologySegment? candidate = segments
+                        .Where(segment => segment.FromId == nodeId || segment.ToId == nodeId)
+                        .OrderBy(segment => segment.IsArterial ? 1 : 0)
+                        .ThenBy(segment => SegmentLength(nodeLookup, segment))
+                        .ThenBy(segment => Math.Max(segment.FromId, segment.ToId))
+                        .ThenBy(segment => Math.Min(segment.FromId, segment.ToId))
+                        .Cast<TopologySegment?>()
+                        .FirstOrDefault();
+
+                    if (!candidate.HasValue)
+                    {
+                        break;
+                    }
+
+                    segments.Remove(candidate.Value);
+                    changed = true;
+                    degreeMap = BuildDegreeMap(segments);
+                }
+            }
+        }
+        while (changed);
+
+        return FinalizeNetwork(network.Nodes, segments);
+    }
+
+    private static float SegmentLength(
+        IReadOnlyDictionary<int, TopologyNode> nodeLookup,
+        TopologySegment segment)
+    {
+        TopologyNode from = nodeLookup[segment.FromId];
+        TopologyNode to = nodeLookup[segment.ToId];
+        return MathF.Sqrt(DistanceSquared(from.X, from.Z, to.X, to.Z));
+    }
+
+    private static PlanarizedNetwork FinalizeNetwork(
+        IReadOnlyList<TopologyNode> allNodes,
+        List<TopologySegment> segments)
+    {
+        var referencedNodeIds = segments
+            .SelectMany(segment => new[] { segment.FromId, segment.ToId })
+            .ToHashSet();
+
+        List<TopologyNode> nodes = allNodes
+            .Where(node => referencedNodeIds.Contains(node.Id))
+            .OrderBy(node => node.Id)
+            .ToList();
+
+        return new PlanarizedNetwork(nodes, segments);
     }
 
     private static Dictionary<int, int> BuildDegreeMap(IReadOnlyList<TopologySegment> segments)

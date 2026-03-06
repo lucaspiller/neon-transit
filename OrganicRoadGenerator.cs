@@ -17,6 +17,8 @@ public static partial class OrganicRoadGenerator
     private const float ParallelRoadAngleThreshold = Mathf.Pi / 8f;
     private const float MinimumIntersectionSpacing = 14f;
     private const float IntersectionApproachIgnoreDistance = 7.5f;
+    private const float MinimumResolvedLeafSegmentLength = 8f;
+    private const int MaximumResolvedIntersectionDegree = 5;
 
     public static OrganicRoadNetwork Generate(
         float citySize,
@@ -763,6 +765,10 @@ public static partial class OrganicRoadGenerator
         planarized = OrganicRoadTopology.EnforceMinimumIntersectionSpacing(
             planarized,
             minimumSpacing: MinimumIntersectionSpacing);
+        planarized = OrganicRoadTopology.CleanupResolvedTopology(
+            planarized,
+            minimumLeafSegmentLength: MinimumResolvedLeafSegmentLength,
+            maximumIntersectionDegree: MaximumResolvedIntersectionDegree);
 
         var originalNodes = new Dictionary<int, RoadNode>();
         foreach (RoadNode node in nodes)

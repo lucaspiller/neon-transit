@@ -184,6 +184,94 @@ public class OrganicRoadTopologyTests
                     $"intersections too close: {nodeA.Id} and {nodeB.Id}")));
     }
 
+    [Fact]
+    public void CleanupResolvedTopology_RemovesDuplicateSegmentsBetweenSameNodes()
+    {
+        var network = new OrganicRoadTopology.PlanarizedNetwork(
+            new[]
+            {
+                new OrganicRoadTopology.TopologyNode(0, 0f, 0f),
+                new OrganicRoadTopology.TopologyNode(1, 10f, 0f),
+            }.ToList(),
+            new[]
+            {
+                new OrganicRoadTopology.TopologySegment(0, 1, false),
+                new OrganicRoadTopology.TopologySegment(0, 1, true),
+            }.ToList());
+
+        OrganicRoadTopology.PlanarizedNetwork cleaned = OrganicRoadTopology.CleanupResolvedTopology(
+            network,
+            minimumLeafSegmentLength: 4.0f,
+            maximumIntersectionDegree: 4);
+
+        Assert.Single(cleaned.Segments);
+        Assert.True(cleaned.Segments[0].IsArterial);
+    }
+
+    [Fact]
+    public void CleanupResolvedTopology_PrunesShortDeadEndSpurs()
+    {
+        var network = new OrganicRoadTopology.PlanarizedNetwork(
+            new[]
+            {
+                new OrganicRoadTopology.TopologyNode(0, 0f, 0f),
+                new OrganicRoadTopology.TopologyNode(1, 10f, 0f),
+                new OrganicRoadTopology.TopologyNode(2, 12f, 0f),
+            }.ToList(),
+            new[]
+            {
+                new OrganicRoadTopology.TopologySegment(0, 1, true),
+                new OrganicRoadTopology.TopologySegment(1, 2, false),
+            }.ToList());
+
+        OrganicRoadTopology.PlanarizedNetwork cleaned = OrganicRoadTopology.CleanupResolvedTopology(
+            network,
+            minimumLeafSegmentLength: 4.0f,
+            maximumIntersectionDegree: 4);
+
+        Assert.Single(cleaned.Segments);
+        Assert.DoesNotContain(cleaned.Segments, segment =>
+            (segment.FromId == 1 && segment.ToId == 2) ||
+            (segment.FromId == 2 && segment.ToId == 1));
+    }
+
+    [Fact]
+    public void CleanupResolvedTopology_CapsOversizedIntersectionDegree()
+    {
+        var nodes = new[]
+        {
+            new OrganicRoadTopology.TopologyNode(0, 0f, 0f),
+            new OrganicRoadTopology.TopologyNode(1, 20f, 0f),
+            new OrganicRoadTopology.TopologyNode(2, -20f, 0f),
+            new OrganicRoadTopology.TopologyNode(3, 0f, 20f),
+            new OrganicRoadTopology.TopologyNode(4, 0f, -20f),
+            new OrganicRoadTopology.TopologyNode(5, 8f, 8f),
+            new OrganicRoadTopology.TopologyNode(6, -8f, 8f),
+            new OrganicRoadTopology.TopologyNode(7, 8f, -8f),
+        };
+
+        var segments = new[]
+        {
+            new OrganicRoadTopology.TopologySegment(0, 1, true),
+            new OrganicRoadTopology.TopologySegment(0, 2, true),
+            new OrganicRoadTopology.TopologySegment(0, 3, true),
+            new OrganicRoadTopology.TopologySegment(0, 4, true),
+            new OrganicRoadTopology.TopologySegment(0, 5, false),
+            new OrganicRoadTopology.TopologySegment(0, 6, false),
+            new OrganicRoadTopology.TopologySegment(0, 7, false),
+        };
+
+        OrganicRoadTopology.PlanarizedNetwork cleaned = OrganicRoadTopology.CleanupResolvedTopology(
+            new OrganicRoadTopology.PlanarizedNetwork(nodes.ToList(), segments.ToList()),
+            minimumLeafSegmentLength: 4.0f,
+            maximumIntersectionDegree: 4);
+
+        int centreDegree = cleaned.Segments.Count(segment => segment.FromId == 0 || segment.ToId == 0);
+        Assert.True(centreDegree <= 4, $"intersection degree was {centreDegree}");
+        Assert.Equal(4, centreDegree);
+        Assert.DoesNotContain(cleaned.Segments, segment => !segment.IsArterial && (segment.FromId == 0 || segment.ToId == 0));
+    }
+
     private static float Distance(OrganicRoadTopology.TopologyNode a, OrganicRoadTopology.TopologyNode b)
     {
         float dx = a.X - b.X;

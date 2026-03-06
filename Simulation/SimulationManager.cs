@@ -6,6 +6,8 @@ namespace NeonTransit.Simulation;
 
 public partial class SimulationManager : Node3D
 {
+    private const float FixedSimulationStep = 1.0f / 60.0f;
+
     public World EcsWorld { get; private set; } = null!;
     public RoadGraph Graph { get; private set; } = null!;
     public PedestrianGraph PedestrianGraph { get; private set; } = null!;
@@ -31,6 +33,7 @@ public partial class SimulationManager : Node3D
     private MeshInstance3D _selectedRouteVisual = null!;
     private Entity _selectedPerson;
     private bool _hasSelectedPerson;
+    private float _simulationAccumulator;
 
     public const float DayLength = 600f;
     public const float MorningStart = 0f;
@@ -59,7 +62,7 @@ public partial class SimulationManager : Node3D
 
         PopulationSpawner.Spawn(EcsWorld, buildings, seed);
 
-        _scheduleSystem = new ScheduleSystem(this);
+        _scheduleSystem = new ScheduleSystem(this, seed);
         _modeChoiceSystem = new ModeChoiceSystem(this);
         _carSpawnSystem = new CarSpawnSystem(this);
         TrafficSystem = new TrafficSystem(this);
@@ -85,7 +88,16 @@ public partial class SimulationManager : Node3D
             return;
         }
 
-        float dt = (float)delta * TimeScale;
+        _simulationAccumulator += (float)delta * TimeScale;
+        while (_simulationAccumulator >= FixedSimulationStep)
+        {
+            AdvanceSimulation(FixedSimulationStep);
+            _simulationAccumulator -= FixedSimulationStep;
+        }
+    }
+
+    private void AdvanceSimulation(float dt)
+    {
         TotalSimTime += dt;
         SimTime += dt;
         if (SimTime >= DayLength)

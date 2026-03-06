@@ -6,6 +6,7 @@ namespace NeonTransit.Simulation;
 
 public class ScheduleSystem
 {
+    private const uint ScheduleSeedSalt = 0x5C4EED01;
     private readonly SimulationManager _sim;
     private const float MorningDepartureWindow = 50.0f;
     private const float LunchDepartureWindow = 20.0f;
@@ -15,10 +16,11 @@ public class ScheduleSystem
     private bool _initialized;
     private readonly RandomNumberGenerator _rng = new();
 
-    public ScheduleSystem(SimulationManager sim)
+    public ScheduleSystem(SimulationManager sim, uint seed)
     {
         _sim = sim;
         _lastPeriod = sim.CurrentPeriod();
+        _rng.Seed = seed ^ ScheduleSeedSalt;
     }
 
     public void Tick(float dt)

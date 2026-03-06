@@ -1,4 +1,6 @@
 using Xunit;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.PixelFormats;
 
 namespace NeonTransit.Tests.Automation;
 
@@ -54,6 +56,10 @@ public sealed class LuaAutomationTests
 
         Assert.Equal(0, result.ExitCode);
         AssertVisualMatch(result, "hide-buildings.png", "hide-buildings.png");
+        AssertRoadMarkingCoverage(
+            Path.Combine(result.OutputDir, "hide-buildings.png"),
+            minimumCyanPixels: 50000,
+            "hide-buildings should show clearer road-class separation and stronger centre markings.");
     }
 
     [Fact]
@@ -69,6 +75,18 @@ public sealed class LuaAutomationTests
         AssertVisualMatch(result, "repro/camera-frame.png", "camera-frame.png");
         AssertVisualMatch(result, "repro/camera-pan.png", "camera-pan.png");
         AssertVisualMatch(result, "repro/camera-zoom.png", "camera-zoom.png");
+        AssertRoadMarkingCoverage(
+            Path.Combine(result.OutputDir, "camera-frame.png"),
+            minimumCyanPixels: 36000,
+            "camera-frame should show wider medium roads with more legible lane structure.");
+        AssertRoadMarkingCoverage(
+            Path.Combine(result.OutputDir, "camera-pan.png"),
+            minimumCyanPixels: 36000,
+            "camera-pan should preserve the stronger divider treatment while panning.");
+        AssertRoadMarkingCoverage(
+            Path.Combine(result.OutputDir, "camera-zoom.png"),
+            minimumCyanPixels: 247000,
+            "camera-zoom should keep the medium-road lane markings legible when zoomed in.");
     }
 
     [Fact]
@@ -115,5 +133,33 @@ public sealed class LuaAutomationTests
         Assert.True(
             comparison.Matches,
             $"{comparison.FailureReason}\nexpected={expectedPath}\nactual={actualPath}\ndiff={comparison.DiffPath ?? "<none>"}\n{result.Output}");
+    }
+
+    private static void AssertRoadMarkingCoverage(string imagePath, int minimumCyanPixels, string expectation)
+    {
+        using Image<Rgba32> image = Image.Load<Rgba32>(imagePath);
+        int cyanPixels = CountCyanRoadPixels(image);
+
+        Assert.True(
+            cyanPixels >= minimumCyanPixels,
+            $"{expectation}\nimage={imagePath}\ncyanPixels={cyanPixels}\nminimum={minimumCyanPixels}");
+    }
+
+    private static int CountCyanRoadPixels(Image<Rgba32> image)
+    {
+        int count = 0;
+        for (int y = 0; y < image.Height; y++)
+        {
+            for (int x = 0; x < image.Width; x++)
+            {
+                Rgba32 pixel = image[x, y];
+                if (pixel.G > 70 && pixel.B > 90 && pixel.R < 50)
+                {
+                    count++;
+                }
+            }
+        }
+
+        return count;
     }
 }

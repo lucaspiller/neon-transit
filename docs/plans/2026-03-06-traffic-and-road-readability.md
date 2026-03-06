@@ -88,6 +88,7 @@ This is the first visible part of the plan. The point is not just prettier roads
 **Files:**
 - Modify: `OrganicRoadGenerator.cs`
 - Modify: `NeonMaterials.cs`
+- Modify: `Simulation/RoadNetworkModel.cs`
 - Test: `Tests/Automation/LuaAutomationTests.cs`
 - Fixture: `Tests/Fixtures/Visual/hide-buildings.png`
 - Fixture: `Tests/Fixtures/Visual/repro/*.png`
@@ -131,7 +132,7 @@ Use the stable-seed captures to refresh the expected screenshots, then rerun the
 **Step 5: Commit**
 
 ```bash
-git add OrganicRoadGenerator.cs NeonMaterials.cs Tests/Automation/LuaAutomationTests.cs Tests/Fixtures/Visual/hide-buildings.png Tests/Fixtures/Visual/repro
+git add OrganicRoadGenerator.cs NeonMaterials.cs Simulation/RoadNetworkModel.cs Tests/Automation/LuaAutomationTests.cs Tests/Fixtures/Visual/hide-buildings.png Tests/Fixtures/Visual/repro docs/plans/2026-03-06-traffic-and-road-readability.md
 git commit -m "Make small and medium roads visually distinct"
 ```
 

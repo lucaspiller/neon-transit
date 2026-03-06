@@ -70,14 +70,17 @@ public static class NeonMaterials
     public static StandardMaterial3D RoadLaneLine()
     {
         return MakeMaterial(
-            new Color(0.10f, 0.44f, 0.62f),
-            CoolEdge,
-            1.4f);
+            new Color(0.12f, 0.50f, 0.68f),
+            CoolEdge.Lerp(new Color(0.30f, 0.88f, 0.98f), 0.3f),
+            1.8f);
     }
 
     public static StandardMaterial3D RoadCentreLine()
     {
-        return RoadLaneLine();
+        return MakeMaterial(
+            new Color(0.14f, 0.58f, 0.78f),
+            new Color(0.34f, 0.92f, 0.98f),
+            2.3f);
     }
 
     public static StandardMaterial3D BuildingBody(bool useAmberAccent = false)

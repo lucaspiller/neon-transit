@@ -5,9 +5,8 @@ namespace NeonTransit;
 
 public static partial class OrganicRoadGenerator
 {
-    private const float LaneWidth = 1.1f;
-    private const float LaneGap = 0.25f;
-    private const float RoadShoulder = 0.5f;
+    private const float SmallRoadWidth = 3.1f;
+    private const float MediumRoadWidth = 6.6f;
 
     public enum RoadClass
     {
@@ -52,7 +51,6 @@ public static partial class OrganicRoadGenerator
 
     public static float SurfaceWidth(RoadClass roadClass)
     {
-        float totalWidth = LaneWidth * 2f + LaneGap + RoadShoulder * 2f;
-        return roadClass == RoadClass.Medium ? totalWidth : totalWidth * 0.75f;
+        return roadClass == RoadClass.Medium ? MediumRoadWidth : SmallRoadWidth;
     }
 }

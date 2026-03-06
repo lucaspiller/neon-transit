@@ -876,14 +876,13 @@ public static partial class OrganicRoadGenerator
         List<RoadSegment> segments,
         Func<float, float, float> sampleTerrainHeight)
     {
-        float totalWidth = LaneWidth * 2f + LaneGap + RoadShoulder * 2f;
         var profiles = new List<List<Vector3>>(segments.Count);
 
         foreach (RoadSegment segment in segments)
         {
             Vector3 start = nodes[segment.FromNodeId].Position;
             Vector3 end = nodes[segment.ToNodeId].Position;
-            float width = segment.IsArterial ? totalWidth : totalWidth * 0.75f;
+            float width = SurfaceWidth(segment.Class);
             List<RoadSurfacePath.Point3> profile = RoadSurfacePath.BuildProfile(
                 start.X,
                 start.Z,
@@ -990,18 +989,20 @@ public static partial class OrganicRoadGenerator
         var arterialSurfaceMaterial = NeonMaterials.RoadSurface();
         var localSurfaceMaterial = NeonMaterials.LocalRoadSurface();
         var lineMaterial = NeonMaterials.RoadLaneLine();
-        float totalWidth = LaneWidth * 2f + LaneGap + RoadShoulder * 2f;
+        var centreLineMaterial = NeonMaterials.RoadCentreLine();
         var arterialSurfaceTool = new SurfaceTool();
         arterialSurfaceTool.Begin(Mesh.PrimitiveType.Triangles);
         var localSurfaceTool = new SurfaceTool();
         localSurfaceTool.Begin(Mesh.PrimitiveType.Triangles);
         var lineTool = new SurfaceTool();
         lineTool.Begin(Mesh.PrimitiveType.Triangles);
+        var centreLineTool = new SurfaceTool();
+        centreLineTool.Begin(Mesh.PrimitiveType.Triangles);
 
         for (int segmentIndex = 0; segmentIndex < segments.Count; segmentIndex++)
         {
             RoadSegment segment = segments[segmentIndex];
-            float width = segment.IsArterial ? totalWidth : totalWidth * 0.75f;
+            float width = SurfaceWidth(segment.Class);
             List<Vector3> profile = segmentProfiles[segmentIndex];
             if (profile.Count < 2)
             {
@@ -1032,16 +1033,70 @@ public static partial class OrganicRoadGenerator
                     profileStart.Y,
                     profileEnd.Y);
 
-                if (!segment.IsArterial)
+                if (segment.Class == RoadClass.Small)
                 {
+                    AddLaneQuad(
+                        centreLineTool,
+                        profileStart,
+                    profileEnd,
+                    perpendicular,
+                    0f,
+                    0.22f,
+                    profileStart.Y + 0.04f,
+                    profileEnd.Y + 0.04f);
                     continue;
                 }
 
-                float laneOffset = LaneWidth / 2f + LaneGap / 2f;
-                float lineWidth = LaneWidth * 0.22f;
-                AddLaneQuad(lineTool, profileStart, profileEnd, perpendicular, -laneOffset, lineWidth, profileStart.Y + 0.03f, profileEnd.Y + 0.03f);
-                AddLaneQuad(lineTool, profileStart, profileEnd, perpendicular, laneOffset, lineWidth, profileStart.Y + 0.03f, profileEnd.Y + 0.03f);
-                AddLaneQuad(lineTool, profileStart, profileEnd, perpendicular, 0f, Mathf.Max(0.08f, LaneGap * 0.5f), profileStart.Y + 0.04f, profileEnd.Y + 0.04f);
+                AddLaneQuad(
+                    centreLineTool,
+                    profileStart,
+                    profileEnd,
+                    perpendicular,
+                    0f,
+                    0.62f,
+                    profileStart.Y + 0.045f,
+                    profileEnd.Y + 0.045f);
+                AddLaneQuad(
+                    centreLineTool,
+                    profileStart,
+                    profileEnd,
+                    perpendicular,
+                    -0.34f,
+                    0.1f,
+                    profileStart.Y + 0.05f,
+                    profileEnd.Y + 0.05f);
+                AddLaneQuad(
+                    centreLineTool,
+                    profileStart,
+                    profileEnd,
+                    perpendicular,
+                    0.34f,
+                    0.1f,
+                    profileStart.Y + 0.05f,
+                    profileEnd.Y + 0.05f);
+
+                AddDashedLaneQuad(
+                    lineTool,
+                    profileStart,
+                    profileEnd,
+                    perpendicular,
+                    -1.15f,
+                    0.16f,
+                    profileStart.Y + 0.035f,
+                    profileEnd.Y + 0.035f,
+                    dashLength: 1.45f,
+                    gapLength: 0.9f);
+                AddDashedLaneQuad(
+                    lineTool,
+                    profileStart,
+                    profileEnd,
+                    perpendicular,
+                    1.15f,
+                    0.16f,
+                    profileStart.Y + 0.035f,
+                    profileEnd.Y + 0.035f,
+                    dashLength: 1.45f,
+                    gapLength: 0.9f);
             }
         }
 
@@ -1069,7 +1124,55 @@ public static partial class OrganicRoadGenerator
             MaterialOverride = lineMaterial,
         });
 
+        centreLineTool.SetMaterial(centreLineMaterial);
+        root.AddChild(new MeshInstance3D
+        {
+            Name = "RoadCentreMarkings",
+            Mesh = centreLineTool.Commit(),
+            MaterialOverride = centreLineMaterial,
+        });
+
         return root;
+    }
+
+    private static void AddDashedLaneQuad(
+        SurfaceTool tool,
+        Vector3 start,
+        Vector3 end,
+        Vector3 perpendicular,
+        float lateralOffset,
+        float width,
+        float h0,
+        float h1,
+        float dashLength,
+        float gapLength)
+    {
+        Vector3 segment = end - start;
+        float length = segment.Length();
+        if (length < 0.01f)
+        {
+            return;
+        }
+
+        Vector3 direction = segment / length;
+        float cycleLength = Mathf.Max(0.01f, dashLength + gapLength);
+        for (float distance = 0f; distance < length; distance += cycleLength)
+        {
+            float dashStart = distance;
+            float dashEnd = Mathf.Min(length, distance + dashLength);
+            if (dashEnd - dashStart <= 0.01f)
+            {
+                continue;
+            }
+
+            float startT = dashStart / length;
+            float endT = dashEnd / length;
+            Vector3 dashStartPos = start + direction * dashStart;
+            Vector3 dashEndPos = start + direction * dashEnd;
+            float dashH0 = Mathf.Lerp(h0, h1, startT);
+            float dashH1 = Mathf.Lerp(h0, h1, endT);
+            AddLaneQuad(tool, dashStartPos, dashEndPos, perpendicular, lateralOffset, width, dashH0, dashH1);
+        }
     }
 
     private static void AddLaneQuad(

@@ -9,6 +9,7 @@ public static class PedestrianPathGenerator
     {
         var root = new Node3D { Name = "PedestrianPaths" };
         var rendered = new HashSet<(int, int, PedestrianEdgeKind)>();
+        var tools = new Dictionary<PedestrianEdgeKind, SurfaceTool>();
 
         foreach (PedestrianGraph.Edge edge in graph.Edges)
         {
@@ -21,17 +22,40 @@ public static class PedestrianPathGenerator
 
             Vector3 start = graph.Nodes[edge.FromNodeId].Position;
             Vector3 end = graph.Nodes[edge.ToNodeId].Position;
-            root.AddChild(CreateStrip(start, end, edge.Kind));
+            AddStrip(GetOrCreateTool(tools, edge.Kind), start, end, edge.Kind);
+        }
+
+        foreach (var (kind, tool) in tools)
+        {
+            StandardMaterial3D material = NeonMaterials.PedestrianPath(kind);
+            tool.SetMaterial(material);
+            root.AddChild(new MeshInstance3D
+            {
+                Name = kind.ToString(),
+                Mesh = tool.Commit(),
+                MaterialOverride = material,
+            });
         }
 
         return root;
     }
 
-    private static MeshInstance3D CreateStrip(Vector3 start, Vector3 end, PedestrianEdgeKind kind)
+    private static SurfaceTool GetOrCreateTool(
+        Dictionary<PedestrianEdgeKind, SurfaceTool> tools,
+        PedestrianEdgeKind kind)
     {
-        var surfaceTool = new SurfaceTool();
-        surfaceTool.Begin(Mesh.PrimitiveType.Triangles);
+        if (!tools.TryGetValue(kind, out SurfaceTool? tool))
+        {
+            tool = new SurfaceTool();
+            tool.Begin(Mesh.PrimitiveType.Triangles);
+            tools[kind] = tool;
+        }
 
+        return tool;
+    }
+
+    private static void AddStrip(SurfaceTool surfaceTool, Vector3 start, Vector3 end, PedestrianEdgeKind kind)
+    {
         Vector3 segment = end - start;
         Vector3 direction = segment.LengthSquared() > 0.0001f ? segment.Normalized() : Vector3.Right;
         Vector3 perpendicular = new Vector3(-direction.Z, 0, direction.X);
@@ -66,14 +90,5 @@ public static class PedestrianPathGenerator
         surfaceTool.AddVertex(c);
         surfaceTool.SetNormal(Vector3.Up);
         surfaceTool.AddVertex(d);
-
-        StandardMaterial3D material = NeonMaterials.PedestrianPath(kind);
-
-        surfaceTool.SetMaterial(material);
-        return new MeshInstance3D
-        {
-            Mesh = surfaceTool.Commit(),
-            MaterialOverride = material,
-        };
     }
 }

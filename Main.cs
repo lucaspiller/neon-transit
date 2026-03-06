@@ -48,7 +48,6 @@ public partial class Main : Node3D
     public override void _Process(double delta)
     {
         _debugElapsedSeconds += delta;
-        _cityGenerator.ApplyRenderLod(GetNodeOrNull<CameraRig>("CameraRig")?.CurrentZoom ?? 0.0f);
 
         if (_simulationManager == null)
         {

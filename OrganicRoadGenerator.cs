@@ -357,6 +357,10 @@ public static class OrganicRoadGenerator
         var surfaceMaterial = NeonMaterials.RoadSurface();
         var lineMaterial = NeonMaterials.RoadLaneLine();
         float totalWidth = LaneWidth * 2f + LaneGap + RoadShoulder * 2f;
+        var surfaceTool = new SurfaceTool();
+        surfaceTool.Begin(Mesh.PrimitiveType.Triangles);
+        var lineTool = new SurfaceTool();
+        lineTool.Begin(Mesh.PrimitiveType.Triangles);
 
         foreach (var segment in segments)
         {
@@ -376,32 +380,44 @@ public static class OrganicRoadGenerator
             float h1 = end.Y + RoadElevation;
             float width = segment.IsArterial ? totalWidth : totalWidth * 0.75f;
 
-            AddLaneQuad(root, start, end, perpendicular, 0f, width, h0, h1, surfaceMaterial);
+            AddLaneQuad(surfaceTool, start, end, perpendicular, 0f, width, h0, h1);
 
             float laneOffset = LaneWidth / 2f + LaneGap / 2f;
             float lineWidth = LaneWidth * 0.22f;
-            AddLaneQuad(root, start, end, perpendicular, -laneOffset, lineWidth, h0 + 0.03f, h1 + 0.03f, lineMaterial);
-            AddLaneQuad(root, start, end, perpendicular, laneOffset, lineWidth, h0 + 0.03f, h1 + 0.03f, lineMaterial);
-            AddLaneQuad(root, start, end, perpendicular, 0f, Mathf.Max(0.08f, LaneGap * 0.5f), h0 + 0.04f, h1 + 0.04f, lineMaterial);
+            AddLaneQuad(lineTool, start, end, perpendicular, -laneOffset, lineWidth, h0 + 0.03f, h1 + 0.03f);
+            AddLaneQuad(lineTool, start, end, perpendicular, laneOffset, lineWidth, h0 + 0.03f, h1 + 0.03f);
+            AddLaneQuad(lineTool, start, end, perpendicular, 0f, Mathf.Max(0.08f, LaneGap * 0.5f), h0 + 0.04f, h1 + 0.04f);
         }
+
+        surfaceTool.SetMaterial(surfaceMaterial);
+        root.AddChild(new MeshInstance3D
+        {
+            Name = "RoadSurface",
+            Mesh = surfaceTool.Commit(),
+            MaterialOverride = surfaceMaterial,
+        });
+
+        lineTool.SetMaterial(lineMaterial);
+        root.AddChild(new MeshInstance3D
+        {
+            Name = "RoadMarkings",
+            Mesh = lineTool.Commit(),
+            MaterialOverride = lineMaterial,
+        });
 
         return root;
     }
 
     private static void AddLaneQuad(
-        Node3D parent,
+        SurfaceTool tool,
         Vector3 start,
         Vector3 end,
         Vector3 perpendicular,
         float lateralOffset,
         float width,
         float h0,
-        float h1,
-        StandardMaterial3D material)
+        float h1)
     {
-        var tool = new SurfaceTool();
-        tool.Begin(Mesh.PrimitiveType.Triangles);
-
         Vector3 centre0 = new Vector3(start.X, h0, start.Z) + perpendicular * lateralOffset;
         Vector3 centre1 = new Vector3(end.X, h1, end.Z) + perpendicular * lateralOffset;
         Vector3 side = perpendicular * (width / 2f);
@@ -424,12 +440,5 @@ public static class OrganicRoadGenerator
         tool.AddVertex(d);
         tool.SetNormal(Vector3.Up);
         tool.AddVertex(c);
-
-        tool.SetMaterial(material);
-        parent.AddChild(new MeshInstance3D
-        {
-            Mesh = tool.Commit(),
-            MaterialOverride = material,
-        });
     }
 }

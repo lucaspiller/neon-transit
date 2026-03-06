@@ -24,4 +24,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Simulation\GraphAlgorithms.cs" Link="GraphAlgorithms.cs" />
+    <Compile Include="..\Simulation\PoissonDiskSampler.cs" Link="PoissonDiskSampler.cs" />
+  </ItemGroup>
 </Project>

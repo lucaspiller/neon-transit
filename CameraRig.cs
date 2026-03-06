@@ -117,11 +117,12 @@ public partial class CameraRig : Node3D
     public void ApplyDebugFraming()
     {
         Position = Vector3.Zero;
-        _currentZoom = MaxZoom;
-        _targetZoom = MaxZoom;
+        float framingZoom = Mathf.Lerp(InitialZoom, MaxZoom, 0.72f);
+        _currentZoom = framingZoom;
+        _targetZoom = framingZoom;
         _currentYaw = 0.0f;
         _targetYaw = 0.0f;
-        CameraPitch = -60.0f;
+        CameraPitch = -54.0f;
         UpdateCameraTransform();
     }
 

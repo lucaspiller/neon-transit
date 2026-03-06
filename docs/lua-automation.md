@@ -2,7 +2,7 @@
 
 Lua automation is now the main way to drive bounded game runs for rendering checks and, increasingly, gameplay tests. The core idea is simple: boot the game in automation mode, run a Lua script against a narrow host API, and treat the result as a test artifact instead of an ad-hoc debug session.
 
-The first version is intentionally small. Scripts can move the camera, toggle scene layers, wait for smoothing, capture screenshots, and quit. Assertions are not exposed yet. For now, behaviour checks come from process exit codes, logs, and screenshot comparison.
+The first version is intentionally small. Scripts can move the camera, toggle scene layers, wait by render frame or simulation time, capture screenshots, and quit. Assertions are not exposed yet. For now, behaviour checks come from process exit codes, logs, and screenshot comparison.
 
 ## Running A Script
 
@@ -24,8 +24,8 @@ Use the custom flags after `--`, otherwise Godot won't pass them through to `OS.
 The current host API is deliberately narrow:
 
 - `log(message)`
-- `wait(seconds)`
 - `wait_frames(count)`
+- `wait_sim_time(seconds)`
 - `capture(path)`
 - `quit()`
 - `scene.hide_buildings(hidden)`
@@ -44,17 +44,17 @@ Keep scripts small and explicit. The useful pattern is usually: move something, 
 
 ```lua
 camera.frame()
-wait(1.0)
+wait_sim_time(1.0)
 capture(".codex-task-logs/frame.png")
 camera.zoom(25)
-wait(1.5)
+wait_sim_time(1.5)
 capture(".codex-task-logs/zoomed.png")
 quit()
 ```
 
-Half-second waits are often too short after a zoom. The camera uses smoothing, so the image you capture can still be in flight if you rush it. For visual tests, bias towards longer settle times unless you're deliberately trying to catch a motion bug.
+Use `wait_sim_time(seconds)` when you want deterministic gameplay state progression. Use `wait_frames(count)` when you want to sample a particular point during a camera transition or while the simulation is paused.
 
-For motion bugs like flicker during zoom or pan, `wait_frames(count)` is usually the better tool. It lets you sample specific frames during the transition instead of guessing with wall-clock sleeps.
+For motion bugs like flicker during zoom or pan, `wait_frames(count)` is usually the better tool. It lets you sample specific frames during the transition instead of guessing with a wall-clock delay.
 
 ## Visual Tests
 
@@ -84,4 +84,4 @@ Keep them separate. The docs fixtures are for humans. The test fixtures are for 
 
 Lua does not expose gameplay assertions, ECS mutation, or general scene graph access yet. That's on purpose. The current job is to make automation trustworthy and easy to extend.
 
-The next logical surface area is assertion support and a couple of higher-level helpers for reproducible camera settling. Until then, longer waits and visual comparisons are the practical toolset.
+The next logical surface area is assertion support and a couple of higher-level helpers for reproducible camera settling. Until then, simulation-time waits, frame waits, and visual comparisons are the practical toolset.

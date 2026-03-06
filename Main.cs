@@ -197,6 +197,7 @@ public partial class Main : Node3D
             ZoomCamera,
             ZoomCameraBy,
             RotateCamera,
+            () => _simulationManager?.TotalSimTime ?? 0.0,
             exitCode => GetTree().Quit(exitCode));
         _debugAutomationHost.Start();
     }

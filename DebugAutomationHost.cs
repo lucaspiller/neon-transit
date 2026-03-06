@@ -17,11 +17,12 @@ public sealed class DebugAutomationHost
     private readonly Action<float> _zoomCamera;
     private readonly Action<float> _zoomByCamera;
     private readonly Action<float> _rotateCamera;
+    private readonly Func<double> _getSimulationTime;
     private readonly Action<int> _exit;
     private readonly Queue<Command> _commands = new();
     private State _state = State.NotStarted;
-    private double _remainingWaitSeconds;
     private int _remainingWaitFrames;
+    private double? _targetSimulationTime;
 
     public DebugAutomationHost(
         string scriptFilePath,
@@ -33,6 +34,7 @@ public sealed class DebugAutomationHost
         Action<float> zoomCamera,
         Action<float> zoomByCamera,
         Action<float> rotateCamera,
+        Func<double> getSimulationTime,
         Action<int> exit)
     {
         _scriptFilePath = scriptFilePath;
@@ -44,6 +46,7 @@ public sealed class DebugAutomationHost
         _zoomCamera = zoomCamera;
         _zoomByCamera = zoomByCamera;
         _rotateCamera = rotateCamera;
+        _getSimulationTime = getSimulationTime;
         _exit = exit;
     }
 
@@ -70,16 +73,16 @@ public sealed class DebugAutomationHost
                 QueueLog(ReadString(arguments, 0, "log(message)"));
                 return DynValue.Nil;
             });
-            script.Globals["wait"] = DynValue.NewCallback((context, arguments) =>
-            {
-                RequireArity(arguments, 1, "wait(seconds)");
-                QueueWait(ReadNumber(arguments, 0, "wait(seconds)"));
-                return DynValue.Nil;
-            });
             script.Globals["wait_frames"] = DynValue.NewCallback((context, arguments) =>
             {
                 RequireArity(arguments, 1, "wait_frames(count)");
                 QueueWaitFrames(ReadFrameCount(arguments, 0, "wait_frames(count)"));
+                return DynValue.Nil;
+            });
+            script.Globals["wait_sim_time"] = DynValue.NewCallback((context, arguments) =>
+            {
+                RequireArity(arguments, 1, "wait_sim_time(seconds)");
+                QueueWaitSimulationTime(ReadNumber(arguments, 0, "wait_sim_time(seconds)"));
                 return DynValue.Nil;
             });
             script.Globals["capture"] = DynValue.NewCallback((context, arguments) =>
@@ -162,16 +165,20 @@ public sealed class DebugAutomationHost
             return;
         }
 
-        if (_remainingWaitSeconds > 0.0)
-        {
-            _remainingWaitSeconds = Math.Max(0.0, _remainingWaitSeconds - delta);
-            return;
-        }
-
         if (_remainingWaitFrames > 0)
         {
             _remainingWaitFrames--;
             return;
+        }
+
+        if (_targetSimulationTime.HasValue)
+        {
+            if (_getSimulationTime() < _targetSimulationTime.Value)
+            {
+                return;
+            }
+
+            _targetSimulationTime = null;
         }
 
         if (_commands.Count == 0)
@@ -186,11 +193,11 @@ public sealed class DebugAutomationHost
             case CommandKind.Log:
                 GD.Print($"[debug-script] {command.Text}");
                 break;
-            case CommandKind.Wait:
-                _remainingWaitSeconds = Math.Max(0.0, command.Number);
-                break;
             case CommandKind.WaitFrames:
                 _remainingWaitFrames = Math.Max(0, (int)command.Number);
+                break;
+            case CommandKind.WaitSimulationTime:
+                _targetSimulationTime = _getSimulationTime() + Math.Max(0.0, command.Number);
                 break;
             case CommandKind.Capture:
                 _capture(command.Text!);
@@ -229,14 +236,14 @@ public sealed class DebugAutomationHost
         _commands.Enqueue(new Command(CommandKind.Log, message, 0.0));
     }
 
-    private void QueueWait(double seconds)
-    {
-        _commands.Enqueue(new Command(CommandKind.Wait, null, seconds));
-    }
-
     private void QueueWaitFrames(int frameCount)
     {
         _commands.Enqueue(new Command(CommandKind.WaitFrames, null, frameCount));
+    }
+
+    private void QueueWaitSimulationTime(double seconds)
+    {
+        _commands.Enqueue(new Command(CommandKind.WaitSimulationTime, null, seconds));
     }
 
     private void QueueCapture(string path)
@@ -360,8 +367,8 @@ public sealed class DebugAutomationHost
     private enum CommandKind
     {
         Log,
-        Wait,
         WaitFrames,
+        WaitSimulationTime,
         Capture,
         SetBuildingsVisible,
         SetRoadsVisible,

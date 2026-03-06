@@ -75,22 +75,22 @@ public static class NeonMaterials
     {
         Color accent = useAmberAccent ? AmberHighlight : CoolEdgeSecondary;
         return MakeMaterial(
-            new Color(0.03f, 0.05f, 0.09f, 0.72f),
-            accent * 0.22f,
-            0.95f,
-            transparency: BaseMaterial3D.TransparencyEnum.AlphaHash,
-            roughness: 0.88f);
+            new Color(0.19f, 0.33f, 0.48f, 0.60f),
+            accent.Lerp(CoolEdge, 0.68f) * 1.28f,
+            2.45f,
+            transparency: BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass,
+            roughness: 0.7f);
     }
 
     public static StandardMaterial3D BuildingBody(Color accent)
     {
         Color tint = accent.Lerp(CoolEdgeSecondary, 0.65f);
         return MakeMaterial(
-            new Color(0.03f, 0.05f, 0.09f, 0.72f),
-            tint * 0.22f,
-            0.95f,
-            transparency: BaseMaterial3D.TransparencyEnum.AlphaHash,
-            roughness: 0.88f);
+            new Color(0.19f, 0.33f, 0.48f, 0.60f),
+            tint.Lerp(CoolEdge, 0.58f) * 1.28f,
+            2.45f,
+            transparency: BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass,
+            roughness: 0.7f);
     }
 
     public static StandardMaterial3D BuildingEdge(bool useAmberAccent = false)
@@ -161,11 +161,12 @@ public static class NeonMaterials
     public static StandardMaterial3D CarMaterial(int accentIndex)
     {
         Color accent = PaletteColor(accentIndex);
-        bool useAmberAccent = ColorDistanceSquared(accent, AmberHighlight) < 0.05f;
-        Color body = useAmberAccent ? new Color(0.11f, 0.18f, 0.29f) : new Color(0.10f, 0.18f, 0.30f);
-        Color edge = useAmberAccent ? AmberHighlight : accent.Lerp(CoolEdge, 0.45f);
-        Color emission = body.Lerp(edge, useAmberAccent ? 0.48f : 0.35f);
-        return MakeMaterial(body, emission, useAmberAccent ? 1.5f : 1.25f);
+        Color tint = accent.Lerp(CoolEdgeSecondary, 0.58f);
+        return MakeMaterial(
+            new Color(0.30f, 0.48f, 0.68f, 1.0f),
+            tint.Lerp(CoolEdge, 0.38f) * 1.7f,
+            3.25f,
+            roughness: 0.45f);
     }
 
     public static StandardMaterial3D RouteHighlight()

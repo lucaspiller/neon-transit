@@ -58,6 +58,19 @@ public sealed class LuaAutomationTests
     }
 
     [Fact]
+    public async Task Legacy_wait_script_exits_non_zero()
+    {
+        GodotRunResult result = await _runner.RunScriptAsync(
+            "legacy-wait.lua",
+            "legacy-wait",
+            StableSeed,
+            TimeSpan.FromSeconds(10));
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("wait", result.Output);
+    }
+
+    [Fact]
     public async Task Hide_buildings_script_matches_visual_fixture()
     {
         GodotRunResult result = await _runner.RunScriptAsync(
@@ -102,6 +115,19 @@ public sealed class LuaAutomationTests
         Assert.True(File.Exists(laterFrame), $"Expected screenshot was not produced: {laterFrame}\n{result.Output}");
         Assert.Contains("zoom-frame-01.png", result.Output);
         Assert.Contains("zoom-frame-08.png", result.Output);
+    }
+
+    [Fact]
+    public async Task Sim_time_wait_script_matches_visual_fixture()
+    {
+        GodotRunResult result = await _runner.RunScriptAsync(
+            "sim-time.lua",
+            "sim-time",
+            StableSeed,
+            TimeSpan.FromSeconds(10));
+
+        Assert.Equal(0, result.ExitCode);
+        AssertVisualMatch(result, "sim-time/sim-time-frame.png", "sim-time-frame.png");
     }
 
     private void AssertVisualMatch(GodotRunResult result, string fixtureRelativePath, string actualFileName)

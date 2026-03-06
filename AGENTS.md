@@ -51,8 +51,8 @@ Useful fixtures:
 The Lua API currently exposes:
 
 - `log(message)`
-- `wait(seconds)`
 - `wait_frames(count)`
+- `wait_sim_time(seconds)`
 - `capture(path)`
 - `quit()`
 - `scene.hide_buildings(hidden)`

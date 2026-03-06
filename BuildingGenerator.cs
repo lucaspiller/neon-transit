@@ -200,16 +200,6 @@ public static class BuildingGenerator
         };
         building.AddChild(baseInst);
 
-        // Edge shell keeps the skyline crisp without turning every tower into a bright sign.
-        var edgeMesh = CreateBox(width + 0.03f, baseHeight + 0.03f, depth + 0.03f);
-        var edgeInst = new MeshInstance3D
-        {
-            Mesh = edgeMesh,
-            MaterialOverride = NeonMaterials.BuildingEdge(isLandmark && !hasSetback),
-            Position = new Vector3(0, baseHeight / 2.0f, 0),
-        };
-        building.AddChild(edgeInst);
-
         // Setback portion
         if (hasSetback && setbackHeight > 1.0f)
         {
@@ -225,15 +215,6 @@ public static class BuildingGenerator
                     Position = new Vector3(0, baseHeight + setbackHeight / 2.0f, 0),
                 };
                 building.AddChild(setbackInst);
-
-                var setbackEdge = CreateBox(sw + 0.03f, setbackHeight + 0.03f, sd + 0.03f);
-                var setbackEdgeInst = new MeshInstance3D
-                {
-                    Mesh = setbackEdge,
-                    MaterialOverride = NeonMaterials.BuildingEdge(isLandmark),
-                    Position = new Vector3(0, baseHeight + setbackHeight / 2.0f, 0),
-                };
-                building.AddChild(setbackEdgeInst);
             }
         }
 

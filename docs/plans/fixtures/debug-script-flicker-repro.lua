@@ -1,5 +1,5 @@
 camera.frame()
-wait(1.0)
+wait_sim_time(1.0)
 camera.zoom(25)
 
 for frame = 1, 8 do

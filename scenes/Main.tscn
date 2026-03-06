@@ -13,8 +13,8 @@ glow_intensity = 0.65
 glow_bloom = 0.18
 glow_blend_mode = 0
 volumetric_fog_enabled = true
-volumetric_fog_density = 0.03
-volumetric_fog_albedo = Color(0.03, 0.09, 0.14, 1)
+volumetric_fog_density = 0.018
+volumetric_fog_albedo = Color(0.04, 0.11, 0.17, 1)
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")

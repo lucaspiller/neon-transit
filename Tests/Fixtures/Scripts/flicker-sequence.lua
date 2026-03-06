@@ -1,5 +1,5 @@
 camera.frame()
-wait(1.0)
+wait_sim_time(1.0)
 camera.zoom(25)
 wait_frames(1)
 capture("{{OUTPUT_DIR}}/zoom-frame-01.png")

@@ -1,6 +1,7 @@
 using Godot;
 using MoonSharp.Interpreter;
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace NeonTransit;
@@ -8,12 +9,16 @@ namespace NeonTransit;
 public sealed class DebugAutomationHost
 {
     private readonly string _scriptFilePath;
+    private readonly Action<string> _capture;
     private readonly Action _quit;
+    private readonly Queue<Command> _commands = new();
     private State _state = State.NotStarted;
+    private double _remainingWaitSeconds;
 
-    public DebugAutomationHost(string scriptFilePath, Action quit)
+    public DebugAutomationHost(string scriptFilePath, Action<string> capture, Action quit)
     {
         _scriptFilePath = scriptFilePath;
+        _capture = capture;
         _quit = quit;
     }
 
@@ -34,10 +39,28 @@ public sealed class DebugAutomationHost
             }
 
             var script = new MoonSharp.Interpreter.Script();
-            script.Globals["log"] = (Action<string>)Log;
-            script.Globals["quit"] = (Action)RequestQuit;
+            script.Globals["log"] = DynValue.NewCallback((context, arguments) =>
+            {
+                QueueLog(arguments[0].CastToString());
+                return DynValue.Nil;
+            });
+            script.Globals["wait"] = DynValue.NewCallback((context, arguments) =>
+            {
+                QueueWait(arguments[0].Number);
+                return DynValue.Nil;
+            });
+            script.Globals["capture"] = DynValue.NewCallback((context, arguments) =>
+            {
+                QueueCapture(arguments[0].CastToString());
+                return DynValue.Nil;
+            });
+            script.Globals["quit"] = DynValue.NewCallback((context, arguments) =>
+            {
+                QueueQuit();
+                return DynValue.Nil;
+            });
             script.DoString(File.ReadAllText(fullPath), codeFriendlyName: fullPath);
-            _state = State.Complete;
+            _state = State.Running;
         }
         catch (InterpreterException ex)
         {
@@ -51,17 +74,61 @@ public sealed class DebugAutomationHost
 
     public void Tick(double delta)
     {
+        if (_state != State.Running)
+        {
+            return;
+        }
+
+        if (_remainingWaitSeconds > 0.0)
+        {
+            _remainingWaitSeconds = Math.Max(0.0, _remainingWaitSeconds - delta);
+            return;
+        }
+
+        if (_commands.Count == 0)
+        {
+            _state = State.Complete;
+            return;
+        }
+
+        Command command = _commands.Dequeue();
+        switch (command.Kind)
+        {
+            case CommandKind.Log:
+                GD.Print($"[debug-script] {command.Text}");
+                break;
+            case CommandKind.Wait:
+                _remainingWaitSeconds = Math.Max(0.0, command.Number);
+                break;
+            case CommandKind.Capture:
+                _capture(command.Text!);
+                break;
+            case CommandKind.Quit:
+                GD.Print("[debug-script] quit requested");
+                _quit();
+                _state = State.Complete;
+                break;
+        }
     }
 
-    private void Log(string message)
+    private void QueueLog(string message)
     {
-        GD.Print($"[debug-script] {message}");
+        _commands.Enqueue(new Command(CommandKind.Log, message, 0.0));
     }
 
-    private void RequestQuit()
+    private void QueueWait(double seconds)
     {
-        GD.Print("[debug-script] quit requested");
-        _quit();
+        _commands.Enqueue(new Command(CommandKind.Wait, null, seconds));
+    }
+
+    private void QueueCapture(string path)
+    {
+        _commands.Enqueue(new Command(CommandKind.Capture, path, 0.0));
+    }
+
+    private void QueueQuit()
+    {
+        _commands.Enqueue(new Command(CommandKind.Quit, null, 0.0));
     }
 
     private void Fail(string message)
@@ -74,7 +141,18 @@ public sealed class DebugAutomationHost
     private enum State
     {
         NotStarted,
+        Running,
         Complete,
         Failed,
+    }
+
+    private readonly record struct Command(CommandKind Kind, string? Text, double Number);
+
+    private enum CommandKind
+    {
+        Log,
+        Wait,
+        Capture,
+        Quit,
     }
 }

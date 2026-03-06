@@ -1,5 +1,6 @@
 using Godot;
 using NeonTransit.Simulation;
+using System.IO;
 
 namespace NeonTransit;
 
@@ -186,7 +187,10 @@ public partial class Main : Node3D
             return;
         }
 
-        _debugAutomationHost = new DebugAutomationHost(_sceneDebugOptions.ScriptFilePath, () => GetTree().Quit());
+        _debugAutomationHost = new DebugAutomationHost(
+            _sceneDebugOptions.ScriptFilePath,
+            CaptureDebugFrame,
+            () => GetTree().Quit());
         _debugAutomationHost.Start();
     }
 
@@ -205,5 +209,25 @@ public partial class Main : Node3D
         }
 
         _debugAutomationHost?.Tick(delta);
+    }
+
+    private void CaptureDebugFrame(string path)
+    {
+        string outputPath = ResolveOutputPath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+
+        var image = GetViewport().GetTexture().GetImage();
+        Error error = image.SavePng(outputPath);
+        GD.Print($"[debug-scene] capture {(error == Error.Ok ? "saved" : "failed")} path={outputPath} error={error}");
+    }
+
+    private static string ResolveOutputPath(string path)
+    {
+        if (path.StartsWith("res://") || path.StartsWith("user://"))
+        {
+            return ProjectSettings.GlobalizePath(path);
+        }
+
+        return Path.IsPathRooted(path) ? path : Path.GetFullPath(path);
     }
 }

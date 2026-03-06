@@ -15,8 +15,9 @@ public sealed class DebugAutomationHost
     private readonly Action _frameCamera;
     private readonly Action<float, float> _panCamera;
     private readonly Action<float> _zoomCamera;
+    private readonly Action<float> _zoomByCamera;
     private readonly Action<float> _rotateCamera;
-    private readonly Action _quit;
+    private readonly Action<int> _exit;
     private readonly Queue<Command> _commands = new();
     private State _state = State.NotStarted;
     private double _remainingWaitSeconds;
@@ -29,8 +30,9 @@ public sealed class DebugAutomationHost
         Action frameCamera,
         Action<float, float> panCamera,
         Action<float> zoomCamera,
+        Action<float> zoomByCamera,
         Action<float> rotateCamera,
-        Action quit)
+        Action<int> exit)
     {
         _scriptFilePath = scriptFilePath;
         _capture = capture;
@@ -39,8 +41,9 @@ public sealed class DebugAutomationHost
         _frameCamera = frameCamera;
         _panCamera = panCamera;
         _zoomCamera = zoomCamera;
+        _zoomByCamera = zoomByCamera;
         _rotateCamera = rotateCamera;
-        _quit = quit;
+        _exit = exit;
     }
 
     public void Start()
@@ -62,55 +65,73 @@ public sealed class DebugAutomationHost
             var script = new MoonSharp.Interpreter.Script();
             script.Globals["log"] = DynValue.NewCallback((context, arguments) =>
             {
-                QueueLog(arguments[0].CastToString());
+                RequireArity(arguments, 1, "log(message)");
+                QueueLog(ReadString(arguments, 0, "log(message)"));
                 return DynValue.Nil;
             });
             script.Globals["wait"] = DynValue.NewCallback((context, arguments) =>
             {
-                QueueWait(arguments[0].Number);
+                RequireArity(arguments, 1, "wait(seconds)");
+                QueueWait(ReadNumber(arguments, 0, "wait(seconds)"));
                 return DynValue.Nil;
             });
             script.Globals["capture"] = DynValue.NewCallback((context, arguments) =>
             {
-                QueueCapture(arguments[0].CastToString());
+                RequireArity(arguments, 1, "capture(path)");
+                QueueCapture(ReadString(arguments, 0, "capture(path)"));
                 return DynValue.Nil;
             });
             script.Globals["quit"] = DynValue.NewCallback((context, arguments) =>
             {
+                RequireArity(arguments, 0, "quit()");
                 QueueQuit();
                 return DynValue.Nil;
             });
             var sceneTable = new Table(script);
             sceneTable["hide_buildings"] = DynValue.NewCallback((context, arguments) =>
             {
-                QueueSetBuildingsVisible(!arguments[0].Boolean);
+                RequireArity(arguments, 1, "scene.hide_buildings(hidden)");
+                QueueSetBuildingsVisible(!ReadBool(arguments, 0, "scene.hide_buildings(hidden)"));
                 return DynValue.Nil;
             });
             sceneTable["hide_roads"] = DynValue.NewCallback((context, arguments) =>
             {
-                QueueSetRoadsVisible(!arguments[0].Boolean);
+                RequireArity(arguments, 1, "scene.hide_roads(hidden)");
+                QueueSetRoadsVisible(!ReadBool(arguments, 0, "scene.hide_roads(hidden)"));
                 return DynValue.Nil;
             });
             script.Globals["scene"] = DynValue.NewTable(sceneTable);
             var cameraTable = new Table(script);
             cameraTable["frame"] = DynValue.NewCallback((context, arguments) =>
             {
+                RequireArity(arguments, 0, "camera.frame()");
                 QueueFrameCamera();
                 return DynValue.Nil;
             });
             cameraTable["pan"] = DynValue.NewCallback((context, arguments) =>
             {
-                QueuePanCamera((float)arguments[0].Number, (float)arguments[1].Number);
+                RequireArity(arguments, 2, "camera.pan(x, z)");
+                QueuePanCamera(
+                    (float)ReadNumber(arguments, 0, "camera.pan(x, z)"),
+                    (float)ReadNumber(arguments, 1, "camera.pan(x, z)"));
                 return DynValue.Nil;
             });
             cameraTable["zoom"] = DynValue.NewCallback((context, arguments) =>
             {
-                QueueZoomCamera((float)arguments[0].Number);
+                RequireArity(arguments, 1, "camera.zoom(value)");
+                QueueZoomCamera((float)ReadNumber(arguments, 0, "camera.zoom(value)"));
+                return DynValue.Nil;
+            });
+            cameraTable["zoom_by"] = DynValue.NewCallback((context, arguments) =>
+            {
+                RequireArity(arguments, 1, "camera.zoom_by(delta)");
+                QueueZoomByCamera((float)ReadNumber(arguments, 0, "camera.zoom_by(delta)"));
                 return DynValue.Nil;
             });
             cameraTable["rotate"] = DynValue.NewCallback((context, arguments) =>
             {
-                QueueRotateCamera((float)arguments[0].Number);
+                RequireArity(arguments, 1, "camera.rotate(degrees)");
+                QueueRotateCamera((float)ReadNumber(arguments, 0, "camera.rotate(degrees)"));
                 return DynValue.Nil;
             });
             script.Globals["camera"] = DynValue.NewTable(cameraTable);
@@ -176,9 +197,12 @@ public sealed class DebugAutomationHost
             case CommandKind.RotateCamera:
                 _rotateCamera(command.Float);
                 break;
+            case CommandKind.ZoomByCamera:
+                _zoomByCamera(command.Float);
+                break;
             case CommandKind.Quit:
                 GD.Print("[debug-script] quit requested");
-                _quit();
+                _exit(0);
                 _state = State.Complete;
                 break;
         }
@@ -234,11 +258,54 @@ public sealed class DebugAutomationHost
         _commands.Enqueue(new Command(CommandKind.RotateCamera, null, 0.0, false, Float: degrees));
     }
 
+    private void QueueZoomByCamera(float delta)
+    {
+        _commands.Enqueue(new Command(CommandKind.ZoomByCamera, null, 0.0, false, Float: delta));
+    }
+
     private void Fail(string message)
     {
         _state = State.Failed;
         GD.PrintErr($"[debug-script] {message}");
-        _quit();
+        _exit(1);
+    }
+
+    private static void RequireArity(CallbackArguments arguments, int expected, string signature)
+    {
+        if (arguments.Count != expected)
+        {
+            throw new ScriptRuntimeException($"{signature} expects {expected} argument(s), got {arguments.Count}.");
+        }
+    }
+
+    private static double ReadNumber(CallbackArguments arguments, int index, string signature)
+    {
+        if (arguments[index].Type != DataType.Number)
+        {
+            throw new ScriptRuntimeException($"{signature} expects argument {index + 1} to be a number.");
+        }
+
+        return arguments[index].Number;
+    }
+
+    private static string ReadString(CallbackArguments arguments, int index, string signature)
+    {
+        if (arguments[index].Type != DataType.String)
+        {
+            throw new ScriptRuntimeException($"{signature} expects argument {index + 1} to be a string.");
+        }
+
+        return arguments[index].CastToString();
+    }
+
+    private static bool ReadBool(CallbackArguments arguments, int index, string signature)
+    {
+        if (arguments[index].Type != DataType.Boolean)
+        {
+            throw new ScriptRuntimeException($"{signature} expects argument {index + 1} to be a boolean.");
+        }
+
+        return arguments[index].Boolean;
     }
 
     private enum State
@@ -268,6 +335,7 @@ public sealed class DebugAutomationHost
         FrameCamera,
         PanCamera,
         ZoomCamera,
+        ZoomByCamera,
         RotateCamera,
         Quit,
     }

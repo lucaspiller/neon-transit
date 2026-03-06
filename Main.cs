@@ -195,8 +195,9 @@ public partial class Main : Node3D
             FrameCamera,
             PanCamera,
             ZoomCamera,
+            ZoomCameraBy,
             RotateCamera,
-            () => GetTree().Quit());
+            exitCode => GetTree().Quit(exitCode));
         _debugAutomationHost.Start();
     }
 
@@ -260,6 +261,11 @@ public partial class Main : Node3D
     private void ZoomCamera(float zoom)
     {
         GetNodeOrNull<CameraRig>("CameraRig")?.DebugZoomTo(zoom);
+    }
+
+    private void ZoomCameraBy(float delta)
+    {
+        GetNodeOrNull<CameraRig>("CameraRig")?.DebugZoomBy(delta);
     }
 
     private void RotateCamera(float degrees)

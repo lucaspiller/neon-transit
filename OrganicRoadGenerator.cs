@@ -42,6 +42,8 @@ public static class OrganicRoadGenerator
     private const float ParallelRoadEndpointExclusionDistance = 7.5f;
     private const float ParallelRoadSpacingBuffer = 0.35f;
     private const float ParallelRoadAngleThreshold = Mathf.Pi / 8f;
+    private const float MinimumIntersectionSpacing = 14f;
+    private const float IntersectionApproachIgnoreDistance = 7.5f;
 
     public static float SurfaceWidth(bool isArterial)
     {
@@ -327,6 +329,11 @@ public static class OrganicRoadGenerator
             return false;
         }
 
+        if (ViolatesIntersectionSpacing(nodes, segments, previousNodeId, nextPosition))
+        {
+            return false;
+        }
+
         if (WouldConflictWithExistingRoad(
             nodes,
             segments,
@@ -595,6 +602,16 @@ public static class OrganicRoadGenerator
                     continue;
                 }
 
+                if (ViolatesIntersectionSpacing(
+                    nodes,
+                    segments,
+                    leafId,
+                    nodes[bestTarget].Position,
+                    existingTargetNodeId: bestTarget))
+                {
+                    continue;
+                }
+
                 segments.Add(new RoadSegment
                 {
                     FromNodeId = leafId,
@@ -644,6 +661,100 @@ public static class OrganicRoadGenerator
         }
 
         return false;
+    }
+
+    private static bool ViolatesIntersectionSpacing(
+        List<RoadNode> nodes,
+        List<RoadSegment> segments,
+        int fromNodeId,
+        Vector3 candidateEnd,
+        int? existingTargetNodeId = null)
+    {
+        Dictionary<int, int> degreeMap = BuildDegreeMap(segments);
+        Vector3 candidateStart = nodes[fromNodeId].Position;
+        var candidateStart2 = new IntersectionSpacingValidator.Point2(candidateStart.X, candidateStart.Z);
+        var candidateEnd2 = new IntersectionSpacingValidator.Point2(candidateEnd.X, candidateEnd.Z);
+
+        if (WouldBecomeIntersection(nodes[fromNodeId], degreeMap.GetValueOrDefault(fromNodeId) + 1) &&
+            IsTooCloseToExistingIntersection(nodes, degreeMap, candidateStart2, fromNodeId, existingTargetNodeId))
+        {
+            return true;
+        }
+
+        if (existingTargetNodeId.HasValue &&
+            WouldBecomeIntersection(nodes[existingTargetNodeId.Value], degreeMap.GetValueOrDefault(existingTargetNodeId.Value) + 1) &&
+            IsTooCloseToExistingIntersection(nodes, degreeMap, candidateEnd2, fromNodeId, existingTargetNodeId))
+        {
+            return true;
+        }
+
+        for (int nodeId = 0; nodeId < nodes.Count; nodeId++)
+        {
+            if (nodeId == fromNodeId || nodeId == existingTargetNodeId)
+            {
+                continue;
+            }
+
+            if (!IsExistingIntersection(nodes[nodeId], degreeMap.GetValueOrDefault(nodeId)))
+            {
+                continue;
+            }
+
+            bool encroaches = IntersectionSpacingValidator.SegmentEncroachesOnIntersection(
+                candidateStart2,
+                candidateEnd2,
+                new IntersectionSpacingValidator.Point2(nodes[nodeId].Position.X, nodes[nodeId].Position.Z),
+                MinimumIntersectionSpacing,
+                IntersectionApproachIgnoreDistance);
+            if (encroaches)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsTooCloseToExistingIntersection(
+        List<RoadNode> nodes,
+        Dictionary<int, int> degreeMap,
+        IntersectionSpacingValidator.Point2 candidatePoint,
+        int ignoreNodeIdA,
+        int? ignoreNodeIdB)
+    {
+        for (int nodeId = 0; nodeId < nodes.Count; nodeId++)
+        {
+            if (nodeId == ignoreNodeIdA || nodeId == ignoreNodeIdB)
+            {
+                continue;
+            }
+
+            if (!IsExistingIntersection(nodes[nodeId], degreeMap.GetValueOrDefault(nodeId)))
+            {
+                continue;
+            }
+
+            bool tooClose = IntersectionSpacingValidator.IsTooClose(
+                candidatePoint,
+                new IntersectionSpacingValidator.Point2(nodes[nodeId].Position.X, nodes[nodeId].Position.Z),
+                MinimumIntersectionSpacing);
+            if (tooClose)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool WouldBecomeIntersection(RoadNode node, int newDegree)
+    {
+        return node.IsDistrictCentre || newDegree >= 3;
+    }
+
+    private static bool IsExistingIntersection(RoadNode node, int degree)
+    {
+        return node.IsDistrictCentre || degree >= 3;
     }
 
     private static bool SharesSameRoad(Vector3 candidateStart, Vector3 candidateEnd, Vector3 existingStart, Vector3 existingEnd)

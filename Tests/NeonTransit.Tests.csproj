@@ -28,6 +28,7 @@
   <ItemGroup>
     <Compile Include="..\Simulation\BranchDirectionPlanner.cs" Link="BranchDirectionPlanner.cs" />
     <Compile Include="..\Simulation\GraphAlgorithms.cs" Link="GraphAlgorithms.cs" />
+    <Compile Include="..\Simulation\IntersectionSpacingValidator.cs" Link="IntersectionSpacingValidator.cs" />
     <Compile Include="..\Simulation\OrganicRoadTopology.cs" Link="OrganicRoadTopology.cs" />
     <Compile Include="..\Simulation\PedestrianAccessRules.cs" Link="PedestrianAccessRules.cs" />
     <Compile Include="..\Simulation\PoissonDiskSampler.cs" Link="PoissonDiskSampler.cs" />

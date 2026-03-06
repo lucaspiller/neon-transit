@@ -27,7 +27,7 @@ Open the folder in the editor or run it with:
 godot --path .
 ```
 
-For rendering bugs, use the built-in scene debug mode instead of guessing. It logs terrain/road/building counts, can hide roads or buildings, can force a wider camera framing, can capture a screenshot, and can auto-quit so the run is bounded.
+For rendering bugs, use the built-in scene automation mode instead of guessing. It logs terrain/road/building counts, loads a Lua script, and can auto-quit so the run is bounded.
 
 Use the custom flags after `--`, otherwise Godot won't pass them through to `OS.GetCmdlineUserArgs()`.
 
@@ -35,19 +35,30 @@ Use the custom flags after `--`, otherwise Godot won't pass them through to `OS.
 /opt/homebrew/bin/timeout 10 '/Applications/Godot_mono.app/Contents/MacOS/Godot' \
   --path . -- \
   --debug-scene \
-  --debug-hide-buildings \
-  --debug-frame-camera \
-  --debug-capture .codex-task-logs/debug-scene.png \
+  --debug-script-file docs/plans/fixtures/debug-script-repro.lua \
   --debug-autoquit 3
 ```
 
-Useful variants:
+Useful fixtures:
 
-- `--debug-hide-buildings`: isolate terrain and roads
-- `--debug-hide-roads`: isolate terrain and buildings
-- `--debug-frame-camera`: reset to a wide deterministic view
-- `--debug-capture <path>`: save a frame to disk
+- `docs/plans/fixtures/debug-script-smoke.lua`: minimal Lua host smoke test
+- `docs/plans/fixtures/debug-script-hide-buildings.lua`: isolate terrain and roads
+- `docs/plans/fixtures/debug-script-repro.lua`: frame, pan, zoom, and capture a repro sequence
 - `--debug-autoquit <seconds>`: exit cleanly after a bounded run
+
+The Lua API currently exposes:
+
+- `log(message)`
+- `wait(seconds)`
+- `capture(path)`
+- `quit()`
+- `scene.hide_buildings(hidden)`
+- `scene.hide_roads(hidden)`
+- `camera.frame()`
+- `camera.pan(x, z)`
+- `camera.zoom(value)`
+- `camera.zoom_by(delta)`
+- `camera.rotate(degrees)`
 
 ## Assumptions
 

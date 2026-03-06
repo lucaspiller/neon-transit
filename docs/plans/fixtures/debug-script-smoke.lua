@@ -1,4 +1,4 @@
-log("capture test")
-wait(0.5)
-capture(".codex-task-logs/lua-capture-test.png")
+scene.hide_buildings(true)
+wait(0.2)
+capture(".codex-task-logs/lua-hide-buildings.png")
 quit()

@@ -10,15 +10,24 @@ public sealed class DebugAutomationHost
 {
     private readonly string _scriptFilePath;
     private readonly Action<string> _capture;
+    private readonly Action<bool> _setBuildingsVisible;
+    private readonly Action<bool> _setRoadsVisible;
     private readonly Action _quit;
     private readonly Queue<Command> _commands = new();
     private State _state = State.NotStarted;
     private double _remainingWaitSeconds;
 
-    public DebugAutomationHost(string scriptFilePath, Action<string> capture, Action quit)
+    public DebugAutomationHost(
+        string scriptFilePath,
+        Action<string> capture,
+        Action<bool> setBuildingsVisible,
+        Action<bool> setRoadsVisible,
+        Action quit)
     {
         _scriptFilePath = scriptFilePath;
         _capture = capture;
+        _setBuildingsVisible = setBuildingsVisible;
+        _setRoadsVisible = setRoadsVisible;
         _quit = quit;
     }
 
@@ -59,6 +68,18 @@ public sealed class DebugAutomationHost
                 QueueQuit();
                 return DynValue.Nil;
             });
+            var sceneTable = new Table(script);
+            sceneTable["hide_buildings"] = DynValue.NewCallback((context, arguments) =>
+            {
+                QueueSetBuildingsVisible(!arguments[0].Boolean);
+                return DynValue.Nil;
+            });
+            sceneTable["hide_roads"] = DynValue.NewCallback((context, arguments) =>
+            {
+                QueueSetRoadsVisible(!arguments[0].Boolean);
+                return DynValue.Nil;
+            });
+            script.Globals["scene"] = DynValue.NewTable(sceneTable);
             script.DoString(File.ReadAllText(fullPath), codeFriendlyName: fullPath);
             _state = State.Running;
         }
@@ -103,6 +124,12 @@ public sealed class DebugAutomationHost
             case CommandKind.Capture:
                 _capture(command.Text!);
                 break;
+            case CommandKind.SetBuildingsVisible:
+                _setBuildingsVisible(command.Bool);
+                break;
+            case CommandKind.SetRoadsVisible:
+                _setRoadsVisible(command.Bool);
+                break;
             case CommandKind.Quit:
                 GD.Print("[debug-script] quit requested");
                 _quit();
@@ -131,6 +158,16 @@ public sealed class DebugAutomationHost
         _commands.Enqueue(new Command(CommandKind.Quit, null, 0.0));
     }
 
+    private void QueueSetBuildingsVisible(bool visible)
+    {
+        _commands.Enqueue(new Command(CommandKind.SetBuildingsVisible, null, 0.0, visible));
+    }
+
+    private void QueueSetRoadsVisible(bool visible)
+    {
+        _commands.Enqueue(new Command(CommandKind.SetRoadsVisible, null, 0.0, visible));
+    }
+
     private void Fail(string message)
     {
         _state = State.Failed;
@@ -146,13 +183,15 @@ public sealed class DebugAutomationHost
         Failed,
     }
 
-    private readonly record struct Command(CommandKind Kind, string? Text, double Number);
+    private readonly record struct Command(CommandKind Kind, string? Text, double Number, bool Bool = false);
 
     private enum CommandKind
     {
         Log,
         Wait,
         Capture,
+        SetBuildingsVisible,
+        SetRoadsVisible,
         Quit,
     }
 }

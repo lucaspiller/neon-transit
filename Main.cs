@@ -190,6 +190,8 @@ public partial class Main : Node3D
         _debugAutomationHost = new DebugAutomationHost(
             _sceneDebugOptions.ScriptFilePath,
             CaptureDebugFrame,
+            SetBuildingsVisible,
+            SetRoadsVisible,
             () => GetTree().Quit());
         _debugAutomationHost.Start();
     }
@@ -229,5 +231,15 @@ public partial class Main : Node3D
         }
 
         return Path.IsPathRooted(path) ? path : Path.GetFullPath(path);
+    }
+
+    private void SetBuildingsVisible(bool visible)
+    {
+        _cityGenerator.GetNodeOrNull<Node3D>("Buildings")?.SetDeferred(Node3D.PropertyName.Visible, visible);
+    }
+
+    private void SetRoadsVisible(bool visible)
+    {
+        _cityGenerator.GetNodeOrNull<Node3D>("Roads")?.SetDeferred(Node3D.PropertyName.Visible, visible);
     }
 }

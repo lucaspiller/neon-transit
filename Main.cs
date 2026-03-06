@@ -48,6 +48,7 @@ public partial class Main : Node3D
     public override void _Process(double delta)
     {
         _debugElapsedSeconds += delta;
+        _cityGenerator.ApplyRenderLod(GetNodeOrNull<CameraRig>("CameraRig")?.CurrentZoom ?? 0.0f);
 
         if (_simulationManager == null)
         {
@@ -197,6 +198,7 @@ public partial class Main : Node3D
             ZoomCamera,
             ZoomCameraBy,
             RotateCamera,
+            LogPerformanceSnapshot,
             () => _simulationManager?.TotalSimTime ?? 0.0,
             exitCode => GetTree().Quit(exitCode));
         _debugAutomationHost.Start();
@@ -272,5 +274,27 @@ public partial class Main : Node3D
     private void RotateCamera(float degrees)
     {
         GetNodeOrNull<CameraRig>("CameraRig")?.DebugRotate(degrees);
+    }
+
+    private void LogPerformanceSnapshot(string tag)
+    {
+        double fps = Performance.GetMonitor(Performance.Monitor.TimeFps);
+        double process = Performance.GetMonitor(Performance.Monitor.TimeProcess);
+        double physics = Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess);
+        double visibleObjects = Performance.GetMonitor(Performance.Monitor.RenderTotalObjectsInFrame);
+        double primitives = Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame);
+        double drawCalls = Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame);
+        int pedestrianPathMeshes = _cityGenerator.GetNodeOrNull<Node3D>("PedestrianPaths")?.GetChildCount() ?? 0;
+        int peopleVisuals = _simulationManager?.PeopleVisuals.GetChildCount() ?? 0;
+        int carVisuals = _simulationManager?.CarVisuals.GetChildCount() ?? 0;
+        int trafficLights = _simulationManager?.GetNodeOrNull<Node3D>("TrafficLights")?.GetChildCount() ?? 0;
+        int congestionSegments = _simulationManager?.GetNodeOrNull<Node3D>("CongestionOverlay")?.GetChildCount() ?? 0;
+
+        GD.Print(
+            $"[debug-profile] tag={tag} fps={fps:0.##} process_ms={process * 1000.0:0.###} " +
+            $"physics_ms={physics * 1000.0:0.###} visible_objects={visibleObjects:0} " +
+            $"primitives={primitives:0} draw_calls={drawCalls:0} pedestrian_path_meshes={pedestrianPathMeshes} " +
+            $"people_visuals={peopleVisuals} car_visuals={carVisuals} traffic_lights={trafficLights} " +
+            $"congestion_segments={congestionSegments}");
     }
 }

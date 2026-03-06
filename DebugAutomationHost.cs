@@ -17,6 +17,7 @@ public sealed class DebugAutomationHost
     private readonly Action<float> _zoomCamera;
     private readonly Action<float> _zoomByCamera;
     private readonly Action<float> _rotateCamera;
+    private readonly Action<string> _profile;
     private readonly Func<double> _getSimulationTime;
     private readonly Action<int> _exit;
     private readonly Queue<Command> _commands = new();
@@ -34,6 +35,7 @@ public sealed class DebugAutomationHost
         Action<float> zoomCamera,
         Action<float> zoomByCamera,
         Action<float> rotateCamera,
+        Action<string> profile,
         Func<double> getSimulationTime,
         Action<int> exit)
     {
@@ -46,6 +48,7 @@ public sealed class DebugAutomationHost
         _zoomCamera = zoomCamera;
         _zoomByCamera = zoomByCamera;
         _rotateCamera = rotateCamera;
+        _profile = profile;
         _getSimulationTime = getSimulationTime;
         _exit = exit;
     }
@@ -89,6 +92,12 @@ public sealed class DebugAutomationHost
             {
                 RequireArity(arguments, 1, "capture(path)");
                 QueueCapture(ReadString(arguments, 0, "capture(path)"));
+                return DynValue.Nil;
+            });
+            script.Globals["profile"] = DynValue.NewCallback((context, arguments) =>
+            {
+                RequireArity(arguments, 1, "profile(tag)");
+                QueueProfile(ReadString(arguments, 0, "profile(tag)"));
                 return DynValue.Nil;
             });
             script.Globals["quit"] = DynValue.NewCallback((context, arguments) =>
@@ -202,6 +211,9 @@ public sealed class DebugAutomationHost
             case CommandKind.Capture:
                 _capture(command.Text!);
                 break;
+            case CommandKind.Profile:
+                _profile(command.Text!);
+                break;
             case CommandKind.SetBuildingsVisible:
                 _setBuildingsVisible(command.Bool);
                 break;
@@ -249,6 +261,11 @@ public sealed class DebugAutomationHost
     private void QueueCapture(string path)
     {
         _commands.Enqueue(new Command(CommandKind.Capture, path, 0.0));
+    }
+
+    private void QueueProfile(string tag)
+    {
+        _commands.Enqueue(new Command(CommandKind.Profile, tag, 0.0));
     }
 
     private void QueueQuit()
@@ -370,6 +387,7 @@ public sealed class DebugAutomationHost
         WaitFrames,
         WaitSimulationTime,
         Capture,
+        Profile,
         SetBuildingsVisible,
         SetRoadsVisible,
         FrameCamera,

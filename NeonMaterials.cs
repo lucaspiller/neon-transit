@@ -78,7 +78,7 @@ public static class NeonMaterials
             new Color(0.03f, 0.05f, 0.09f, 0.72f),
             accent * 0.22f,
             0.95f,
-            transparency: BaseMaterial3D.TransparencyEnum.Alpha,
+            transparency: BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass,
             roughness: 0.88f);
     }
 
@@ -89,7 +89,7 @@ public static class NeonMaterials
             new Color(0.03f, 0.05f, 0.09f, 0.72f),
             tint * 0.22f,
             0.95f,
-            transparency: BaseMaterial3D.TransparencyEnum.Alpha,
+            transparency: BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass,
             roughness: 0.88f);
     }
 
@@ -162,9 +162,10 @@ public static class NeonMaterials
     {
         Color accent = PaletteColor(accentIndex);
         bool useAmberAccent = ColorDistanceSquared(accent, AmberHighlight) < 0.05f;
-        Color body = useAmberAccent ? new Color(0.20f, 0.16f, 0.10f) : new Color(0.08f, 0.14f, 0.22f);
+        Color body = useAmberAccent ? new Color(0.11f, 0.18f, 0.29f) : new Color(0.10f, 0.18f, 0.30f);
         Color edge = useAmberAccent ? AmberHighlight : accent.Lerp(CoolEdge, 0.45f);
-        return MakeMaterial(body, edge, useAmberAccent ? 1.55f : 1.2f);
+        Color emission = body.Lerp(edge, useAmberAccent ? 0.48f : 0.35f);
+        return MakeMaterial(body, emission, useAmberAccent ? 1.5f : 1.25f);
     }
 
     public static StandardMaterial3D RouteHighlight()

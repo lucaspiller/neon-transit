@@ -10,7 +10,7 @@ public partial class CityGenerator : Node3D
     [Export] public float CitySize = 120.0f;
     [Export] public int GridLines = 10;
     [Export] public int TerrainSubdivisions = 64;
-    [Export] public float TerrainHeightScale = 3.0f;
+    [Export] public float TerrainHeightScale = 4.2f;
 
     public SceneDebugOptions DebugOptions { get; set; } = SceneDebugOptions.Disabled;
     public RoadGraph? Graph { get; private set; }
@@ -26,11 +26,7 @@ public partial class CityGenerator : Node3D
         }
 
         // Shared noise for terrain height sampling across all passes.
-        var noise = new FastNoiseLite();
-        noise.Seed = (int)seed;
-        noise.NoiseType = FastNoiseLite.NoiseTypeEnum.Perlin;
-        noise.Frequency = 0.01f;
-        noise.FractalOctaves = 3;
+        FastNoiseLite noise = TerrainGenerator.CreateNoise(seed);
 
         // Pass 1: Terrain
         var terrain = TerrainGenerator.Generate(

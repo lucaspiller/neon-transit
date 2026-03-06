@@ -16,11 +16,7 @@ public static class TerrainGenerator
     /// <param name="seed">Generation seed.</param>
     public static Node3D Generate(float size, int subdivisions, float heightScale, uint seed)
     {
-        var noise = new FastNoiseLite();
-        noise.Seed = (int)seed;
-        noise.NoiseType = FastNoiseLite.NoiseTypeEnum.Perlin;
-        noise.Frequency = 0.01f;
-        noise.FractalOctaves = 3;
+        FastNoiseLite noise = CreateNoise(seed);
 
         float step = size / subdivisions;
         float halfSize = size / 2.0f;
@@ -63,6 +59,17 @@ public static class TerrainGenerator
     public static float SampleHeight(FastNoiseLite noise, float heightScale, float x, float z)
     {
         return noise.GetNoise2D(x, z) * heightScale;
+    }
+
+    public static FastNoiseLite CreateNoise(uint seed)
+    {
+        var noise = new FastNoiseLite();
+        noise.Seed = (int)seed;
+        noise.NoiseType = FastNoiseLite.NoiseTypeEnum.Perlin;
+        noise.Frequency = 0.014f;
+        noise.FractalOctaves = 4;
+        noise.FractalGain = 0.58f;
+        return noise;
     }
 
     private static ArrayMesh CreateTerrainSurface(float size, int subdivisions, float[,] heights)

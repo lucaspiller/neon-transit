@@ -32,7 +32,7 @@ import { Planner } from './planner.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
 import { buildRouteTable } from './router.ts';
 import type { TransitSnapshot } from './transit.ts';
-import { emptyTransit } from './transit.ts';
+import { coverageGrid, emptyTransit } from './transit.ts';
 import {
   DEFAULT_POPULATION,
   DEMAND_HALF_LIFE_HOURS,
@@ -117,6 +117,8 @@ export interface SimOutput extends BusOutput {
   /** Per grid cell: recent trip starts and destinations (trips per game hour, roughly). */
   readonly demandOut: Float32Array;
   readonly demandIn: Float32Array;
+  /** Per grid cell: 0 with no stop a bus calls at in walking reach, 1 well served (see coverageGrid). */
+  readonly coverage: Float32Array;
   readonly counts: SimCounts;
   /** The player's stops and lines; the same object (and version) until they change. */
   readonly transit: TransitView;
@@ -664,6 +666,7 @@ export class Simulation {
       edgeLoad[e] = Math.min(Math.max(forward, backward), 1);
     }
     const cells = zones.cols * zones.cols;
+    const transit = this.transit.transitView();
     const demandOut = previous?.demandOut ?? new Float32Array(cells);
     const demandIn = previous?.demandIn ?? new Float32Array(cells);
     // Trips per game hour: the decayed count over its mean lifetime.
@@ -688,9 +691,16 @@ export class Simulation {
       zoneSize: ZONE_SIZE,
       demandOut,
       demandIn,
+      coverage: coverageGrid(
+        zones.cols,
+        ZONE_SIZE,
+        transit.stops,
+        transit.lines,
+        previous?.coverage,
+      ),
       counts: this.counts(),
       ...this.transit.busOutput(),
-      transit: this.transit.transitView(),
+      transit,
       stopWaiting: this.transit.waiting(previous?.stopWaiting),
       economy: this.transit.economy(),
       notices: this.transit.drainNotices(),

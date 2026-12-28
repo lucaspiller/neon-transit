@@ -18,6 +18,8 @@ export const DEFAULT_POPULATION = 20_000;
 export const MOVEMENT_SPEED = 1.5;
 /** Walking speed on the flat, m/s. Slopes go through Tobler's hiking function. */
 export const WALK_SPEED = 1.4 * MOVEMENT_SPEED;
+/** Coverage counts a stop fully served when a bus comes at least this often, in seconds. */
+export const COVERAGE_GOOD_HEADWAY = 10 * 60;
 /** Slowest walking speed on stairs, m/s: stairs are slow but never a wall. */
 export const STAIRS_MIN_SPEED = 0.6 * MOVEMENT_SPEED;
 /** Straight-line distance to door times this is the walked distance. */

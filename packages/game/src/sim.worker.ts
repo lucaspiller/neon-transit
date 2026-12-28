@@ -47,6 +47,7 @@ function postOutput(): void {
     edgeLoad: output.edgeLoad.slice(),
     demandOut: output.demandOut.slice(),
     demandIn: output.demandIn.slice(),
+    coverage: output.coverage.slice(),
     // Reused between outputs; the bus arrays are new each time.
     stopWaiting: output.stopWaiting.slice(),
   };
@@ -61,6 +62,7 @@ function postOutput(): void {
     message.edgeLoad.buffer,
     message.demandOut.buffer,
     message.demandIn.buffer,
+    message.coverage.buffer,
     message.stopWaiting.buffer,
     message.busId.buffer,
     message.busX.buffer,

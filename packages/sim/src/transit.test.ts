@@ -9,7 +9,14 @@ import { decodeSave, encodeSave } from './save.ts';
 import { Simulation } from './simulation.ts';
 import type { TinyNode } from './test-city.ts';
 import { tinyCity } from './test-city.ts';
-import { climbShare, isNearerPass, pathStarts, planLinePath, visitOrder } from './transit.ts';
+import {
+  climbShare,
+  coverageGrid,
+  isNearerPass,
+  pathStarts,
+  planLinePath,
+  visitOrder,
+} from './transit.ts';
 import {
   BUS_COST,
   BUS_HOURLY_COST,
@@ -286,5 +293,21 @@ describe('a line in a city', () => {
     const loaded = new Simulation(sim.city, decodeSave(JSON.stringify(old)).sim);
     expect(loaded.output().economy.money).toBe(START_MONEY);
     loaded.runUntil(100);
+  });
+});
+
+describe('coverageGrid', () => {
+  test('is 0 without a running line, and fades with distance and headway', () => {
+    const stops = [{ id: 3, x: 150, y: 150 }];
+    expect(Math.max(...coverageGrid(4, 100, stops, []))).toBe(0);
+    const often = coverageGrid(4, 100, stops, [{ stops: [3], headway: 60 }]);
+    const rarely = coverageGrid(4, 100, stops, [{ stops: [3], headway: 40 * 60 }]);
+    const near = often[1 * 4 + 1] ?? 0;
+    const far = often[3 * 4 + 3] ?? 0;
+    expect(near).toBeGreaterThan(far);
+    expect(near).toBeLessThanOrEqual(1);
+    expect(rarely[1 * 4 + 1]).toBeCloseTo(near / 4, 5);
+    const none = coverageGrid(4, 100, stops, [{ stops: [3], headway: Infinity }]);
+    expect(Math.max(...none)).toBe(0);
   });
 });

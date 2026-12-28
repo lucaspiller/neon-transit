@@ -6,9 +6,11 @@ import {
   BUS_MIN_CLIMB_SHARE,
   BUS_TOP_SPEED,
   DWELL_BASE,
+  COVERAGE_GOOD_HEADWAY,
   MAX_STOP_WALK,
   SECONDS_PER_CREDIT,
   WAIT_WEIGHT,
+  WALK_SPEED,
   WALK_WEIGHT,
 } from './tuning.ts';
 import type { Zones } from './zones.ts';
@@ -701,3 +703,52 @@ function walkTowards(
 
 /** Seconds a bus spends at each stop in the router's eyes. */
 export const PLANNED_DWELL = DWELL_BASE * 3;
+
+/**
+ * How well each zone-grid cell (row by row from the south) is served, 0 to
+ * 1: the best stop in walking reach of its centre, by how near it is times
+ * how often a bus calls (fully at COVERAGE_GOOD_HEADWAY or better). A stop no
+ * running line calls at serves nothing. As the crow flies, so a little kind
+ * across rivers.
+ */
+export function coverageGrid(
+  cols: number,
+  cellSize: number,
+  stops: readonly { readonly id: number; readonly x: number; readonly y: number }[],
+  lines: readonly { readonly stops: readonly number[]; readonly headway: number }[],
+  out: Float32Array = new Float32Array(cols * cols),
+): Float32Array {
+  out.fill(0);
+  const service = new Map<number, number>();
+  for (const line of lines) {
+    const value = Number.isFinite(line.headway)
+      ? Math.min(1, COVERAGE_GOOD_HEADWAY / Math.max(line.headway, 1))
+      : 0;
+    for (const id of line.stops) {
+      service.set(id, Math.max(service.get(id) ?? 0, value));
+    }
+  }
+  const reach = MAX_STOP_WALK * WALK_SPEED;
+  for (const stop of stops) {
+    const served = service.get(stop.id) ?? 0;
+    if (served <= 0) {
+      continue;
+    }
+    // Only the cells whose centres could be in reach.
+    const i0 = Math.max(0, Math.floor((stop.x - reach) / cellSize));
+    const i1 = Math.min(cols - 1, Math.floor((stop.x + reach) / cellSize));
+    const j0 = Math.max(0, Math.floor((stop.y - reach) / cellSize));
+    const j1 = Math.min(cols - 1, Math.floor((stop.y + reach) / cellSize));
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const d = Math.hypot((i + 0.5) * cellSize - stop.x, (j + 0.5) * cellSize - stop.y);
+        const value = Math.max(0, 1 - d / reach) * served;
+        const c = j * cols + i;
+        if (value > (out[c] ?? 0)) {
+          out[c] = value;
+        }
+      }
+    }
+  }
+  return out;
+}

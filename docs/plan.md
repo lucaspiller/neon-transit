@@ -294,6 +294,8 @@ yarn shot city --seed 1 --view street --traffic 20000 --frames 0
 
 **The sim.** Buses drive in traffic as two cars' worth of road and slow on climbs. At a stop riders get off, people waiting for the line and heading that way get on (60 seats), and the doors take time per passenger. A bus that's closer than 0.8 of an even spacing to the one ahead holds at the stop for up to about 27 s. Without that, buses bunched into pairs within a day and stranding tripled. People who wait too long give up and walk (stranded). Money starts at §40,000 and may go down to −§20,000. Past that, nothing can be bought until fares bring it back up.
 
+**Coverage.** `SimOutput.coverage` holds one value per zone cell, from 0 to 1: the best stop within walking reach of the cell's centre (630 m, the same reach the route table uses). Each stop counts by how near it is, times how often a bus calls, with full marks at every 10 minutes or better. A stop that no line with buses calls at counts as 0. Both views' Coverage overlays read it.
+
 **What the map draws.** Routes glow in their line's colour, and the others dim when one is selected. Stop rings grow with the queue. Bus sprites fill white from the back as they load. The line being drawn is dashed. People waiting stand on the pavement by their stop.
 
 **Scripts.**

@@ -1,16 +1,16 @@
 seed       1
 generator  1
-city       15892a39
-nodes      2706
-edges      3394
-blocks     689
-lots       5196
+city       4c19a599
+nodes      2748
+edges      3447
+blocks     700
+lots       5353
 districts  10
-homes      176392
-office     18135
-industry   12739
-school     6086
-retail     43550
-leisure    6462
+homes      187130
+office     11504
+industry   15440
+school     5754
+retail     46741
+leisure    3681
 clock      Day 1 00:00
 sim        f97db9e6

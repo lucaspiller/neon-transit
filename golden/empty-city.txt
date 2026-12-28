@@ -1,16 +1,16 @@
 seed       42
 generator  1
-city       f60c1b5c
-nodes      3036
-edges      3795
-blocks     759
-lots       5044
+city       85c635a2
+nodes      3049
+edges      3811
+blocks     762
+lots       5059
 districts  10
-homes      197416
-office     9644
-industry   19829
-school     8775
-retail     73370
-leisure    5050
+homes      202905
+office     12346
+industry   16292
+school     8822
+retail     76912
+leisure    4650
 clock      Day 1 00:00
 sim        d2c9203f

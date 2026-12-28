@@ -14,5 +14,5 @@ export { groundTop, rayToGround } from './pick.ts';
 export { FakeTraffic } from './fake-traffic.ts';
 export type { CityOverlayName, OverlayNodes, OverlayState } from './overlay.ts';
 export { CITY_OVERLAYS, CityOverlay, tintBuildings } from './overlay.ts';
-export type { TransitDraft, TransitFrame, TransitSelection } from './transit.ts';
+export type { StopGhost, TransitDraft, TransitFrame, TransitSelection } from './transit.ts';
 export { TransitLayer } from './transit.ts';

@@ -17,7 +17,7 @@ import {
   RingGeometry,
   Vector3,
 } from 'three/webgpu';
-import { attribute } from 'three/tsl';
+import { abs, attribute, float, fract, mix, oneMinus, smoothstep, time } from 'three/tsl';
 import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
 
 /**
@@ -39,6 +39,8 @@ export interface TransitFrame {
       readonly y: number;
       readonly edge: number;
       readonly t: number;
+      /** The directed edge whose kerb it's on: 2e right of from → to, 2e + 1 left. */
+      readonly dir?: number | undefined;
     }[];
     readonly lines: readonly {
       readonly id: number;
@@ -68,6 +70,15 @@ export interface TransitDraft {
   readonly loop: boolean;
 }
 
+/** Where a stop would go: a point on a street's centre line and the kerb, 1 left of from → to, -1 right. */
+export interface StopGhost {
+  readonly edge: number;
+  readonly t: number;
+  readonly x: number;
+  readonly y: number;
+  readonly side: 1 | -1;
+}
+
 export interface TransitSelection {
   readonly line?: number | undefined;
   readonly stop?: number | undefined;
@@ -78,9 +89,15 @@ const STOP_RING = 0xf4f8ff;
 const STOP_MARKED = 0xff40d8;
 /** Ring radius, metres, before it swells with a crowd (up to 1.9x at 80 waiting). */
 const RING_RADIUS = 4.5;
-/** Route ribbon: width of one line's band and how brightly it glows. */
-const ROUTE_WIDTH = 1.1;
-const ROUTE_GLOW = 1.6;
+/** Route band: width of one lane's band and how brightly it glows. */
+const ROUTE_WIDTH = 2.4;
+/** Buses drive this far right of the centre line, at most half the half-width (the sim's CAR_LANE_OFFSET). */
+const LANE_OFFSET = 1.8;
+/** Metres between arrows, and how fast they slide, metres a second. */
+const ARROW_SPACING = 7;
+const ARROW_SPEED = 5;
+const ROUTE_GLOW = 0.85;
+const DRAFT_GLOW = 1.6;
 /** Other lines while one is selected. */
 const ROUTE_DIM = 0.25;
 /** Ribbon cut length, metres, so it follows the ground like the street. */
@@ -124,6 +141,8 @@ export class TransitLayer {
   private routes: Mesh | undefined;
   private draft: Mesh | undefined;
   private rings: InstancedMesh | undefined;
+  private ghost: Group | undefined;
+  private readonly ghostMeshes: Mesh[] = [];
   private shelters: InstancedMesh[] = [];
   private readonly fleets = new Map<number, Fleet>();
   private readonly glides = new Map<number, Glide>();
@@ -144,8 +163,8 @@ export class TransitLayer {
     this.materials = materials;
     this.root.name = 'transit';
     this.shelterModel = busStop(3);
-    this.routeMaterial = glowMaterial(ROUTE_GLOW);
-    this.draftMaterial = glowMaterial(ROUTE_GLOW);
+    this.routeMaterial = routeMaterial(ROUTE_GLOW);
+    this.draftMaterial = glowMaterial(DRAFT_GLOW);
     // The draft shows through buildings: it's straight between stops, not along streets.
     this.draftMaterial.depthTest = false;
     this.draftMaterial.transparent = true;
@@ -252,6 +271,9 @@ export class TransitLayer {
   dispose(): void {
     this.clearStops();
     this.clearFleets();
+    for (const mesh of this.ghostMeshes) {
+      mesh.geometry.dispose();
+    }
     for (const mesh of [this.routes, this.draft]) {
       mesh?.geometry.dispose();
     }
@@ -264,7 +286,10 @@ export class TransitLayer {
 
   // --- Routes ---
 
-  /** A band per line along every street it drives; lines sharing a street sit side by side. */
+  /**
+   * A band per line in the lane it drives, one per direction, with arrows
+   * sliding the way the buses go. Lines sharing a lane split it.
+   */
   private buildRoutes(frame: TransitFrame): void {
     if (this.routes !== undefined) {
       this.root.remove(this.routes);
@@ -272,24 +297,25 @@ export class TransitLayer {
       this.routes = undefined;
     }
     const { city } = this;
-    const perEdge = new Map<number, number[]>();
+    // Per directed edge, the lines that drive it and how far along each line it starts.
+    const perLane = new Map<number, { id: number; colour: number; start: number }[]>();
     for (const line of frame.transit.lines) {
-      const seen = new Set<number>();
+      let along = 0;
       for (const d of line.edges) {
-        const e = d >> 1;
-        if (!seen.has(e)) {
-          seen.add(e);
-          const list = perEdge.get(e) ?? [];
-          list.push(line.id);
-          perEdge.set(e, list);
+        const list = perLane.get(d) ?? [];
+        if (!list.some((l) => l.id === line.id)) {
+          list.push({ id: line.id, colour: line.colour, start: along });
         }
+        perLane.set(d, list);
+        along += edgeLength(city, d >> 1);
       }
     }
-    const colours = new Map(frame.transit.lines.map((l) => [l.id, l.colour]));
     const out = new RibbonWriter();
-    for (const [e, lines] of perEdge) {
-      const a = city.edges.from[e] ?? 0;
-      const b = city.edges.to[e] ?? 0;
+    for (const [d, lines] of perLane) {
+      const e = d >> 1;
+      const reverse = (d & 1) === 1;
+      const a = (reverse ? city.edges.to : city.edges.from)[e] ?? 0;
+      const b = (reverse ? city.edges.from : city.edges.to)[e] ?? 0;
       const ax = city.nodes.x[a] ?? 0;
       const ay = city.nodes.y[a] ?? 0;
       const bx = city.nodes.x[b] ?? 0;
@@ -304,21 +330,23 @@ export class TransitLayer {
         const t = s / steps;
         centre.push([ax + (bx - ax) * t, ay + (by - ay) * t]);
       }
-      const width = Math.min(ROUTE_WIDTH, (halfWidth(city, e) * 1.2) / lines.length);
-      lines.forEach((id, slot) => {
-        const dim = this.selection.line !== undefined && this.selection.line !== id;
-        const colour = srgb(colours.get(id) ?? 0xffffff).map((c) => c * (dim ? ROUTE_DIM : 1)) as [
-          number,
-          number,
-          number,
-        ];
-        const offset = (slot - (lines.length - 1) / 2) * width;
+      // The sim drives buses this far right of the centre line.
+      const half = halfWidth(city, e);
+      const lane = Math.min(LANE_OFFSET, half / 2);
+      const laneWidth = Math.min(ROUTE_WIDTH, half * 0.9);
+      const width = laneWidth / lines.length;
+      lines.forEach((line, slot) => {
+        const dim = this.selection.line !== undefined && this.selection.line !== line.id;
+        const colour = srgb(line.colour).map((c) => c * (dim ? ROUTE_DIM : 1));
+        const offset = -lane + (slot - (lines.length - 1) / 2) * width;
         out.strip(
           centre,
           width / 2 - 0.05,
           offset,
-          (x, y, t) => surfaceAt(city, e, t, x, y) + STREET_LIFT + ROUTE_LIFT,
-          colour,
+          (x, y, t) => surfaceAt(city, e, reverse ? 1 - t : t, x, y) + STREET_LIFT + ROUTE_LIFT,
+          [colour[0] ?? 0, colour[1] ?? 0, colour[2] ?? 0],
+          line.start,
+          length,
         );
       });
     }
@@ -342,33 +370,78 @@ export class TransitLayer {
     }
   }
 
-  /** A shelter on each kerb (people wait on both) and a ring on the road. */
+  /**
+   * Where a shelter stands for a stop at (x, y) on the centre line of
+   * `edge`: on the kerb `side` of it (1 left of from → to, -1 right),
+   * facing the road.
+   */
+  private shelterAt(
+    edge: number,
+    t: number,
+    cx: number,
+    cy: number,
+    side: number,
+    out: Matrix4,
+  ): Matrix4 {
+    const { city } = this;
+    const a = city.edges.from[edge] ?? 0;
+    const b = city.edges.to[edge] ?? 0;
+    const dx = (city.nodes.x[b] ?? 0) - (city.nodes.x[a] ?? 0);
+    const dy = (city.nodes.y[b] ?? 0) - (city.nodes.y[a] ?? 0);
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = (-dy / len) * side;
+    const ny = (dx / len) * side;
+    const reach = halfWidth(city, edge) + SHELTER_SETBACK;
+    const x = cx + nx * reach;
+    const y = cy + ny * reach;
+    // The model's road is at +y: turn it to face back across the street.
+    this.turn.setFromAxisAngle(this.up, Math.atan2(nx, -ny));
+    this.at.set(x, y, surfaceAt(city, edge, t, x, y) + STREET_LIFT);
+    return out.compose(this.at, this.turn, this.one);
+  }
+
+  /**
+   * The stop the Stop tool would place: a shelter on the kerb under the
+   * cursor, so the player picks the side. Undefined hides it.
+   */
+  setGhost(ghost: StopGhost | undefined): void {
+    if (ghost === undefined) {
+      if (this.ghost !== undefined) {
+        this.ghost.visible = false;
+      }
+      return;
+    }
+    if (this.ghost === undefined) {
+      this.ghost = new Group();
+      this.ghost.name = 'stop-ghost';
+      for (const [name, mesh] of this.shelterModel.parts) {
+        if (mesh.vertexCount > 0) {
+          const part = new Mesh(toGeometry(mesh), this.materials[name].material);
+          this.ghostMeshes.push(part);
+          this.ghost.add(part);
+        }
+      }
+      this.ghost.matrixAutoUpdate = false;
+      this.root.add(this.ghost);
+    }
+    this.shelterAt(ghost.edge, ghost.t, ghost.x, ghost.y, ghost.side, this.ghost.matrix);
+    this.ghost.matrixWorldNeedsUpdate = true;
+    this.ghost.visible = true;
+  }
+
+  /** A shelter on the stop's kerb (both, for stops with no side) and a ring on the road. */
   private buildStops(frame: TransitFrame): void {
     this.clearStops();
     const { stops } = frame.transit;
     if (stops.length === 0) {
       return;
     }
-    const { city } = this;
     const matrices: Matrix4[] = [];
     for (const stop of stops) {
-      const a = city.edges.from[stop.edge] ?? 0;
-      const b = city.edges.to[stop.edge] ?? 0;
-      const dx = (city.nodes.x[b] ?? 0) - (city.nodes.x[a] ?? 0);
-      const dy = (city.nodes.y[b] ?? 0) - (city.nodes.y[a] ?? 0);
-      const len = Math.hypot(dx, dy) || 1;
-      // Left of the street's direction.
-      const nx = -dy / len;
-      const ny = dx / len;
-      const reach = halfWidth(city, stop.edge) + SHELTER_SETBACK;
-      for (const side of [1, -1]) {
-        const x = stop.x + nx * side * reach;
-        const y = stop.y + ny * side * reach;
-        // The model's road is at +y: turn it to face back across the street.
-        const angle = Math.atan2(side * nx, -side * ny);
-        this.turn.setFromAxisAngle(this.up, angle);
-        this.at.set(x, y, surfaceAt(city, stop.edge, stop.t, x, y) + STREET_LIFT);
-        matrices.push(new Matrix4().compose(this.at, this.turn, this.one));
+      // Driving on the right: a stop for from → to (2e) is on the right kerb.
+      const sides = stop.dir === undefined ? [1, -1] : [(stop.dir & 1) === 1 ? 1 : -1];
+      for (const side of sides) {
+        matrices.push(this.shelterAt(stop.edge, stop.t, stop.x, stop.y, side, new Matrix4()));
       }
     }
     for (const [name, mesh] of this.shelterModel.parts) {
@@ -548,10 +621,16 @@ export class TransitLayer {
   }
 }
 
-/** Collects flat strips of quads with a colour per vertex. */
+/**
+ * Collects flat strips of quads with a colour per vertex, plus `along`
+ * (metres down the strip from `start`) and `across` (-1 right to 1 left)
+ * for the arrows.
+ */
 class RibbonWriter {
   private readonly positions: number[] = [];
   private readonly colours: number[] = [];
+  private readonly alongs: number[] = [];
+  private readonly acrosses: number[] = [];
   private readonly index: number[] = [];
 
   /**
@@ -564,15 +643,17 @@ class RibbonWriter {
     offset: number,
     z: (x: number, y: number, t: number) => number,
     colour: readonly [number, number, number],
+    start = 0,
+    length = 0,
   ): void {
     const n = points.length;
     for (let i = 0; i < n; i++) {
       const [x, y] = points[i] ?? [0, 0];
       const [px, py] = points[Math.max(0, i - 1)] ?? [x, y];
       const [qx, qy] = points[Math.min(n - 1, i + 1)] ?? [x, y];
-      const length = Math.hypot(qx - px, qy - py) || 1;
-      const nx = -(qy - py) / length;
-      const ny = (qx - px) / length;
+      const span = Math.hypot(qx - px, qy - py) || 1;
+      const nx = -(qy - py) / span;
+      const ny = (qx - px) / span;
       const t = n > 1 ? i / (n - 1) : 0;
       const v = this.positions.length / 3;
       for (const side of [1, -1]) {
@@ -580,6 +661,8 @@ class RibbonWriter {
         const sy = y + ny * (offset + side * half);
         this.positions.push(sx, sy, z(sx, sy, t));
         this.colours.push(...colour);
+        this.alongs.push(start + t * length);
+        this.acrosses.push(side);
       }
       if (i > 0) {
         this.index.push(v - 2, v - 1, v + 1, v - 2, v + 1, v);
@@ -591,12 +674,31 @@ class RibbonWriter {
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', new BufferAttribute(new Float32Array(this.positions), 3));
     geometry.setAttribute('color', new BufferAttribute(new Float32Array(this.colours), 3));
+    geometry.setAttribute('along', new BufferAttribute(new Float32Array(this.alongs), 1));
+    geometry.setAttribute('across', new BufferAttribute(new Float32Array(this.acrosses), 1));
     geometry.setIndex(this.index);
     geometry.computeBoundingSphere();
     const mesh = new Mesh(geometry, material);
     mesh.frustumCulled = false;
     return mesh;
   }
+}
+
+/**
+ * The route band: the line colour with dark chevrons every ARROW_SPACING
+ * metres, sliding forward at ARROW_SPEED so the direction reads at a glance.
+ */
+function routeMaterial(glow: number): MeshBasicNodeMaterial {
+  const material = glowMaterial(glow);
+  const u = fract(attribute('along', 'float').sub(time.mul(ARROW_SPEED)).div(ARROW_SPACING));
+  const v = abs(attribute('across', 'float'));
+  // A ">" pointing forward: the tip at the middle is furthest ahead.
+  const d = u.add(v.mul(0.35));
+  const arrow = smoothstep(0.38, 0.42, d)
+    .mul(oneMinus(smoothstep(0.58, 0.62, d)))
+    .mul(oneMinus(smoothstep(0.7, 0.8, v)));
+  material.colorNode = attribute('color', 'vec3').mul(mix(float(glow), float(0.12), arrow));
+  return material;
 }
 
 /** Unlit, in the vertex colour times `glow`, drawn just over the street. */
@@ -608,6 +710,15 @@ function glowMaterial(glow: number): MeshBasicNodeMaterial {
   material.polygonOffsetFactor = -3;
   material.polygonOffsetUnits = -6;
   return material;
+}
+
+function edgeLength(city: City, e: number): number {
+  const a = city.edges.from[e] ?? 0;
+  const b = city.edges.to[e] ?? 0;
+  return Math.hypot(
+    (city.nodes.x[b] ?? 0) - (city.nodes.x[a] ?? 0),
+    (city.nodes.y[b] ?? 0) - (city.nodes.y[a] ?? 0),
+  );
 }
 
 function ground(city: City, x: number, y: number): number {

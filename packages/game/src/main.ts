@@ -7,7 +7,7 @@ import {
   StreetIndex,
 } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
-import type { AgentStats, CityOverlayName } from '@neon-transit/render-3d';
+import type { AgentStats, CityOverlayName, StopGhost } from '@neon-transit/render-3d';
 import { CITY_OVERLAYS } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
@@ -750,7 +750,35 @@ function clickAt(target: HTMLCanvasElement, event: MouseEvent): void {
 
 function hover(target: HTMLCanvasElement, event: MouseEvent): void {
   const rect = target.getBoundingClientRect();
-  showCursor(pick(event.clientX - rect.left, event.clientY - rect.top));
+  const hit = pick(event.clientX - rect.left, event.clientY - rect.top);
+  showCursor(hit);
+  if (mode === 'city') {
+    city3d?.setGhost(stopGhost(hit));
+  }
+}
+
+/** With the Stop or Line tool over a street: the stop a click would place, on the kerb the cursor is nearer. */
+function stopGhost(hit: CursorHit | undefined): StopGhost | undefined {
+  const street = hit?.street;
+  if (
+    hit === undefined ||
+    street === null ||
+    street === undefined ||
+    (tools.tool !== 'stop' && tools.tool !== 'line')
+  ) {
+    return undefined;
+  }
+  const city = currentCity;
+  if (city === undefined) {
+    return undefined;
+  }
+  const a = city.edges.from[street.edge] ?? 0;
+  const b = city.edges.to[street.edge] ?? 0;
+  const ax = city.nodes.x[a] ?? 0;
+  const ay = city.nodes.y[a] ?? 0;
+  const cross =
+    ((city.nodes.x[b] ?? 0) - ax) * (hit.y - ay) - ((city.nodes.y[b] ?? 0) - ay) * (hit.x - ax);
+  return { edge: street.edge, t: street.t, x: street.x, y: street.y, side: cross >= 0 ? 1 : -1 };
 }
 
 canvas.addEventListener('click', (event) => {

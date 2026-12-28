@@ -1,5 +1,7 @@
 import { MinHeap } from './heap.ts';
 import type { RoadNetwork } from './network.ts';
+import type { TransitInputs, TransitTable } from './transit.ts';
+import { buildTransitTable, NO_TRANSIT } from './transit.ts';
 import type { Zones } from './zones.ts';
 
 /**
@@ -15,7 +17,7 @@ export interface RouteInputs {
 
 /**
  * The best journey of each shape between every pair of zones, and the
- * next-hop trees that let a traveller follow it. Bus shapes join in G3.
+ * next-hop trees that let a traveller follow it.
  */
 export interface RouteTable {
   readonly zones: number;
@@ -28,13 +30,18 @@ export interface RouteTable {
   readonly nextWalk: Int32Array;
   readonly nextDrive: Int32Array;
   readonly parkingPenalty: Float32Array;
+  /** Walk → bus → walk journeys, with the stop-level choices. */
+  readonly transit: TransitTable;
 }
 
 export function buildRouteTable(
   network: RoadNetwork,
   zones: Zones,
   inputs: RouteInputs,
+  transit: TransitInputs = NO_TRANSIT,
 ): RouteTable {
+  const S = transit.stopIds.length;
+  const egress = new Float32Array(zones.count * S);
   const Z = zones.count;
   const N = network.nodeCount;
   const walk = new Float32Array(Z * Z);
@@ -50,6 +57,9 @@ export function buildRouteTable(
     for (let oz = 0; oz < Z; oz++) {
       walk[oz * Z + dz] = dist[zones.node[oz] ?? 0] ?? Infinity;
     }
+    for (let s = 0; s < S; s++) {
+      egress[dz * S + s] = dist[transit.stopNode[s] ?? 0] ?? Infinity;
+    }
     towards(network, target, inputs.driveTime, dist, nextDrive, offset, heap);
     for (let oz = 0; oz < Z; oz++) {
       drive[oz * Z + dz] = dist[zones.node[oz] ?? 0] ?? Infinity;
@@ -63,6 +73,7 @@ export function buildRouteTable(
     nextWalk,
     nextDrive,
     parkingPenalty: Float32Array.from(inputs.parkingPenalty),
+    transit: buildTransitTable(network, zones, transit, egress),
   };
 }
 

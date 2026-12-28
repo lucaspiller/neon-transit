@@ -8,7 +8,9 @@ import {
   TICKS_PER_HOUR,
   TICKS_PER_SECOND,
 } from '@neon-transit/core';
-import { directWalkSeconds, driveProbability, journeyCosts, parkingPenalty } from './choice.ts';
+import type { BusOutput, Economy, TransitHost, TransitView } from './bus-network.ts';
+import { BusNetwork } from './bus-network.ts';
+import { directWalkSeconds, journeyCosts, modeShares, parkingPenalty } from './choice.ts';
 import type { Citizens } from './citizens.ts';
 import {
   Activity,
@@ -26,6 +28,8 @@ import { RoadNetwork } from './network.ts';
 import { Planner } from './planner.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
 import { buildRouteTable } from './router.ts';
+import type { TransitSnapshot } from './transit.ts';
+import { emptyTransit } from './transit.ts';
 import {
   DEFAULT_POPULATION,
   DEMAND_HALF_LIFE_HOURS,
@@ -36,6 +40,7 @@ import {
   JAMMED_SPEED_SHARE,
   ROUTE_REFRESH_HOURS,
   SIGNAL_DELAY,
+  START_MONEY,
 } from './tuning.ts';
 import { Zones } from './zones.ts';
 
@@ -73,13 +78,15 @@ export interface SimSnapshot {
   readonly nextRouteTick: number;
   readonly stats: SimStats;
   readonly pending: readonly StampedCommand[];
+  /** Stops, lines, buses and money. */
+  readonly transit: TransitSnapshot;
 }
 
-/** Kinds of moving thing in SimOutput.agentKind. */
-export const AgentKind = { walker: 1, car: 2, stuckCar: 3 } as const;
+/** Kinds of moving thing in SimOutput.agentKind. People on a bus aren't agents: they're in busLoad. */
+export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4 } as const;
 
 /** What the views read: flat arrays, one per field. */
-export interface SimOutput {
+export interface SimOutput extends BusOutput {
   readonly tick: number;
   readonly agentCount: number;
   readonly agentX: Float32Array;
@@ -107,6 +114,13 @@ export interface SimOutput {
   readonly demandOut: Float32Array;
   readonly demandIn: Float32Array;
   readonly counts: SimCounts;
+  /** The player's stops and lines; the same object (and version) until they change. */
+  readonly transit: TransitView;
+  /** Per stop in transit.stops order: people waiting there. */
+  readonly stopWaiting: Uint16Array;
+  readonly economy: Economy;
+  /** Messages for the player since the last output, such as why a command was refused. */
+  readonly notices: readonly string[];
 }
 
 export interface SimCounts {
@@ -116,6 +130,8 @@ export interface SimCounts {
   readonly driving: number;
   readonly parked: number;
   readonly stuck: number;
+  readonly waiting: number;
+  readonly riding: number;
 }
 
 export interface SimOptions {
@@ -148,6 +164,8 @@ export class Simulation {
   private readonly pending: StampedCommand[];
   private readonly wakes = new MinHeap(1024);
   private readonly planner: Planner;
+  /** The player's stops, lines and buses, and the money. */
+  readonly transit: BusNetwork;
 
   constructor(city: City, snapshot?: SimSnapshot, options: SimOptions = {}) {
     this.city = city;
@@ -201,6 +219,7 @@ export class Simulation {
       };
       this.nextRouteTick = snapshot.nextRouteTick;
     }
+    this.transit = new BusNetwork(this.transitHost(), snapshot?.transit ?? emptyTransit(START_MONEY));
     this.routes = this.build(this.routeInputs);
     this.planner = new Planner(this.citizens, this.zones, this.rng, () => this.routes);
     const ctz = this.citizens;
@@ -217,7 +236,7 @@ export class Simulation {
         if (e >= 0) {
           this.load[e] = (this.load[e] ?? 0) + 1;
         }
-      } else if (phase !== Phase.walk) {
+      } else if (phase !== Phase.walk && phase !== Phase.ride) {
         this.wakes.push(ctz.wake[c] ?? 0, c);
       }
     }
@@ -251,6 +270,7 @@ export class Simulation {
   }
 
   step(): void {
+    const ctz = this.citizens;
     while (this.pending.length > 0 && this.pending[0]?.tick === this.tickNow) {
       const next = this.pending.shift();
       if (next !== undefined) {
@@ -267,9 +287,15 @@ export class Simulation {
       this.rebuildNow = false;
     }
     while (this.wakes.peekKey() <= this.tickNow) {
-      this.wake(this.wakes.pop());
+      const key = this.wakes.peekKey();
+      const c = this.wakes.pop();
+      // A wake that was rescheduled or cancelled (boarding a bus) is stale.
+      if (ctz.wake[c] === key) {
+        this.wake(c);
+      }
     }
     this.move();
+    this.transit.step();
     if (this.tickNow % DEMAND_DECAY_EVERY === 0) {
       for (let z = 0; z < this.zones.count; z++) {
         this.demandOut[z] = (this.demandOut[z] ?? 0) * DEMAND_DECAY;
@@ -301,6 +327,7 @@ export class Simulation {
       nextRouteTick: this.nextRouteTick,
       stats: { ...this.stats },
       pending: [...this.pending],
+      transit: this.transit.snapshot(),
     };
   }
 
@@ -321,6 +348,7 @@ export class Simulation {
     for (const value of Object.values(this.stats) as number[]) {
       h.number(value);
     }
+    this.transit.hash(h);
     return h
       .number(this.pending.length)
       .bytes(Float64Array.from(this.pending.flatMap(commandNumbers)))
@@ -333,6 +361,8 @@ export class Simulation {
     let walking = 0;
     let driving = 0;
     let stuck = 0;
+    let waiting = 0;
+    let riding = 0;
     for (let c = 0; c < ctz.count; c++) {
       switch (ctz.phase[c] ?? Phase.at) {
         case Phase.at:
@@ -346,6 +376,12 @@ export class Simulation {
             stuck++;
           }
           break;
+        case Phase.wait:
+          waiting++;
+          break;
+        case Phase.ride:
+          riding++;
+          break;
         default:
           walking++;
       }
@@ -354,7 +390,7 @@ export class Simulation {
     for (const value of this.parked) {
       parked += value;
     }
-    return { citizens: ctz.count, atHome, walking, driving, parked, stuck };
+    return { citizens: ctz.count, atHome, walking, driving, parked, stuck, waiting, riding };
   }
 
   /** Mean vehicles over capacity across segments that have any, weighted by length; 0 to 1. */
@@ -388,14 +424,17 @@ export class Simulation {
     let n = 0;
     for (let c = 0; c < ctz.count; c++) {
       const phase = ctz.phase[c];
-      if (phase === Phase.at) {
+      if (phase === Phase.at || phase === Phase.ride) {
         continue;
       }
       let x: number;
       let y: number;
       let z: number;
       let heading = 0;
-      if (phase === Phase.doorOut || phase === Phase.doorIn) {
+      if (phase === Phase.wait) {
+        [x, y] = this.transit.stopPosition(ctz.stop[c] ?? -1);
+        z = heightAt(this.city, x, y);
+      } else if (phase === Phase.doorOut || phase === Phase.doorIn) {
         const lot = phase === Phase.doorOut ? (ctz.lot[c] ?? 0) : (ctz.dest[c] ?? 0);
         let ox: number;
         let oy: number;
@@ -452,7 +491,9 @@ export class Simulation {
       agentHeading[n] = heading;
       agentId[n] = c;
       agentKind[n] =
-        phase !== Phase.drive
+        phase === Phase.wait
+          ? AgentKind.waiting
+          : phase !== Phase.drive
           ? AgentKind.walker
           : (ctz.wait[c] ?? 0) > 0
             ? AgentKind.stuckCar
@@ -500,6 +541,11 @@ export class Simulation {
       demandOut,
       demandIn,
       counts: this.counts(),
+      ...this.transit.busOutput(),
+      transit: this.transit.transitView(),
+      stopWaiting: this.transit.waiting(previous?.stopWaiting),
+      economy: this.transit.economy(),
+      notices: this.transit.drainNotices(),
     };
   }
 
@@ -507,12 +553,56 @@ export class Simulation {
 
   private apply(command: Command): void {
     this.stats.commandsApplied++;
-    // closeStreet is the only command so far; G3's stops and lines add a switch here.
-    const edge = this.nearestCarEdge(command.x, command.y);
-    if (edge >= 0) {
+    if (command.type === 'closeStreet') {
+      const edge = this.nearestCarEdge(command.x, command.y);
+      if (edge < 0) {
+        return;
+      }
       this.closed[edge] = command.closed ? 1 : 0;
       this.rebuildNow = true;
     }
+    if (this.transit.apply(command)) {
+      this.rebuildNow = true;
+    }
+  }
+
+  /** What the bus network sees of the simulation. */
+  private transitHost(): TransitHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const sim = this;
+    return {
+      city: this.city,
+      network: this.network,
+      zones: this.zones,
+      citizens: this.citizens,
+      load: this.load,
+      closed: this.closed,
+      get tick() {
+        return sim.tickNow;
+      },
+      get routes() {
+        return sim.routes;
+      },
+      carSpeedOn: (d) => this.carSpeedOn(d),
+      schedule: (c, tick) => {
+        this.schedule(c, tick);
+      },
+      walkOn: (c, node) => {
+        this.walkOn(c, node);
+      },
+    };
+  }
+
+  /** Someone leaving the bus network on foot from a street node, for their destination. */
+  private walkOn(c: number, node: number): void {
+    const ctz = this.citizens;
+    ctz.phase[c] = Phase.walk;
+    ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.toStop;
+    ctz.node[c] = node;
+    ctz.edge[c] = -1;
+    ctz.along[c] = 0;
+    ctz.bus[c] = -1;
+    ctz.wake[c] = -1;
   }
 
   private nearestCarEdge(px: number, py: number): number {
@@ -560,7 +650,12 @@ export class Simulation {
   }
 
   private build(inputs: RouteInputs): RouteTable {
-    return buildRouteTable(this.network, this.zones, inputs);
+    return buildRouteTable(
+      this.network,
+      this.zones,
+      inputs,
+      this.transit.inputs(inputs.driveTime),
+    );
   }
 
   /** The route table in use. */
@@ -593,6 +688,9 @@ export class Simulation {
         return;
       case Phase.doorIn:
         this.arrive(c);
+        return;
+      case Phase.wait:
+        this.transit.giveUpWaiting(c);
         return;
     }
   }
@@ -634,12 +732,12 @@ export class Simulation {
       this.schedule(c, this.tickNow + seconds(directWalkSeconds(zones, origin, dest)));
       return;
     }
-    const drive =
-      nextFloat(this.rng) < driveProbability(journeyCosts(this.routes, zones, origin, dest));
-    ctz.mode[c] = drive ? Mode.drive : Mode.walk;
-    if (drive) {
+    const [, drive, bus] = modeShares(journeyCosts(this.routes, zones, origin, dest));
+    const pick = nextFloat(this.rng);
+    ctz.mode[c] = pick < drive ? Mode.drive : pick < drive + bus ? Mode.bus : Mode.walk;
+    if (ctz.mode[c] === Mode.drive) {
       this.stats.driveTrips++;
-    } else {
+    } else if (ctz.mode[c] === Mode.walk) {
       this.stats.walkTrips++;
     }
     ctz.phase[c] = Phase.doorOut;
@@ -655,8 +753,13 @@ export class Simulation {
     if (ctz.mode[c] === Mode.drive) {
       this.takeCar(oz);
       ctz.phase[c] = Phase.drive;
-    } else {
-      ctz.phase[c] = Phase.walk;
+      return;
+    }
+    ctz.phase[c] = Phase.walk;
+    if (ctz.mode[c] === Mode.bus && !this.transit.startWalkToStop(c)) {
+      // The bus way went in a rebuild since the choice: walk it.
+      ctz.mode[c] = Mode.walk;
+      this.stats.walkTrips++;
     }
   }
 
@@ -753,6 +856,17 @@ export class Simulation {
     while (e < 0 || along >= net.lengthOf(e)) {
       const carry = e < 0 ? 0 : along - net.lengthOf(e);
       const at = e < 0 ? (ctz.node[c] ?? 0) : (net.head[e] ?? 0);
+      if (((ctz.flags[c] ?? 0) & CitizenFlag.toStop) !== 0) {
+        const toStop = this.transit.nextTowardStop(c, at);
+        if (toStop === -1) {
+          return; // At the stop, waiting.
+        }
+        if (toStop >= 0) {
+          e = toStop;
+          along = carry;
+          continue;
+        }
+      }
       const next = this.zones.nodeZone[at] === dz ? -1 : (this.routes.nextWalk[offset + at] ?? -1);
       if (next < 0) {
         // There, or cut off from it (never on a connected graph): step off here.

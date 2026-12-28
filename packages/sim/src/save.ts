@@ -1,5 +1,7 @@
 import type { City } from '@neon-transit/core';
 import type { SimSnapshot } from './simulation.ts';
+import { emptyTransit } from './transit.ts';
+import { START_MONEY } from './tuning.ts';
 
 /**
  * A save is versioned JSON with typed arrays inlined as base64, so the same
@@ -7,7 +9,9 @@ import type { SimSnapshot } from './simulation.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
+/** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
+const OLDEST_VERSION = 3;
 
 export interface Save {
   readonly city: City;
@@ -56,14 +60,27 @@ export function decodeSave(text: string): Save {
   if (record['format'] !== SAVE_FORMAT) {
     throw new Error('Not a Neon Transit save file');
   }
-  if (record['version'] !== SAVE_VERSION) {
+  const version = record['version'];
+  if (typeof version !== 'number' || version < OLDEST_VERSION || version > SAVE_VERSION) {
     throw new Error(
-      `Save version ${String(record['version'])} isn't supported (expected ${String(SAVE_VERSION)})`,
+      `Save version ${String(version)} isn't supported (expected ${String(OLDEST_VERSION)} to ${String(SAVE_VERSION)})`,
     );
   }
   // shortcut: shape is trusted past the version check; add validation when
   // saves come from outside this repo.
-  return { city: record['city'] as City, sim: record['sim'] as SimSnapshot };
+  const sim = record['sim'] as SimSnapshot;
+  return { city: record['city'] as City, sim: version === 3 ? fromVersion3(sim) : sim };
+}
+
+/** Adds what G3 added: the bus fields on citizens (nobody's on a bus) and an empty network. */
+function fromVersion3(sim: SimSnapshot): SimSnapshot {
+  const count = sim.citizens.count;
+  const none = (): Int32Array => new Int32Array(count).fill(-1);
+  return {
+    ...sim,
+    citizens: { ...sim.citizens, stop: none(), line: none(), alight: none(), bus: none() },
+    transit: emptyTransit(START_MONEY),
+  };
 }
 
 function isEncodedArray(value: unknown): value is EncodedArray {

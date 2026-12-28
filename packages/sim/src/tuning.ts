@@ -147,3 +147,66 @@ export const MIN_STAY_HOURS = {
 } as const;
 /** Demand overlay: trip counts halve every this many game hours. */
 export const DEMAND_HALF_LIFE_HOURS = 1;
+
+// --- Buses ---
+
+/** Passengers a standard bus carries, seated and standing. */
+export const BUS_CAPACITY = 60;
+/** Top speed of a bus on any street, m/s: buses don't do arterial speeds. */
+export const BUS_TOP_SPEED = 11.1 * MOVEMENT_SPEED;
+/** A bus loses this share of its speed per 1% of climb, down to BUS_MIN_CLIMB_SHARE. */
+export const BUS_CLIMB_SLOWDOWN = 4;
+export const BUS_MIN_CLIMB_SHARE = 0.4;
+/** Road space a bus takes, in cars. */
+export const BUS_CAR_EQUIVALENT = 2;
+/** Seconds a bus stands at a stop to open and close its doors... */
+export const DWELL_BASE = 4 / MOVEMENT_SPEED;
+/** ...plus this per passenger getting on or off. */
+export const DWELL_PER_PASSENGER = 1.2 / MOVEMENT_SPEED;
+/** Kerb offset of a moving bus, the same as a car's. */
+export const BUS_OFFSET = 2.5;
+/** A stop snaps to the nearest street within this many metres; further away the click is refused. */
+export const STOP_SNAP = 60;
+/** Lines take their colour from this list in turn. */
+export const LINE_COLOURS = [
+  0xff2bd6, 0x00e5ff, 0xffd400, 0x7cff4f, 0xff7a1a, 0x9d6bff, 0xff4f6d, 0x3dffc5,
+] as const;
+/** Most buses on the road at once, until depots arrive (G4). */
+export const FLEET_LIMIT = 24;
+
+// --- Taking the bus ---
+
+/** A second waiting at a stop feels this long. */
+export const WAIT_WEIGHT = 1.5;
+/**
+ * Fixed cost of every boarding in seconds: the hassle, and what makes
+ * changes cost. With the wait and a default fare it keeps a bus trip's
+ * fixed cost under a car's (CAR_FIXED_COST), so a good line wins trips.
+ */
+export const BOARD_PENALTY = 30;
+/** Seconds of time one credit is worth to a citizen, so a fare can be weighed against a walk. */
+export const SECONDS_PER_CREDIT = 20;
+/** Nobody walks to or from a stop further than this many seconds. */
+export const MAX_STOP_WALK = 300;
+/** Someone who has waited this long at a stop gives up and walks (G4 makes this patience). */
+export const MAX_STOP_WAIT = 240;
+
+// --- Money ---
+
+/** Credits at the start of a game. */
+export const START_MONEY = 40_000;
+/** Money may go this far negative; at the limit, nothing can be bought until it's back above 0. */
+export const CREDIT_LIMIT = 20_000;
+export const STOP_COST = 300;
+export const BUS_COST = 6_000;
+/** Share of the price back when a bus is taken off a line. */
+export const BUS_RESALE = 0.5;
+/**
+ * Running cost of a bus on the road, credits per game hour. A game hour is
+ * only 112.5 seconds of movement, so a bus going round a 4 km line in about
+ * 9 game hours costs ~90 and needs ~45 boardings a round to pay its way.
+ */
+export const BUS_HOURLY_COST = 10;
+/** Fare a new line starts with, and the most a line may charge. */
+export const DEFAULT_FARE = 2;
+export const MAX_FARE = 10;

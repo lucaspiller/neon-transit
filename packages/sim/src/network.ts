@@ -31,6 +31,8 @@ export class RoadNetwork {
   readonly walkTime: Float64Array;
   /** Per directed edge: free-flow car speed in m/s; 0 where cars can't go (stairs). */
   readonly carSpeed: Float64Array;
+  /** Per directed edge: rise over run, positive uphill. */
+  readonly slope: Float64Array;
   /** Per directed edge: cars that fit before the segment is full. */
   readonly capacity: Int32Array;
   /** Per node: 1 for a junction with signals. */
@@ -59,6 +61,7 @@ export class RoadNetwork {
     this.head = new Int32Array(2 * m);
     this.walkTime = new Float64Array(2 * m);
     this.carSpeed = new Float64Array(2 * m);
+    this.slope = new Float64Array(2 * m);
     this.capacity = new Int32Array(2 * m);
     this.signal = new Uint8Array(n);
     this.drivable = new Uint8Array(n);
@@ -83,6 +86,7 @@ export class RoadNetwork {
         this.tail[d] = dir === 0 ? a : b;
         this.head[d] = dir === 0 ? b : a;
         const s = dir === 0 ? slope : -slope;
+        this.slope[d] = s;
         let speed = WALK_SPEED * tobler(s);
         if (stairs) {
           speed = Math.max(speed, STAIRS_MIN_SPEED);

@@ -14,6 +14,8 @@ import type { Zones } from './zones.ts';
 export interface JourneyCosts {
   readonly walk: number;
   readonly drive: number;
+  /** Walk to a stop, ride (changing if it pays), walk on. */
+  readonly bus: number;
 }
 
 /**
@@ -30,7 +32,11 @@ export function journeyCosts(
   const oz = zones.lotZone[originLot] ?? 0;
   const dz = zones.lotZone[destLot] ?? 0;
   if (oz === dz) {
-    return { walk: WALK_WEIGHT * directWalkSeconds(zones, originLot, destLot), drive: Infinity };
+    return {
+      walk: WALK_WEIGHT * directWalkSeconds(zones, originLot, destLot),
+      drive: Infinity,
+      bus: Infinity,
+    };
   }
   const access = (zones.lotDoor[originLot] ?? 0) + (zones.lotDoor[destLot] ?? 0);
   const pair = oz * table.zones + dz;
@@ -40,18 +46,34 @@ export function journeyCosts(
     driving === Infinity
       ? Infinity
       : WALK_WEIGHT * access + driving + CAR_FIXED_COST + (table.parkingPenalty[dz] ?? 0);
-  return { walk, drive };
+  const riding = table.transit.bus[pair] ?? Infinity;
+  const bus = riding === Infinity ? Infinity : WALK_WEIGHT * access + riding;
+  return { walk, drive, bus };
 }
 
-/** Chance of driving given the costs: a logit, so close calls split and clear ones don't. */
+/**
+ * Chances of walking, driving and taking the bus given the costs: a
+ * multinomial logit, so close calls split and clear ones don't.
+ */
+export function modeShares(costs: JourneyCosts): [walk: number, drive: number, bus: number] {
+  const all = [costs.walk, costs.drive, costs.bus];
+  const least = Math.min(...all);
+  if (least === Infinity) {
+    return [1, 0, 0];
+  }
+  const weights = all.map((c) => (c === Infinity ? 0 : Math.exp((least - c) / CHOICE_SPREAD)));
+  const sum = weights.reduce((a, b) => a + b, 0);
+  return [(weights[0] ?? 0) / sum, (weights[1] ?? 0) / sum, (weights[2] ?? 0) / sum];
+}
+
+/** Chance of driving given the costs. */
 export function driveProbability(costs: JourneyCosts): number {
-  if (costs.drive === Infinity) {
-    return 0;
-  }
-  if (costs.walk === Infinity) {
-    return 1;
-  }
-  return 1 / (1 + Math.exp((costs.drive - costs.walk) / CHOICE_SPREAD));
+  return modeShares(costs)[1];
+}
+
+/** Chance of taking the bus given the costs. */
+export function busProbability(costs: JourneyCosts): number {
+  return modeShares(costs)[2];
 }
 
 /** Seconds to walk between two lots in the same zone. */

@@ -136,6 +136,8 @@ export class CityOverlay {
       this.zoneAmount,
     )
       .mul(inside)
+      // Only buildings: lamps and bridges (lot 0) keep their own look.
+      .mul(step(0.5, id))
       .mul(TINT_GLOW);
     this.nodes = { glow, dim: this.dimAmount };
 

@@ -1,8 +1,11 @@
-import type { City, RngState } from '@neon-transit/core';
+import type { City, RngState, StreetKind } from '@neon-transit/core';
 import {
   createRng,
   Hasher,
   heightAt,
+  SEA_LEVEL,
+  STREET_WIDTH,
+  StreetFlag,
   nextFloat,
   SECONDS_PER_TICK,
   TICKS_PER_HOUR,
@@ -99,7 +102,7 @@ export interface SimOutput extends BusOutput {
    * a car's look).
    */
   readonly agentId: Int32Array;
-  /** Height in metres: node heights along the edge (bridge decks), the terrain on door legs. */
+  /** Height in metres: the bridge deck (node heights along the edge) or the ground (at least sea level). */
   readonly agentZ: Float32Array;
   /** Travel direction in radians, atan2(dy, dx); 0 for someone waiting at a node. */
   readonly agentHeading: Float32Array;
@@ -142,7 +145,21 @@ export interface SimOptions {
 const DEMAND_DECAY_EVERY = 25;
 const DEMAND_DECAY = 0.5 ** (DEMAND_DECAY_EVERY / (DEMAND_HALF_LIFE_HOURS * TICKS_PER_HOUR));
 /** Cars keep this far right of the centre line, so the 2 directions read apart. */
-const CAR_OFFSET = 2.5;
+/** Cars drive this far right of the centre line, or half the half-width on narrow streets. */
+const CAR_LANE_OFFSET = 1.8;
+/** Drawn cars keep this far apart, nose to nose: a car and a gap. */
+const CAR_SPACING = 6.5;
+/** Drawn traffic stops this far short of the cross street's kerb. */
+const STOP_LINE_GAP = 1;
+/** Walkers walk this far outside the kerb, on the pavement the 3D streets draw. */
+const PAVEMENT_OFFSET = 1;
+/** On bridges the pavement is inside the parapets: this far in from the deck edge. */
+const BRIDGE_PAVEMENT_INSET = 0.5;
+
+/** The ground or the sea surface, the same as the 3D view's streets and doors. */
+function groundAt(city: City, x: number, y: number): number {
+  return Math.max(heightAt(city, x, y), SEA_LEVEL);
+}
 
 export class Simulation {
   readonly city: City;
@@ -153,6 +170,9 @@ export class Simulation {
   private readonly citizens: Citizens;
   private readonly parked: Int32Array;
   private readonly closed: Uint8Array;
+  /** Drawing only: per node, how far back from it things stop. */
+  private clearance: Float64Array | undefined;
+  private kerb: Float64Array | undefined;
   private readonly load: Int32Array;
   private readonly demandOut: Float32Array;
   private readonly demandIn: Float32Array;
@@ -421,6 +441,10 @@ export class Simulation {
     const agentZ = fits ? previous.agentZ : new Float32Array(agentX.length);
     const agentHeading = fits ? previous.agentHeading : new Float32Array(agentX.length);
     const nodeZ = this.city.nodes.z;
+    // Agents on a segment, with the segment and metres from its tail to draw them at.
+    const onEdge: number[] = [];
+    const drawEdge = new Int32Array(agentX.length);
+    const drawAlong = new Float64Array(agentX.length);
     let n = 0;
     for (let c = 0; c < ctz.count; c++) {
       const phase = ctz.phase[c];
@@ -442,9 +466,7 @@ export class Simulation {
           ox = zones.lotX[ctz.lot[c] ?? 0] ?? 0;
           oy = zones.lotY[ctz.lot[c] ?? 0] ?? 0;
         } else {
-          const node = ctz.node[c] ?? 0;
-          ox = net.x(node);
-          oy = net.y(node);
+          ({ x: ox, y: oy } = this.cornerToward(ctz.node[c] ?? 0, lot));
         }
         const lx = zones.lotX[lot] ?? 0;
         const ly = zones.lotY[lot] ?? 0;
@@ -455,34 +477,25 @@ export class Simulation {
         const s = phase === Phase.doorOut ? t : 1 - t;
         x = lx + (ox - lx) * s;
         y = ly + (oy - ly) * s;
-        z = heightAt(this.city, x, y);
+        z = groundAt(this.city, x, y);
         heading =
           phase === Phase.doorOut ? Math.atan2(oy - ly, ox - lx) : Math.atan2(ly - oy, lx - ox);
       } else {
         const e = ctz.edge[c] ?? -1;
         if (e < 0) {
-          const node = ctz.node[c] ?? 0;
-          x = net.x(node);
-          y = net.y(node);
-          z = heightAt(this.city, x, y);
+          // A tick at the street before the first segment or the last door leg.
+          ({ x, y } = this.cornerToward(ctz.node[c] ?? 0, ctz.dest[c] ?? 0));
+          z = groundAt(this.city, x, y);
         } else {
-          const a = net.tail[e] ?? 0;
-          const b = net.head[e] ?? 0;
-          const ax = net.x(a);
-          const ay = net.y(a);
-          const dx = net.x(b) - ax;
-          const dy = net.y(b) - ay;
+          // Placed below, once cars on the same segment are spaced out.
+          const span = this.drawSpan(e);
           const t = Math.min((ctz.along[c] ?? 0) / net.lengthOf(e), 1);
-          x = ax + dx * t;
-          y = ay + dy * t;
-          const az = nodeZ[a] ?? 0;
-          z = az + ((nodeZ[b] ?? 0) - az) * t;
-          heading = Math.atan2(dy, dx);
-          if (phase === Phase.drive) {
-            const len = Math.hypot(dx, dy) || 1;
-            x += (dy / len) * CAR_OFFSET;
-            y -= (dx / len) * CAR_OFFSET;
-          }
+          onEdge.push(n);
+          drawEdge[n] = e;
+          drawAlong[n] = span.start + t * (span.end - span.start);
+          x = 0;
+          y = 0;
+          z = 0;
         }
       }
       agentX[n] = x;
@@ -499,6 +512,61 @@ export class Simulation {
             ? AgentKind.stuckCar
             : AgentKind.car;
       n++;
+    }
+
+    // Cars queue nose to tail back from the stop line instead of sharing a
+    // spot; a queue longer than the segment stacks at its start. Drawing only.
+    const cars = onEdge.filter((i) => agentKind[i] !== AgentKind.walker);
+    cars.sort(
+      (p, q) =>
+        (drawEdge[p] ?? 0) - (drawEdge[q] ?? 0) ||
+        (drawAlong[q] ?? 0) - (drawAlong[p] ?? 0) ||
+        (agentId[p] ?? 0) - (agentId[q] ?? 0),
+    );
+    for (let k = 1; k < cars.length; k++) {
+      const p = cars[k - 1] ?? 0;
+      const q = cars[k] ?? 0;
+      if (drawEdge[p] === drawEdge[q]) {
+        const floor = this.drawSpan(drawEdge[q] ?? 0).start;
+        const limit = Math.max((drawAlong[p] ?? 0) - CAR_SPACING, floor);
+        drawAlong[q] = Math.min(drawAlong[q] ?? 0, limit);
+      }
+    }
+    for (const i of onEdge) {
+      const e = drawEdge[i] ?? 0;
+      const a = net.tail[e] ?? 0;
+      const b = net.head[e] ?? 0;
+      const ax = net.x(a);
+      const ay = net.y(a);
+      const dx = net.x(b) - ax;
+      const dy = net.y(b) - ay;
+      const len = Math.hypot(dx, dy) || 1;
+      const t = (drawAlong[i] ?? 0) / len;
+      // Sideways from the centre line, + to the left of travel: cars keep
+      // right in their lane, walkers take a pavement (one side per leg, by
+      // citizen and street, so nobody hops kerbs).
+      const street = e >> 1;
+      const half = STREET_WIDTH[(this.city.edges.kind[street] ?? 0) as StreetKind] / 2;
+      const bridge = ((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) !== 0;
+      let side: number;
+      if (agentKind[i] !== AgentKind.walker) {
+        side = -Math.min(CAR_LANE_OFFSET, half / 2);
+      } else {
+        const pavement = bridge ? half - BRIDGE_PAVEMENT_INSET : half + PAVEMENT_OFFSET;
+        side = (((agentId[i] ?? 0) + street) & 1) === 1 ? pavement : -pavement;
+      }
+      const x = ax + dx * t - (dy / len) * side;
+      const y = ay + dy * t + (dx / len) * side;
+      agentX[i] = x;
+      agentY[i] = y;
+      agentHeading[i] = Math.atan2(dy, dx);
+      // The street surface there: the deck on bridges, the ground elsewhere.
+      if (bridge) {
+        const az = nodeZ[a] ?? 0;
+        agentZ[i] = az + ((nodeZ[b] ?? 0) - az) * t;
+      } else {
+        agentZ[i] = groundAt(this.city, x, y);
+      }
     }
 
     const parkedPerEdge = previous?.parkedPerEdge ?? new Uint16Array(net.edgeCount);
@@ -547,6 +615,71 @@ export class Simulation {
       economy: this.transit.economy(),
       notices: this.transit.drainNotices(),
     };
+  }
+
+  /**
+   * Where along a directed segment things are drawn, in metres from its tail:
+   * from the tail junction's stop line to the head junction's, so nothing
+   * waits or appears in the middle of a cross street.
+   */
+  private drawSpan(e: number): { start: number; end: number } {
+    const net = this.network;
+    const a = net.tail[e] ?? 0;
+    const b = net.head[e] ?? 0;
+    const len = Math.hypot(net.x(b) - net.x(a), net.y(b) - net.y(a));
+    const clear = this.junctionClearance();
+    const start = clear[a] ?? 0;
+    const end = clear[b] ?? 0;
+    // Short segments share what length there is.
+    const scale = Math.min(1, (len * 0.9) / Math.max(start + end, 1e-6));
+    return { start: start * scale, end: len - end * scale };
+  }
+
+  /** Where door legs meet a node: on the pavement of its widest street, on the side of the lot. */
+  private cornerToward(node: number, lot: number): { x: number; y: number } {
+    const net = this.network;
+    const nx = net.x(node);
+    const ny = net.y(node);
+    const dx = (this.zones.lotX[lot] ?? 0) - nx;
+    const dy = (this.zones.lotY[lot] ?? 0) - ny;
+    const d = Math.hypot(dx, dy);
+    const r = Math.min(this.junctionKerb()[node] ?? 0, d / 2);
+    return d > 0 ? { x: nx + (dx / d) * r, y: ny + (dy / d) * r } : { x: nx, y: ny };
+  }
+
+  /** Per node: half the widest street meeting there plus a gap; 0 where a street just bends. */
+  private junctionClearance(): Float64Array {
+    this.junctionKerb();
+    return this.clearance ?? new Float64Array(0);
+  }
+
+  /** Per node: half the widest street meeting there plus the pavement offset. */
+  private junctionKerb(): Float64Array {
+    if (this.clearance === undefined || this.kerb === undefined) {
+      const { from, to, kind, flags } = this.city.edges;
+      const clear = new Float64Array(this.network.nodeCount);
+      const degree = new Int32Array(this.network.nodeCount);
+      for (let e = 0; e < from.length; e++) {
+        if (((flags[e] ?? 0) & StreetFlag.stairs) !== 0) {
+          continue;
+        }
+        const half = STREET_WIDTH[(kind[e] ?? 0) as StreetKind] / 2;
+        for (const node of [from[e] ?? 0, to[e] ?? 0]) {
+          clear[node] = Math.max(clear[node] ?? 0, half + STOP_LINE_GAP);
+          degree[node] = (degree[node] ?? 0) + 1;
+        }
+      }
+      const kerb = new Float64Array(clear.length);
+      for (let node = 0; node < clear.length; node++) {
+        kerb[node] = (clear[node] ?? 0) - STOP_LINE_GAP + PAVEMENT_OFFSET;
+        if ((degree[node] ?? 0) <= 2) {
+          clear[node] = 0;
+        }
+      }
+      this.clearance = clear;
+      this.kerb = kerb;
+    }
+    return this.kerb;
   }
 
   // --- Commands ---

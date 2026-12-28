@@ -48,7 +48,7 @@ export interface RemoveStop {
 
 /**
  * Opens a line through stops in order: buses call at each in turn, then
- * run back from the last to the first by the quickest way (a round trip,
+ * run back from the last to the first by the quickest way (a loop,
  * as in Cities in Motion; stops for the way back go on the other kerb).
  * Line ids count up from 0 like stop ids. The line starts with no buses.
  */

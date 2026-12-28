@@ -19,6 +19,7 @@ function line(id: number, stops: number[]): LineView {
     roundTrip: Infinity,
     points: Float32Array.of(0, 0, 0, 500, 0, 0),
     edges: new Int32Array(0),
+    lanes: new Float32Array(0),
   };
 }
 
@@ -30,7 +31,7 @@ function network(stops: StopView[], lines: LineView[] = [], version = 1): Transi
 const at = (x: number, y = -6, edge = -1): ToolHit => ({
   x,
   y,
-  street: { edge, x, y: 0, side: y > 0 ? -1 : 1 },
+  street: { edge, t: 0.5, x, y: 0, side: y > 0 ? -1 : 1 },
 });
 
 describe('the line tool', () => {

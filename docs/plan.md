@@ -142,7 +142,7 @@ Bus legs use a frequency-based model (expected wait from headway), recomputed wh
 The transit toolset is small on purpose, and each part earns its place by creating a decision.
 
 - **Stops** snap to street edges. Catchment radius is shown while placing.
-- **Lines** are drawn stop to stop. The path follows streets automatically and you can drag it onto a different street. Every line is a round trip through its stops in order, as in Cities in Motion.
+- **Lines** are drawn stop to stop. The path follows streets automatically and you can drag it onto a different street. Every line is a loop through its stops in order, closing from the last back to the first, as in Cities in Motion.
 - **Vehicles** start with one standard bus. A minibus (cheap, small) and an articulated bus (huge, slow to board, banned from streets tagged narrow) arrive as upgrades. All of them slow down on climbs, the big ones most.
 - **Per line** you set the bus count and the fare. Headway follows from bus count and round-trip time.
 - **Depots** are a single upgradeable building in v1. They cap your fleet size. No depot routing.
@@ -292,7 +292,11 @@ yarn shot city --seed 1 --view street --traffic 20000 --frames 0
 
 **Stops and routes.** A stop stands on one kerb (`side` 1 is right of the street's from → to, -1 left; `stopSide` in core works it out from a click). Buses drive on the right, so a stop is served only by buses driving its directed edge: `StopView.dir` is 2·edge on the right kerb and 2·edge+1 on the left. The other kerb at the same spot is free for a stop the other way. `x, y` stay on the centre line and `kerbX, kerbY` say where the pole stands.
 
-A line calls at its stops in order, then drives from the last back to the first by the quickest way. There's no there-and-back: to serve the way back, put stops on the other kerb and add them to the line in order. Buses never turn back up the street they're on except at a dead end, so they go round the block to reach a stop on the far kerb or to turn round. The planner (`planLinePath`) searches over directed edges so it can forbid those U-turns. Save version 5 added the side. A version 4 save loads with every stop on the right kerb and its lines planned again as round trips.
+Every line is a loop: it calls at its stops in order, then drives from the last back to the first by the quickest way. There's no there-and-back: to serve the way back, put stops on the other kerb and add them to the line in order. Buses never turn back up the street they're on except at a dead end, so they go round the block to reach a stop on the far kerb or to turn round. The planner (`planLinePath`) searches over directed edges so it can forbid those U-turns. Save version 5 added the side. A version 4 save loads with every stop on the right kerb and its lines planned again as round trips.
+
+**Lanes.** Buses keep to the kerb lane, where the stops are. On a street with 2 lanes each way (`LANES`) they move to the inner lane over the last 30 m before a left turn (or a dead-end turn), unless they call at a stop in that stretch, and are back at the kerb on the next street. `LineView.lanes` gives 2 numbers per path edge, metres right of the centre line entering and leaving it, and core's `laneAt` says where in between; the sim draws buses with it and the 3D band follows the same offsets, so the two line up.
+
+**Planning a line being drawn.** The draft uses the same planner as real lines: `planLinePath` is built from `routeLeg` (one stop to the next), and the page's `DraftPlanner` (`game/src/draft-route.ts`) calls it on the main thread with legs cached by stop, so a pointer move replans only the 2 legs touching the stop under the cursor (about 2.5 ms at worst on the demo city). `draftRoute` splits the loop into the route so far, the pending leg to the hovered stop and the closing leg back to the first.
 
 **Line panel.** Clicking a line or a new line selects it. The panel shows its stops, buses (−/+ buys at §6,000 and sells for half), fare (±§0.50, up to §10), and the headway and round trip. Headway = round trip / buses.
 
@@ -308,7 +312,7 @@ A line calls at its stops in order, then drives from the last back to the first 
 - Every stop gets a shelter on its kerb (`StopView.dir`, the directed edge it serves; both kerbs for a stop with none) and a ring on the road that grows with the queue. The selected stop's ring is pink.
 - With the Stop or Line tool over a street, a shelter follows the cursor on the kerb it's nearer, so you can see where the stop will go.
 - Buses are the `bus` asset in their line's livery, one instanced set per line, gliding between outputs like the cars do. A bus standing at a stop keeps the way it faced.
-- The line being drawn is dashed, straight between its stops, and shows through buildings, since it doesn't follow the streets until it's made.
+- The line being drawn is the same arrowed band along the route the buses will drive, with the leg to the stop under the cursor fainter and the closing leg back to the first stop fainter still.
 - People waiting are standing walkers (agent kind 4) in the agent layer.
 
 `neonTransit.buses` lists where the buses are, so a script can point the camera at one.

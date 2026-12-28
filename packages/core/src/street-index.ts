@@ -162,3 +162,19 @@ export function stopSide(
 export function stopDirected(edge: number, side: 1 | -1): number {
   return side === 1 ? 2 * edge : 2 * edge + 1;
 }
+
+/** Metres before the end of an edge over which a bus moves from its entry lane to its exit lane. */
+export const LANE_CHANGE = 30;
+
+/**
+ * Metres right of the centre line a bus drives `along` metres into an edge
+ * of `length`, given its offsets entering and leaving it (a line's `lanes`):
+ * the entry lane, then a straight move to the exit lane over the last
+ * LANE_CHANGE metres (or the whole edge when it's shorter). The sim draws
+ * buses with this and the 3D route band uses it, so they line up.
+ */
+export function laneAt(enter: number, leave: number, along: number, length: number): number {
+  const change = Math.min(LANE_CHANGE, length);
+  const share = change > 0 ? (along - (length - change)) / change : 1;
+  return enter + (leave - enter) * Math.min(Math.max(share, 0), 1);
+}

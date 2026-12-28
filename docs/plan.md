@@ -287,7 +287,7 @@ The game track gets to something playable as fast as possible, drawn on a 2D neo
 | # | Milestone | Done when |
 | --- | --- | --- |
 | G0 | **Foundations.** Workspace and packages, simulation in a worker with tick-stamped commands, a map page, save and load, the 3 G0 scripts, the determinism test | The agent can load a save, render a PNG and read it back with one command |
-| G1 | **City on the map.** Terrain with hills and water, streets, blocks, lots, land use, industrial estates, parks, an airport, districts, the 200-seed checks, fixtures | A contact sheet of 20 seeds looks like 20 different European cities |
+| G1 | **City on the map.** Terrain with hills and water, streets and a joined-up main road network, bridges that lead somewhere, blocks, lots, land use, industrial estates, parks, an airport, districts, the 200-seed checks, fixtures | A contact sheet of 20 seeds looks like 20 different European cities |
 | G2 | **People.** Citizens, trips, zones and the route table, walking, shared cars and kerb parking, the traffic model, daily rhythm, demand overlays, a benchmark at full population and 4x speed | You can watch the commute build and the roads clog with no buses at all |
 | G3 | **Buses.** Stops, line tool, the standard bus, boarding, fares and costs | The loop is playable: build a line, watch it fill, make money |
 | G4 | **Arcade layer, part 1.** Nightly report, upgrades (including the other bus models), licences, Flow, patience, Hold and Express, sound | An hour of play keeps handing you new problems and new toys |

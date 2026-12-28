@@ -1,0 +1,20 @@
+# Builds a bus line on the demo save the way a player would: line tool,
+# click streets in order (each places a stop), finish, buy buses, watch.
+view 1500,1560,2400
+tool line
+click 1980 662
+click 1710 790
+click 1695 1209
+click 1695 1598
+click 1487 1933
+click 1358 2306
+click 1037 2470
+shot drawn
+key Enter
+press #buses-up 6
+shot bought
+wait 1h
+shot an-hour-on
+until 17:30
+view 1700,1300,900
+shot evening-rush

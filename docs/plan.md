@@ -258,7 +258,7 @@ The game page (`packages/game/index.html`) shows the same simulation either as t
 
 Controls in the game's 3D view:
 
-- Left click is the tools'. Today that closes the street under the cursor to cars, and shift-click opens it again; stops and lines come with G3. A press that moves more than 4 px doesn't count as a click.
+- Left click is the tools' (see Buses below). A press that moves more than 4 px doesn't count as a click.
 - Middle drag turns and tilts, right drag pans, and the wheel zooms toward the cursor.
 - WASD pans and Q and E turn, as on `city.html`.
 
@@ -285,6 +285,22 @@ For load testing, `city.html?traffic=N` adds N agents of made-up traffic (`FakeT
 yarn shot city --seed 1 --view district --traffic 20000   # frame cost with 20,000 agents
 yarn shot city --seed 1 --view street --traffic 20000 --frames 0
 ```
+
+### Buses (G3, as built)
+
+**Tools.** Look, Stop, Line and Close, on keys 1 to 4. Stop places a stop on the street under the cursor (§300), and shift-click removes one. Line clicks stops in order, and clicking a bare street places a stop there first. Clicking the first stop again with 3 or more makes a loop. Clicking the last stop again, or Enter, makes a there-and-back line. Backspace drops the last stop and Esc drops the whole draft. Close is G2's street closing. The tool logic is a pure class (`Tools` in `packages/game/src/tools.ts`), tested without a browser. It turns clicks into sim commands, and the worker applies them at once even while paused.
+
+**Line panel.** Clicking a line or a new line selects it. The panel shows its stops, buses (−/+ buys at §6,000 and sells for half), fare (±§0.50, up to §10), and the headway and round trip. Headway = round trip / buses.
+
+**The sim.** Buses drive in traffic as two cars' worth of road and slow on climbs. At a stop riders get off, people waiting for the line and heading that way get on (60 seats), and the doors take time per passenger. A bus that's closer than 0.8 of an even spacing to the one ahead holds at the stop for up to about 27 s. Without that, buses bunched into pairs within a day and stranding tripled. People who wait too long give up and walk (stranded). Money starts at §40,000 and may go down to −§20,000. Past that, nothing can be bought until fares bring it back up.
+
+**What the map draws.** Routes glow in their line's colour, and the others dim when one is selected. Stop rings grow with the queue. Bus sprites fill white from the back as they load. The line being drawn is dashed. People waiting stand on the pavement by their stop.
+
+**Scripts.**
+
+- `yarn replay one-line --days 5` plays `saves/fixtures/one-line.recipe.json` (7 stops on the demo city, 6 buses) and prints a row a day: trips by mode, boardings, stranded, fares, running costs and money. Use `--every 2` for 2-hour rows. On 2026-12-28 the line carried about 900 boardings a day, about 2% of trips. It earned about §1,800 in fares against §1,440 running costs, and stranded about 30 a day.
+- `yarn shot play saves/demo.json saves/plays/first-line.play` builds the same line through the line tool and the panel buttons, then screenshots named moments into `shots/play/`. The step list is at the top of `packages/shot/src/play.ts`.
+- Recipes accept every sim command: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineBuses and setLineFare.
 
 On the M3 Pro, 20,000 agents (14,021 cars and 5,979 walkers) add about 0.2 ms of CPU and 0.3 ms of GPU to a district-view frame, and it stays at 60 fps. `yarn golden` adds `asset-car` and `city3d-traffic`, which is the street preset with the same 20,000 agents, captured without the glide so it's stable.
 

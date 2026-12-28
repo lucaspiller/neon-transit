@@ -17,6 +17,7 @@ import {
   BufferGeometry,
   DataTexture,
   FloatType,
+  Group,
   LinearFilter,
   Mesh,
   NormalBlending,
@@ -46,13 +47,47 @@ export const MAP_OVERLAYS = [
 ] as const;
 export type MapOverlay = (typeof MAP_OVERLAYS)[number];
 
+/** The bus network the map draws; the sim's output has this shape. */
+export interface MapTransitState {
+  /** Stops and lines as plain data; `version` changes whenever they do. */
+  readonly transit: {
+    readonly version: number;
+    readonly stops: readonly { readonly id: number; readonly x: number; readonly y: number }[];
+    readonly lines: readonly {
+      readonly id: number;
+      /** 0xRRGGBB. */
+      readonly colour: number;
+      /** The street centre line the buses drive, x, y, z triples. */
+      readonly points: Float32Array;
+    }[];
+  };
+  /** Per stop, in transit.stops order: people waiting. */
+  readonly stopWaiting: Uint16Array;
+  readonly busCount: number;
+  readonly busX: Float32Array;
+  readonly busY: Float32Array;
+  /** Radians, atan2 of the travel direction. */
+  readonly busHeading: Float32Array;
+  readonly busLine: Int32Array;
+  readonly busLoad: Uint16Array;
+  readonly busCapacity: Uint16Array;
+}
+
+/** A line being drawn with the line tool: the stops so far, dashed. */
+export interface MapDraft {
+  readonly points: readonly { readonly x: number; readonly y: number }[];
+  readonly colour: number;
+  /** Closes back to the first point. */
+  readonly loop: boolean;
+}
+
 /** The simulation arrays the map draws; the sim's output has this shape. */
-export interface MapSimState {
+export interface MapSimState extends MapTransitState {
   readonly agentCount: number;
   /** Positions in metres; the first agentCount entries are drawn. */
   readonly agentX: Float32Array;
   readonly agentY: Float32Array;
-  /** The sim's AgentKind: 1 walker, 2 car, 3 car held at a full street. */
+  /** The sim's AgentKind: 1 walker, 2 car, 3 car held at a full street, 4 waiting at a stop. */
   readonly agentKind: Uint8Array;
   /** Per street edge: vehicles over capacity in the fuller direction, 0 to 1; -1 when closed. */
   readonly edgeLoad: Float32Array;
@@ -81,6 +116,12 @@ export interface MapView {
   render(): void;
   /** CSS pixels relative to the canvas to world metres. */
   screenToWorld(px: number, py: number): { x: number; y: number };
+  /** Metres one CSS pixel covers at the current zoom, for pick radii. */
+  readonly metresPerPixel: number;
+  /** Shows a line being drawn, or none. */
+  setDraft(draft: MapDraft | undefined): void;
+  /** Brings one line forward and dims the others, or none; marks a stop, or none. */
+  setSelection(selection: { line?: number | undefined; stop?: number | undefined }): void;
   readonly backend: string;
   dispose(): void;
 }
@@ -179,6 +220,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
   const demand = createDemand(city);
   const traffic = createTraffic(city);
   const agents = createAgents();
+  const transit = createTransit();
   const layers = [
     ground,
     blocks,
@@ -193,6 +235,9 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
     layer.renderOrder = order;
   });
   scene.add(...layers);
+  // Above everything: the player's network is what the game is about.
+  transit.group.renderOrder = layers.length;
+  scene.add(transit.group);
   const pixelMaterials = [...streets, traffic.mesh, boundaries].map((mesh) => mesh.material);
   let lastState: MapSimState | undefined;
   const labels = createLabels(canvas, city);
@@ -234,6 +279,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
     }
     setUniform(agents.points.material, 'pixelRatio', renderer.getPixelRatio());
     setUniform(agents.points.material, 'metresPerPixel', metresPerPixel);
+    transit.resize(metresPerPixel, renderer.getPixelRatio());
     labels.place(canvas, cssWidth, cssHeight, (x, y) => ({
       left: (x - camera.left) / metresPerPixel,
       top: (camera.top - y) / metresPerPixel,
@@ -243,6 +289,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
   function updateSim(state: MapSimState): void {
     lastState = state;
     agents.set(state);
+    transit.set(state);
     // The overlays only cost work while they show.
     if (traffic.mesh.visible) {
       traffic.set(state.edgeLoad);
@@ -272,6 +319,11 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
     screenToWorld(px, py) {
       return { x: camera.left + px * metresPerPixel, y: camera.top - py * metresPerPixel };
     },
+    get metresPerPixel() {
+      return metresPerPixel;
+    },
+    setDraft: transit.setDraft,
+    setSelection: transit.setSelection,
     // three's WebGLRenderer is WebGL 2 only.
     backend: 'webgl2',
     dispose() {
@@ -287,6 +339,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
           }
         }
       }
+      transit.dispose();
       labels.dispose();
       renderer.dispose();
     },
@@ -924,7 +977,8 @@ function createAgents(): {
       attribute float kind;
       varying vec3 vColor;
       void main() {
-        bool isWalker = kind < 1.5;
+        // Walkers, and people waiting at a stop (kind 4).
+        bool isWalker = kind < 1.5 || kind > 3.5;
         // Metres across: a person, a car; never smaller than a few pixels.
         float metres = isWalker ? 2.0 : 5.0;
         float floorPx = isWalker ? 2.0 : 3.5;
@@ -1149,4 +1203,274 @@ function rgb(color: number): Vector3 {
 
 function hex(color: number): string {
   return `#${color.toString(16).padStart(6, '0')}`;
+}
+
+// --- Bus network ---
+
+const BUS_LENGTH = 12;
+const STOP_RING = 0xf4f8ff;
+
+/**
+ * The player's network over the map: each line's route as a glowing
+ * stroke in its colour, stops as rings that swell with the queue, buses as
+ * small oriented bodies that fill up from the back as they load.
+ */
+function createTransit(): {
+  group: Group;
+  set: (state: MapTransitState) => void;
+  setDraft: (draft: MapDraft | undefined) => void;
+  setSelection: (selection: { line?: number | undefined; stop?: number | undefined }) => void;
+  resize: (metresPerPixel: number, pixelRatio: number) => void;
+  dispose: () => void;
+} {
+  const group = new Group();
+  let routes: Mesh<BufferGeometry, ShaderMaterial>[] = [];
+  let draft: Mesh<BufferGeometry, ShaderMaterial> | undefined;
+  let version = -1;
+  let selectedLine: number | undefined;
+  let selectedStop: number | undefined;
+  let lastState: MapTransitState | undefined;
+  let scale = { metresPerPixel: 1, pixelRatio: 1 };
+
+  const stopGeometry = new BufferGeometry();
+  const stopMaterial = new ShaderMaterial({
+    uniforms: {
+      ring: { value: rgb(STOP_RING) },
+      pixelRatio: { value: 1 },
+      metresPerPixel: { value: 1 },
+    },
+    vertexShader: /* glsl */ `
+      uniform float pixelRatio, metresPerPixel;
+      attribute float waiting, marked;
+      varying float vMarked;
+      void main() {
+        // 10 m across, never under 9 px, swelling to about twice that with a crowd.
+        float grow = 1.0 + 0.9 * sqrt(min(waiting, 80.0) / 80.0);
+        gl_PointSize = max(10.0 / metresPerPixel, 9.0) * grow * (1.0 + 0.35 * marked) * pixelRatio;
+        vMarked = marked;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 ring;
+      varying float vMarked;
+      void main() {
+        float r = length(gl_PointCoord - 0.5) * 2.0;
+        if (r > 1.0) discard;
+        float band = smoothstep(0.55, 0.65, r) * (1.0 - smoothstep(0.88, 1.0, r));
+        vec3 inside = mix(vec3(0.02, 0.02, 0.06), vec3(1.0, 0.25, 0.85), vMarked);
+        gl_FragColor = vec4(mix(inside, ring, band), max(band, 0.85 * (1.0 - smoothstep(0.55, 0.65, r))));
+      }`,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const stops = new Points(stopGeometry, stopMaterial);
+  stops.frustumCulled = false;
+
+  const busGeometry = new BufferGeometry();
+  const busMaterial = new ShaderMaterial({
+    uniforms: { pixelRatio: { value: 1 }, metresPerPixel: { value: 1 } },
+    vertexShader: /* glsl */ `
+      uniform float pixelRatio, metresPerPixel;
+      attribute vec3 tint;
+      attribute float heading, fill;
+      varying vec3 vColor;
+      varying float vHeading, vFill;
+      void main() {
+        // The sprite holds the bus at any heading: its length, never under 22 px.
+        gl_PointSize = max(${BUS_LENGTH.toFixed(1)} * 1.3 / metresPerPixel, 22.0) * pixelRatio;
+        vColor = tint;
+        vHeading = heading;
+        vFill = fill;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      varying vec3 vColor;
+      varying float vHeading, vFill;
+      void main() {
+        vec2 p = gl_PointCoord - 0.5;
+        p.y = -p.y;
+        float c = cos(vHeading), s = sin(vHeading);
+        // Into the bus's frame: x forward, y to the left.
+        vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y);
+        vec2 extent = vec2(0.4, 0.15);
+        vec2 d = abs(q) - extent;
+        float outside = max(d.x, d.y);
+        if (outside > 0.07) discard;
+        // A dark outline lifts the bus off its own route, drawn in the same colour.
+        float edge = 1.0 - smoothstep(0.05, 0.07, outside);
+        float shell = smoothstep(-0.01, 0.01, outside);
+        // Loaded from the back: the filled share burns white-hot.
+        float loaded = step((q.x + extent.x) / (2.0 * extent.x), vFill);
+        vec3 body = mix(mix(vColor, vec3(1.0), 0.25), vec3(1.0), loaded * 0.85);
+        gl_FragColor = vec4(mix(body, vec3(0.01, 0.01, 0.04), shell), edge);
+      }`,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const buses = new Points(busGeometry, busMaterial);
+  buses.frustumCulled = false;
+  group.add(stops, buses);
+
+  function order(): void {
+    let n = 0;
+    for (const mesh of routes) {
+      mesh.renderOrder = 100 + n++;
+    }
+    if (draft !== undefined) {
+      draft.renderOrder = 100 + n++;
+    }
+    stops.renderOrder = 100 + n++;
+    buses.renderOrder = 100 + n;
+  }
+
+  function buildRoutes(state: MapTransitState): void {
+    for (const mesh of routes) {
+      group.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    const glows: Segment[] = [];
+    const cores: Segment[] = [];
+    for (const line of state.transit.lines) {
+      const dim = selectedLine !== undefined && selectedLine !== line.id;
+      const colour = rgb(line.colour).multiplyScalar(dim ? 0.3 : 1);
+      const p = line.points;
+      for (let i = 0; i + 5 < p.length; i += 3) {
+        const ends = { ax: p[i] ?? 0, ay: p[i + 1] ?? 0, bx: p[i + 3] ?? 0, by: p[i + 4] ?? 0 };
+        glows.push({
+          ...ends,
+          width: 16,
+          minPixels: 12,
+          color: colour.clone().multiplyScalar(0.5),
+          dashed: false,
+        });
+        cores.push({ ...ends, width: 4, minPixels: 3, color: colour, dashed: false });
+      }
+    }
+    routes = [
+      createSegments(glows, { profile: 'glow', widthScale: 1, opacity: 0.8, cap: 1 }),
+      createSegments(cores, { profile: 'solid', widthScale: 1, opacity: 1, cap: 1 }),
+    ];
+    for (const mesh of routes) {
+      setUniform(mesh.material, 'metresPerPixel', scale.metresPerPixel);
+    }
+    group.add(...routes);
+    order();
+  }
+
+  function setStops(state: MapTransitState): void {
+    const list = state.transit.stops;
+    const positions = new Float32Array(list.length * 3);
+    const waiting = new Float32Array(list.length);
+    const marked = new Float32Array(list.length);
+    list.forEach((stop, i) => {
+      positions.set([stop.x, stop.y, 0], i * 3);
+      waiting[i] = state.stopWaiting[i] ?? 0;
+      marked[i] = stop.id === selectedStop ? 1 : 0;
+    });
+    stopGeometry.setAttribute('position', new BufferAttribute(positions, 3));
+    stopGeometry.setAttribute('waiting', new BufferAttribute(waiting, 1));
+    stopGeometry.setAttribute('marked', new BufferAttribute(marked, 1));
+    stopGeometry.setDrawRange(0, list.length);
+  }
+
+  function setBuses(state: MapTransitState): void {
+    const n = state.busCount;
+    const colours = new Map(state.transit.lines.map((l) => [l.id, l.colour]));
+    const positions = new Float32Array(n * 3);
+    const tint = new Float32Array(n * 3);
+    const heading = new Float32Array(n);
+    const fill = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      positions.set([state.busX[i] ?? 0, state.busY[i] ?? 0, 0], i * 3);
+      const line = state.busLine[i] ?? -1;
+      const dim = selectedLine !== undefined && selectedLine !== line;
+      const c = rgb(colours.get(line) ?? 0xffffff).multiplyScalar(dim ? 0.4 : 1);
+      tint.set([c.x, c.y, c.z], i * 3);
+      heading[i] = state.busHeading[i] ?? 0;
+      fill[i] = (state.busLoad[i] ?? 0) / Math.max(state.busCapacity[i] ?? 1, 1);
+    }
+    busGeometry.setAttribute('position', new BufferAttribute(positions, 3));
+    busGeometry.setAttribute('tint', new BufferAttribute(tint, 3));
+    busGeometry.setAttribute('heading', new BufferAttribute(heading, 1));
+    busGeometry.setAttribute('fill', new BufferAttribute(fill, 1));
+    busGeometry.setDrawRange(0, n);
+  }
+
+  function set(state: MapTransitState): void {
+    lastState = state;
+    if (state.transit.version !== version) {
+      version = state.transit.version;
+      buildRoutes(state);
+    }
+    setStops(state);
+    setBuses(state);
+  }
+
+  return {
+    group,
+    set,
+    setDraft(next) {
+      if (draft !== undefined) {
+        group.remove(draft);
+        draft.geometry.dispose();
+        draft.material.dispose();
+        draft = undefined;
+      }
+      if (next === undefined || next.points.length === 0) {
+        return;
+      }
+      const colour = rgb(next.colour);
+      const pts = next.loop ? [...next.points, next.points[0] ?? { x: 0, y: 0 }] : next.points;
+      const segments: Segment[] = [];
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i] ?? { x: 0, y: 0 };
+        const b = pts[i + 1] ?? { x: 0, y: 0 };
+        segments.push({
+          ax: a.x,
+          ay: a.y,
+          bx: b.x,
+          by: b.y,
+          width: 3,
+          minPixels: 3,
+          color: colour,
+          dashed: true,
+        });
+      }
+      draft = createSegments(segments, { profile: 'solid', widthScale: 1, opacity: 0.9 });
+      setUniform(draft.material, 'metresPerPixel', scale.metresPerPixel);
+      group.add(draft);
+      order();
+    },
+    setSelection(selection) {
+      selectedLine = selection.line;
+      selectedStop = selection.stop;
+      if (lastState !== undefined) {
+        buildRoutes(lastState);
+        set(lastState);
+      }
+    },
+    resize(metresPerPixel, pixelRatio) {
+      scale = { metresPerPixel, pixelRatio };
+      for (const mesh of [...routes, ...(draft === undefined ? [] : [draft])]) {
+        setUniform(mesh.material, 'metresPerPixel', metresPerPixel);
+      }
+      for (const material of [stopMaterial, busMaterial]) {
+        setUniform(material, 'metresPerPixel', metresPerPixel);
+        setUniform(material, 'pixelRatio', pixelRatio);
+      }
+    },
+    dispose() {
+      for (const mesh of [...routes, ...(draft === undefined ? [] : [draft])]) {
+        mesh.geometry.dispose();
+        mesh.material.dispose();
+      }
+      stopGeometry.dispose();
+      stopMaterial.dispose();
+      busGeometry.dispose();
+      busMaterial.dispose();
+    },
+  };
 }

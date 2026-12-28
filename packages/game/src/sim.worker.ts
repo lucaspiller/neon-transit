@@ -47,6 +47,8 @@ function postOutput(): void {
     edgeLoad: output.edgeLoad.slice(),
     demandOut: output.demandOut.slice(),
     demandIn: output.demandIn.slice(),
+    // Reused between outputs; the bus arrays are new each time.
+    stopWaiting: output.stopWaiting.slice(),
   };
   post(message, [
     message.agentX.buffer,
@@ -59,7 +61,18 @@ function postOutput(): void {
     message.edgeLoad.buffer,
     message.demandOut.buffer,
     message.demandIn.buffer,
+    message.stopWaiting.buffer,
+    message.busId.buffer,
+    message.busX.buffer,
+    message.busY.buffer,
+    message.busZ.buffer,
+    message.busHeading.buffer,
+    message.busLine.buffer,
+    message.busLoad.buffer,
+    message.busCapacity.buffer,
+    message.busDwelling.buffer,
   ]);
+  // The bus arrays in scratch are now detached; output() never reuses them.
 }
 
 function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
@@ -105,6 +118,9 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
     case 'command': {
       const simulation = current();
       simulation.enqueue({ tick: simulation.tick, command: message.command });
+      // Applied now, so the player sees it at once, paused or not.
+      simulation.applyDue();
+      postOutput();
       return;
     }
     case 'setSpeed':

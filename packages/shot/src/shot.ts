@@ -1,5 +1,6 @@
 // yarn shot map <save> | --seed N [--overlay O] [--view x,y,span] [--time HH:MM] [--tick N] [--out <png>] [--size WxH]
 // yarn shot city <save> | --seed N [--view overview] [--frames 120]
+// yarn shot play <save> <script> [--size WxH] [--out <dir>]
 // yarn shot sheet [--seeds 1-20] [--tile 600] [--cols 5] [--overlay landuse] [--out <png>]
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -20,6 +21,7 @@ import {
 import { withGamePage } from './harness.ts';
 import { asset } from './asset.ts';
 import { city } from './city.ts';
+import { play } from './play.ts';
 import { sheet } from './sheet.ts';
 
 const USAGE = [
@@ -28,6 +30,7 @@ const USAGE = [
   '       yarn shot sheet [--seeds 1-20] [--tile 600] [--cols 5] [--overlay landuse] [--out <png>]',
   '       yarn shot asset <name> [--seed N] [--sheet N | --seeds 1-20 | --turntable N | --views] [--view beauty]',
   '       yarn shot city <save> | --seed N [--view overview|district|street|river|all] [--frames 120]',
+  '       yarn shot play <save> <script> [--size WxH] [--out <dir>]',
 ].join('\n');
 
 async function map(args: string[]): Promise<void> {
@@ -131,6 +134,8 @@ async function main(): Promise<void> {
     await asset(rest);
   } else if (kind === 'city') {
     await city(rest);
+  } else if (kind === 'play') {
+    await play(rest);
   } else {
     throw new Error(USAGE);
   }

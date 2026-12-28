@@ -21,6 +21,10 @@ export const Phase = {
   drive: 3,
   /** Walking from the destination zone's street node (or a lot in the same zone) to the door; wakes there. */
   doorIn: 4,
+  /** Waiting at `stop` for a bus of `line`; wakes to give up. */
+  wait: 5,
+  /** On bus `bus`, getting off at `alight`. */
+  ride: 6,
 } as const;
 
 /** Why someone is somewhere. Stored in Citizens.activity and Citizens.purpose. */
@@ -38,7 +42,7 @@ export const Job = { none: 0, office: 1, industry: 2, school: 3 } as const;
 export type Job = (typeof Job)[keyof typeof Job];
 
 /** Journey shapes. Stored in Citizens.mode. */
-export const Mode = { walk: 0, drive: 1 } as const;
+export const Mode = { walk: 0, drive: 1, bus: 2 } as const;
 
 /** Bits in Citizens.flags. */
 export const CitizenFlag = {
@@ -50,6 +54,8 @@ export const CitizenFlag = {
   direct: 4,
   /** Gave up in a jam with no kerb space at hand: pulls over at the next free one. */
   ditching: 8,
+  /** Walking to `stop` to catch a bus, not to the destination. */
+  toStop: 16,
 } as const;
 
 /**
@@ -100,6 +106,11 @@ export const CITIZEN_FIELDS = {
   hold: Int32Array,
   /** Tick the current trip began. */
   tripStart: Int32Array,
+  /** Bus trips: the stop id walked to or waited at, the line id waited for, the stop id to get off at, the bus id ridden. */
+  stop: Int32Array,
+  line: Int32Array,
+  alight: Int32Array,
+  bus: Int32Array,
 } as const;
 
 type FieldName = keyof typeof CITIZEN_FIELDS;

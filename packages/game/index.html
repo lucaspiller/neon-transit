@@ -13,11 +13,18 @@
       <div class="title">Neon Transit</div>
       <div id="clock">--</div>
       <div id="people">--</div>
+      <div id="money">--</div>
       <div class="row" id="speeds">
         <button type="button" data-speed="0" title="Pause">❚❚</button>
         <button type="button" data-speed="1">1×</button>
         <button type="button" data-speed="2">2×</button>
         <button type="button" data-speed="4">4×</button>
+      </div>
+      <div class="row" id="tools">
+        <button type="button" data-tool="select" class="active" title="Select (1)">Look</button>
+        <button type="button" data-tool="stop" title="Stops (2)">Stop</button>
+        <button type="button" data-tool="line" title="Lines (3)">Line</button>
+        <button type="button" data-tool="close" title="Close streets (4)">Close</button>
       </div>
       <div class="row" id="modes">
         <button type="button" data-mode="map" class="active">Map</button>
@@ -41,10 +48,27 @@
         <input type="file" id="load-file" accept=".json,application/json" hidden />
       </div>
       <div id="cursor" class="hint">--</div>
-      <div class="hint" id="hint">
-        Click a street to close it, shift-click to open it · V switches map and city
-      </div>
+      <div class="hint" id="hint">--</div>
     </div>
+    <div id="line-panel" hidden>
+      <div class="row"><span id="line-swatch"></span><span id="line-name">Line</span></div>
+      <div id="line-route">--</div>
+      <div class="row">
+        <span class="label">Buses</span>
+        <button type="button" id="buses-down">−</button>
+        <span id="line-buses">0</span>
+        <button type="button" id="buses-up">+</button>
+      </div>
+      <div class="row">
+        <span class="label">Fare</span>
+        <button type="button" id="fare-down">−</button>
+        <span id="line-fare">0</span>
+        <button type="button" id="fare-up">+</button>
+      </div>
+      <div id="line-timing">--</div>
+      <div class="row"><button type="button" id="line-remove">Remove line</button></div>
+    </div>
+    <div id="notices"></div>
     <div id="error" hidden></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

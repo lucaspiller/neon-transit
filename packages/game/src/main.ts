@@ -14,6 +14,9 @@ import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
 import { CityView, ground } from './city/view.ts';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
+import type { Command, LineView } from '@neon-transit/sim';
+import type { ToolName } from './tools.ts';
+import { TOOL_NAMES, Tools } from './tools.ts';
 
 /** The map from above, or the city in 3D. Both draw the same simulation. */
 type Mode = 'map' | 'city';
@@ -48,6 +51,38 @@ interface NeonTransitApi {
   look(eye: CityPoint, target: CityPoint): Promise<void>;
   /** What's under a point of the screen (CSS pixels) in the current view. */
   pick(px: number, py: number): CursorHit | undefined;
+  /** The bus network: money, stops, lines and buses on each. */
+  readonly transit: {
+    money: number;
+    stops: number;
+    lines: {
+      id: number;
+      stops: number[];
+      loop: boolean;
+      buses: number;
+      fare: number;
+      headway: number;
+    }[];
+    boardings: number;
+    riding: number;
+    waiting: number;
+  };
+  readonly tool: ToolName;
+  setTool(tool: ToolName): void;
+  /** Clicks with the current tool at a screen point (CSS pixels), as a person would. */
+  click(px: number, py: number, shift?: boolean): void;
+  /** Clicks with the current tool at a map point, metres, snapping to a street as the cursor does. */
+  clickWorld(x: number, y: number, shift?: boolean): void;
+  /** Presses a key for the tools (Enter, Escape, Backspace). */
+  key(key: string): void;
+  /** Sends sim commands straight to the worker. */
+  command(...commands: Command[]): void;
+  /** Runs the sim on by `ticks` and draws. */
+  advance(ticks: number): Promise<void>;
+  /** Resolves once the worker has handled everything sent so far and the page has drawn it. */
+  settle(): Promise<void>;
+  /** Map only: centre and span in metres, or the whole city. */
+  setView(focus?: { x: number; y: number; span: number }): void;
   /** Moving agents the 3D view drew last frame; null before it's built. */
   readonly agents: AgentStats | null;
   hash(): Promise<string>;
@@ -94,6 +129,17 @@ const loadButton = element('#load', HTMLButtonElement);
 const loadFile = element('#load-file', HTMLInputElement);
 const speedButtons = [...document.querySelectorAll<HTMLButtonElement>('#speeds button')];
 const modeButtons = [...document.querySelectorAll<HTMLButtonElement>('#modes button')];
+const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('#tools button')];
+const moneyText = element('#money', HTMLDivElement);
+const hintText = element('#hint', HTMLDivElement);
+const noticeBox = element('#notices', HTMLDivElement);
+const linePanel = element('#line-panel', HTMLDivElement);
+const lineSwatch = element('#line-swatch', HTMLSpanElement);
+const lineName = element('#line-name', HTMLSpanElement);
+const lineRoute = element('#line-route', HTMLDivElement);
+const lineBuses = element('#line-buses', HTMLSpanElement);
+const lineFare = element('#line-fare', HTMLSpanElement);
+const lineTiming = element('#line-timing', HTMLDivElement);
 
 // --- Worker calls ---
 
@@ -143,6 +189,14 @@ let citySummary: CitySummary | null = null;
 let dirty = false;
 /** Kept so a view made after the output arrived (on load) can show it. */
 let lastOutput: OutputMessage | undefined;
+const tools = new Tools();
+
+const TOOL_HINTS: Readonly<Record<ToolName, string>> = {
+  select: 'Click a line or stop to see it · V switches map and city',
+  stop: 'Click a street to put a stop on it (300) · shift-click a stop to remove it',
+  line: 'Click stops in order · the last again or Enter to finish, the first to loop · Esc drops it',
+  close: 'Click a street to close it to cars, shift-click to open it',
+};
 
 window.neonTransit = {
   get tick() {
@@ -175,6 +229,67 @@ window.neonTransit = {
     await nextFrame();
   },
   pick,
+  get transit() {
+    const o = lastOutput;
+    return {
+      money: o?.economy.money ?? 0,
+      stops: o?.transit.stops.length ?? 0,
+      lines: (o?.transit.lines ?? []).map((l) => ({
+        id: l.id,
+        stops: [...l.stops],
+        loop: l.loop,
+        buses: l.buses,
+        fare: l.fare,
+        headway: l.headway,
+      })),
+      boardings: o?.economy.stats.boardings ?? 0,
+      riding: o?.counts.riding ?? 0,
+      waiting: o?.counts.waiting ?? 0,
+    };
+  },
+  get tool() {
+    return tools.tool;
+  },
+  setTool,
+  click(px, py, shift = false) {
+    useTool(px, py, shift);
+  },
+  clickWorld(x, y, shift = false) {
+    const near = streets?.nearest(x, y, SNAP_RADIUS);
+    sendCommands(
+      tools.click(
+        { x, y, street: near === undefined ? null : { x: near.x, y: near.y } },
+        shift,
+        pickRadius(),
+      ),
+    );
+    showToolState();
+  },
+  key(key) {
+    sendCommands(tools.key(key));
+    showToolState();
+  },
+  command(...commands) {
+    sendCommands(commands);
+  },
+  async advance(ticks) {
+    await call('advanceTo', { tick: tick + ticks });
+    await window.neonTransit.settle();
+  },
+  async settle() {
+    // Replies come in order, so once this one is back every output before it has arrived.
+    await call('hash', {});
+    if (mode === 'map') {
+      view?.render();
+      dirty = false;
+    }
+    await nextFrame();
+  },
+  setView(next) {
+    focus = next;
+    view?.setFocus(next);
+    dirty = true;
+  },
   get agents() {
     return city3d?.agents?.stats ?? null;
   },
@@ -197,6 +312,7 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
         city3d?.setSim(message);
       }
       showAgents(message);
+      showTransit(message);
       clockText.textContent = formatClock(tick);
       peopleText.textContent = `${String(moving.walking)} walking · ${String(moving.driving)} driving · ${String(moving.stuck)} stuck`;
       dirty = true;
@@ -215,6 +331,80 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
 worker.onerror = (event) => {
   showError(`Simulation worker failed: ${event.message}`);
 };
+
+function sendCommands(commands: readonly Command[]): void {
+  for (const command of commands) {
+    send({ type: 'command', command });
+  }
+}
+
+function money(value: number): string {
+  return `${value < 0 ? '−' : ''}§${Math.abs(Math.round(value)).toLocaleString('en')}`;
+}
+
+function minutes(seconds: number): string {
+  return Number.isFinite(seconds) ? `${(seconds / 60).toFixed(1)} min` : '--';
+}
+
+/** Money, notices and the selected line's panel; and the tools' view of the network. */
+function showTransit(output: OutputMessage): void {
+  tools.update(output.transit);
+  const { economy } = output;
+  moneyText.textContent = `${money(economy.money)}${economy.locked ? ' · credit used up' : ''} · ${String(output.counts.waiting)} waiting · ${String(output.counts.riding)} on buses`;
+  moneyText.classList.toggle('debt', economy.money < 0);
+  for (const notice of output.notices) {
+    const item = document.createElement('div');
+    item.textContent = notice;
+    noticeBox.append(item);
+    setTimeout(() => {
+      item.remove();
+    }, 5000);
+  }
+  showToolState();
+}
+
+function showToolState(): void {
+  view?.setDraft(tools.draft());
+  view?.setSelection(tools.selection);
+  const line = tools.selectedLine();
+  linePanel.hidden = line === undefined;
+  if (line !== undefined) {
+    const colour = `#${line.colour.toString(16).padStart(6, '0')}`;
+    lineSwatch.style.background = colour;
+    lineSwatch.style.color = colour;
+    lineName.textContent = `Line ${String(line.id + 1)}`;
+    lineRoute.textContent = `${String(line.stops.length)} stops · ${line.loop ? 'loop' : 'there and back'}`;
+    lineBuses.textContent = String(line.buses);
+    lineFare.textContent = money(line.fare);
+    lineTiming.textContent = `Every ${minutes(line.headway)} · round trip ${minutes(line.roundTrip)}`;
+  }
+  for (const button of toolButtons) {
+    button.classList.toggle('active', button.dataset['tool'] === tools.tool);
+  }
+  hintText.textContent = TOOL_HINTS[tools.tool];
+  dirty = true;
+}
+
+function setTool(tool: ToolName): void {
+  if (!TOOL_NAMES.includes(tool)) {
+    throw new Error(`Unknown tool "${tool}" (known: ${TOOL_NAMES.join(', ')})`);
+  }
+  tools.setTool(tool);
+  showToolState();
+}
+
+/** Metres that count as "on" a stop or line under the cursor. */
+function pickRadius(): number {
+  return mode === 'map' && view !== undefined ? Math.max(view.metresPerPixel * 10, 12) : 20;
+}
+
+function useTool(px: number, py: number, shift: boolean): void {
+  const hit = pick(px, py);
+  if (hit !== undefined) {
+    sendCommands(tools.click(hit, shift, pickRadius()));
+    showToolState();
+  }
+}
 
 /** Hands the sim's moving things to the 3D view. */
 function showAgents(output: OutputMessage): void {
@@ -539,15 +729,10 @@ async function start(): Promise<void> {
 
 // --- Input ---
 
-/** Click closes the street under the cursor to cars; shift-click opens it again. */
-function closeStreetAt(target: HTMLCanvasElement, event: MouseEvent): void {
+/** A click with the current tool. */
+function clickAt(target: HTMLCanvasElement, event: MouseEvent): void {
   const rect = target.getBoundingClientRect();
-  const hit = pick(event.clientX - rect.left, event.clientY - rect.top);
-  if (hit !== undefined) {
-    // The snapped point, so the sim picks the street the HUD shows.
-    const { x, y } = hit.street ?? hit;
-    send({ type: 'command', command: { type: 'closeStreet', x, y, closed: !event.shiftKey } });
-  }
+  useTool(event.clientX - rect.left, event.clientY - rect.top, event.shiftKey);
 }
 
 function hover(target: HTMLCanvasElement, event: MouseEvent): void {
@@ -556,7 +741,7 @@ function hover(target: HTMLCanvasElement, event: MouseEvent): void {
 }
 
 canvas.addEventListener('click', (event) => {
-  closeStreetAt(canvas, event);
+  clickAt(canvas, event);
 });
 canvas.addEventListener('pointermove', (event) => {
   hover(canvas, event);
@@ -574,7 +759,7 @@ canvas3d.addEventListener('pointerup', (event) => {
     press !== undefined &&
     Math.hypot(event.clientX - press.x, event.clientY - press.y) <= CLICK_SLOP
   ) {
-    closeStreetAt(canvas3d, event);
+    clickAt(canvas3d, event);
   }
   press = undefined;
 });
@@ -589,10 +774,51 @@ for (const button of modeButtons) {
 }
 
 window.addEventListener('keydown', (event) => {
-  if (event.code === 'KeyV' && !event.repeat && !event.metaKey && !event.ctrlKey) {
-    setMode(mode === 'map' ? 'city' : 'map').catch(reportError);
+  if (event.metaKey || event.ctrlKey || event.target instanceof HTMLInputElement) {
+    return;
   }
+  if (event.code === 'KeyV' && !event.repeat) {
+    setMode(mode === 'map' ? 'city' : 'map').catch(reportError);
+    return;
+  }
+  const digit = Number(event.key);
+  const tool = TOOL_NAMES[digit - 1];
+  if (tool !== undefined) {
+    setTool(tool);
+    return;
+  }
+  const commands = tools.key(event.key);
+  if (event.key === 'Backspace' || event.key === 'Enter') {
+    event.preventDefault();
+  }
+  sendCommands(commands);
+  showToolState();
 });
+
+for (const button of toolButtons) {
+  button.addEventListener('click', () => {
+    setTool(button.dataset['tool'] as ToolName);
+  });
+}
+
+/** Changes the selected line: buses or fare by a step. */
+function lineButton(selector: string, change: (line: LineView) => Command): void {
+  element(selector, HTMLButtonElement).addEventListener('click', () => {
+    const line = tools.selectedLine();
+    if (line !== undefined) {
+      sendCommands([change(line)]);
+    }
+  });
+}
+lineButton('#buses-down', (l) => ({
+  type: 'setLineBuses',
+  line: l.id,
+  count: Math.max(l.buses - 1, 0),
+}));
+lineButton('#buses-up', (l) => ({ type: 'setLineBuses', line: l.id, count: l.buses + 1 }));
+lineButton('#fare-down', (l) => ({ type: 'setLineFare', line: l.id, fare: l.fare - 0.5 }));
+lineButton('#fare-up', (l) => ({ type: 'setLineFare', line: l.id, fare: l.fare + 0.5 }));
+lineButton('#line-remove', (l) => ({ type: 'removeLine', line: l.id }));
 
 for (const button of overlayButtons) {
   button.addEventListener('click', () => {

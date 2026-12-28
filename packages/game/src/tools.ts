@@ -1,0 +1,233 @@
+import type { Command, LineView, TransitView } from '@neon-transit/sim';
+
+/**
+ * The player's tools. Pure: clicks and keys in, sim commands and what to
+ * draw out. The page wires it to the canvases and the HUD.
+ *
+ * - select: click a line or a stop to look at it.
+ * - stop: click a street to put a stop there; shift-click a stop to remove it.
+ * - line: click stops (or streets, which places one) in order; click the
+ *   first stop again to make a loop, the last again or Enter to finish a
+ *   there-and-back line. Backspace takes the last stop off, Escape drops it.
+ * - close: click a street to close it to cars, shift-click to open it.
+ */
+export type ToolName = 'select' | 'stop' | 'line' | 'close';
+export const TOOL_NAMES: readonly ToolName[] = ['select', 'stop', 'line', 'close'];
+
+/** A click on the ground: where, and the street point it snaps to, if any. */
+export interface ToolHit {
+  readonly x: number;
+  readonly y: number;
+  readonly street: { readonly x: number; readonly y: number } | null;
+}
+
+/** A stop of the line being drawn: placed, or asked for and not placed yet. */
+type DraftStop = { readonly stop: number } | { readonly x: number; readonly y: number };
+
+export interface Selection {
+  readonly line?: number | undefined;
+  readonly stop?: number | undefined;
+}
+
+/** How near, metres, a new stop has to be to where it was asked for to count as it. */
+const PENDING_MATCH = 30;
+/** Outputs a placed stop may take to show before the draft gives up on it. */
+const PENDING_OUTPUTS = 3;
+
+export class Tools {
+  tool: ToolName = 'select';
+  selection: Selection = {};
+  private draftStops: DraftStop[] = [];
+  private pendingAge = 0;
+  /** A line asked for; selected once the sim has made it. */
+  private madeLine: { stops: readonly number[]; loop: boolean } | undefined;
+  private view: TransitView = { version: -1, stops: [], lines: [], nextLineColour: 0xffffff };
+
+  setTool(tool: ToolName): void {
+    this.tool = tool;
+    this.draftStops = [];
+    if (tool !== 'select') {
+      this.selection = {};
+    }
+  }
+
+  /** Clicks at `hit`; `radius` is how many metres count as on a stop or line at this zoom. */
+  click(hit: ToolHit, shift: boolean, radius: number): Command[] {
+    const near = this.stopNear(hit, radius);
+    switch (this.tool) {
+      case 'select': {
+        if (near !== undefined) {
+          const lines = this.view.lines.filter((l) => l.stops.includes(near));
+          this.selection = { stop: near, line: lines[0]?.id };
+        } else {
+          this.selection = { line: this.lineNear(hit, radius)?.id };
+        }
+        return [];
+      }
+      case 'stop':
+        if (shift) {
+          return near === undefined ? [] : [{ type: 'removeStop', stop: near }];
+        }
+        if (hit.street === null || near !== undefined) {
+          return [];
+        }
+        return [{ type: 'placeStop', x: hit.street.x, y: hit.street.y }];
+      case 'close': {
+        const { x, y } = hit.street ?? hit;
+        return [{ type: 'closeStreet', x, y, closed: !shift }];
+      }
+      case 'line':
+        return this.lineClick(hit, near);
+    }
+  }
+
+  key(key: string): Command[] {
+    if (this.tool !== 'line') {
+      if (key === 'Escape') {
+        this.selection = {};
+      }
+      return [];
+    }
+    switch (key) {
+      case 'Enter':
+        return this.finish(false);
+      case 'Backspace':
+        this.draftStops.pop();
+        return [];
+      case 'Escape':
+        this.draftStops = [];
+        return [];
+      default:
+        return [];
+    }
+  }
+
+  /** The sim's network changed (or another output came): match up what was waiting on it. */
+  update(view: TransitView): void {
+    this.view = view;
+    const ids = new Set(view.stops.map((s) => s.id));
+    this.draftStops = this.draftStops.flatMap((d): DraftStop[] => {
+      if ('stop' in d) {
+        return ids.has(d.stop) ? [d] : [];
+      }
+      const found = this.stopNear(d, PENDING_MATCH);
+      return [found === undefined ? d : { stop: found }];
+    });
+    if (this.draftStops.every((d) => 'stop' in d)) {
+      this.pendingAge = 0;
+    } else if (++this.pendingAge > PENDING_OUTPUTS) {
+      // The sim refused it (its notice says why).
+      this.draftStops = this.draftStops.filter((d) => 'stop' in d);
+      this.pendingAge = 0;
+    }
+    if (this.madeLine !== undefined) {
+      const { stops, loop } = this.madeLine;
+      const made = view.lines.findLast((l) => l.loop === loop && l.stops.join() === stops.join());
+      if (made !== undefined) {
+        this.selection = { line: made.id };
+        this.madeLine = undefined;
+      }
+    }
+    if (
+      this.selection.line !== undefined &&
+      !view.lines.some((l) => l.id === this.selection.line)
+    ) {
+      this.selection = { stop: this.selection.stop };
+    }
+    if (this.selection.stop !== undefined && !ids.has(this.selection.stop)) {
+      this.selection = { line: this.selection.line };
+    }
+  }
+
+  /** The line being drawn, for the map, or undefined. */
+  draft(): { points: { x: number; y: number }[]; colour: number; loop: boolean } | undefined {
+    if (this.tool !== 'line' || this.draftStops.length === 0) {
+      return undefined;
+    }
+    const points = this.draftStops.map((d) => {
+      if ('stop' in d) {
+        const stop = this.view.stops.find((s) => s.id === d.stop);
+        return { x: stop?.x ?? 0, y: stop?.y ?? 0 };
+      }
+      return d;
+    });
+    return { points, colour: this.view.nextLineColour, loop: false };
+  }
+
+  selectedLine(): LineView | undefined {
+    return this.view.lines.find((l) => l.id === this.selection.line);
+  }
+
+  private lineClick(hit: ToolHit, near: number | undefined): Command[] {
+    const placed = this.draftStops.flatMap((d) => ('stop' in d ? [d.stop] : []));
+    if (near !== undefined) {
+      if (near === placed[0] && this.draftStops.length >= 3) {
+        return this.finish(true);
+      }
+      if (near === placed.at(-1)) {
+        return this.finish(false);
+      }
+      this.draftStops.push({ stop: near });
+      return [];
+    }
+    if (hit.street === null) {
+      return [];
+    }
+    this.draftStops.push({ x: hit.street.x, y: hit.street.y });
+    return [{ type: 'placeStop', x: hit.street.x, y: hit.street.y }];
+  }
+
+  private finish(loop: boolean): Command[] {
+    const stops = this.draftStops.flatMap((d) => ('stop' in d ? [d.stop] : []));
+    if (stops.length < 2) {
+      return [];
+    }
+    this.draftStops = [];
+    this.madeLine = { stops, loop };
+    this.tool = 'select';
+    return [{ type: 'createLine', stops, loop }];
+  }
+
+  private stopNear(p: { x: number; y: number }, radius: number): number | undefined {
+    let best: number | undefined;
+    let bestD = radius;
+    for (const s of this.view.stops) {
+      const d = Math.hypot(s.x - p.x, s.y - p.y);
+      if (d <= bestD) {
+        best = s.id;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  private lineNear(p: { x: number; y: number }, radius: number): LineView | undefined {
+    let best: LineView | undefined;
+    let bestD = radius;
+    for (const line of this.view.lines) {
+      const q = line.points;
+      for (let i = 0; i + 5 < q.length; i += 3) {
+        const d = segmentDistance(p, q[i] ?? 0, q[i + 1] ?? 0, q[i + 3] ?? 0, q[i + 4] ?? 0);
+        if (d <= bestD) {
+          best = line;
+          bestD = d;
+        }
+      }
+    }
+    return best;
+  }
+}
+
+function segmentDistance(
+  p: { x: number; y: number },
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.min(Math.max(((p.x - ax) * dx + (p.y - ay) * dy) / len2, 0), 1);
+  return Math.hypot(p.x - (ax + t * dx), p.y - (ay + t * dy));
+}

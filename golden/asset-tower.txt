@@ -1,0 +1,5 @@
+hash       2098175b
+triangles  1321
+size       33.8 x 29.7 x 116
+lights     2
+parts      facade glow metal roof rubber stone

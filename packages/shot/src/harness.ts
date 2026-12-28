@@ -66,8 +66,17 @@ export interface Harness {
   close(): Promise<void>;
 }
 
+export interface HarnessOptions {
+  /**
+   * Full Chromium in new headless mode, which gets a real GPU adapter for
+   * WebGPU. The default headless shell has none; the map pages keep it so
+   * their golden images don't move.
+   */
+  readonly webgpu?: boolean;
+}
+
 /** Starts the game's dev server and headless Chromium. */
-export async function startHarness(): Promise<Harness> {
+export async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
   let server: ViteDevServer | undefined;
   let browser: Browser | undefined;
   try {
@@ -82,7 +91,9 @@ export async function startHarness(): Promise<Harness> {
     if (base === undefined) {
       throw new Error('Vite dev server did not report a URL');
     }
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch(
+      options.webgpu === true ? { headless: true, channel: 'chromium' } : { headless: true },
+    );
     const started = { server, browser, base };
     return {
       browser,

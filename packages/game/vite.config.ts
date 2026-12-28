@@ -53,6 +53,14 @@ function serveSaves(): Plugin {
 
 export default defineConfig({
   plugins: [serveSaves()],
+  build: {
+    rolldownOptions: {
+      input: {
+        main: fileURLToPath(new URL('index.html', import.meta.url)),
+        asset: fileURLToPath(new URL('asset.html', import.meta.url)),
+      },
+    },
+  },
   // Module workers, so the worker can share chunks with the page.
   worker: { format: 'es' },
 });

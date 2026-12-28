@@ -154,8 +154,8 @@ This is the idea doc, scoped to one game. Every asset is TypeScript source that 
 
 | Layer | What it holds |
 | --- | --- |
-| Geometry kit | Starts with primitives, bevels, extrusion of 2D shapes and polygon inset. Revolve, sweep, loft and noise deformation are added when the first asset needs them |
-| Materials | Written directly in Three.js shader nodes: noise, Voronoi, warping, ramps, tiling patterns, grime and edge-wear masks. No kit of our own on top |
+| Geometry kit | Primitives, bevelled extrusion of 2D shapes, polygon inset, walls with metre-scale UVs, revolve, loft, tube sweeps and Bézier curves. Noise deformation is added when the first asset needs it |
+| Materials | Written directly in Three.js shader nodes: noise, Voronoi, warping, ramps, tiling patterns, grime and edge-wear masks. No kit of our own on top. Per-vertex attributes carry the facade grid and window parameters, so every part with the same material merges into one mesh |
 | Components | Windows, doors, shopfronts, signs, AC units, vents, pipes, antennas, awnings, wheels, light fittings |
 | Generators | Buildings by archetype, buses, cars, bus stops, street furniture, billboards, bridges |
 
@@ -184,6 +184,10 @@ The `shot` CLI is the part that makes this agentic. It drives a headless Chrome 
 The loop for a new asset: write a brief, write the generator, render a contact sheet, critique it against the style bible, revise, repeat up to a fixed number of rounds, then show you the sheet for a yes or no. Approved sheets are committed as reference images, so a later change to a shared component that wrecks 30 buildings shows up as a diff. References are rendered on this Mac, on a fixed frame with anti-aliasing jitter off, and compared with a small tolerance.
 
 `shot` checks which graphics backend the page got and stops with an error if it isn't WebGPU. Otherwise Three.js would quietly fall back, and the agent would be judging a different renderer from the one you play on.
+
+Getting a real GPU in a headless browser took some care. Playwright's default headless shell has no WebGPU adapter at all, and `--enable-unsafe-webgpu` on its own gets SwiftShader, which is a software fallback. So the asset pages launch full Chromium in new headless mode (`channel: 'chromium'`), which gets the Mac's Metal adapter. The map pages stay on the headless shell so their reference images don't move.
+
+The asset viewer is `packages/game/asset.html`. `yarn shot asset <name>` renders one seed, a contact sheet (`--sheet 20`), a turntable (`--turntable 8`) or every debug view (`--views`). `yarn golden` keeps a reference for each generator at seed 1: a text summary with a geometry hash, triangle count, size and light count, plus the WebGPU render. The geometry hash is also pinned in a unit test, so a change to a shared component fails `yarn check` before anyone renders anything.
 
 The style bible lives at `docs/art/style.md`: palette, emissive budgets, silhouette rules, what "too clean" and "too noisy" look like. It's the thing the agent critiques against, so it gets written before the first generator.
 
@@ -269,7 +273,7 @@ Each of these is one command with short, fixed-format output, so a check costs a
 | `yarn golden` | Re-runs the reference saves and sheets, reports only what changed | G1 |
 | `yarn replay <recipe> --days 5` | Replays a recorded command script on its seed. Used for balance and for catching crashes in long runs | G3 |
 | `yarn shot play <save> <script>` | Drives the real game page: loads a save, replays scripted clicks and keys, screenshots named moments. For UI and tool testing | G3 |
-| `yarn shot asset <name> --sheet 20` | Contact sheet or turntable of a generator | V1 |
+| `yarn shot asset <name> --sheet 20` | Contact sheet, turntable or debug views of a generator, on WebGPU | V1 |
 | `yarn shot city <save> --view overview` | PNG of the 3D city from a named camera | V2 |
 
 There's no bot that designs networks. Planning a sensible network for an arbitrary city is a project of its own, and replaying recorded sessions covers balance and soak testing.

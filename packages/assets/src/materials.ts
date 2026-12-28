@@ -1,0 +1,236 @@
+import type { Node } from 'three/webgpu';
+import { DoubleSide, MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  abs,
+  attribute,
+  float,
+  floor,
+  fract,
+  hash,
+  max,
+  mix,
+  mx_noise_float,
+  positionLocal,
+  select,
+  smoothstep,
+  step,
+  uv,
+  vec2,
+  vec3,
+} from 'three/tsl';
+import { LAND_USES } from '@neon-transit/core';
+import type { MaterialName } from './kit/build.ts';
+import { srgb, USE_HEX } from './palette.ts';
+
+/** The node graph of a material, kept so debug views can show one part of it. */
+export interface MaterialNodes {
+  readonly color: Node<'vec3'>;
+  readonly emissive: Node<'vec3'>;
+  readonly roughness: Node<'float'>;
+  readonly metalness: Node<'float'>;
+}
+
+export interface AssetMaterial {
+  readonly material: MeshStandardNodeMaterial;
+  readonly nodes: MaterialNodes;
+}
+
+/** Brightness of a lit window, in multiples of white before tonemapping. */
+const WINDOW_LIGHT = 2.6;
+
+type Float = Node<'float'>;
+type Vec3Node = Node<'vec3'>;
+
+const vertexColor = (): Vec3Node => attribute('color', 'vec3');
+const facadeParams = (): Node<'vec4'> => attribute('facade', 'vec4');
+const windowParams = (): Node<'vec4'> => attribute('windows', 'vec4');
+
+/** A uint-safe hash of a few non-negative whole numbers. */
+function hash3(a: Float, b: Float, c: Float): Float {
+  return hash(a.add(b.mul(1013)).add(c.mul(4099)).add(100_000));
+}
+
+/** Lit-window colour for a land-use index (0 to 5). */
+function useColor(index: Float): Vec3Node {
+  let color: Vec3Node = vec3(...srgb(USE_HEX.homes));
+  LAND_USES.forEach((use, i) => {
+    if (i > 0) {
+      color = select(index.equal(float(i)), vec3(...srgb(USE_HEX[use])), color);
+    }
+  });
+  return color;
+}
+
+/** Low-frequency stains, 0.75 to 1.25, from metre-scale uv. */
+function stains(scale: number): Float {
+  const p = uv().mul(scale);
+  return mx_noise_float(vec3(p.x, p.y, 0.3))
+    .mul(0.25)
+    .add(1);
+}
+
+/**
+ * Walls with a window grid. uv is metres along the wall and up from the
+ * building's base; the facade and windows attributes set the grid (see
+ * Paint). Where windows.x is 0 the wall is plain.
+ */
+function facade(): AssetMaterial {
+  const f = facadeParams();
+  const w = windowParams();
+  const p = uv();
+  const bay = max(f.x, 0.01);
+  const floorHeight = max(f.y, 0.01);
+  const ground = f.z;
+  const seed = f.w;
+  const gx = p.x.div(bay);
+  const gy = p.y.sub(ground).div(floorHeight);
+  const cx = floor(gx);
+  const cy = floor(gy);
+  const fx = fract(gx);
+  const fy = fract(gy);
+  const halfW = w.x.mul(0.5);
+  const halfH = w.y.mul(0.5);
+  const hasWindows = step(0.001, w.x).mul(step(ground, p.y));
+  const dx = abs(fx.sub(0.5));
+  const dy = abs(fy.sub(0.55));
+  const inWindow = step(dx, halfW).mul(step(dy, halfH)).mul(hasWindows);
+  // A recess 10 cm round each window, in bay units.
+  const frameX = halfW.add(float(0.1).div(bay));
+  const frameY = halfH.add(float(0.1).div(floorHeight));
+  const inFrame = step(dx, frameX).mul(step(dy, frameY)).mul(hasWindows).sub(inWindow);
+  // Streaks below the sill, in the window's column.
+  const belowSill = step(fy, float(0.55).sub(halfH)).mul(step(dx, halfW)).mul(hasWindows);
+  const streak = mx_noise_float(vec3(p.x.mul(6), p.y.mul(0.4), seed))
+    .mul(0.5)
+    .add(0.5);
+
+  // Lit windows cluster: a flat or an office floor spans a few bays, so the
+  // decision is mostly per group of 3 bays and partly per window.
+  const h1 = hash3(floor(cx.div(3)), cy, seed.add(1))
+    .mul(0.7)
+    .add(hash3(cx, cy, seed).mul(0.3));
+  const h2 = hash3(cx.add(57), cy, seed);
+  const h3 = hash3(cx.add(113), cy, seed);
+  const darkFloor = step(hash3(float(7), cy, seed), 0.08);
+  const lit = step(h1, w.z).mul(float(1).sub(darkFloor)).mul(inWindow);
+  const pair = w.w;
+  const first = pair.sub(floor(pair.div(8)).mul(8));
+  const second = floor(pair.div(8));
+  const useIdx = select(h2.lessThan(0.82), first, second);
+  // Curtains: some windows only lit through the lower part.
+  const curtain = select(h3.lessThan(0.25), smoothstep(0.75, 0.55, fy), float(1));
+  // Big panes glow less each, so a curtain wall doesn't outshine its street.
+  const area = float(1.25).sub(w.x.mul(w.y)).clamp(0.4, 1);
+  const brightness = h3.mul(0.9).add(0.55).mul(curtain).mul(area);
+  const emissive = useColor(useIdx).mul(lit.mul(brightness).mul(WINDOW_LIGHT));
+
+  const base = vertexColor();
+  const groundDarken = mix(float(0.55), float(1), smoothstep(0, 3, p.y));
+  const wall = base
+    .mul(stains(0.15))
+    .mul(groundDarken)
+    .mul(float(1).sub(belowSill.mul(streak).mul(0.35)));
+  const glass = vec3(0.012, 0.014, 0.02);
+  const color = mix(mix(wall, wall.mul(0.45), inFrame), glass, inWindow);
+  const wet = smoothstep(0.6, 0, p.y);
+  const roughness = mix(mix(float(0.85), float(0.35), wet), float(0.06), inWindow);
+  const metalness = inWindow.mul(0.4);
+  return standard({ color, emissive, roughness, metalness });
+}
+
+/** Wet roofs and paving: puddles of low roughness. */
+function roof(): AssetMaterial {
+  const p = uv();
+  const puddle = smoothstep(0.25, 0.5, mx_noise_float(vec3(p.x.mul(0.12), p.y.mul(0.12), 1.7)));
+  const color = vertexColor()
+    .mul(stains(0.3))
+    .mul(mix(float(1), float(0.6), puddle));
+  return standard({
+    color,
+    emissive: vec3(0, 0, 0),
+    roughness: mix(float(0.8), float(0.4), puddle),
+    metalness: float(0),
+  });
+}
+
+function surface(roughness: number, metalness: number, grime = 0): AssetMaterial {
+  // Dirt toward the ground, in asset space (z up).
+  const low = smoothstep(1.2, 0, positionLocal.z).mul(grime);
+  const color = vertexColor()
+    .mul(stains(0.6))
+    .mul(float(1).sub(low.mul(0.5)));
+  return standard({
+    color,
+    emissive: vec3(0, 0, 0),
+    roughness: float(roughness).add(low.mul(0.2)),
+    metalness: float(metalness),
+  });
+}
+
+/** Plain light: the vertex colour is HDR emission. */
+function glow(): AssetMaterial {
+  return standard({
+    color: vec3(0, 0, 0),
+    emissive: vertexColor(),
+    roughness: float(0.5),
+    metalness: float(0),
+  });
+}
+
+/**
+ * Light shaped into rows of blocky glyphs, so a sign reads as lettering from
+ * a distance. facade.x is the glyph height in metres (0.35 when unset),
+ * facade.w a seed.
+ */
+function sign(): AssetMaterial {
+  const f = facadeParams();
+  const size = select(f.x.greaterThan(0), f.x, float(0.35));
+  const p = uv().div(vec2(size.mul(0.8), size));
+  const cell = floor(p);
+  const local = fract(p);
+  // 3 by 4 strokes per glyph, with a gap round each glyph.
+  const sub = floor(local.mul(vec2(3, 4)));
+  const inGlyph = step(0.12, local.x)
+    .mul(step(local.x, 0.88))
+    .mul(step(0.1, local.y))
+    .mul(step(local.y, 0.9));
+  const stroke = step(hash3(cell.x.mul(3).add(sub.x), cell.y.mul(4).add(sub.y), f.w), 0.55);
+  const present = step(hash3(cell.x, cell.y.add(31), f.w), 0.85);
+  const on = inGlyph.mul(stroke).mul(present);
+  const emissive = vertexColor().mul(on.mul(0.85).add(0.12));
+  return standard({ color: vec3(0, 0, 0), emissive, roughness: float(0.3), metalness: float(0) });
+}
+
+function standard(nodes: MaterialNodes): AssetMaterial {
+  const material = new MeshStandardNodeMaterial();
+  material.colorNode = nodes.color;
+  material.emissiveNode = nodes.emissive;
+  material.roughnessNode = nodes.roughness;
+  material.metalnessNode = nodes.metalness;
+  return { material, nodes };
+}
+
+function clear(): AssetMaterial {
+  const made = surface(0.05, 0.1);
+  made.material.transparent = true;
+  made.material.opacity = 0.28;
+  made.material.depthWrite = false;
+  made.material.side = DoubleSide;
+  return made;
+}
+
+/** Makes one of each material. Share them across every asset on screen. */
+export function createMaterials(): Record<MaterialName, AssetMaterial> {
+  return {
+    facade: facade(),
+    roof: roof(),
+    stone: surface(0.85, 0, 1),
+    metal: surface(0.45, 0.7),
+    paint: surface(0.35, 0.25, 1),
+    rubber: surface(0.9, 0),
+    glass: surface(0.05, 0.5),
+    clear: clear(),
+    glow: glow(),
+    sign: sign(),
+  };
+}

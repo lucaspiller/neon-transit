@@ -1,0 +1,5 @@
+hash       ee0382df
+triangles  380
+size       6.6 x 3 x 3.2
+lights     1
+parts      clear glow metal roof sign stone

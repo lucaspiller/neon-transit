@@ -214,6 +214,35 @@ The 2D map draws a flat picture, but the city underneath has full elevation. Eve
 | A bot plays 5 days | `shot` runs the simulation in Node and prints metrics | Seconds to a minute, unmeasured |
 | Visual regression | `shot` re-renders the reference sheets and diffs them | Under a minute |
 
+## Save, load and test tooling
+
+Save and load exist from G0, because every test and every screenshot starts from one. Tooling that saves the agent repeating itself is part of each milestone's scope, on the same footing as the feature.
+
+### Saves
+
+A save is the seed, the log of player commands, and a snapshot of simulation state so loading doesn't replay hours of play. Saves are versioned JSON plus binary arrays, and they load the same in the browser and in Node.
+
+A folder of named saves doubles as the test fixtures: `empty-city`, `one-line`, `rush-hour-gridlock`, `bunched-buses`, `late-game-network`. A bug report becomes a save file, and so does the regression test for it.
+
+### Scripts
+
+Each of these is one command with short, fixed-format output, so a check costs a few lines of reading instead of a session of clicking around.
+
+| Command | What it does |
+| --- | --- |
+| `pnpm check` | Types, lint, boundary rules, unit tests. The thing to run before every commit |
+| `pnpm sim <save> --hours 6` | Runs the simulation in Node from a save and prints a metrics table: ridership, mode share, average journey time, income, stranded passengers |
+| `pnpm bot <seed> --days 5` | A scripted player builds a network and plays. Used for balance and for catching crashes in long runs |
+| `pnpm shot map <save>` | PNG of the 2D map, with optional overlays and a time of day |
+| `pnpm shot city <save> --view overview` | PNG of the 3D city from a named camera |
+| `pnpm shot asset <name> --sheet 20` | Contact sheet or turntable of a generator |
+| `pnpm shot play <save> <script>` | Drives the real game page: loads a save, replays scripted clicks and keys, screenshots named moments. For UI and tool testing |
+| `pnpm golden` | Re-runs the reference saves and sheets, reports only what changed |
+
+The game page takes the same inputs through its URL (`?save=one-line&time=08:00&speed=4&overlay=demand`), so a person and a script reach the same state the same way.
+
+2 habits go with these. When the agent does something by hand twice, the third time it becomes a script. And determinism is tested from G0: the same save and the same commands must give the same state hash, in the browser and in Node, or none of the above can be trusted.
+
 ## Milestones
 
 The game track gets to something playable as fast as possible, drawn on a 2D neon map. The 3D track starts once the city generator is producing good cities, and runs in parallel from there. Each milestone ends with something you can look at or play.
@@ -222,12 +251,12 @@ The game track gets to something playable as fast as possible, drawn on a 2D neo
 
 | # | Milestone | Done when |
 | --- | --- | --- |
-| G0 | **Foundations.** Workspace, packages and their boundary lint, simulation in a worker, a map page, `shot` saving a PNG, tests running | The agent can render a PNG and read it back |
+| G0 | **Foundations.** Workspace, packages and their boundary lint, simulation in a worker, a map page, save and load, `shot` saving a PNG, the test scripts below | The agent can load a save, render a PNG and read it back with one command |
 | G1 | **City on the map.** Terrain with hills and water, streets, blocks, lots, land use, district names | A contact sheet of 20 seeds looks like 20 different European cities |
 | G2 | **People.** Citizens, trip chains, the multi-mode router, walking, shared cars and kerb parking, daily rhythm, demand overlays | You can watch the commute build and the roads clog with no buses at all |
 | G3 | **Buses.** Stops, line tool, vehicles, boarding, fares and costs | The loop is playable: build a line, watch it fill, make money |
 | G4 | **Arcade layer.** Nightly report, upgrades, licences, Flow, patience, reputation, surges, abilities, sound | An hour of play keeps handing you new problems and new toys |
-| G5 | **Finish.** Onboarding, save and load, bot-driven balance | Someone who isn't you can play 30 minutes unaided |
+| G5 | **Finish.** Onboarding, save slots and autosave in the UI, bot-driven balance | Someone who isn't you can play 30 minutes unaided |
 
 The 2D map stays in the finished game as the planning view, so none of it is throwaway.
 
@@ -259,5 +288,7 @@ Settled: open-ended campaign with arcade mechanics and no fail state, permanent 
 **Stack.** TypeScript throughout, Three.js for rendering, running in the browser. Simulation, city generation and each view are separate packages behind narrow interfaces, so any one of them can be ported to something faster later.
 
 Considered and dropped: a Rust core compiled to WebAssembly (a second language before we know we need it), Rust with our own renderer on wgpu, Godot with C# or a Rust core, Bevy.
+
+**Tooling.** Save and load from the first milestone, and scripts for anything tested more than twice.
 
 **Order.** Playable game on a 2D map first, 3D city built in parallel after the city generator works.

@@ -12,3 +12,5 @@ export type { AgentFrame, AgentStats } from './agents.ts';
 export { AgentKind, AgentLayer } from './agents.ts';
 export { groundTop, rayToGround } from './pick.ts';
 export { FakeTraffic } from './fake-traffic.ts';
+export type { CityOverlayName, OverlayNodes, OverlayState } from './overlay.ts';
+export { CITY_OVERLAYS, CityOverlay, tintBuildings } from './overlay.ts';

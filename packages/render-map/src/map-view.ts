@@ -3,6 +3,7 @@ import {
   BlockKind,
   dominantUse,
   LAND_USES,
+  lotCells,
   polygonCount,
   polygonRange,
   STREET_WIDTH,
@@ -32,9 +33,17 @@ import {
 
 /**
  * What the map colours: land use, districts, nothing but streets and
- * terrain, how full each street is, or where trips start and end.
+ * terrain, how full each street is, where trips start and end, or how
+ * well stops serve each part of the city.
  */
-export const MAP_OVERLAYS = ['landuse', 'districts', 'plain', 'traffic', 'demand'] as const;
+export const MAP_OVERLAYS = [
+  'landuse',
+  'districts',
+  'plain',
+  'traffic',
+  'demand',
+  'coverage',
+] as const;
 export type MapOverlay = (typeof MAP_OVERLAYS)[number];
 
 /** The simulation arrays the map draws; the sim's output has this shape. */
@@ -53,6 +62,8 @@ export interface MapSimState {
   /** Per cell, row by row from the south: recent trip starts and destinations. */
   readonly demandOut: Float32Array;
   readonly demandIn: Float32Array;
+  /** Per cell, 0 (no stop in walking reach) to 1 (well served); missing reads as 0. */
+  readonly coverage?: Float32Array | undefined;
 }
 
 /**
@@ -92,6 +103,9 @@ const TRAFFIC_CLOSED = 0x8a8fa3;
 /** Demand overlay: where trips start and where they end. */
 const DEMAND_OUT = 0xffa63d;
 const DEMAND_IN = 0x24e1ff;
+/** Coverage overlay: unserved to well served. */
+const COVERAGE_NONE = 0xff3a2a;
+const COVERAGE_GOOD = 0x3dff5a;
 
 /** Land-use colours: what lit windows of that use look like from the air. */
 export const USE_COLORS: Readonly<Record<LandUse, number>> = {
@@ -190,7 +204,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
     lots.visible = coloured;
     boundaries.visible = coloured;
     traffic.mesh.visible = overlay === 'traffic';
-    demand.mesh.visible = overlay === 'demand';
+    demand.mesh.visible = overlay === 'demand' || overlay === 'coverage';
     if (lastState !== undefined) {
       updateSim(lastState);
     }
@@ -234,7 +248,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
       traffic.set(state.edgeLoad);
     }
     if (demand.mesh.visible) {
-      demand.set(state);
+      demand.set(state, overlay === 'coverage');
     }
   }
 
@@ -1016,7 +1030,7 @@ function createTraffic(city: City): {
  */
 function createDemand(city: City): {
   mesh: Mesh<BufferGeometry, ShaderMaterial>;
-  set: (state: MapSimState) => void;
+  set: (state: MapSimState, coverage: boolean) => void;
 } {
   let texture = new DataTexture(new Float32Array(2), 1, 1, RGFormat, FloatType);
   const material = new ShaderMaterial({
@@ -1026,6 +1040,9 @@ function createDemand(city: City): {
       scale: { value: 1 },
       outColor: { value: rgb(DEMAND_OUT) },
       inColor: { value: rgb(DEMAND_IN) },
+      coverage: { value: 0 },
+      noneColor: { value: rgb(COVERAGE_NONE) },
+      goodColor: { value: rgb(COVERAGE_GOOD) },
     },
     vertexShader: /* glsl */ `
       varying vec2 vWorld;
@@ -1035,10 +1052,16 @@ function createDemand(city: City): {
       }`,
     fragmentShader: /* glsl */ `
       uniform sampler2D demand;
-      uniform float gridMetres, scale;
-      uniform vec3 outColor, inColor;
+      uniform float gridMetres, scale, coverage;
+      uniform vec3 outColor, inColor, noneColor, goodColor;
       varying vec2 vWorld;
       void main() {
+        if (coverage > 0.5) {
+          // r is coverage, g is 1 where the cell has lots to serve.
+          vec2 c = texture2D(demand, vWorld / gridMetres).rg;
+          gl_FragColor = vec4(mix(noneColor, goodColor, c.r) * 0.8, c.g * 0.6);
+          return;
+        }
         vec2 d = texture2D(demand, vWorld / gridMetres).rg * scale;
         // Square roots, so quiet cells still show next to the busiest.
         vec2 s = sqrt(clamp(d, 0.0, 1.0));
@@ -1053,9 +1076,10 @@ function createDemand(city: City): {
   const geometry = new BufferGeometry();
   const mesh = new Mesh(geometry, material);
   let cols = 0;
+  let built = new Uint8Array(0);
   return {
     mesh,
-    set(state) {
+    set(state, coverage) {
       if (state.zoneCols !== cols) {
         cols = state.zoneCols;
         texture.dispose();
@@ -1079,8 +1103,18 @@ function createDemand(city: City): {
           ),
         );
         geometry.setIndex([0, 1, 2, 0, 2, 3]);
+        built = lotCells(city, cols, state.zoneSize);
       }
       const data = texture.image.data as Float32Array;
+      setUniform(material, 'coverage', coverage ? 1 : 0);
+      if (coverage) {
+        for (let i = 0; i < cols * cols; i++) {
+          data[i * 2] = Math.min(Math.max(state.coverage?.[i] ?? 0, 0), 1);
+          data[i * 2 + 1] = built[i] ?? 0;
+        }
+        texture.needsUpdate = true;
+        return;
+      }
       let peak = 0;
       for (let i = 0; i < cols * cols; i++) {
         const out = state.demandOut[i] ?? 0;

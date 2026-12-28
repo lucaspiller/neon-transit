@@ -7,7 +7,8 @@ import {
   StreetIndex,
 } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
-import type { AgentStats } from '@neon-transit/render-3d';
+import type { AgentStats, CityOverlayName } from '@neon-transit/render-3d';
+import { CITY_OVERLAYS } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
@@ -132,7 +133,11 @@ let mode: Mode = 'map';
 let tick = 0;
 let moving = { walking: 0, driving: 0, stuck: 0 };
 let speed = 1;
-let overlay: MapOverlay = 'landuse';
+/**
+ * The overlay button picked, if any; clicking it again turns it off. Off,
+ * the map shows land use (its normal look) and the 3D city its own lights.
+ */
+let overlay: MapOverlay | undefined;
 let focus: UrlOptions['focus'];
 let citySummary: CitySummary | null = null;
 let dirty = false;
@@ -188,6 +193,9 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
         stuck: message.counts.stuck,
       };
       view?.setSim(message);
+      if (city3dFor === currentCity) {
+        city3d?.setSim(message);
+      }
       showAgents(message);
       clockText.textContent = formatClock(tick);
       peopleText.textContent = `${String(moving.walking)} walking · ${String(moving.driving)} driving · ${String(moving.stuck)} stuck`;
@@ -282,8 +290,12 @@ async function setMode(next: Mode): Promise<void> {
       city3d = new CityView(canvas3d, { leftRotates: false });
       await city3d.init();
     }
+    city3d.setOverlay(cityOverlay(overlay));
     city3d.setCity(currentCity);
     city3dFor = currentCity;
+    if (lastOutput !== undefined) {
+      city3d.setSim(lastOutput);
+    }
     city3d.resize(window.innerWidth, window.innerHeight);
     const pose = poseFromMap(currentCity);
     city3d.look(pose.eye, pose.target);
@@ -346,9 +358,10 @@ function setSpeed(value: number): void {
   }
 }
 
-function setOverlay(value: MapOverlay): void {
+function setOverlay(value: MapOverlay | undefined): void {
   overlay = value;
-  view?.setOverlay(overlay);
+  view?.setOverlay(overlay ?? 'landuse');
+  city3d?.setOverlay(cityOverlay(overlay));
   for (const button of overlayButtons) {
     button.classList.toggle('active', button.dataset['overlay'] === overlay);
   }
@@ -377,7 +390,7 @@ function show(city: City, generateMs: number | null): void {
   streets = new StreetIndex(city);
   view?.dispose();
   view = createMapView(canvas, city);
-  view.setOverlay(overlay);
+  view.setOverlay(overlay ?? 'landuse');
   view.setFocus(focus);
   if (lastOutput !== undefined) {
     view.setSim(lastOutput);
@@ -409,10 +422,17 @@ interface UrlOptions {
   source: { save: string } | { seed: number };
   target: (saveTick: number) => number;
   speed: number;
-  overlay: MapOverlay;
+  overlay: MapOverlay | undefined;
   /** Centre and span in metres; undefined shows the whole city. */
   focus: { x: number; y: number; span: number } | undefined;
   mode: Mode;
+}
+
+/** The map's overlays the 3D city has too; the rest (districts, plain) show its own look. */
+function cityOverlay(value: MapOverlay | undefined): CityOverlayName {
+  return (CITY_OVERLAYS as readonly string[]).includes(value ?? '')
+    ? (value as CityOverlayName)
+    : 'none';
 }
 
 function isOverlay(value: string): value is MapOverlay {
@@ -442,8 +462,8 @@ function urlOptions(): UrlOptions {
     }
     target = (saveTick) => nextTickAtTimeOfDay(saveTick, timeOfDay);
   }
-  const overlayParam = params.get('overlay') ?? 'landuse';
-  if (!isOverlay(overlayParam)) {
+  const overlayParam = params.get('overlay') ?? undefined;
+  if (overlayParam !== undefined && !isOverlay(overlayParam)) {
     throw new Error(`overlay=${overlayParam} must be one of ${MAP_OVERLAYS.join(', ')}`);
   }
   const saveParam = params.get('save');
@@ -578,7 +598,7 @@ for (const button of overlayButtons) {
   button.addEventListener('click', () => {
     const value = button.dataset['overlay'] ?? '';
     if (isOverlay(value)) {
-      setOverlay(value);
+      setOverlay(overlay === value ? undefined : value);
     }
   });
 }

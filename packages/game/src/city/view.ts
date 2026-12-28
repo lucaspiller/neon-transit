@@ -1,13 +1,15 @@
 import { createMaterials } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, SEA_LEVEL } from '@neon-transit/core';
-import type { CityScene, SkyGlow } from '@neon-transit/render-3d';
+import type { CityOverlayName, CityScene, OverlayState, SkyGlow } from '@neon-transit/render-3d';
 import {
   AgentLayer,
   addSkyGlow,
+  CityOverlay,
   createCityScene,
   groundTop,
   rayToGround,
+  tintBuildings,
 } from '@neon-transit/render-3d';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import {
@@ -46,7 +48,10 @@ export class CityView {
   readonly pipeline: RenderPipeline;
   readonly controls: CityControls;
   readonly glow: SkyGlow;
-  private current: { city: City; built: CityScene; agents: AgentLayer; top: number } | undefined;
+  private current:
+    | { city: City; built: CityScene; agents: AgentLayer; overlay: CityOverlay; top: number }
+    | undefined;
+  private overlayName: CityOverlayName = 'none';
   private readonly raycaster = new Raycaster();
   private readonly pointer = new Vector2();
 
@@ -102,15 +107,31 @@ export class CityView {
   /** Builds the city's scene, replacing any earlier one. */
   setCity(city: City): CityScene {
     this.current?.agents.dispose();
+    this.current?.overlay.dispose();
     this.current?.built.dispose();
     const materials = createMaterials();
     const built = createCityScene(city, materials);
-    const agents = new AgentLayer(city, materials);
-    built.root.add(agents.root);
+    // The overlays tint by where a fragment is, so moving things get their own set.
+    const agents = new AgentLayer(city, createMaterials());
+    const overlay = new CityOverlay(city);
+    tintBuildings(materials, overlay.nodes);
+    overlay.set(this.overlayName);
+    built.root.add(agents.root, overlay.ribbons);
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
-    this.current = { city, built, agents, top: groundTop(city) };
+    this.current = { city, built, agents, overlay, top: groundTop(city) };
     return built;
+  }
+
+  /** What the buildings and streets show: their own look, or a data overlay. */
+  setOverlay(overlay: CityOverlayName): void {
+    this.overlayName = overlay;
+    this.current?.overlay.set(overlay);
+  }
+
+  /** Sim output for the overlays; cheap when none shows. */
+  setSim(state: OverlayState): void {
+    this.current?.overlay.setSim(state);
   }
 
   resize(width: number, height: number): void {

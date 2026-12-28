@@ -268,7 +268,16 @@ Controls in the game's 3D view:
 
 The agents are G2's citizens, read straight from `SimOutput`: `agentX`, `agentY` and `agentKind`, plus `agentId` so the glide follows the same person between outputs, `agentZ` for bridge decks, and `agentHeading`. Heading only counts while someone moves, because the sim sends 0 for anyone waiting at a junction and they'd all snap to face east. Stuck cars are drawn like other cars for now. On `saves/demo.json` at 08:00 that's about 3,100 cars and 3,700 walkers at 60 fps.
 
-**Known gap:** the sim puts walkers on the street's centre line, so in 3D they walk down the middle of the road. Moving them to the pavement needs a side per walker, which can come from the sim or from the layer later.
+The sim decides where on the street everyone is drawn: walkers on a pavement, cars in a lane to the right of travel, queues held back from the junction. The layer only glides between outputs, and bends a car's glide into a curve when its heading changes, so it turns through a junction instead of cutting the corner.
+
+**Overlays.** The Uses, Traffic, Demand and Coverage buttons work in both views, in the style of Cities in Motion. Clicking the active one turns it off. Off, the map shows land use (its normal look) and the 3D city its own lights. In 3D each overlay dims the buildings and adds a colour (`CityOverlay` in `render-3d/src/overlay.ts`):
+
+- Uses tints each building by its lot's main use, in the map's colours, from a 4 m texture of lots built once.
+- Traffic draws a glowing ribbon over every street, green to yellow to red by `edgeLoad`, and grey when closed. The buildings dim less so you can still read the city.
+- Demand tints buildings by zone cell: amber for trip starts and cyan for destinations, scaled to the busiest cell.
+- Coverage tints buildings red to green by how well stops serve the cell. The data is G3's (`coverage` per zone cell), and until it's in the output everything reads as unserved, which is true while there are no stops.
+
+Buildings read the overlay by world position, so it costs a couple of texture reads per fragment and nothing when it's off. Empty zone cells (no lot centre) stay untinted, so water and parks don't glow. Cars and walkers get their own set of materials so they keep their colours.
 
 For load testing, `city.html?traffic=N` adds N agents of made-up traffic (`FakeTraffic`). It's seeded: cars drive on the right, walkers keep to the pavements, and both turn at random at junctions.
 

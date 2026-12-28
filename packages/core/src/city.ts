@@ -206,3 +206,30 @@ export function dominantUse(lots: Lots, lot: number): LandUse | undefined {
   }
   return best;
 }
+
+/**
+ * A square grid of cells from (0, 0), row by row from the south: 1 where
+ * a lot's centre falls in the cell. Overlays use it to leave empty land and
+ * water untinted.
+ */
+export function lotCells(city: City, cols: number, cellSize: number): Uint8Array<ArrayBuffer> {
+  const built = new Uint8Array(cols * cols);
+  const { polygons } = city.lots;
+  const lots = polygonCount(polygons);
+  for (let lot = 0; lot < lots; lot++) {
+    const [start, end] = polygonRange(polygons, lot);
+    let sx = 0;
+    let sy = 0;
+    for (let k = start; k < end; k++) {
+      sx += polygons.x[k] ?? 0;
+      sy += polygons.y[k] ?? 0;
+    }
+    const n = Math.max(1, end - start);
+    const i = Math.floor(sx / n / cellSize);
+    const j = Math.floor(sy / n / cellSize);
+    if (i >= 0 && j >= 0 && i < cols && j < cols) {
+      built[j * cols + i] = 1;
+    }
+  }
+  return built;
+}

@@ -298,6 +298,16 @@ yarn shot city --seed 1 --view street --traffic 20000 --frames 0
 
 **What the map draws.** Routes glow in their line's colour, and the others dim when one is selected. Stop rings grow with the queue. Bus sprites fill white from the back as they load. The line being drawn is dashed. People waiting stand on the pavement by their stop.
 
+**What the 3D city draws.** The same network, in `TransitLayer` (`render-3d/src/transit.ts`), which reads the worker's output like the map does and only rebuilds meshes when `transit.version` changes:
+
+- Each line is a glowing band down the middle of every street it drives, in its colour. Lines sharing a street sit side by side, and the others dim when one is selected.
+- Every stop gets a shelter on both kerbs (people wait on both sides) and a ring on the road that grows with the queue. The selected stop's ring is pink.
+- Buses are the `bus` asset in their line's livery, one instanced set per line, gliding between outputs like the cars do. A bus standing at a stop keeps the way it faced.
+- The line being drawn is dashed, straight between its stops, and shows through buildings, since it doesn't follow the streets until it's made.
+- People waiting are standing walkers (agent kind 4) in the agent layer.
+
+`neonTransit.buses` lists where the buses are, so a script can point the camera at one.
+
 **Scripts.**
 
 - `yarn replay one-line --days 5` plays `saves/fixtures/one-line.recipe.json` (7 stops on the demo city, 6 buses) and prints a row a day: trips by mode, boardings, stranded, fares, running costs and money. Use `--every 2` for 2-hour rows. On 2026-12-28 the line carried about 900 boardings a day, about 2% of trips. It earned about §1,800 in fares against §1,440 running costs, and stranded about 30 a day.

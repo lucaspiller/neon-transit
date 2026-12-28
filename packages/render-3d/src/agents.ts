@@ -7,7 +7,7 @@ import { DynamicDrawUsage, Group, InstancedMesh } from 'three/webgpu';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
-export const AgentKind = { walker: 1, car: 2, stuckCar: 3 } as const;
+export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4 } as const;
 
 /**
  * One sim output's moving agents, as flat arrays in city space. Only x, y

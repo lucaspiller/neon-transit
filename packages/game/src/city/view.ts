@@ -1,7 +1,15 @@
 import { createMaterials } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, SEA_LEVEL } from '@neon-transit/core';
-import type { CityOverlayName, CityScene, OverlayState, SkyGlow } from '@neon-transit/render-3d';
+import type {
+  CityOverlayName,
+  CityScene,
+  OverlayState,
+  SkyGlow,
+  TransitDraft,
+  TransitFrame,
+  TransitSelection,
+} from '@neon-transit/render-3d';
 import {
   AgentLayer,
   addSkyGlow,
@@ -10,6 +18,7 @@ import {
   groundTop,
   rayToGround,
   tintBuildings,
+  TransitLayer,
 } from '@neon-transit/render-3d';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import {
@@ -49,9 +58,18 @@ export class CityView {
   readonly controls: CityControls;
   readonly glow: SkyGlow;
   private current:
-    | { city: City; built: CityScene; agents: AgentLayer; overlay: CityOverlay; top: number }
+    | {
+        city: City;
+        built: CityScene;
+        agents: AgentLayer;
+        overlay: CityOverlay;
+        transit: TransitLayer;
+        top: number;
+      }
     | undefined;
   private overlayName: CityOverlayName = 'none';
+  private draft: TransitDraft | undefined;
+  private selection: TransitSelection = {};
   private readonly raycaster = new Raycaster();
   private readonly pointer = new Vector2();
 
@@ -108,18 +126,23 @@ export class CityView {
   setCity(city: City): CityScene {
     this.current?.agents.dispose();
     this.current?.overlay.dispose();
+    this.current?.transit.dispose();
     this.current?.built.dispose();
     const materials = createMaterials();
     const built = createCityScene(city, materials);
-    // The overlays tint by where a fragment is, so moving things get their own set.
-    const agents = new AgentLayer(city, createMaterials());
+    // The overlays tint buildings, so moving things and stops get their own set.
+    const moving = createMaterials();
+    const agents = new AgentLayer(city, moving);
     const overlay = new CityOverlay(city);
     tintBuildings(materials, overlay.nodes);
     overlay.set(this.overlayName);
-    built.root.add(agents.root, overlay.ribbons);
+    const transit = new TransitLayer(city, moving);
+    transit.setDraft(this.draft);
+    transit.setSelection(this.selection);
+    built.root.add(agents.root, overlay.ribbons, transit.root);
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
-    this.current = { city, built, agents, overlay, top: groundTop(city) };
+    this.current = { city, built, agents, overlay, transit, top: groundTop(city) };
     return built;
   }
 
@@ -129,9 +152,21 @@ export class CityView {
     this.current?.overlay.set(overlay);
   }
 
-  /** Sim output for the overlays; cheap when none shows. */
-  setSim(state: OverlayState): void {
+  /** Sim output for the overlays and the bus network. */
+  setSim(state: OverlayState & TransitFrame): void {
     this.current?.overlay.setSim(state);
+    this.current?.transit.set(state, performance.now());
+  }
+
+  /** The line being drawn with the line tool, if any. */
+  setDraft(draft: TransitDraft | undefined): void {
+    this.draft = draft;
+    this.current?.transit.setDraft(draft);
+  }
+
+  setSelection(selection: TransitSelection): void {
+    this.selection = selection;
+    this.current?.transit.setSelection(selection);
   }
 
   resize(width: number, height: number): void {
@@ -178,6 +213,7 @@ export class CityView {
   frame(now: number, dt: number): void {
     this.controls.update(dt);
     this.current?.agents.update(now);
+    this.current?.transit.update(now);
     this.pipeline.render();
   }
 

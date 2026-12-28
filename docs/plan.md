@@ -37,13 +37,13 @@ Traffic is a simple load model, chosen so that congestion is real and gridlock c
 
 - Each street segment has a travel time that grows with the number of vehicles on it. Cars and buses are drawn at points along the segment, and buses share the delay.
 - A junction with signals is a fixed delay on the segments entering it. Signal priority removes that delay for buses.
-- Segments have a capacity. A vehicle that can't enter a full segment waits, and one that has waited too long gives up and despawns (its driver arrives late, on foot). That's the valve that clears a jam.
+- Segments have a capacity. A vehicle that can't enter a full segment waits. After a short wait it squeezes on anyway, so rings of full streets round a block can't lock each other for good. A driver stuck too long gives up: they pull over at the nearest free kerb space (on their street, or further along if there's none), leave the car there for the next driver, and go into a building, finishing the trip off the map. Cars never vanish mid-street. That's the valve that clears a jam.
 
 ### Arcade layer
 
 A pure simulation lets you sit and watch. These mechanics give you something to do with your hands and a reason to care about the next 60 seconds.
 
-- **Nightly report.** Each in-game day (10 real minutes at 1x) ends with a report card: ridership, punctuality, profit, a star rating. It's a rhythm and a scoreboard, and the game carries on whatever the score.
+- **Nightly report.** Each in-game day (45 real minutes at 1x) ends with a report card: ridership, punctuality, profit, a star rating. It's a rhythm and a scoreboard, and the game carries on whatever the score.
 - **Upgrades.** Ridership milestones let you pick 1 of 3 upgrades (a new bus model, cheaper stops, a bigger depot, signal priority on one avenue...).
 - **District licences.** You start licensed for the old core and one neighbouring district, so there are cross-district journeys worth a bus from the first minute. Hitting ridership targets opens more. Lines can only stop in licensed districts, and can pass through others. This gives the early game a small, readable problem and the late game a sprawling one.
 - **Flow meter.** The one meter for how well you're doing. On-time deliveries build it, stranded passengers drain it. High Flow multiplies fare income and makes citizens more willing to try the bus; low Flow does the reverse, and you can always climb back. The city reacts visibly: signage pulses harder and the soundtrack layers up as Flow climbs.
@@ -56,13 +56,16 @@ There's no fail state and no end. Money can go negative up to a credit limit, af
 
 ### Time and speed
 
-A day lasts 10 real minutes at 1x. Vehicles and people move at believable real-time speeds: a bus does about 30 km/h on screen, so crossing the city takes around 5 real minutes. The 2 clocks are deliberately out of step, the way they are in most city games. Nobody checks whether a commute "took" 6 game hours.
+A day lasts 45 real minutes at 1x, so a game hour is just under 2 real minutes. Everything that moves goes at 1.5 times believable real speed: a bus does about 45 km/h on screen and crosses the city in around 4 real minutes, and a typical commute (1.5 to 2 km) takes about 2 hours on the clock, closer to 3 in the rush. That's the price of a short day: a 45-minute day runs the clock 32 times faster than real life, and 1.5x movement only claws back part of it. Speeding up only the vehicles would make walking look worse, so walkers get the same factor.
+
+Both numbers come from measurement. With the first plan's 10-minute day and real speeds, the average trip took about 170 real seconds, which is about 7 game hours. Citizens spent most of the day travelling and the roads locked up. Shipped games hit the same wall: Cities in Motion 2 kept a short day and its rush hours arrived hours late, and Cities: Skylines II went to a day of about an hour. The research is in `reports/City game time and travel scale.md`.
 
 What follows from that:
 
-- **The clock sets the mood, it doesn't schedule anyone.** Time of day decides which kinds of trip are starting (commutes in the morning, the night out late) and which windows are lit. A citizen who's still travelling when the mood changes finishes their journey and joins in late.
+- **The clock schedules the day.** Citizens plan to arrive on time: someone due at work at 9 leaves at 9 minus their usual trip time. Time of day decides which kinds of trip are starting (commutes in the morning, the night out late) and which windows are lit. A citizen who's running late joins in late.
 - **Everything the player reacts to is in real seconds.** Patience, cooldowns, surge countdowns, headways.
-- **Citizens make a few trips a day.** Typically 2 or 3, with short walks in between.
+- **Citizens make a few trips a day.** Typically 2 or 3, with short walks in between. Travel takes about a quarter of a citizen's day.
+- **The morning rush builds from about 05:00, peaks around 09:00 and clears by midday,** about 10 real minutes at 1x, with the evening rush 20 or so minutes later. That's long enough to watch a jam form and fix it.
 
 Pause, 1x, 2x, 4x. Speed scales both clocks together. Building while paused is allowed. The sky stays dark throughout.
 
@@ -327,6 +330,6 @@ Considered and dropped: a Rust core compiled to WebAssembly (a second language b
 
 **Tooling.** Save and load from the first milestone, and scripts for anything tested more than twice.
 
-**Review.** A design review on 2026-12-28 raised 23 points. All are folded in above, with 2 changes to its advice: surges stay (moved to their own milestone), and the day stays at 10 minutes with vehicles at real-time speed.
+**Review.** A design review on 2026-12-28 raised 23 points. All are folded in above, with 2 changes to its advice: surges stay (moved to their own milestone), and the day stays at 10 minutes with vehicles at real-time speed. G2's measurements later changed that to a 45-minute day with everything moving at 1.5x (see Time and speed).
 
 **Order.** Playable game on a 2D map first, 3D city built in parallel after the city generator works.

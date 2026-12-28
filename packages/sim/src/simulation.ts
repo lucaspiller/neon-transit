@@ -1,70 +1,225 @@
 import type { City, RngState } from '@neon-transit/core';
-import { createRng, Hasher, nextInt, nextRange, SECONDS_PER_TICK } from '@neon-transit/core';
+import {
+  createRng,
+  Hasher,
+  heightAt,
+  nextFloat,
+  SECONDS_PER_TICK,
+  TICKS_PER_HOUR,
+  TICKS_PER_SECOND,
+} from '@neon-transit/core';
+import { directWalkSeconds, driveProbability, journeyCosts, parkingPenalty } from './choice.ts';
+import type { Citizens } from './citizens.ts';
+import {
+  Activity,
+  CITIZEN_FIELD_NAMES,
+  CitizenFlag,
+  copyCitizens,
+  Mode,
+  Phase,
+  populate,
+} from './citizens.ts';
 import type { Command, StampedCommand } from './commands.ts';
-import { MAX_PROBES_PER_COMMAND } from './commands.ts';
-import { StreetGraph } from './graph.ts';
-
-/** Probe state, one typed array per field, indexed by probe. */
-export interface ProbeState {
-  count: number;
-  /** Street edge the probe is on. */
-  edge: Int32Array;
-  /** 1 when travelling from edge.from to edge.to, 0 the other way. */
-  forward: Uint8Array;
-  /** Metres travelled along the current edge. */
-  distance: Float64Array;
-  /** Metres per real second. */
-  speed: Float64Array;
-}
+import { commandNumbers } from './commands.ts';
+import { MinHeap } from './heap.ts';
+import { RoadNetwork } from './network.ts';
+import { Planner } from './planner.ts';
+import type { RouteInputs, RouteTable } from './router.ts';
+import { buildRouteTable } from './router.ts';
+import {
+  DEFAULT_POPULATION,
+  DEMAND_HALF_LIFE_HOURS,
+  GIVE_UP_WAIT,
+  STUCK_PUSH,
+  ZONE_SIZE,
+  INITIAL_PARKED_SHARE,
+  JAMMED_SPEED_SHARE,
+  ROUTE_REFRESH_HOURS,
+  SIGNAL_DELAY,
+} from './tuning.ts';
+import { Zones } from './zones.ts';
 
 export interface SimStats {
   commandsApplied: number;
-  probesSpawned: number;
-  /** Metres travelled by all probes. */
-  distance: number;
+  tripsStarted: number;
+  tripsDone: number;
+  walkTrips: number;
+  driveTrips: number;
+  /** Drivers who abandoned their car in a jam and walked on. */
+  gaveUp: number;
+  /** Cars that appeared at the kerb because none was parked nearby. */
+  carsSpawned: number;
+  /** Cars that vanished on arrival because every nearby space was taken. */
+  carsDespawned: number;
+  /** Ticks spent on completed trips, door to door. */
+  journeyTicks: number;
+  routeBuilds: number;
 }
 
 /** Everything needed to resume a simulation exactly. Stored in saves. */
 export interface SimSnapshot {
   readonly tick: number;
   readonly rng: Uint32Array;
-  readonly probes: ProbeState;
+  readonly citizens: Citizens;
+  /** Per street edge: parked cars. */
+  readonly parked: Int32Array;
+  /** Per street edge: 1 when closed to vehicles. */
+  readonly closed: Uint8Array;
+  /** Per zone: recent trip starts and destinations, decaying. */
+  readonly demandOut: Float32Array;
+  readonly demandIn: Float32Array;
+  /** What the route table in use was built from. */
+  readonly routeInputs: RouteInputs;
+  readonly nextRouteTick: number;
   readonly stats: SimStats;
   readonly pending: readonly StampedCommand[];
 }
 
+/** Kinds of moving thing in SimOutput.agentKind. */
+export const AgentKind = { walker: 1, car: 2, stuckCar: 3 } as const;
+
 /** What the views read: flat arrays, one per field. */
 export interface SimOutput {
   readonly tick: number;
-  readonly probeCount: number;
-  readonly probeX: Float32Array;
-  readonly probeY: Float32Array;
+  readonly agentCount: number;
+  readonly agentX: Float32Array;
+  readonly agentY: Float32Array;
+  /** An AgentKind per agent. */
+  readonly agentKind: Uint8Array;
+  /**
+   * The citizen per agent. The agent list is compacted every output, so
+   * this is what matches an agent across outputs (to interpolate, or keep
+   * a car's look).
+   */
+  readonly agentId: Int32Array;
+  /** Height in metres: node heights along the edge (bridge decks), the terrain on door legs. */
+  readonly agentZ: Float32Array;
+  /** Travel direction in radians, atan2(dy, dx); 0 for someone waiting at a node. */
+  readonly agentHeading: Float32Array;
+  /** Per street edge (both kerbs together): cars parked there. */
+  readonly parkedPerEdge: Uint16Array;
+  /** Per street edge: the fuller direction's vehicles over capacity, 0 to 1; -1 when closed. */
+  readonly edgeLoad: Float32Array;
+  /** The zone grid: cells per side and cell size in metres. */
+  readonly zoneCols: number;
+  readonly zoneSize: number;
+  /** Per grid cell: recent trip starts and destinations (trips per game hour, roughly). */
+  readonly demandOut: Float32Array;
+  readonly demandIn: Float32Array;
+  readonly counts: SimCounts;
 }
+
+export interface SimCounts {
+  readonly citizens: number;
+  readonly atHome: number;
+  readonly walking: number;
+  readonly driving: number;
+  readonly parked: number;
+  readonly stuck: number;
+}
+
+export interface SimOptions {
+  /** Citizens in a fresh simulation; ignored when resuming a snapshot. */
+  readonly population?: number | undefined;
+}
+
+const DEMAND_DECAY_EVERY = 25;
+const DEMAND_DECAY = 0.5 ** (DEMAND_DECAY_EVERY / (DEMAND_HALF_LIFE_HOURS * TICKS_PER_HOUR));
+/** Cars keep this far right of the centre line, so the 2 directions read apart. */
+const CAR_OFFSET = 2.5;
 
 export class Simulation {
   readonly city: City;
-  private readonly graph: StreetGraph;
+  readonly network: RoadNetwork;
+  readonly zones: Zones;
   private tickNow: number;
   private readonly rng: RngState;
-  private probes: ProbeState;
+  private readonly citizens: Citizens;
+  private readonly parked: Int32Array;
+  private readonly closed: Uint8Array;
+  private readonly load: Int32Array;
+  private readonly demandOut: Float32Array;
+  private readonly demandIn: Float32Array;
+  private routeInputs: RouteInputs;
+  private routes: RouteTable;
+  private nextRouteTick: number;
+  private rebuildNow = false;
   private readonly stats: SimStats;
   private readonly pending: StampedCommand[];
+  private readonly wakes = new MinHeap(1024);
+  private readonly planner: Planner;
 
-  constructor(city: City, snapshot?: SimSnapshot) {
+  constructor(city: City, snapshot?: SimSnapshot, options: SimOptions = {}) {
     this.city = city;
-    this.graph = new StreetGraph(city);
+    this.network = new RoadNetwork(city);
+    this.zones = new Zones(city, this.network);
+    const edges = this.network.edgeCount;
+    this.load = new Int32Array(2 * edges);
     if (snapshot === undefined) {
       this.tickNow = 0;
       this.rng = createRng(city.seed);
-      this.probes = emptyProbes(64);
-      this.stats = { commandsApplied: 0, probesSpawned: 0, distance: 0 };
+      this.citizens = populate(
+        city,
+        this.zones,
+        this.rng,
+        options.population ?? DEFAULT_POPULATION,
+      );
+      this.parked = Int32Array.from(this.network.kerbSpaces, (spaces) =>
+        Math.round(spaces * INITIAL_PARKED_SHARE),
+      );
+      this.closed = new Uint8Array(edges);
+      this.demandOut = new Float32Array(this.zones.count);
+      this.demandIn = new Float32Array(this.zones.count);
+      this.stats = {
+        commandsApplied: 0,
+        tripsStarted: 0,
+        tripsDone: 0,
+        walkTrips: 0,
+        driveTrips: 0,
+        gaveUp: 0,
+        carsSpawned: 0,
+        carsDespawned: 0,
+        journeyTicks: 0,
+        routeBuilds: 0,
+      };
       this.pending = [];
+      this.routeInputs = this.captureRouteInputs();
+      this.nextRouteTick = Math.round(ROUTE_REFRESH_HOURS * TICKS_PER_HOUR);
     } else {
       this.tickNow = snapshot.tick;
       this.rng = Uint32Array.from(snapshot.rng);
-      this.probes = copyProbes(snapshot.probes, Math.max(64, snapshot.probes.count));
+      this.citizens = copyCitizens(snapshot.citizens);
+      this.parked = Int32Array.from(snapshot.parked);
+      this.closed = Uint8Array.from(snapshot.closed);
+      this.demandOut = Float32Array.from(snapshot.demandOut);
+      this.demandIn = Float32Array.from(snapshot.demandIn);
       this.stats = { ...snapshot.stats };
       this.pending = [...snapshot.pending];
+      this.routeInputs = {
+        driveTime: Float32Array.from(snapshot.routeInputs.driveTime),
+        parkingPenalty: Float32Array.from(snapshot.routeInputs.parkingPenalty),
+      };
+      this.nextRouteTick = snapshot.nextRouteTick;
+    }
+    this.routes = this.build(this.routeInputs);
+    this.planner = new Planner(this.citizens, this.zones, this.rng, () => this.routes);
+    const ctz = this.citizens;
+    if (snapshot === undefined) {
+      for (let c = 0; c < ctz.count; c++) {
+        this.planner.plan(c, 0);
+        ctz.wake[c] = Math.max(ctz.wake[c] ?? 0, 1);
+      }
+    }
+    for (let c = 0; c < ctz.count; c++) {
+      const phase = ctz.phase[c];
+      if (phase === Phase.drive) {
+        const e = ctz.edge[c] ?? -1;
+        if (e >= 0) {
+          this.load[e] = (this.load[e] ?? 0) + 1;
+        }
+      } else if (phase !== Phase.walk) {
+        this.wakes.push(ctz.wake[c] ?? 0, c);
+      }
     }
   }
 
@@ -72,8 +227,8 @@ export class Simulation {
     return this.tickNow;
   }
 
-  get probeCount(): number {
-    return this.probes.count;
+  get population(): number {
+    return this.citizens.count;
   }
 
   get statistics(): Readonly<SimStats> {
@@ -102,7 +257,25 @@ export class Simulation {
         this.apply(next.command);
       }
     }
-    this.moveProbes();
+    if (this.rebuildNow || this.tickNow >= this.nextRouteTick) {
+      this.routeInputs = this.captureRouteInputs();
+      this.routes = this.build(this.routeInputs);
+      this.stats.routeBuilds++;
+      if (this.tickNow >= this.nextRouteTick) {
+        this.nextRouteTick += Math.round(ROUTE_REFRESH_HOURS * TICKS_PER_HOUR);
+      }
+      this.rebuildNow = false;
+    }
+    while (this.wakes.peekKey() <= this.tickNow) {
+      this.wake(this.wakes.pop());
+    }
+    this.move();
+    if (this.tickNow % DEMAND_DECAY_EVERY === 0) {
+      for (let z = 0; z < this.zones.count; z++) {
+        this.demandOut[z] = (this.demandOut[z] ?? 0) * DEMAND_DECAY;
+        this.demandIn[z] = (this.demandIn[z] ?? 0) * DEMAND_DECAY;
+      }
+    }
     this.tickNow++;
   }
 
@@ -116,7 +289,16 @@ export class Simulation {
     return {
       tick: this.tickNow,
       rng: Uint32Array.from(this.rng),
-      probes: copyProbes(this.probes, this.probes.count),
+      citizens: copyCitizens(this.citizens),
+      parked: Int32Array.from(this.parked),
+      closed: Uint8Array.from(this.closed),
+      demandOut: Float32Array.from(this.demandOut),
+      demandIn: Float32Array.from(this.demandIn),
+      routeInputs: {
+        driveTime: Float32Array.from(this.routeInputs.driveTime),
+        parkingPenalty: Float32Array.from(this.routeInputs.parkingPenalty),
+      },
+      nextRouteTick: this.nextRouteTick,
       stats: { ...this.stats },
       pending: [...this.pending],
     };
@@ -124,117 +306,588 @@ export class Simulation {
 
   /** A hash of the whole simulation state, for determinism checks. */
   hash(): string {
-    const { count, edge, forward, distance, speed } = this.probes;
-    return new Hasher()
-      .number(this.tickNow)
-      .bytes(this.rng)
-      .number(count)
-      .bytes(edge.subarray(0, count))
-      .bytes(forward.subarray(0, count))
-      .bytes(distance.subarray(0, count))
-      .bytes(speed.subarray(0, count))
-      .number(this.stats.commandsApplied)
-      .number(this.stats.probesSpawned)
-      .number(this.stats.distance)
+    const h = new Hasher().number(this.tickNow).bytes(this.rng).number(this.citizens.count);
+    for (const name of CITIZEN_FIELD_NAMES) {
+      h.bytes(this.citizens[name]);
+    }
+    h.bytes(this.parked)
+      .bytes(this.closed)
+      .bytes(this.load)
+      .bytes(this.demandOut)
+      .bytes(this.demandIn)
+      .bytes(this.routeInputs.driveTime)
+      .bytes(this.routeInputs.parkingPenalty)
+      .number(this.nextRouteTick);
+    for (const value of Object.values(this.stats) as number[]) {
+      h.number(value);
+    }
+    return h
       .number(this.pending.length)
       .bytes(Float64Array.from(this.pending.flatMap(commandNumbers)))
       .digest();
   }
 
+  counts(): SimCounts {
+    const ctz = this.citizens;
+    let atHome = 0;
+    let walking = 0;
+    let driving = 0;
+    let stuck = 0;
+    for (let c = 0; c < ctz.count; c++) {
+      switch (ctz.phase[c] ?? Phase.at) {
+        case Phase.at:
+          if (ctz.lot[c] === ctz.home[c]) {
+            atHome++;
+          }
+          break;
+        case Phase.drive:
+          driving++;
+          if ((ctz.wait[c] ?? 0) > 0) {
+            stuck++;
+          }
+          break;
+        default:
+          walking++;
+      }
+    }
+    let parked = 0;
+    for (const value of this.parked) {
+      parked += value;
+    }
+    return { citizens: ctz.count, atHome, walking, driving, parked, stuck };
+  }
+
+  /** Mean vehicles over capacity across segments that have any, weighted by length; 0 to 1. */
+  congestion(): number {
+    let weighted = 0;
+    let length = 0;
+    for (let d = 0; d < this.load.length; d++) {
+      const n = this.load[d] ?? 0;
+      if (n > 0) {
+        const len = this.network.lengthOf(d);
+        weighted += (n / Math.max(this.network.capacity[d] ?? 1, 1)) * len;
+        length += len;
+      }
+    }
+    return length > 0 ? weighted / length : 0;
+  }
+
   /** Fill (or allocate) the output arrays with the current state. */
   output(previous?: SimOutput): SimOutput {
-    const count = this.probes.count;
-    const fits = previous !== undefined && previous.probeX.length >= count;
-    const probeX = fits ? previous.probeX : new Float32Array(Math.max(64, count * 2));
-    const probeY = fits ? previous.probeY : new Float32Array(probeX.length);
-    const { x, y } = this.city.nodes;
-    for (let p = 0; p < count; p++) {
-      const e = this.probes.edge[p] ?? 0;
-      const forward = this.probes.forward[p] === 1;
-      const a = forward ? this.graph.from(e) : this.graph.to(e);
-      const b = forward ? this.graph.to(e) : this.graph.from(e);
-      const t = (this.probes.distance[p] ?? 0) / this.graph.length(e);
-      probeX[p] = (x[a] ?? 0) + ((x[b] ?? 0) - (x[a] ?? 0)) * t;
-      probeY[p] = (y[a] ?? 0) + ((y[b] ?? 0) - (y[a] ?? 0)) * t;
+    const ctz = this.citizens;
+    const net = this.network;
+    const zones = this.zones;
+    const fits = previous !== undefined && previous.agentX.length >= ctz.count;
+    const agentX = fits ? previous.agentX : new Float32Array(Math.max(64, ctz.count));
+    const agentY = fits ? previous.agentY : new Float32Array(agentX.length);
+    const agentKind = fits ? previous.agentKind : new Uint8Array(agentX.length);
+    const agentId = fits ? previous.agentId : new Int32Array(agentX.length);
+    const agentZ = fits ? previous.agentZ : new Float32Array(agentX.length);
+    const agentHeading = fits ? previous.agentHeading : new Float32Array(agentX.length);
+    const nodeZ = this.city.nodes.z;
+    let n = 0;
+    for (let c = 0; c < ctz.count; c++) {
+      const phase = ctz.phase[c];
+      if (phase === Phase.at) {
+        continue;
+      }
+      let x: number;
+      let y: number;
+      let z: number;
+      let heading = 0;
+      if (phase === Phase.doorOut || phase === Phase.doorIn) {
+        const lot = phase === Phase.doorOut ? (ctz.lot[c] ?? 0) : (ctz.dest[c] ?? 0);
+        let ox: number;
+        let oy: number;
+        if (((ctz.flags[c] ?? 0) & CitizenFlag.direct) !== 0) {
+          ox = zones.lotX[ctz.lot[c] ?? 0] ?? 0;
+          oy = zones.lotY[ctz.lot[c] ?? 0] ?? 0;
+        } else {
+          const node = ctz.node[c] ?? 0;
+          ox = net.x(node);
+          oy = net.y(node);
+        }
+        const lx = zones.lotX[lot] ?? 0;
+        const ly = zones.lotY[lot] ?? 0;
+        const start = ctz.legStart[c] ?? 0;
+        const span = Math.max((ctz.wake[c] ?? 0) - start, 1);
+        const t = Math.min(Math.max((this.tickNow - start) / span, 0), 1);
+        // Out: door to node. In: node (or the origin door) to the door.
+        const s = phase === Phase.doorOut ? t : 1 - t;
+        x = lx + (ox - lx) * s;
+        y = ly + (oy - ly) * s;
+        z = heightAt(this.city, x, y);
+        heading =
+          phase === Phase.doorOut ? Math.atan2(oy - ly, ox - lx) : Math.atan2(ly - oy, lx - ox);
+      } else {
+        const e = ctz.edge[c] ?? -1;
+        if (e < 0) {
+          const node = ctz.node[c] ?? 0;
+          x = net.x(node);
+          y = net.y(node);
+          z = heightAt(this.city, x, y);
+        } else {
+          const a = net.tail[e] ?? 0;
+          const b = net.head[e] ?? 0;
+          const ax = net.x(a);
+          const ay = net.y(a);
+          const dx = net.x(b) - ax;
+          const dy = net.y(b) - ay;
+          const t = Math.min((ctz.along[c] ?? 0) / net.lengthOf(e), 1);
+          x = ax + dx * t;
+          y = ay + dy * t;
+          const az = nodeZ[a] ?? 0;
+          z = az + ((nodeZ[b] ?? 0) - az) * t;
+          heading = Math.atan2(dy, dx);
+          if (phase === Phase.drive) {
+            const len = Math.hypot(dx, dy) || 1;
+            x += (dy / len) * CAR_OFFSET;
+            y -= (dx / len) * CAR_OFFSET;
+          }
+        }
+      }
+      agentX[n] = x;
+      agentY[n] = y;
+      agentZ[n] = z;
+      agentHeading[n] = heading;
+      agentId[n] = c;
+      agentKind[n] =
+        phase !== Phase.drive
+          ? AgentKind.walker
+          : (ctz.wait[c] ?? 0) > 0
+            ? AgentKind.stuckCar
+            : AgentKind.car;
+      n++;
     }
-    return { tick: this.tickNow, probeCount: count, probeX, probeY };
+
+    const parkedPerEdge = previous?.parkedPerEdge ?? new Uint16Array(net.edgeCount);
+    for (let e = 0; e < net.edgeCount; e++) {
+      parkedPerEdge[e] = Math.min(this.parked[e] ?? 0, 0xffff);
+    }
+    const edgeLoad = previous?.edgeLoad ?? new Float32Array(net.edgeCount);
+    for (let e = 0; e < net.edgeCount; e++) {
+      if (this.closed[e] === 1) {
+        edgeLoad[e] = -1;
+        continue;
+      }
+      const forward = (this.load[2 * e] ?? 0) / Math.max(net.capacity[2 * e] ?? 1, 1);
+      const backward = (this.load[2 * e + 1] ?? 0) / Math.max(net.capacity[2 * e + 1] ?? 1, 1);
+      edgeLoad[e] = Math.min(Math.max(forward, backward), 1);
+    }
+    const cells = zones.cols * zones.cols;
+    const demandOut = previous?.demandOut ?? new Float32Array(cells);
+    const demandIn = previous?.demandIn ?? new Float32Array(cells);
+    // Trips per game hour: the decayed count over its mean lifetime.
+    const perHour = 1 / (DEMAND_HALF_LIFE_HOURS / Math.LN2);
+    for (let z = 0; z < zones.count; z++) {
+      const cell = zones.cell[z] ?? 0;
+      demandOut[cell] = (this.demandOut[z] ?? 0) * perHour;
+      demandIn[cell] = (this.demandIn[z] ?? 0) * perHour;
+    }
+    return {
+      tick: this.tickNow,
+      agentCount: n,
+      agentX,
+      agentY,
+      agentKind,
+      agentId,
+      agentZ,
+      agentHeading,
+      parkedPerEdge,
+      edgeLoad,
+      zoneCols: zones.cols,
+      zoneSize: ZONE_SIZE,
+      demandOut,
+      demandIn,
+      counts: this.counts(),
+    };
   }
+
+  // --- Commands ---
 
   private apply(command: Command): void {
     this.stats.commandsApplied++;
-    // One command type so far; this becomes a switch when the second arrives.
-    this.spawnProbes(command.x, command.y, command.count);
-  }
-
-  private spawnProbes(x: number, y: number, requested: number): void {
-    const count = Math.min(Math.max(Math.floor(requested), 0), MAX_PROBES_PER_COMMAND);
-    const node = this.graph.nearestNode(x, y);
-    for (let i = 0; i < count; i++) {
-      const edges = this.graph.edgesAt(node);
-      const e = edges[nextInt(this.rng, edges.length)] ?? 0;
-      const p = this.addProbe();
-      this.probes.edge[p] = e;
-      this.probes.forward[p] = this.graph.from(e) === node ? 1 : 0;
-      this.probes.distance[p] = 0;
-      this.probes.speed[p] = nextRange(this.rng, 6, 11);
+    // closeStreet is the only command so far; G3's stops and lines add a switch here.
+    const edge = this.nearestCarEdge(command.x, command.y);
+    if (edge >= 0) {
+      this.closed[edge] = command.closed ? 1 : 0;
+      this.rebuildNow = true;
     }
-    this.stats.probesSpawned += count;
   }
 
-  private addProbe(): number {
-    if (this.probes.count === this.probes.edge.length) {
-      this.probes = copyProbes(this.probes, this.probes.edge.length * 2);
-    }
-    return this.probes.count++;
-  }
-
-  private moveProbes(): void {
-    const { count, edge, forward, distance, speed } = this.probes;
-    for (let p = 0; p < count; p++) {
-      const step = (speed[p] ?? 0) * SECONDS_PER_TICK;
-      this.stats.distance += step;
-      let travelled = (distance[p] ?? 0) + step;
-      let e = edge[p] ?? 0;
-      let length = this.graph.length(e);
-      while (travelled >= length) {
-        travelled -= length;
-        const arrivedAt = forward[p] === 1 ? this.graph.to(e) : this.graph.from(e);
-        const options = this.graph.edgesAt(arrivedAt);
-        // Don't turn straight back unless it's a dead end.
-        let next = options[nextInt(this.rng, options.length)] ?? e;
-        if (next === e && options.length > 1) {
-          next = options[(options.indexOf(e) + 1) % options.length] ?? e;
-        }
-        e = next;
-        forward[p] = this.graph.from(e) === arrivedAt ? 1 : 0;
-        length = this.graph.length(e);
+  private nearestCarEdge(px: number, py: number): number {
+    const net = this.network;
+    let best = -1;
+    let bestD = Infinity;
+    for (let e = 0; e < net.edgeCount; e++) {
+      if ((net.carSpeed[2 * e] ?? 0) === 0) {
+        continue;
       }
-      edge[p] = e;
-      distance[p] = travelled;
+      const a = net.tail[2 * e] ?? 0;
+      const b = net.head[2 * e] ?? 0;
+      const d = segmentDistance(px, py, net.x(a), net.y(a), net.x(b), net.y(b));
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
     }
+    return best;
+  }
+
+  // --- Routes ---
+
+  private captureRouteInputs(): RouteInputs {
+    const net = this.network;
+    const driveTime = new Float32Array(2 * net.edgeCount);
+    for (let d = 0; d < driveTime.length; d++) {
+      const speed = this.carSpeedOn(d);
+      driveTime[d] =
+        speed === 0 || this.closed[d >> 1] === 1
+          ? Infinity
+          : net.lengthOf(d) / speed + (net.signal[net.head[d] ?? 0] === 1 ? SIGNAL_DELAY : 0);
+    }
+    const parkingPenaltyByZone = new Float32Array(this.zones.count);
+    for (let z = 0; z < this.zones.count; z++) {
+      let spaces = 0;
+      let parked = 0;
+      for (const e of this.zones.kerbEdges[z] ?? []) {
+        spaces += net.kerbSpaces[e] ?? 0;
+        parked += this.parked[e] ?? 0;
+      }
+      parkingPenaltyByZone[z] = parkingPenalty(parked, spaces);
+    }
+    return { driveTime, parkingPenalty: parkingPenaltyByZone };
+  }
+
+  private build(inputs: RouteInputs): RouteTable {
+    return buildRouteTable(this.network, this.zones, inputs);
+  }
+
+  /** The route table in use. */
+  get routeTable(): RouteTable {
+    return this.routes;
+  }
+
+  /** What the route table in use was built from; for benchmarks and tools. */
+  get currentRouteInputs(): RouteInputs {
+    return this.routeInputs;
+  }
+
+  /** Current speed on a directed edge for its load, m/s; 0 where cars can't go. */
+  private carSpeedOn(d: number): number {
+    const free = this.network.carSpeed[d] ?? 0;
+    const ratio = Math.min((this.load[d] ?? 0) / Math.max(this.network.capacity[d] ?? 1, 1), 1);
+    return free * Math.max(JAMMED_SPEED_SHARE, 1 - (1 - JAMMED_SPEED_SHARE) * ratio * ratio);
+  }
+
+  // --- Trips ---
+
+  private wake(c: number): void {
+    const ctz = this.citizens;
+    switch (ctz.phase[c] ?? Phase.at) {
+      case Phase.at:
+        this.startTrip(c);
+        return;
+      case Phase.doorOut:
+        this.reachStreet(c);
+        return;
+      case Phase.doorIn:
+        this.arrive(c);
+        return;
+    }
+  }
+
+  private schedule(c: number, tick: number): void {
+    const at = Math.max(tick, this.tickNow + 1);
+    this.citizens.wake[c] = at;
+    this.wakes.push(at, c);
+  }
+
+  private startTrip(c: number): void {
+    const ctz = this.citizens;
+    const zones = this.zones;
+    const origin = ctz.lot[c] ?? 0;
+    const dest = ctz.dest[c] ?? 0;
+    if (origin === dest) {
+      // Nothing to do today: stay and plan again.
+      ctz.activity[c] = ctz.purpose[c] ?? Activity.home;
+      this.planner.plan(c, this.tickNow);
+      this.schedule(c, ctz.wake[c] ?? 0);
+      return;
+    }
+    const oz = zones.lotZone[origin] ?? 0;
+    const dz = zones.lotZone[dest] ?? 0;
+    this.stats.tripsStarted++;
+    this.demandOut[oz] = (this.demandOut[oz] ?? 0) + 1;
+    this.demandIn[dz] = (this.demandIn[dz] ?? 0) + 1;
+    ctz.tripStart[c] = this.tickNow;
+    ctz.legStart[c] = this.tickNow;
+    ctz.flags[c] = 0;
+    ctz.wait[c] = 0;
+    ctz.hold[c] = 0;
+    ctz.edge[c] = -1;
+    if (oz === dz) {
+      ctz.mode[c] = Mode.walk;
+      ctz.flags[c] = CitizenFlag.direct;
+      ctz.phase[c] = Phase.doorIn;
+      this.stats.walkTrips++;
+      this.schedule(c, this.tickNow + seconds(directWalkSeconds(zones, origin, dest)));
+      return;
+    }
+    const drive =
+      nextFloat(this.rng) < driveProbability(journeyCosts(this.routes, zones, origin, dest));
+    ctz.mode[c] = drive ? Mode.drive : Mode.walk;
+    if (drive) {
+      this.stats.driveTrips++;
+    } else {
+      this.stats.walkTrips++;
+    }
+    ctz.phase[c] = Phase.doorOut;
+    ctz.node[c] = zones.lotNode[origin] ?? 0;
+    this.schedule(c, this.tickNow + seconds(zones.lotDoor[origin] ?? 0));
+  }
+
+  private reachStreet(c: number): void {
+    const ctz = this.citizens;
+    const oz = this.zones.lotZone[ctz.lot[c] ?? 0] ?? 0;
+    ctz.edge[c] = -1;
+    ctz.along[c] = 0;
+    if (ctz.mode[c] === Mode.drive) {
+      this.takeCar(oz);
+      ctz.phase[c] = Phase.drive;
+    } else {
+      ctz.phase[c] = Phase.walk;
+    }
+  }
+
+  /** Off the street at the first node in the destination zone: park if driving, then walk to the door. */
+  private reachZoneNode(c: number): void {
+    const ctz = this.citizens;
+    const dest = ctz.dest[c] ?? 0;
+    if (ctz.phase[c] === Phase.drive) {
+      this.parkCar(this.zones.lotZone[dest] ?? 0);
+    }
+    ctz.phase[c] = Phase.doorIn;
+    ctz.edge[c] = -1;
+    ctz.legStart[c] = this.tickNow;
+    const door = this.zones.doorSeconds(ctz.node[c] ?? 0, dest, this.network);
+    this.schedule(c, this.tickNow + seconds(door));
+  }
+
+  private arrive(c: number): void {
+    const ctz = this.citizens;
+    if (((ctz.flags[c] ?? 0) & CitizenFlag.gaveUp) === 0) {
+      this.stats.tripsDone++;
+      this.stats.journeyTicks += this.tickNow - (ctz.tripStart[c] ?? this.tickNow);
+    }
+    ctz.lot[c] = ctz.dest[c] ?? 0;
+    ctz.activity[c] = ctz.purpose[c] ?? Activity.home;
+    ctz.phase[c] = Phase.at;
+    ctz.flags[c] = 0;
+    this.planner.plan(c, this.tickNow);
+    this.schedule(c, ctz.wake[c] ?? 0);
+  }
+
+  /** A parked car in the zone if there is one; otherwise one appears at the kerb. */
+  private takeCar(zone: number): void {
+    for (const e of this.zones.kerbEdges[zone] ?? []) {
+      if ((this.parked[e] ?? 0) > 0) {
+        this.parked[e] = (this.parked[e] ?? 0) - 1;
+        return;
+      }
+    }
+    this.stats.carsSpawned++;
+  }
+
+  /** A free space in the zone if there is one; otherwise the car goes off-street and is gone. */
+  private parkCar(zone: number): void {
+    if (!this.tryPark(zone, -1)) {
+      this.stats.carsDespawned++;
+    }
+  }
+
+  /** Takes a free kerb space on the given street, else anywhere in the zone. */
+  private tryPark(zone: number, street: number): boolean {
+    if (street >= 0 && (this.parked[street] ?? 0) < (this.network.kerbSpaces[street] ?? 0)) {
+      this.parked[street] = (this.parked[street] ?? 0) + 1;
+      return true;
+    }
+    for (const e of this.zones.kerbEdges[zone] ?? []) {
+      if ((this.parked[e] ?? 0) < (this.network.kerbSpaces[e] ?? 0)) {
+        this.parked[e] = (this.parked[e] ?? 0) + 1;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // --- Moving ---
+
+  private move(): void {
+    const ctz = this.citizens;
+    // Start somewhere new each tick, so no one always loses the race for
+    // the last space on a segment.
+    const n = ctz.count;
+    const first = n > 0 ? (this.tickNow * 7919) % n : 0;
+    for (let i = 0; i < n; i++) {
+      const c = first + i < n ? first + i : first + i - n;
+      const phase = ctz.phase[c];
+      if (phase === Phase.walk) {
+        this.walkStep(c);
+      } else if (phase === Phase.drive) {
+        this.driveStep(c);
+      }
+    }
+  }
+
+  private walkStep(c: number): void {
+    const ctz = this.citizens;
+    const net = this.network;
+    const dz = this.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
+    const offset = dz * net.nodeCount;
+    let e = ctz.edge[c] ?? -1;
+    let along = ctz.along[c] ?? 0;
+    if (e >= 0) {
+      along += (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * SECONDS_PER_TICK;
+    }
+    while (e < 0 || along >= net.lengthOf(e)) {
+      const carry = e < 0 ? 0 : along - net.lengthOf(e);
+      const at = e < 0 ? (ctz.node[c] ?? 0) : (net.head[e] ?? 0);
+      const next = this.zones.nodeZone[at] === dz ? -1 : (this.routes.nextWalk[offset + at] ?? -1);
+      if (next < 0) {
+        // There, or cut off from it (never on a connected graph): step off here.
+        ctz.node[c] = at;
+        this.reachZoneNode(c);
+        return;
+      }
+      e = next;
+      along = carry;
+    }
+    ctz.edge[c] = e;
+    ctz.along[c] = along;
+  }
+
+  private driveStep(c: number): void {
+    const ctz = this.citizens;
+    const net = this.network;
+    const hold = ctz.hold[c] ?? 0;
+    if (hold > 0) {
+      ctz.hold[c] = hold - 1;
+      return;
+    }
+    const dz = this.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
+    const e = ctz.edge[c] ?? -1;
+    let at: number;
+    if (e >= 0) {
+      const length = net.lengthOf(e);
+      let along = ctz.along[c] ?? 0;
+      if (along < length) {
+        along += this.carSpeedOn(e) * SECONDS_PER_TICK;
+        if (along < length) {
+          ctz.along[c] = along;
+          return;
+        }
+        ctz.along[c] = length;
+      }
+      at = net.head[e] ?? 0;
+      const flags = ctz.flags[c] ?? 0;
+      if (
+        net.signal[at] === 1 &&
+        this.zones.nodeZone[at] !== dz &&
+        (flags & CitizenFlag.signalServed) === 0
+      ) {
+        ctz.flags[c] = flags | CitizenFlag.signalServed;
+        ctz.hold[c] = Math.round(SIGNAL_DELAY * TICKS_PER_SECOND);
+        return;
+      }
+    } else {
+      at = ctz.node[c] ?? 0;
+    }
+    if (this.zones.nodeZone[at] === dz) {
+      this.leaveEdge(e);
+      ctz.node[c] = at;
+      this.reachZoneNode(c);
+      return;
+    }
+    if (((ctz.flags[c] ?? 0) & CitizenFlag.ditching) !== 0 && this.giveUp(c, e, at)) {
+      return;
+    }
+    const next = this.routes.nextDrive[dz * net.nodeCount + at] ?? -1;
+    if (next < 0) {
+      this.giveUp(c, e, at, true);
+      return;
+    }
+    let waited = 0;
+    if ((this.load[next] ?? 0) >= (net.capacity[next] ?? 0)) {
+      waited = (ctz.wait[c] ?? 0) + 1;
+      ctz.wait[c] = waited;
+      if (waited * SECONDS_PER_TICK >= GIVE_UP_WAIT && this.giveUp(c, e, at)) {
+        return;
+      }
+      if (waited % seconds(STUCK_PUSH) !== 0) {
+        return;
+      }
+    }
+    this.leaveEdge(e);
+    this.load[next] = (this.load[next] ?? 0) + 1;
+    ctz.edge[c] = next;
+    ctz.along[c] = 0;
+    ctz.wait[c] = waited;
+    ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.signalServed;
+  }
+
+  private leaveEdge(e: number): void {
+    if (e >= 0) {
+      this.load[e] = (this.load[e] ?? 0) - 1;
+    }
+  }
+
+  /**
+   * The jam valve: the driver pulls over where they are stuck (the car
+   * joins the shared cars there) and goes into a building, finishing the
+   * trip off the map; walking on from a jam would take game days. With no
+   * kerb space at hand they keep driving and pull over at the first free
+   * one. Returns whether the trip ended; `force` ends it regardless (no
+   * route on), sending the car off-street.
+   */
+  private giveUp(c: number, e: number, at: number, force = false): boolean {
+    const ctz = this.citizens;
+    if (!this.tryPark(this.zones.nodeZone[at] ?? 0, e >= 0 ? e >> 1 : -1)) {
+      if (!force) {
+        ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.ditching;
+        return false;
+      }
+      this.stats.carsDespawned++;
+    }
+    this.leaveEdge(e);
+    this.stats.gaveUp++;
+    ctz.node[c] = at;
+    ctz.edge[c] = -1;
+    ctz.wait[c] = 0;
+    ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.gaveUp;
+    this.arrive(c);
+    return true;
   }
 }
 
-function commandNumbers({ tick, command }: StampedCommand): number[] {
-  return [tick, command.x, command.y, command.count];
+function seconds(s: number): number {
+  return Math.max(1, Math.round(s * TICKS_PER_SECOND));
 }
 
-function emptyProbes(capacity: number): ProbeState {
-  return {
-    count: 0,
-    edge: new Int32Array(capacity),
-    forward: new Uint8Array(capacity),
-    distance: new Float64Array(capacity),
-    speed: new Float64Array(capacity),
-  };
-}
-
-function copyProbes(source: ProbeState, capacity: number): ProbeState {
-  const target = emptyProbes(capacity);
-  target.count = source.count;
-  target.edge.set(source.edge.subarray(0, source.count));
-  target.forward.set(source.forward.subarray(0, source.count));
-  target.distance.set(source.distance.subarray(0, source.count));
-  target.speed.set(source.speed.subarray(0, source.count));
-  return target;
+function segmentDistance(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lengthSquared = dx * dx + dy * dy;
+  const t =
+    lengthSquared > 0
+      ? Math.min(Math.max(((px - ax) * dx + (py - ay) * dy) / lengthSquared, 0), 1)
+      : 0;
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
 }

@@ -1,7 +1,0 @@
-{
-  "seed": 7,
-  "hours": 2,
-  "commands": [
-    { "tick": 0, "command": { "type": "spawnProbes", "x": 1500, "y": 1500, "count": 200 } }
-  ]
-}

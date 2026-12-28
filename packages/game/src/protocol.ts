@@ -1,5 +1,5 @@
 import type { City } from '@neon-transit/core';
-import type { Command } from '@neon-transit/sim';
+import type { Command, SimOutput } from '@neon-transit/sim';
 
 /**
  * Messages between the page and the simulation worker. Calls carry an id and
@@ -33,13 +33,8 @@ export type ToWorker =
   /** 0 pauses. */
   | { type: 'setSpeed'; speed: number };
 
-export interface OutputMessage {
-  type: 'output';
-  tick: number;
-  probeCount: number;
-  probeX: Float32Array;
-  probeY: Float32Array;
-}
+/** The sim's output, copied so the page owns it; agent arrays hold exactly agentCount. */
+export type OutputMessage = { type: 'output' } & SimOutput;
 
 export type FromWorker =
   | OutputMessage

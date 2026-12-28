@@ -12,5 +12,5 @@ industry   22012
 school     6677
 retail     44630
 leisure    5388
-clock      Day 1 02:00
-sim        89f4ae12
+clock      Day 1 08:30
+sim        0e17a033

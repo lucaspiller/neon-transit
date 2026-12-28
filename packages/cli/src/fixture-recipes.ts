@@ -5,20 +5,23 @@ import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
 import { formatClock, hashCity, TICKS_PER_HOUR } from '@neon-transit/core';
 import type { Command, Save, StampedCommand } from '@neon-transit/sim';
-import { encodeSave, MAX_PROBES_PER_COMMAND, Simulation } from '@neon-transit/sim';
+import { encodeSave, Simulation, tuning } from '@neon-transit/sim';
 import { UserError } from './common.ts';
 
 /**
- * Fixtures are recipes (a seed, commands placed by map position, hours to
- * run), so they survive generator changes: `yarn fixtures` rebuilds the
+ * Fixtures are recipes (a seed, a population, commands placed by map
+ * position, hours to run), so they survive generator changes: `yarn fixtures` rebuilds the
  * saves from them. Shared with `yarn golden`, which rebuilds them in-process.
  */
 export const FIXTURES_DIR = fileURLToPath(new URL('../../../saves/fixtures/', import.meta.url));
 const RECIPE_SUFFIX = '.recipe.json';
 const MAX_HOURS = 24 * 365;
+const MAX_POPULATION = 100_000;
 
 export interface Recipe {
   readonly seed: number;
+  /** Citizens; defaults to the game's population. */
+  readonly population?: number;
   readonly hours: number;
   readonly commands: readonly StampedCommand[];
 }
@@ -74,7 +77,15 @@ export function parseRecipe(text: string, file: string): Recipe {
   if (!isRecord(parsed)) {
     return fail('expected an object with seed, hours and commands');
   }
-  const { seed, hours, commands } = parsed;
+  const { seed, hours, commands, population = tuning.DEFAULT_POPULATION } = parsed;
+  if (
+    typeof population !== 'number' ||
+    !Number.isInteger(population) ||
+    population < 0 ||
+    population > MAX_POPULATION
+  ) {
+    fail(`population must be a whole number from 0 to ${String(MAX_POPULATION)}`);
+  }
   if (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
     fail('seed must be a whole number from 0 to 4294967295');
   }
@@ -102,7 +113,12 @@ export function parseRecipe(text: string, file: string): Recipe {
       command: parseCommand(entry['command'], `${where}.command`, fail),
     };
   });
-  return { seed: seed as number, hours: hours as number, commands: stamped };
+  return {
+    seed: seed as number,
+    population: population as number,
+    hours: hours as number,
+    commands: stamped,
+  };
 }
 
 function parseCommand(value: unknown, where: string, fail: (message: string) => never): Command {
@@ -110,10 +126,10 @@ function parseCommand(value: unknown, where: string, fail: (message: string) => 
     return fail(`${where} must be an object with a type`);
   }
   const { type } = value;
-  if (type !== 'spawnProbes') {
-    return fail(`${where}.type "${String(type)}" isn't a command (known: spawnProbes)`);
+  if (type !== 'closeStreet') {
+    return fail(`${where}.type "${String(type)}" isn't a command (known: closeStreet)`);
   }
-  const { x, y, count } = value;
+  const { x, y, closed } = value;
   if (
     typeof x !== 'number' ||
     typeof y !== 'number' ||
@@ -122,15 +138,10 @@ function parseCommand(value: unknown, where: string, fail: (message: string) => 
   ) {
     fail(`${where}: x and y must be map positions in metres`);
   }
-  if (
-    typeof count !== 'number' ||
-    !Number.isInteger(count) ||
-    count < 0 ||
-    count > MAX_PROBES_PER_COMMAND
-  ) {
-    fail(`${where}.count must be a whole number from 0 to ${String(MAX_PROBES_PER_COMMAND)}`);
+  if (typeof closed !== 'boolean') {
+    fail(`${where}.closed must be true or false`);
   }
-  return { type, x, y, count };
+  return { type, x, y, closed };
 }
 
 export function recipeEndTick(hours: number): number {
@@ -141,7 +152,7 @@ export function recipeEndTick(hours: number): number {
 export function buildFixture(recipe: Recipe, generated?: City): BuiltFixture {
   const began = performance.now();
   const city = generated ?? generateCity(recipe.seed);
-  const sim = new Simulation(city);
+  const sim = new Simulation(city, undefined, { population: recipe.population });
   for (const command of recipe.commands) {
     sim.enqueue(command);
   }

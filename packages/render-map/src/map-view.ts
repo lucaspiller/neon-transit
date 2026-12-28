@@ -16,6 +16,7 @@ import {
   BufferGeometry,
   DataTexture,
   FloatType,
+  LinearFilter,
   Mesh,
   NormalBlending,
   OrthographicCamera,
@@ -29,18 +30,38 @@ import {
   WebGLRenderer,
 } from 'three';
 
-/** What the map colours: land use, districts, or nothing but streets and terrain. */
-export const MAP_OVERLAYS = ['landuse', 'districts', 'plain'] as const;
+/**
+ * What the map colours: land use, districts, nothing but streets and
+ * terrain, how full each street is, or where trips start and end.
+ */
+export const MAP_OVERLAYS = ['landuse', 'districts', 'plain', 'traffic', 'demand'] as const;
 export type MapOverlay = (typeof MAP_OVERLAYS)[number];
 
+/** The simulation arrays the map draws; the sim's output has this shape. */
+export interface MapSimState {
+  readonly agentCount: number;
+  /** Positions in metres; the first agentCount entries are drawn. */
+  readonly agentX: Float32Array;
+  readonly agentY: Float32Array;
+  /** The sim's AgentKind: 1 walker, 2 car, 3 car held at a full street. */
+  readonly agentKind: Uint8Array;
+  /** Per street edge: vehicles over capacity in the fuller direction, 0 to 1; -1 when closed. */
+  readonly edgeLoad: Float32Array;
+  /** A grid of square cells from (0, 0): cells per side and cell size in metres. */
+  readonly zoneCols: number;
+  readonly zoneSize: number;
+  /** Per cell, row by row from the south: recent trip starts and destinations. */
+  readonly demandOut: Float32Array;
+  readonly demandIn: Float32Array;
+}
+
 /**
- * The 2D neon map: terrain, water, blocks, lots, streets, districts and
- * probes seen straight down, x east and y north in metres. A view only: it
- * draws what it is given.
+ * The 2D neon map: terrain, water, blocks, lots, streets, districts, people
+ * and traffic seen straight down, x east and y north in metres. A view only:
+ * it draws what it is given.
  */
 export interface MapView {
-  /** Probe positions in metres; the first `count` entries are drawn. */
-  setProbes(x: Float32Array, y: Float32Array, count: number): void;
+  setSim(state: MapSimState): void;
   setOverlay(overlay: MapOverlay): void;
   /** Centres the view on (x, y) showing `span` metres across the shorter side; no args shows the whole city. */
   setFocus(focus?: { x: number; y: number; span: number }): void;
@@ -60,7 +81,17 @@ const CONTOUR = 0x2a3460;
 const WATER_SHALLOW = 0x061a3d;
 const WATER_DEEP = 0x020a1e;
 const SHORE = 0x3fa8ff;
-const PROBE = 0xff2bd6;
+const WALKER = 0x9ff6ff;
+const CAR = 0xffc23d;
+const STUCK_CAR = 0xff3350;
+/** Traffic overlay, empty to full; closed streets are dashed in grey. */
+const TRAFFIC_FREE = 0x1fae6b;
+const TRAFFIC_BUSY = 0xffd23d;
+const TRAFFIC_FULL = 0xff2a3c;
+const TRAFFIC_CLOSED = 0x8a8fa3;
+/** Demand overlay: where trips start and where they end. */
+const DEMAND_OUT = 0xffa63d;
+const DEMAND_IN = 0x24e1ff;
 
 /** Land-use colours: what lit windows of that use look like from the air. */
 export const USE_COLORS: Readonly<Record<LandUse, number>> = {
@@ -131,20 +162,38 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
     widthScale: 1,
     opacity: 0.4,
   });
-  const probes = createProbes();
-  const layers = [ground, blocks, lots, ...streets, boundaries, probes.points];
+  const demand = createDemand(city);
+  const traffic = createTraffic(city);
+  const agents = createAgents();
+  const layers = [
+    ground,
+    blocks,
+    lots,
+    demand.mesh,
+    ...streets,
+    traffic.mesh,
+    boundaries,
+    agents.points,
+  ];
   layers.forEach((layer, order) => {
     layer.renderOrder = order;
   });
   scene.add(...layers);
-  const pixelMaterials = [...streets, boundaries].map((mesh) => mesh.material);
+  const pixelMaterials = [...streets, traffic.mesh, boundaries].map((mesh) => mesh.material);
+  let lastState: MapSimState | undefined;
   const labels = createLabels(canvas, city);
 
   function applyOverlay(): void {
     const mode = overlay === 'districts' ? 1 : 0;
-    blocks.visible = overlay !== 'plain';
-    lots.visible = overlay !== 'plain';
-    boundaries.visible = overlay !== 'plain';
+    const coloured = overlay === 'landuse' || overlay === 'districts';
+    blocks.visible = coloured;
+    lots.visible = coloured;
+    boundaries.visible = coloured;
+    traffic.mesh.visible = overlay === 'traffic';
+    demand.mesh.visible = overlay === 'demand';
+    if (lastState !== undefined) {
+      updateSim(lastState);
+    }
     setUniform(blocks.material, 'mode', mode);
     setUniform(lots.material, 'mode', mode);
     setUniform(boundaries.material, 'opacity', overlay === 'districts' ? 0.9 : 0.3);
@@ -169,18 +218,31 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
     for (const material of pixelMaterials) {
       setUniform(material, 'metresPerPixel', metresPerPixel);
     }
-    setUniform(probes.points.material, 'pixelRatio', renderer.getPixelRatio());
+    setUniform(agents.points.material, 'pixelRatio', renderer.getPixelRatio());
+    setUniform(agents.points.material, 'metresPerPixel', metresPerPixel);
     labels.place(canvas, cssWidth, cssHeight, (x, y) => ({
       left: (x - camera.left) / metresPerPixel,
       top: (camera.top - y) / metresPerPixel,
     }));
   }
 
+  function updateSim(state: MapSimState): void {
+    lastState = state;
+    agents.set(state);
+    // The overlays only cost work while they show.
+    if (traffic.mesh.visible) {
+      traffic.set(state.edgeLoad);
+    }
+    if (demand.mesh.visible) {
+      demand.set(state);
+    }
+  }
+
   applyOverlay();
   resize(canvas.clientWidth, canvas.clientHeight);
 
   return {
-    setProbes: probes.set,
+    setSim: updateSim,
     setOverlay(next) {
       overlay = next;
       applyOverlay();
@@ -203,9 +265,13 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
         object.geometry.dispose();
         object.material.dispose();
       }
-      const terrain: unknown = ground.material.uniforms['terrain']?.value;
-      if (terrain instanceof DataTexture) {
-        terrain.dispose();
+      for (const material of [ground.material, demand.mesh.material]) {
+        for (const uniform of Object.values(material.uniforms)) {
+          const value: unknown = uniform.value;
+          if (value instanceof DataTexture) {
+            value.dispose();
+          }
+        }
       }
       labels.dispose();
       renderer.dispose();
@@ -813,32 +879,52 @@ function createLabels(canvas: HTMLCanvasElement, city: City): Labels {
   };
 }
 
-// --- Probes ---
+// --- People and traffic ---
 
-function createProbes(): {
+/**
+ * Everyone moving, one point each: walkers small and pale, cars larger and
+ * amber, cars held at a full street red. Points grow a little as you zoom
+ * in, so a car reads as a car up close and the crowd as a glow far out.
+ */
+function createAgents(): {
   points: Points<BufferGeometry, ShaderMaterial>;
-  set: (x: Float32Array, y: Float32Array, count: number) => void;
+  set: (state: MapSimState) => void;
 } {
   const geometry = new BufferGeometry();
   let positions = new Float32Array(64 * 3);
+  let kinds = new Float32Array(64);
   geometry.setAttribute('position', new BufferAttribute(positions, 3));
+  geometry.setAttribute('kind', new BufferAttribute(kinds, 1));
   geometry.setDrawRange(0, 0);
   const material = new ShaderMaterial({
-    uniforms: { color: { value: rgb(PROBE) }, pixelRatio: { value: 1 } },
+    uniforms: {
+      walker: { value: rgb(WALKER) },
+      car: { value: rgb(CAR) },
+      stuck: { value: rgb(STUCK_CAR) },
+      pixelRatio: { value: 1 },
+      metresPerPixel: { value: 1 },
+    },
     vertexShader: /* glsl */ `
-      uniform float pixelRatio;
+      uniform float pixelRatio, metresPerPixel;
+      uniform vec3 walker, car, stuck;
+      attribute float kind;
+      varying vec3 vColor;
       void main() {
-        gl_PointSize = 9.0 * pixelRatio;
+        bool isWalker = kind < 1.5;
+        // Metres across: a person, a car; never smaller than a few pixels.
+        float metres = isWalker ? 2.0 : 5.0;
+        float floorPx = isWalker ? 2.0 : 3.5;
+        gl_PointSize = max(metres / metresPerPixel, floorPx) * pixelRatio;
+        vColor = isWalker ? walker : (kind < 2.5 ? car : stuck);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform vec3 color;
+      varying vec3 vColor;
       void main() {
         float r = length(gl_PointCoord - 0.5) * 2.0;
         if (r > 1.0) discard;
-        // A white-hot centre inside a soft coloured halo.
-        vec3 c = mix(vec3(1.0), color, smoothstep(0.05, 0.35, r));
-        gl_FragColor = vec4(c, 1.0 - smoothstep(0.35, 1.0, r));
+        vec3 c = mix(vec3(1.0), vColor, smoothstep(0.0, 0.5, r));
+        gl_FragColor = vec4(c, 1.0 - smoothstep(0.6, 1.0, r));
       }`,
     transparent: true,
     depthTest: false,
@@ -850,18 +936,161 @@ function createProbes(): {
   points.frustumCulled = false;
   return {
     points,
-    set(x, y, count) {
-      if (positions.length < count * 3) {
+    set({ agentCount: count, agentX: x, agentY: y, agentKind: kind }) {
+      if (kinds.length < count) {
         positions = new Float32Array(count * 2 * 3);
+        kinds = new Float32Array(count * 2);
         geometry.setAttribute('position', new BufferAttribute(positions, 3));
+        geometry.setAttribute('kind', new BufferAttribute(kinds, 1));
       }
       for (let p = 0; p < count; p++) {
         positions[p * 3] = x[p] ?? 0;
         positions[p * 3 + 1] = y[p] ?? 0;
+        kinds[p] = kind[p] ?? 0;
       }
-      const attribute = geometry.getAttribute('position');
-      attribute.needsUpdate = true;
+      geometry.getAttribute('position').needsUpdate = true;
+      geometry.getAttribute('kind').needsUpdate = true;
       geometry.setDrawRange(0, count);
+    },
+  };
+}
+
+/** Every street (not stairs) coloured by how full it is. */
+function createTraffic(city: City): {
+  mesh: Mesh<BufferGeometry, ShaderMaterial>;
+  set: (edgeLoad: Float32Array) => void;
+} {
+  const edges: number[] = [];
+  const free = rgb(TRAFFIC_FREE);
+  const mesh = createSegments(
+    streetSegments(city, (e, kind, flags) => {
+      if ((flags & StreetFlag.stairs) !== 0) {
+        return undefined;
+      }
+      edges.push(e);
+      return {
+        width: STREET_WIDTH[kind] * 0.7,
+        minPixels: STREET_STYLE[kind].px + 1.5,
+        color: free,
+        dashed: false,
+      };
+    }),
+    { profile: 'solid', widthScale: 1, opacity: 0.95, cap: 1 },
+  );
+  const tint = mesh.geometry.getAttribute('tint') as BufferAttribute;
+  const colors = tint.array as Float32Array;
+  const busy = rgb(TRAFFIC_BUSY);
+  const full = rgb(TRAFFIC_FULL);
+  const closed = rgb(TRAFFIC_CLOSED);
+  const scratch = new Vector3();
+  return {
+    mesh,
+    set(edgeLoad) {
+      edges.forEach((e, i) => {
+        const load = edgeLoad[e] ?? 0;
+        let dashed = 0;
+        if (load < 0) {
+          scratch.copy(closed);
+          dashed = 1;
+        } else if (load < 0.5) {
+          // Empty streets stay dim, so the busy ones stand out.
+          scratch
+            .copy(free)
+            .multiplyScalar(0.45 + load)
+            .lerp(busy, load * 2 * load * 2);
+        } else {
+          scratch.copy(busy).lerp(full, (load - 0.5) * 2);
+        }
+        for (let k = 0; k < 4; k++) {
+          colors.set([scratch.x, scratch.y, scratch.z, dashed], (i * 4 + k) * 4);
+        }
+      });
+      tint.needsUpdate = true;
+    },
+  };
+}
+
+/**
+ * Trip starts (amber) and destinations (cyan) per zone, as a soft grid over
+ * the city; where both are high it burns white. Scaled to the busiest cell.
+ */
+function createDemand(city: City): {
+  mesh: Mesh<BufferGeometry, ShaderMaterial>;
+  set: (state: MapSimState) => void;
+} {
+  let texture = new DataTexture(new Float32Array(2), 1, 1, RGFormat, FloatType);
+  const material = new ShaderMaterial({
+    uniforms: {
+      demand: { value: texture },
+      gridMetres: { value: city.size },
+      scale: { value: 1 },
+      outColor: { value: rgb(DEMAND_OUT) },
+      inColor: { value: rgb(DEMAND_IN) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vWorld;
+      void main() {
+        vWorld = position.xy;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D demand;
+      uniform float gridMetres, scale;
+      uniform vec3 outColor, inColor;
+      varying vec2 vWorld;
+      void main() {
+        vec2 d = texture2D(demand, vWorld / gridMetres).rg * scale;
+        // Square roots, so quiet cells still show next to the busiest.
+        vec2 s = sqrt(clamp(d, 0.0, 1.0));
+        vec3 c = outColor * s.x + inColor * s.y;
+        gl_FragColor = vec4(c, max(s.x, s.y) * 0.85);
+      }`,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    blending: AdditiveBlending,
+  });
+  const geometry = new BufferGeometry();
+  const mesh = new Mesh(geometry, material);
+  let cols = 0;
+  return {
+    mesh,
+    set(state) {
+      if (state.zoneCols !== cols) {
+        cols = state.zoneCols;
+        texture.dispose();
+        texture = new DataTexture(
+          new Float32Array(cols * cols * 2),
+          cols,
+          cols,
+          RGFormat,
+          FloatType,
+        );
+        texture.magFilter = LinearFilter;
+        texture.minFilter = LinearFilter;
+        material.uniforms['demand'] = { value: texture };
+        const metres = cols * state.zoneSize;
+        setUniform(material, 'gridMetres', metres);
+        geometry.setAttribute(
+          'position',
+          new BufferAttribute(
+            new Float32Array([0, 0, 0, metres, 0, 0, metres, metres, 0, 0, metres, 0]),
+            3,
+          ),
+        );
+        geometry.setIndex([0, 1, 2, 0, 2, 3]);
+      }
+      const data = texture.image.data as Float32Array;
+      let peak = 0;
+      for (let i = 0; i < cols * cols; i++) {
+        const out = state.demandOut[i] ?? 0;
+        const into = state.demandIn[i] ?? 0;
+        data[i * 2] = out;
+        data[i * 2 + 1] = into;
+        peak = Math.max(peak, out, into);
+      }
+      texture.needsUpdate = true;
+      setUniform(material, 'scale', peak > 0 ? 1 / peak : 1);
     },
   };
 }

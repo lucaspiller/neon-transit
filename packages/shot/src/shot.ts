@@ -20,7 +20,7 @@ import { withGamePage } from './harness.ts';
 import { sheet } from './sheet.ts';
 
 const USAGE = [
-  'usage: yarn shot map <save> | --seed N [--overlay landuse|districts|plain] [--view x,y,span]',
+  'usage: yarn shot map <save> | --seed N [--overlay landuse|districts|plain|traffic|demand] [--view x,y,span]',
   '                     [--time HH:MM] [--tick N] [--out <png>] [--size WxH]',
   '       yarn shot sheet [--seeds 1-20] [--tile 600] [--cols 5] [--overlay landuse] [--out <png>]',
 ].join('\n');
@@ -106,7 +106,7 @@ async function map(args: string[]): Promise<void> {
         ]),
     `clock    ${state.clock}`,
     `tick     ${String(state.tick)}`,
-    `probes   ${String(state.probes)}`,
+    `moving   ${String(state.moving.walking)} walking, ${String(state.moving.driving)} driving, ${String(state.moving.stuck)} stuck`,
     `hash     ${hash}`,
     `backend  ${state.backend}`,
     `errors   ${String(errors.length)}`,

@@ -22,7 +22,8 @@ interface CitySummary {
 interface NeonTransitApi {
   readonly tick: number;
   readonly clock: string;
-  readonly probes: number;
+  /** Who's out: walking, driving, and of the drivers, held at a full street. */
+  readonly moving: { walking: number; driving: number; stuck: number };
   readonly backend: string;
   /** Null until a city is loaded. */
   readonly city: CitySummary | null;
@@ -36,7 +37,6 @@ declare global {
 }
 
 const SPEEDS = [0, 1, 2, 4];
-const PROBES_PER_CLICK = 20;
 
 function element<T extends Element>(selector: string, type: new () => T): T {
   const found = document.querySelector(selector);
@@ -49,7 +49,8 @@ function element<T extends Element>(selector: string, type: new () => T): T {
 const canvas = element('#map', HTMLCanvasElement);
 const hud = element('#hud', HTMLDivElement);
 const clockText = element('#clock', HTMLDivElement);
-const probesText = element('#probes', HTMLDivElement);
+const peopleText = element('#people', HTMLDivElement);
+const overlayButtons = [...document.querySelectorAll<HTMLButtonElement>('#overlays button')];
 const errorBox = element('#error', HTMLDivElement);
 const saveButton = element('#save', HTMLButtonElement);
 const loadButton = element('#load', HTMLButtonElement);
@@ -86,7 +87,7 @@ function send(message: ToWorker): void {
 
 let view: MapView | undefined;
 let tick = 0;
-let probes = 0;
+let moving = { walking: 0, driving: 0, stuck: 0 };
 let speed = 1;
 let overlay: MapOverlay = 'landuse';
 let focus: UrlOptions['focus'];
@@ -102,8 +103,8 @@ window.neonTransit = {
   get clock() {
     return formatClock(tick);
   },
-  get probes() {
-    return probes;
+  get moving() {
+    return moving;
   },
   get backend() {
     return view?.backend ?? 'none';
@@ -120,10 +121,14 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
     case 'output':
       lastOutput = message;
       tick = message.tick;
-      probes = message.probeCount;
-      view?.setProbes(message.probeX, message.probeY, message.probeCount);
+      moving = {
+        walking: message.counts.walking,
+        driving: message.counts.driving,
+        stuck: message.counts.stuck,
+      };
+      view?.setSim(message);
       clockText.textContent = formatClock(tick);
-      probesText.textContent = `${String(probes)} probes`;
+      peopleText.textContent = `${String(moving.walking)} walking · ${String(moving.driving)} driving · ${String(moving.stuck)} stuck`;
       dirty = true;
       return;
     case 'result':
@@ -170,6 +175,15 @@ function setSpeed(value: number): void {
   }
 }
 
+function setOverlay(value: MapOverlay): void {
+  overlay = value;
+  view?.setOverlay(overlay);
+  for (const button of overlayButtons) {
+    button.classList.toggle('active', button.dataset['overlay'] === overlay);
+  }
+  dirty = true;
+}
+
 function showError(message: string): void {
   document.documentElement.dataset['error'] = message;
   errorBox.textContent = message;
@@ -193,7 +207,7 @@ function show(city: City, generateMs: number | null): void {
   view.setOverlay(overlay);
   view.setFocus(focus);
   if (lastOutput !== undefined) {
-    view.setProbes(lastOutput.probeX, lastOutput.probeY, lastOutput.probeCount);
+    view.setSim(lastOutput);
   }
   resize();
 }
@@ -286,7 +300,7 @@ function urlOptions(): UrlOptions {
 async function start(): Promise<void> {
   hud.hidden = new URLSearchParams(window.location.search).get('hud') === '0';
   const options = urlOptions();
-  overlay = options.overlay;
+  setOverlay(options.overlay);
   focus = options.focus;
   let saveTick: number;
   if ('seed' in options.source) {
@@ -320,8 +334,18 @@ canvas.addEventListener('click', (event) => {
   }
   const rect = canvas.getBoundingClientRect();
   const { x, y } = view.screenToWorld(event.clientX - rect.left, event.clientY - rect.top);
-  send({ type: 'command', command: { type: 'spawnProbes', x, y, count: PROBES_PER_CLICK } });
+  // Click closes the nearest street to cars; shift-click opens it again.
+  send({ type: 'command', command: { type: 'closeStreet', x, y, closed: !event.shiftKey } });
 });
+
+for (const button of overlayButtons) {
+  button.addEventListener('click', () => {
+    const value = button.dataset['overlay'] ?? '';
+    if (isOverlay(value)) {
+      setOverlay(value);
+    }
+  });
+}
 
 for (const button of speedButtons) {
   button.addEventListener('click', () => {

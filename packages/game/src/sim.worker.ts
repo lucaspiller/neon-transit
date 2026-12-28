@@ -33,11 +33,32 @@ function postOutput(): void {
   const output = current().output(scratch);
   scratch = output;
   // Copies, so the page owns them and they can be transferred.
-  const probeX = output.probeX.slice(0, output.probeCount);
-  const probeY = output.probeY.slice(0, output.probeCount);
-  post({ type: 'output', tick: output.tick, probeCount: output.probeCount, probeX, probeY }, [
-    probeX.buffer,
-    probeY.buffer,
+  const n = output.agentCount;
+  const message: FromWorker = {
+    ...output,
+    type: 'output',
+    agentX: output.agentX.slice(0, n),
+    agentY: output.agentY.slice(0, n),
+    agentKind: output.agentKind.slice(0, n),
+    agentId: output.agentId.slice(0, n),
+    agentZ: output.agentZ.slice(0, n),
+    agentHeading: output.agentHeading.slice(0, n),
+    parkedPerEdge: output.parkedPerEdge.slice(),
+    edgeLoad: output.edgeLoad.slice(),
+    demandOut: output.demandOut.slice(),
+    demandIn: output.demandIn.slice(),
+  };
+  post(message, [
+    message.agentX.buffer,
+    message.agentY.buffer,
+    message.agentKind.buffer,
+    message.agentId.buffer,
+    message.agentZ.buffer,
+    message.agentHeading.buffer,
+    message.parkedPerEdge.buffer,
+    message.edgeLoad.buffer,
+    message.demandOut.buffer,
+    message.demandIn.buffer,
   ]);
 }
 

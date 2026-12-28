@@ -1,0 +1,144 @@
+import { beforeAll, describe, expect, test } from 'vitest';
+import { polygon, triangleCount, withLowDetail, sizeOf, tenement } from '@neon-transit/assets';
+import { generateCity } from '@neon-transit/citygen';
+import type { City } from '@neon-transit/core';
+import { polygonCount } from '@neon-transit/core';
+import { buildTiles, TILE_SIZE } from './buildings.ts';
+import { buildLot, chooseArchetype, fitLot, lotRing, lotSeed } from './fit.ts';
+import { lampPools, placeLamps } from './lamps.ts';
+import { buildLightMap } from './lightmap.ts';
+import { buildStreets } from './streets.ts';
+import { buildTerrain } from './terrain.ts';
+
+let city: City;
+beforeAll(() => {
+  city = generateCity(1);
+});
+
+describe('fitting lots', () => {
+  test('archetypes follow use, density and plot shape', () => {
+    expect(chooseArchetype('industry', 0.9, 2000, 40)).toBe('shed');
+    expect(chooseArchetype('office', 0.95, 800, 30)).toBe('tower');
+    expect(chooseArchetype('office', 0.95, 300, 12)).toBe('midrise');
+    expect(chooseArchetype('homes', 0.2, 400, 20)).toBe('house');
+    expect(chooseArchetype('homes', 0.7, 200, 10)).toBe('tenement');
+    expect(chooseArchetype('homes', 0.7, 900, 30)).toBe('midrise');
+  });
+
+  test('every footprint sits inside its lot, faces a real edge and is counter-clockwise', () => {
+    const lots = polygonCount(city.lots.polygons);
+    let fitted = 0;
+    for (let lot = 0; lot < lots; lot += 7) {
+      const fit = fitLot(city, lot);
+      if (fit === undefined) {
+        continue;
+      }
+      fitted++;
+      const ring = lotRing(city, lot);
+      const { footprint, front } = fit.input;
+      expect(polygon.signedArea(footprint)).toBeGreaterThan(0);
+      expect(front).toBeGreaterThanOrEqual(0);
+      expect(front).toBeLessThan(footprint.length);
+      // Inset footprints of convex lots: every corner inside, with a hair of slack.
+      for (const [x, y] of footprint) {
+        const inside = polygon.contains(polygon.inset(ring, -0.01), x + fit.x, y + fit.y);
+        expect(inside, `lot ${String(lot)} corner ${String(x)}, ${String(y)}`).toBe(true);
+      }
+    }
+    expect(fitted).toBeGreaterThan(500);
+  });
+
+  test('a lot always gets the same building', () => {
+    const fit = fitLot(city, 42);
+    expect(fit).toEqual(fitLot(city, 42));
+    if (fit !== undefined) {
+      expect(triangleCount(buildLot(fit))).toBe(triangleCount(buildLot(fit)));
+    }
+    expect(lotSeed(city, 1)).toBe(lotSeed(city, 1));
+    expect(lotSeed(city, 1)).not.toBe(lotSeed(city, 2));
+  });
+
+  test('low detail keeps the outline and loses triangles', () => {
+    const input = fitLot(city, 42)?.input;
+    expect(input).toBeDefined();
+    if (input === undefined) {
+      return;
+    }
+    const full = tenement(input);
+    const low = withLowDetail(() => tenement(input));
+    expect(triangleCount(low)).toBeLessThan(triangleCount(full));
+    expect(sizeOf(low)).toEqual(sizeOf(full));
+  });
+});
+
+describe('city geometry', () => {
+  test('buildings tile the city, each lot once, within budget', () => {
+    let buildings = 0;
+    let tiles = 0;
+    const cols = Math.ceil(city.size / TILE_SIZE);
+    const stats = buildTiles(city, (tile) => {
+      tiles++;
+      buildings += tile.buildings;
+      expect(tile.ix).toBeLessThan(cols);
+      expect(tile.iy).toBeLessThan(cols);
+      for (const mesh of tile.meshes.values()) {
+        expect(mesh.positions.length % 9).toBe(0);
+        expect(mesh.positions.every(Number.isFinite)).toBe(true);
+      }
+    });
+    expect(buildings).toBe(stats.buildings);
+    expect(tiles).toBeGreaterThan(20);
+    // 5k buildings in about 4M triangles; a runaway generator shows up here.
+    expect(stats.triangles / stats.buildings).toBeLessThan(1200);
+  }, 30_000);
+
+  test('streets and terrain are well-formed meshes', () => {
+    const streets = buildStreets(city);
+    const vertices = streets.positions.length / 3;
+    expect(streets.index.length % 3).toBe(0);
+    expect(streets.index.every((i) => i < vertices)).toBe(true);
+    expect(streets.positions.every(Number.isFinite)).toBe(true);
+    const terrain = buildTerrain(city);
+    expect(terrain.positions.length / 3).toBe(city.terrain.samples ** 2);
+    expect(terrain.index.length).toBe((city.terrain.samples - 1) ** 2 * 6);
+  });
+
+  test('lamps stand along the streets, inside the city', () => {
+    const lamps = placeLamps(city);
+    expect(lamps.length).toBeGreaterThan(1000);
+    for (const lamp of lamps) {
+      // Edge streets run along the border; a lamp may stand a pavement past it.
+      expect(lamp.x).toBeGreaterThan(-5);
+      expect(lamp.x).toBeLessThan(city.size + 5);
+      expect(lamp.y).toBeGreaterThan(-5);
+      expect(lamp.y).toBeLessThan(city.size + 5);
+      expect(Number.isFinite(lamp.z)).toBe(true);
+    }
+    // Old-core lanterns are all sodium.
+    expect(lamps.filter((l) => l.style === 'lantern').every((l) => l.sodium)).toBe(true);
+  });
+});
+
+describe('light map', () => {
+  test('a pool is brightest under its lamp and gone past its rim', () => {
+    const flat: City = {
+      ...city,
+      size: 100,
+      terrain: { samples: 2, heights: new Float32Array([5, 5, 5, 5]) },
+    };
+    const map = buildLightMap(flat, [{ x: 50, y: 50, radius: 10, color: [1, 0.5, 0.25] }], 100);
+    const at = (x: number, y: number, c: number): number =>
+      map.data[(Math.floor(y) * map.size + Math.floor(x)) * 4 + c] ?? NaN;
+    expect(at(50, 50, 0)).toBeGreaterThan(0.9);
+    expect(at(50, 50, 1)).toBeCloseTo(at(50, 50, 0) / 2, 5);
+    expect(at(55, 50, 0)).toBeLessThan(at(50, 50, 0));
+    expect(at(61, 50, 0)).toBe(0);
+    expect(at(10, 10, 3)).toBe(5);
+  });
+
+  test('every lamp throws a pool', () => {
+    const lamps = placeLamps(city);
+    const heads = lamps.reduce((n, l) => n + (l.style === 'double' ? 2 : 1), 0);
+    expect(lampPools(lamps)).toHaveLength(heads);
+  });
+});

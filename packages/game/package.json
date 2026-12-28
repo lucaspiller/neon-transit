@@ -10,12 +10,16 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
+    "@neon-transit/assets": "workspace:*",
     "@neon-transit/citygen": "workspace:*",
     "@neon-transit/core": "workspace:*",
+    "@neon-transit/render-3d": "workspace:*",
     "@neon-transit/render-map": "workspace:*",
-    "@neon-transit/sim": "workspace:*"
+    "@neon-transit/sim": "workspace:*",
+    "three": "^0.188.0"
   },
   "devDependencies": {
+    "@types/three": "^0.188.0",
     "typescript7": "npm:typescript@7.1.2",
     "vite": "^8.4.6"
   }

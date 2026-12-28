@@ -41,3 +41,4 @@ dist-ssr
 
 # Raw downloads for yarn refcities
 /.cache/reference-cities
+/scratch

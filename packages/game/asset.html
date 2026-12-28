@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>Neon Transit · assets</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #04040a;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #info {
+        position: fixed;
+        left: 12px;
+        top: 10px;
+        color: #b8fbff;
+        font:
+          12px ui-monospace,
+          'SF Mono',
+          Menlo,
+          monospace;
+        white-space: pre;
+        pointer-events: none;
+      }
+      #info[hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="info"></div>
+    <script type="module" src="/src/asset/main.ts"></script>
+  </body>
+</html>

@@ -4,7 +4,7 @@ Neon Transit is a bus network game set in a procedurally generated cyberpunk cit
 
 Two ideas drive the design. Everything visual is code that an agent can read, render, look at and improve (the pipeline from `docs/local/asset-pipeline-idea.md`, cut down to what one game needs). And the simulation runs without a window, so the same agent loop that tunes a building generator can also tune game balance.
 
-Worth knowing up front: the repo is empty. The stack is the one decision still open, see the bottom.
+Worth knowing up front: the repo is empty. The stack at the bottom is a proposal waiting on your yes.
 
 ## What v1 is
 
@@ -88,9 +88,19 @@ Every citizen is a persistent agent with a home and (mostly) a job. Their day is
 
 - **Work** is picked once at generation with a gravity model, so most people work fairly near home and some commute across town.
 - **Retail and leisure** are picked per trip. Each errand has a type. "Daily goods" takes the nearest shop, almost always walkable. "Big shop" and "night out" weigh the size of a cluster against travel cost, so the retail district pulls from the whole city.
-- **Mode** is the cheapest of walk, bus or car, using a generalised cost: walk time, expected wait, ride time, a penalty per transfer. Walking uphill costs more, which makes hilltop districts good bus territory.
+- **Route** is the cheapest door-to-door journey, and a journey can mix modes. See below.
 
-Passenger routing uses a frequency-based graph of stops and lines, recomputed when you change the network. No timetables in v1.
+### Journeys mix modes
+
+v1 has 3 ways to move: walking, driving and buses. A journey is a chain of legs, and any leg can use any of them. Walk to a stop, ride, change to another line, walk the last 200 metres. Or drive to a stop on the edge of town, park, and take the bus into the old core where there's nowhere to leave a car.
+
+One router plans all of it. It searches a single graph with a walking layer, a driving layer and a transit layer, joined where you can change between them: at stops, and at any kerb with a parked car or a free space. Cost is generalised time: walking (more uphill), waiting, riding, driving in current traffic, a penalty per change, the fare, and a parking penalty where kerb space is scarce.
+
+Park-and-ride falls out of this without a special rule. So does the reason to build a stop next to a big car park, or to run a feeder line up a hill nobody wants to climb.
+
+Trams, metros and trains slot in later as more line types in the transit layer. The router doesn't change.
+
+Bus legs use a frequency-based model (expected wait from headway), recomputed when you change the network. No timetables in v1.
 
 ## Buses
 
@@ -106,17 +116,17 @@ Bunching, dwell time at busy stops and congestion all come out of the simulation
 
 ## The asset pipeline
 
-This is the idea doc, scoped to one game. Every asset is Rust source that produces geometry and materials. A CLI compiles and renders them headlessly, and the agent looks at the pictures and iterates.
+This is the idea doc, scoped to one game. Every asset is TypeScript source that produces geometry and materials. A CLI renders them in a browser with no visible window, and the agent looks at the pictures and iterates. Saving a generator hot-reloads it, so one look-and-revise cycle takes about a second.
 
 ### Layers
 
 | Layer | What it holds |
 | --- | --- |
 | Geometry kit | Primitives, bevels, extrusion of 2D shapes, revolve, sweep along a curve, loft, polygon inset and offset, noise deformation |
-| Material kit | Noise, Voronoi, warping, ramps, tiling patterns, grime and edge-wear masks. Outputs base colour, normal, roughness, metallic, emissive |
+| Material kit | Noise, Voronoi, warping, ramps, tiling patterns, grime and edge-wear masks, written as shader nodes and evaluated on the GPU. Outputs base colour, normal, roughness, metallic, emissive |
 | Components | Windows, doors, shopfronts, signs, AC units, vents, pipes, antennas, awnings, wheels, light fittings |
 | Generators | Buildings by archetype, buses, cars, bus stops, street furniture, billboards, bridges |
-| Compiler | Content-addressed cache, LODs, texture arrays, binary bundles |
+| Compiler | Content-addressed cache, LODs, texture arrays, binary bundles the game fetches |
 
 SDF modelling, L-systems, skeletal animation and boolean ops are left out. A night-time city seen from above doesn't need them, and each is a week of work.
 
@@ -131,7 +141,7 @@ Both kinds use the same kits and the same materials.
 
 ### The feedback loop
 
-The `shot` CLI is the part that makes this agentic. It renders to PNG with no window:
+The `shot` CLI is the part that makes this agentic. It drives a headless Chrome through Playwright, opens a render page with the request in the URL, and saves a PNG:
 
 - a turntable of one asset
 - a contact sheet of N seeds of one generator
@@ -148,7 +158,8 @@ The style bible lives at `docs/art/style.md`: palette, emissive budgets, silhoue
 
 The setting does a lot of the work. Night, fog and glowing signs hide simple geometry, so the budget goes on lighting and post-processing.
 
-- Deferred shading. Cheap for hundreds of small neon lights, and the G-buffer gives the agent its debug views for free.
+- Three.js on its WebGPU renderer, with clustered lighting for hundreds of small neon lights. It ships the PBR, instancing and post-processing we'd otherwise write.
+- Debug outputs (normals, depth, albedo, emissive) as switchable views for the agent.
 - GPU instancing, frustum culling, 3 LOD levels.
 - Emissive materials and a wide HDR bloom. This is 60% of the look.
 - Instanced unshadowed point lights for signs and street lamps. One shadowed directional light for sky glow.
@@ -162,26 +173,36 @@ The setting does a lot of the work. Night, fog and glowing signs hide simple geo
 
 Left for later: rain, volumetric light shafts, holograms, flying traffic, a full day and night cycle.
 
-Camera: pan, orbit and zoom from whole-city down to a few buildings. Target is 60 fps at 1440p on the M3 Pro, and the RTX 3060.
+Camera: pan, orbit and zoom from whole-city down to a few buildings. Target is 60 fps at 1440p in Chrome on the M3 Pro and the RTX 3060.
 
 ## Code layout
 
-A Rust workspace, with the simulation and the generators kept free of any rendering dependency.
+Rust for everything that has to be fast and deterministic, TypeScript for everything you see. The Rust core compiles to WebAssembly for the game and natively for tests and headless runs.
 
-| Crate | Job |
-| --- | --- |
-| `core` | Maths, seeded RNG, ids |
-| `geom` | Geometry kit |
-| `mat` | Material kit |
-| `assets` | Components and generators |
-| `bake` | Asset compiler and cache |
-| `render` | wgpu renderer, WGSL shaders |
-| `citygen` | Land, streets, lots, land use |
-| `sim` | Citizens, trips, traffic, buses, economy. Fixed tick, deterministic |
-| `game` | Window, input, UI (egui, themed), audio |
-| `shot` | Headless CLI for renders, maps and sim runs |
+| Part | Language | Job |
+| --- | --- | --- |
+| `crates/citygen` | Rust | Land, streets, lots, land use |
+| `crates/sim` | Rust | Citizens, journeys, traffic, buses, economy. Fixed tick, deterministic |
+| `crates/wasm` | Rust | The thin boundary the browser talks to |
+| `crates/cli` | Rust | Native runs: 2D maps, bot-played days, metrics |
+| `web/geom`, `web/mat` | TypeScript | Geometry and material kits |
+| `web/assets` | TypeScript | Components and generators |
+| `web/render` | TypeScript | Three.js scene, lighting, post-processing |
+| `web/game` | TypeScript | Input, UI in HTML and CSS, audio |
+| `tools/shot` | TypeScript | Headless renders through Playwright |
+
+The boundary carries flat buffers, never objects. The core writes positions for every bus, car and pedestrian into its own memory each tick, and the renderer reads that memory directly as typed arrays and uploads it to the GPU. Player actions go the other way as small commands. The core runs in a worker so a slow tick never stalls a frame.
 
 `sim` being headless and deterministic buys 2 things: replays and saves are small (seed plus player actions), and a bot can play 5 days with a scripted network and print metrics. That's the balance-tuning version of the contact sheet.
+
+### Rebuild and test times
+
+| Change | What happens | Wait |
+| --- | --- | --- |
+| Generator, shader, renderer, UI | Hot reload in the page | About 1 second |
+| Simulation or city generation | Rebuild the WebAssembly, reload | 5 to 15 seconds, my estimate |
+| Simulation logic under test | `cargo test`, native, no browser | Seconds |
+| Visual regression | `shot` re-renders the reference sheets and diffs them | Under a minute |
 
 ## Milestones
 
@@ -189,10 +210,10 @@ Each one ends with something you can look at or play.
 
 | # | Milestone | Done when |
 | --- | --- | --- |
-| 0 | **Foundations.** Workspace, window, HDR and bloom, instancing, `shot` rendering a test scene | The agent can render a PNG and read it back |
+| 0 | **Foundations.** Rust core to WebAssembly, page with HDR, bloom and instancing, buffers crossing the boundary, `shot` rendering a test scene | The agent can render a PNG and read it back |
 | 1 | **Pipeline v0.** Geometry and material kits, compiler cache, turntable and contact sheet, style bible. First assets: 3 building archetypes, a bus, a stop, a street lamp | You approve the first contact sheets |
 | 2 | **City.** Generation stages 1 to 6 on the 2D map, then the 3D city with fitted buildings | 20 seeds look like 20 different cities, and one flies at 60 fps |
-| 3 | **People.** Citizens, trip chains, walking, shared cars and kerb parking, daily rhythm, demand overlays, headless metrics | Districts show rush-hour flows on the overlay without a single bus |
+| 3 | **People.** Citizens, trip chains, walking, shared cars and kerb parking, the multi-mode router, daily rhythm, demand overlays, headless metrics | Districts show rush-hour flows on the overlay without a single bus |
 | 4 | **Buses.** Stops, line tool, vehicles, boarding, fares and costs | The loop is playable: build a line, watch it fill, make money |
 | 5 | **Game.** Nightly report, upgrades, licences, Flow, patience, reputation, surges, abilities, sound | An hour of play keeps handing you new problems and new toys |
 | 6 | **Polish.** Wet streets, fog pass, more building and prop variety, onboarding, save and load, bot-driven balance | Someone who isn't you can play 30 minutes unaided |
@@ -202,26 +223,24 @@ The asset library keeps growing through milestones 2 to 6. Milestone 1 only has 
 ## Risks
 
 - **Fun shows up late.** Nothing is playable until milestone 4. If that worries you, milestones 3 and 4 can run on the 2D map straight after milestone 0, with the 3D work following. I'd keep the order above because the pipeline is the newest and least certain part.
-- **Rust compile times slow the agent loop.** Each look-revise cycle pays a rebuild. Generators sit in their own crate and dependencies build optimised once, which should keep a cycle under 10 seconds. I haven't measured this yet.
+- **The browser is the platform.** The game needs WebGPU: Chrome and Edge today, Safari from version 26, Firefox partly. A desktop build is a wrapper around the same page. Headless Chrome with a real GPU has been fiddly in the past, so milestone 0 proves `shot` works before anything depends on it.
+- **The boundary can rot.** If per-object calls start crossing between TypeScript and WebAssembly, performance goes. Buffers only, enforced from milestone 0.
 - **Organic streets are the hard part of generation.** Growth-based street generation gives good results but messy graphs (slivers, near-duplicate junctions, acute corners). Budget real time for cleanup in milestone 2.
 - **Hills touch everything.** Street gradients, building bases, bridges, bus speed, walking cost and the camera all have to handle slope. Generation stays 2.5D (no tunnels, no overpasses besides bridges) to keep this contained.
-- **Agent count.** 25,000 citizens with pathfinding is fine if trips are routed once at departure and cached per origin and destination pair. Per-tick routing would sink it.
+- **Agent count.** 25,000 citizens with pathfinding is fine if journeys are routed once at departure and cached between zones. Multi-mode routing makes each search dearer, so the cache matters more. Per-tick routing would sink it.
 - **Agent taste.** A model judging its own screenshots drifts toward "fine". The style bible and your approval on contact sheets are the check.
 
 ## Decisions
 
-Settled: open-ended campaign with arcade mechanics and no fail state, permanent night, real elevation, shared cars, European street patterns.
+Settled: open-ended campaign with arcade mechanics and no fail state, permanent night, real elevation, shared cars, journeys that mix walking, driving and buses, European street patterns.
 
-Still open:
+Proposed, waiting on your yes:
 
-**Stack.** The requirement is portable and fast. 3 real candidates:
+**Stack.** Rust core compiled to WebAssembly, with rendering, assets and UI in TypeScript on Three.js and WebGPU, in the browser.
 
-| | Rust, own renderer on wgpu | Godot 4 with the simulation in Rust | Bevy |
-| --- | --- | --- | --- |
-| Platforms | macOS, Windows, Linux, Steam Deck, and the browser through WebGPU | Desktop, Steam Deck, mobile. Browser export is limited to the simpler renderer | Same as wgpu |
-| Speed | As fast as we make it | Renderer is fast. Game logic in GDScript is too slow for 25,000 citizens, so the simulation lives in a Rust extension | Fast |
-| Good-looking frame | 2 to 3 weeks of renderer work first | Days. Clustered lights, glow, fog, reflections and ambient occlusion are built in | About a week |
-| UI and audio | We bring our own (egui is functional, plain) | Strong built-in UI toolkit and audio | Weak UI |
-| Agent loop | Headless render to PNG is a few lines | Rendering needs a real window, and scenes and settings live in editor files | Headless works, API changes every release |
+- It's the fastest loop on offer for the part we'll iterate most. Visual changes reload in about a second, against a rebuild and restart for a native Rust renderer.
+- The simulation keeps near-native speed, and tests natively without a browser.
+- It runs anywhere with a WebGPU browser, and wraps into a desktop app later.
+- UI in HTML and CSS beats any Rust UI toolkit for a management game full of panels.
 
-I still lean Rust with our own renderer, with one hedge built into the layout: `citygen`, `sim`, `geom`, `mat` and `assets` have no rendering dependency, so they'd plug into Godot as an extension if our renderer turns into a time sink. See the chat for the longer argument.
+Considered and dropped: Rust with our own renderer on wgpu (slow visual loop, we'd write the renderer and UI ourselves), Godot with a Rust simulation (rendering needs a real window, settings live in editor files, weak browser export), Bevy (weak UI, API churn), TypeScript alone (too slow for 25,000 citizens).

@@ -20,6 +20,7 @@ import { cleanupGraph } from './cleanup.ts';
 import { Graph } from './graph.ts';
 import { closeDeadEnds, growStreets } from './growth.ts';
 import { createNoise } from './noise.ts';
+import { closeGaps, linkDistricts } from './network.ts';
 import { layMajorRoads } from './roads.ts';
 import { generateTerrain } from './terrain.ts';
 
@@ -72,6 +73,7 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   const density = createDensity(centres, fields, noise);
   growStreets(rng, g, fields, centres, density);
   closeDeadEnds(g, fields);
+  closeGaps(g, fields, noise);
   cleanupGraph(g, fields, (e) => {
     const a = g.a[e] ?? 0;
     const b = g.b[e] ?? 0;
@@ -134,6 +136,12 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
       built.push(b);
     }
   });
+  // Districts come before lots: main roads are filled in between them, and
+  // lot frontage depends on street kind.
+  const districts = makeDistricts(rng, blockX, blockY, blockArea, centres, fields);
+  linkDistricts({ nodes, edges }, districts.labelX, districts.labelY, (x, y) =>
+    fields.height(x, y),
+  );
   const industryHubs = placeIndustry(
     rng,
     blockX,
@@ -187,7 +195,6 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
     industryHubs,
     airportDistance,
   );
-  const districts = makeDistricts(rng, blockX, blockY, blockArea, centres, fields);
 
   return {
     seed,

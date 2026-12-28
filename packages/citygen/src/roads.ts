@@ -394,7 +394,7 @@ export function layMajorRoads(
 }
 
 /** Draws a routed line, tied to known start and end nodes when given. */
-function layLine(
+export function layLine(
   g: Graph,
   f: Fields,
   from: number,

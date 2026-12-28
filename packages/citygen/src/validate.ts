@@ -1,5 +1,14 @@
 import type { City, Polygons } from '@neon-transit/core';
 import {
+  adjacency,
+  isMajor,
+  majorComponents,
+  MAX_DETOUR,
+  nearestNode,
+  NEIGHBOUR_RANGE,
+  shortestPaths,
+} from './network.ts';
+import {
   BLOCK_KIND_NAMES,
   BlockKind,
   isWater,
@@ -29,6 +38,7 @@ export const CITY_CHECKS = [
   'districts',
   'scale',
   'zones',
+  'network',
 ] as const;
 export type CityCheck = (typeof CITY_CHECKS)[number];
 
@@ -107,6 +117,9 @@ export function validateCity(city: City, options: ValidateOptions = {}): CityPro
   }
   if (run('zones')) {
     checkZones(city, report);
+  }
+  if (run('network')) {
+    checkNetwork(city, report);
   }
   return report.problems();
 }
@@ -474,6 +487,57 @@ function checkBridgeEnds(city: City, report: Report): void {
       }
     }
   }
+}
+
+// network
+
+/**
+ * Main roads (avenue and up) form one network, and neighbouring districts
+ * are joined along it without an absurd detour: the player plans transit on
+ * top of a road network that is already there.
+ */
+function checkNetwork(city: City, report: Report): void {
+  const streets = { nodes: city.nodes, edges: city.edges };
+  const around = adjacency(city.edges, city.nodes.x.length);
+  const parts = majorComponents(streets, around).count;
+  if (parts > 1) {
+    report.add('network', `main roads fall into ${String(parts)} separate networks`);
+  }
+  const onMain = (n: number): boolean => (around[n] ?? []).some((e) => isMajor(streets, e));
+  const length = (e: number): number => {
+    const [ax, ay] = nodeAt(city, city.edges.from[e] ?? 0);
+    const [bx, by] = nodeAt(city, city.edges.to[e] ?? 0);
+    return isMajor(streets, e) ? Math.hypot(bx - ax, by - ay) : Infinity;
+  };
+  const { labelX, labelY, name } = city.districts;
+  const anchors = name.map((_, d) => nearestNode(streets, labelX[d] ?? 0, labelY[d] ?? 0, onMain));
+  anchors.forEach((a, i) => {
+    if (a.node < 0) {
+      return;
+    }
+    const dist = shortestPaths(streets, around, [a.node], length).dist;
+    for (let j = i + 1; j < anchors.length; j++) {
+      const b = anchors[j];
+      const straight = Math.hypot(
+        (labelX[i] ?? 0) - (labelX[j] ?? 0),
+        (labelY[i] ?? 0) - (labelY[j] ?? 0),
+      );
+      if (b === undefined || b.node < 0 || straight > NEIGHBOUR_RANGE) {
+        continue;
+      }
+      const road = a.d + (dist[b.node] ?? Infinity) + b.d;
+      if (!Number.isFinite(road)) {
+        report.add('network', `no main road joins ${name[i] ?? ''} and ${name[j] ?? ''}`);
+      } else if (road > straight * MAX_DETOUR) {
+        report.add(
+          'network',
+          `${name[i] ?? ''} to ${name[j] ?? ''} is ${(road / straight).toFixed(1)}x the straight line by main road`,
+          labelX[i],
+          labelY[i],
+        );
+      }
+    }
+  });
 }
 
 /**

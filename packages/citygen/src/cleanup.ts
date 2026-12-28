@@ -27,7 +27,57 @@ export function cleanupGraph(
       break;
     }
   }
+  dropDeadBridges(g);
   keepMainComponent(g);
+}
+
+/** Nodes a bridge end must reach without the bridge; matches the bridge-ends check. */
+const BRIDGE_REACH = 6;
+
+/**
+ * A bridge whose far side was trimmed away (or never grew) goes, with the
+ * dead-end road that led to it: a bridge to nowhere is no use to anyone.
+ */
+function dropDeadBridges(g: Graph): void {
+  for (let e = 0; e < g.edgeCount; e++) {
+    if (g.alive[e] !== true || ((g.flags[e] ?? 0) & StreetFlag.bridge) === 0) {
+      continue;
+    }
+    const a = g.a[e] ?? 0;
+    const b = g.b[e] ?? 0;
+    if (reaches(g, a, e) && reaches(g, b, e)) {
+      continue;
+    }
+    g.removeEdge(e);
+    for (let v of [a, b]) {
+      while (g.degree(v) === 1) {
+        const only = g.adj[v]?.[0] ?? -1;
+        const next = g.other(only, v);
+        g.removeEdge(only);
+        v = next;
+      }
+    }
+  }
+}
+
+/** True when `start` reaches BRIDGE_REACH nodes within as many hops, not using `bridge`. */
+function reaches(g: Graph, start: number, bridge: number): boolean {
+  const seen = new Set([start]);
+  let frontier = [start];
+  for (let hop = 0; hop < BRIDGE_REACH && seen.size < BRIDGE_REACH; hop++) {
+    const next: number[] = [];
+    for (const n of frontier) {
+      for (const e of g.adj[n] ?? []) {
+        const o = g.other(e, n);
+        if (e !== bridge && !seen.has(o)) {
+          seen.add(o);
+          next.push(o);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return seen.size >= BRIDGE_REACH;
 }
 
 /**

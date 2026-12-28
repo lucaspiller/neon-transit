@@ -1,16 +1,16 @@
 seed       2
 generator  1
-city       eae0f36f
-nodes      2859
-edges      3529
-blocks     671
-lots       5293
+city       8730a629
+nodes      3012
+edges      3772
+blocks     761
+lots       5440
 districts  10
-homes      185237
-office     11259
-industry   19559
-school     7225
-retail     49068
-leisure    5764
+homes      181449
+office     6073
+industry   16469
+school     6186
+retail     56983
+leisure    7688
 clock      Day 1 00:00
 sim        192c5433

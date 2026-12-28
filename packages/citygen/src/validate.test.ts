@@ -223,6 +223,54 @@ describe('validateCity', () => {
     );
   });
 
+  test('network: districts joined by avenues pass; split main roads fail', () => {
+    // Two districts labelled at x = 20 and x = 180; avenues 0-1 and 2-3.
+    const at = (spec: Spec): City => {
+      const city = makeCity({ ...spec, districts: ['West', 'East'] });
+      return {
+        ...city,
+        districts: {
+          ...city.districts,
+          labelX: Float64Array.of(20, 180),
+          labelY: Float64Array.of(100, 100),
+        },
+      };
+    };
+    const run = (spec: Spec): string[] =>
+      validateCity(at(spec), { checks: ['network'] }).map((p) => `${p.check}: ${p.message}`);
+    const nodes: Point[] = [
+      [20, 100],
+      [100, 100],
+      [110, 100],
+      [180, 100],
+    ];
+    const avenue = StreetKind.avenue;
+    expect(
+      run({
+        nodes,
+        edges: [
+          [0, 1, avenue],
+          [1, 2, avenue],
+          [2, 3, avenue],
+        ],
+      }),
+    ).toEqual([]);
+    // Joined only by a side street: two main-road networks, no way across.
+    expect(
+      run({
+        nodes,
+        edges: [
+          [0, 1, avenue],
+          [1, 2],
+          [2, 3, avenue],
+        ],
+      }),
+    ).toEqual([
+      'network: main roads fall into 2 separate networks',
+      'network: no main road joins West and East',
+    ]);
+  });
+
   test('sliver-edge: a clean square passes; short, loop, duplicate and tight-angle edges fail', () => {
     expect(checks(SQUARE, 'sliver-edge')).toEqual([]);
     const short: Spec = {

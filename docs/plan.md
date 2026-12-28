@@ -308,11 +308,11 @@ Every line is a loop: it calls at its stops in order, then drives from the last 
 
 **What the 3D city draws.** The same network, in `TransitLayer` (`render-3d/src/transit.ts`), which reads the worker's output like the map does and only rebuilds meshes when `transit.version` changes:
 
-- Each line is a band in its colour in the lane the buses drive, one per direction, with dark arrows sliding the way the buses go (Cities in Motion style). Lines sharing a lane split it, and the others dim when one is selected. The band stays under the bloom threshold so the arrows read.
-- Every stop gets a shelter on its kerb (`StopView.dir`, the directed edge it serves; both kerbs for a stop with none) and a ring on the road that grows with the queue. The selected stop's ring is pink.
-- With the Stop or Line tool over a street, a shelter follows the cursor on the kerb it's nearer, so you can see where the stop will go.
+- Each line is a band in its colour along the route the buses drive (`LineView.edges`), in their lane, with dark arrows sliding the way they go (Cities in Motion style). It rounds each junction with a short curve and runs from the last stop back to the first. Lines sharing a lane split it, and the others dim when one is selected. The band stays under the bloom threshold so the arrows read. It follows `LineView.lanes`, so it moves to the inner lane before a left turn exactly where the buses do.
+- Every stop gets a shelter on its own kerb (`StopView.side`) and a ring on the road that grows with the queue. The selected stop's ring is pink.
+- With the Stop or Line tool over a street, a shelter follows the cursor on the kerb `stopSide` picks, the same rule a click uses, so you see where the stop will go before placing it.
 - Buses are the `bus` asset in their line's livery, one instanced set per line, gliding between outputs like the cars do. A bus standing at a stop keeps the way it faced.
-- The line being drawn is the same arrowed band along the route the buses will drive, with the leg to the stop under the cursor fainter and the closing leg back to the first stop fainter still.
+- The line being drawn is the same arrowed band along the route the buses will drive (`TransitDraft.route`, from the page's `DraftPlanner`), with the `pending` leg to the stop under the cursor fainter and the `closing` leg back to the first stop fainter still. Before the planner can route it, it's dashed and straight between its stops.
 - People waiting are standing walkers (agent kind 4) in the agent layer.
 
 `neonTransit.buses` lists where the buses are, so a script can point the camera at one.

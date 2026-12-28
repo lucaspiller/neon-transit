@@ -795,14 +795,7 @@ function stopGhost(hit: CursorHit | undefined): StopGhost | undefined {
   ) {
     return undefined;
   }
-  // The same kerb placeStop gets (snap uses core's stopSide); the layer's side is +1 on the left.
-  return {
-    edge: street.edge,
-    t: street.t,
-    x: street.x,
-    y: street.y,
-    side: street.side === 1 ? -1 : 1,
-  };
+  return { edge: street.edge, t: street.t, x: street.x, y: street.y, side: street.side };
 }
 
 canvas.addEventListener('click', (event) => {

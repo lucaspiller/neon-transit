@@ -4,38 +4,51 @@ Neon Transit is a bus network game set in a procedurally generated cyberpunk cit
 
 Two ideas drive the design. Everything visual is code that an agent can read, render, look at and improve (the pipeline from `docs/local/asset-pipeline-idea.md`, cut down to what one game needs). And the simulation runs without a window, so the same agent loop that tunes a building generator can also tune game balance.
 
-Worth knowing up front: the repo is empty, so every choice below is still open. The 3 decisions I need from you are at the bottom.
+Worth knowing up front: the repo is empty. The stack is the one decision still open, see the bottom.
 
 ## What v1 is
 
-One city per run, generated from a seed. One vehicle type (buses, in 3 sizes). Citizens who live somewhere, work somewhere, shop and go out. A run structure with a win and a lose condition, so it plays like a game.
+One city per save, generated from a seed, on hilly terrain. One vehicle type (buses, in 3 sizes). Citizens who live somewhere, work somewhere, shop and go out. An open-ended campaign: you play a city for as long as you like, and the arcade mechanics supply the pressure and the rewards.
 
-Out of v1: trams, metros, building or editing the city, terrain with real elevation, multiplayer, mod support, a web build.
+Out of v1: trams, metros, building or editing the city, scenarios with win conditions, a day and night cycle (it's always night), multiplayer, mod support.
 
 ## The game
 
 ### Core loop
 
-You place stops on streets, draw lines through them, and put buses on the lines. Citizens decide for each trip whether your network beats walking or taking a cab. Fares come in, running costs go out, and you reinvest.
+You place stops on streets, draw lines through them, and put buses on the lines. Citizens decide for each trip whether your network beats walking or driving. Fares come in, running costs go out, and you reinvest.
 
-The twist that makes it a network puzzle: everyone you fail to serve takes a cab, and cabs are traffic. A bad network slows its own buses down. A good one clears the streets and gets faster.
+The twist that makes it a network puzzle: everyone you fail to serve drives, and cars are traffic. A bad network slows its own buses down. A good one clears the streets and gets faster.
+
+### Cars
+
+Cars are simplified so they produce traffic and parking pressure without an ownership model.
+
+- A car belongs to someone only while they're driving it. Parked, anyone can take it.
+- Cars park on the street. Each street edge has a number of kerb spaces, fewer in the old core.
+- A driver takes a parked car near their origin. If there isn't one within a short walk, one spawns at the kerb.
+- At the destination they park in a free space nearby. If there isn't one, the car despawns on arrival.
+
+The spawn and despawn rules keep the car count self-balancing, and nobody circles for parking.
 
 ### Arcade layer
 
 A pure simulation lets you sit and watch. These mechanics give you something to do with your hands and a reason to care about the next 60 seconds.
 
-- **Shifts.** A run is a series of in-game days (about 10 real minutes each at 1x). Each day ends with a report card: ridership, punctuality, profit, a star rating. Then you pick 1 of 3 upgrades (a new bus model, cheaper stops, a second depot slot, signal priority on one avenue...). Days get harder because the city licence expands.
+- **Nightly report.** Each in-game day (about 10 real minutes at 1x) ends with a report card: ridership, punctuality, profit, a star rating. It's a rhythm and a scoreboard, and the game carries on whatever the score.
+- **Upgrades.** Ridership milestones let you pick 1 of 3 upgrades (a new bus model, cheaper stops, a bigger depot, signal priority on one avenue...).
 - **District licences.** You start licensed for one district. Hitting ridership targets opens the neighbours. This gives the early game a small, readable problem and the late game a sprawling one.
 - **Flow meter.** On-time deliveries build a city-wide multiplier on fare income. Stranded passengers drain it. The city reacts visibly: signage pulses harder and the soundtrack layers up as Flow climbs.
-- **Patience.** Every waiting passenger has a visible patience ring. When it runs out they storm off to a cab, which costs reputation and adds a car to the road. Reputation at 0 ends the run.
+- **Patience.** Every waiting passenger has a visible patience ring. When it runs out they storm off and drive instead, which costs reputation and adds a car to the road. Low reputation makes citizens less willing to try the bus, so a neglected network loses riders and income. You can always recover.
+- **Daily rhythm.** Demand changes through the day on a fixed pattern you can learn and plan for: the morning commute, the lunch run to the shops, school and shift changes, the evening commute, the night out, the last bus home. Each has its own origins and destinations, so a network tuned for 08:00 is wrong at 23:00.
 - **Surges.** Timed events with a countdown: a concert letting out, a stadium match, a blackout closing an avenue, acid rain that doubles demand. Each one is a small contract with a reward.
 - **Dispatcher abilities.** 3 cooldown-based powers you trigger by hand: Green Wave (one line gets signal priority for 30 seconds), Express (a temporary extra bus on a line), Hold (freeze a bunched bus to restore spacing).
 
-There's also a sandbox mode with no fail state, which is mostly free once the rest exists.
+There's no fail state and no end. Money can go negative up to a credit limit, after which you can't buy until you're back in the black. Scenarios with win conditions can come later on top of the same systems.
 
 ### Time and speed
 
-The clock runs a 24 hour day with a morning and evening rush, a lunchtime retail bump and a late-night leisure peak. Pause, 1x, 2x, 4x. Building while paused is allowed.
+The clock runs a 24 hour day and drives the daily rhythm above. The sky stays dark throughout; what changes is which windows are lit and where the crowds are. Pause, 1x, 2x, 4x. Building while paused is allowed.
 
 ## The city
 
@@ -43,11 +56,11 @@ The clock runs a 24 hour day with a morning and evening rush, a lunchtime retail
 
 The city is built in layers, each one reading the output of the one before. Everything is deterministic from the seed.
 
-1. **Land and water.** A coastline or a river (sometimes both) from noise, plus a few no-build zones: hills, a spaceport apron, a reservoir. Water matters for gameplay because bridges are chokepoints.
+1. **Land and water.** A heightfield with real hills, ridges and a valley or 2, plus a coastline or a river (sometimes both). Slopes too steep to build on stay as cliffs and parkland. Water and ridges matter for gameplay because bridges and passes are chokepoints.
 2. **Growth centres.** 1 old core and 2 to 5 later centres, placed with spacing rules. Each centre has an age and a street style.
-3. **Arterials.** Roads between centres that follow the coast and cross water at sensible places.
-4. **Streets.** A tensor-field tracer fills in between arterials. The field blends 3 styles by distance to each centre: tangled radial streets in the old core, grids in the planned expansions, curving streets and dead ends at the edges. This blend is what stops the city reading as endless blocks.
-5. **Blocks and lots.** Faces of the street graph become blocks. Blocks split into lots with frontage on a street. Lots are irregular polygons, and buildings are fitted to them.
+3. **Arterials.** Roads between centres that follow valleys and the coast, climb hills along the contours, and cross water at sensible places.
+4. **Streets.** Streets grow outward from the centres the way a European city did, with no grid anywhere. The old core is a tangle of narrow lanes around a few squares. A ring boulevard marks where the walls stood. Beyond it, radial avenues fan out and later quarters fill the wedges between them with bent, uneven streets. On hills, streets follow the contours and link with short steep connectors and stairs.
+5. **Blocks and lots.** Faces of the street graph become blocks, and no 2 are the same shape. Blocks are built up around their edges with courtyards inside, and split into narrow lots with frontage on a street. Lots are irregular polygons, and buildings are fitted to them. Some blocks stay open as squares, markets and parks.
 6. **Land use.** See below.
 7. **Buildings and props.** Each lot gets a building from the generator library, sized by density and styled by district.
 
@@ -75,7 +88,7 @@ Every citizen is a persistent agent with a home and (mostly) a job. Their day is
 
 - **Work** is picked once at generation with a gravity model, so most people work fairly near home and some commute across town.
 - **Retail and leisure** are picked per trip. Each errand has a type. "Daily goods" takes the nearest shop, almost always walkable. "Big shop" and "night out" weigh the size of a cluster against travel cost, so the retail district pulls from the whole city.
-- **Mode** is the cheapest of walk, bus or cab, using a generalised cost: walk time, expected wait, ride time, a penalty per transfer.
+- **Mode** is the cheapest of walk, bus or car, using a generalised cost: walk time, expected wait, ride time, a penalty per transfer. Walking uphill costs more, which makes hilltop districts good bus territory.
 
 Passenger routing uses a frequency-based graph of stops and lines, recomputed when you change the network. No timetables in v1.
 
@@ -85,7 +98,7 @@ The transit toolset is small on purpose, and each part earns its place by creati
 
 - **Stops** snap to street edges. Catchment radius is shown while placing.
 - **Lines** are drawn stop to stop. The path follows streets automatically and you can drag it onto a different street. Loop or there-and-back.
-- **Vehicles** come in 3 sizes: a minibus (cheap, nimble, small), a standard bus, an articulated bus (huge, slow to board, can't turn on narrow old-town streets).
+- **Vehicles** come in 3 sizes: a minibus (cheap, nimble, small), a standard bus, an articulated bus (huge, slow to board, can't turn on narrow old-town streets). All of them slow down on climbs, the big ones most.
 - **Per line** you set the bus count and the fare. Headway follows from bus count and round-trip time.
 - **Depots** are a single upgradeable building in v1. They cap your fleet size. No depot routing.
 
@@ -145,6 +158,8 @@ The setting does a lot of the work. Night, fog and glowing signs hide simple geo
 - SSAO, TAA, filmic tonemap, a colour grade LUT.
 - Transit lines as glowing ribbons above the streets, in the line's colour.
 
+- Terrain mesh with streets draped over it, retaining walls and stepped building bases on slopes. Hills give the skyline layers: lit towers on a ridge behind a dark valley.
+
 Left for later: rain, volumetric light shafts, holograms, flying traffic, a full day and night cycle.
 
 Camera: pan, orbit and zoom from whole-city down to a few buildings. Target is 60 fps at 1440p on the M3 Pro, and the RTX 3060.
@@ -177,9 +192,9 @@ Each one ends with something you can look at or play.
 | 0 | **Foundations.** Workspace, window, HDR and bloom, instancing, `shot` rendering a test scene | The agent can render a PNG and read it back |
 | 1 | **Pipeline v0.** Geometry and material kits, compiler cache, turntable and contact sheet, style bible. First assets: 3 building archetypes, a bus, a stop, a street lamp | You approve the first contact sheets |
 | 2 | **City.** Generation stages 1 to 6 on the 2D map, then the 3D city with fitted buildings | 20 seeds look like 20 different cities, and one flies at 60 fps |
-| 3 | **People.** Citizens, trip chains, walking, cabs as traffic, demand overlays, headless metrics | Districts show rush-hour flows on the overlay without a single bus |
-| 4 | **Buses.** Stops, line tool, vehicles, boarding, fares and costs | Sandbox is playable: build a line, watch it fill, make money |
-| 5 | **Game.** Shifts, report card, upgrades, licences, Flow, patience, surges, abilities, fail state, sound | A full run has a beginning, a squeeze and an end |
+| 3 | **People.** Citizens, trip chains, walking, shared cars and kerb parking, daily rhythm, demand overlays, headless metrics | Districts show rush-hour flows on the overlay without a single bus |
+| 4 | **Buses.** Stops, line tool, vehicles, boarding, fares and costs | The loop is playable: build a line, watch it fill, make money |
+| 5 | **Game.** Nightly report, upgrades, licences, Flow, patience, reputation, surges, abilities, sound | An hour of play keeps handing you new problems and new toys |
 | 6 | **Polish.** Wet streets, fog pass, more building and prop variety, onboarding, save and load, bot-driven balance | Someone who isn't you can play 30 minutes unaided |
 
 The asset library keeps growing through milestones 2 to 6. Milestone 1 only has to prove the loop.
@@ -188,12 +203,25 @@ The asset library keeps growing through milestones 2 to 6. Milestone 1 only has 
 
 - **Fun shows up late.** Nothing is playable until milestone 4. If that worries you, milestones 3 and 4 can run on the 2D map straight after milestone 0, with the 3D work following. I'd keep the order above because the pipeline is the newest and least certain part.
 - **Rust compile times slow the agent loop.** Each look-revise cycle pays a rebuild. Generators sit in their own crate and dependencies build optimised once, which should keep a cycle under 10 seconds. I haven't measured this yet.
-- **Organic streets are the hard part of generation.** Tensor-field tracing gives good results but messy graphs (slivers, near-duplicate junctions). Budget real time for cleanup in milestone 2.
+- **Organic streets are the hard part of generation.** Growth-based street generation gives good results but messy graphs (slivers, near-duplicate junctions, acute corners). Budget real time for cleanup in milestone 2.
+- **Hills touch everything.** Street gradients, building bases, bridges, bus speed, walking cost and the camera all have to handle slope. Generation stays 2.5D (no tunnels, no overpasses besides bridges) to keep this contained.
 - **Agent count.** 25,000 citizens with pathfinding is fine if trips are routed once at departure and cached per origin and destination pair. Per-tick routing would sink it.
 - **Agent taste.** A model judging its own screenshots drifts toward "fine". The style bible and your approval on contact sheets are the check.
 
-## Decisions I need from you
+## Decisions
 
-1. **Stack.** I recommend Rust with our own renderer on wgpu. Headless rendering is trivial, the renderer only has to do one look well, and the agent owns every line. Bevy would save about 2 weeks of renderer work, at the cost of fighting its render graph for the custom facade and neon lighting. TypeScript with WebGPU iterates faster and runs in a browser, with a weaker headless story and a lower ceiling for 25,000 agents.
-2. **Run structure.** I recommend shifts with upgrade picks and a fail state, plus sandbox. The alternative is a CiM2-style open-ended campaign with scenario goals, which is closer to the inspiration and less arcade.
-3. **Time of day.** I recommend permanent night for v1, with the clock driving rush hours and which windows are lit. A real day and night cycle roughly doubles the lighting work, and daylight is where simple geometry gets exposed.
+Settled: open-ended campaign with arcade mechanics and no fail state, permanent night, real elevation, shared cars, European street patterns.
+
+Still open:
+
+**Stack.** The requirement is portable and fast. 3 real candidates:
+
+| | Rust, own renderer on wgpu | Godot 4 with the simulation in Rust | Bevy |
+| --- | --- | --- | --- |
+| Platforms | macOS, Windows, Linux, Steam Deck, and the browser through WebGPU | Desktop, Steam Deck, mobile. Browser export is limited to the simpler renderer | Same as wgpu |
+| Speed | As fast as we make it | Renderer is fast. Game logic in GDScript is too slow for 25,000 citizens, so the simulation lives in a Rust extension | Fast |
+| Good-looking frame | 2 to 3 weeks of renderer work first | Days. Clustered lights, glow, fog, reflections and ambient occlusion are built in | About a week |
+| UI and audio | We bring our own (egui is functional, plain) | Strong built-in UI toolkit and audio | Weak UI |
+| Agent loop | Headless render to PNG is a few lines | Rendering needs a real window, and scenes and settings live in editor files | Headless works, API changes every release |
+
+I still lean Rust with our own renderer, with one hedge built into the layout: `citygen`, `sim`, `geom`, `mat` and `assets` have no rendering dependency, so they'd plug into Godot as an extension if our renderer turns into a time sink. See the chat for the longer argument.

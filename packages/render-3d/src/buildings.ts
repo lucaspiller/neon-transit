@@ -77,10 +77,10 @@ export function buildTiles(city: City, onTile?: (tile: BuildingTile) => void): B
         low = Math.min(low, h);
         high = Math.max(high, h);
       }
-      batch.add(buildLot(fit), fit.x, fit.y, high);
+      batch.add(buildLot(fit), fit.x, fit.y, high, fit.lot);
       if (high - low > 0.2) {
         const plinth = shapes.extrude(fit.input.footprint, high - low + 0.6, { color: PLINTH });
-        batch.mesh('stone').add(plinth, fit.x, fit.y, low - 0.6);
+        batch.mesh('stone').add(plinth, fit.x, fit.y, low - 0.6, fit.lot);
       }
       byArchetype[fit.archetype]++;
     }

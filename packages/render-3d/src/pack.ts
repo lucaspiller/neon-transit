@@ -11,6 +11,8 @@ export interface PackedMesh {
   readonly normals: Float32Array;
   readonly uvs: Float32Array;
   readonly colors: Float32Array;
+  /** Per vertex: the lot it was built for plus 1; 0 for anything not on a lot. */
+  readonly lots?: Float32Array;
   /** Only on materials that read them (the facade). */
   readonly facade?: Float32Array;
   readonly windows?: Float32Array;
@@ -21,7 +23,8 @@ const WITH_FACADE: ReadonlySet<MaterialName> = new Set(['facade', 'sign']);
 
 /** Appends meshes in one material and packs them in one go. */
 export class MeshBatch {
-  private readonly parts: { mesh: MeshData; dx: number; dy: number; dz: number }[] = [];
+  private readonly parts: { mesh: MeshData; dx: number; dy: number; dz: number; lot: number }[] =
+    [];
   private vertices = 0;
 
   readonly material: MaterialName;
@@ -30,9 +33,9 @@ export class MeshBatch {
     this.material = material;
   }
 
-  /** Queues a mesh moved by (dx, dy, dz); copied when packed. */
-  add(mesh: MeshData, dx: number, dy: number, dz: number): void {
-    this.parts.push({ mesh, dx, dy, dz });
+  /** Queues a mesh moved by (dx, dy, dz), built for `lot` (-1 for none); copied when packed. */
+  add(mesh: MeshData, dx: number, dy: number, dz: number, lot = -1): void {
+    this.parts.push({ mesh, dx, dy, dz, lot });
     this.vertices += mesh.vertexCount;
   }
 
@@ -48,10 +51,12 @@ export class MeshBatch {
       normals: new Float32Array(n * 3),
       uvs: new Float32Array(n * 2),
       colors: new Float32Array(n * 3),
+      lots: new Float32Array(n),
       ...(facade ? { facade: new Float32Array(n * 4), windows: new Float32Array(n * 4) } : {}),
     };
     let v = 0;
-    for (const { mesh, dx, dy, dz } of this.parts) {
+    for (const { mesh, dx, dy, dz, lot } of this.parts) {
+      out.lots.fill(lot + 1, v, v + mesh.vertexCount);
       const p = mesh.positions;
       for (let i = 0; i < p.length; i += 3) {
         out.positions[v * 3 + i] = (p[i] ?? 0) + dx;
@@ -76,9 +81,9 @@ export class BuildBatch {
   private readonly batches = new Map<MaterialName, MeshBatch>();
   readonly lights: LightSpec[] = [];
 
-  add(build: AssetBuild, x: number, y: number, z: number): void {
+  add(build: AssetBuild, x: number, y: number, z: number, lot = -1): void {
     for (const [material, mesh] of build.parts) {
-      this.mesh(material).add(mesh, x, y, z);
+      this.mesh(material).add(mesh, x, y, z, lot);
     }
     for (const light of build.lights) {
       const [lx, ly, lz] = light.position;

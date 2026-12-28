@@ -1,12 +1,5 @@
 import type { City, LandUse, StreetKind } from '@neon-transit/core';
-import {
-  dominantUse,
-  lotCells,
-  polygonCount,
-  polygonRange,
-  STREET_WIDTH,
-  StreetFlag,
-} from '@neon-transit/core';
+import { dominantUse, lotCells, polygonCount, STREET_WIDTH, StreetFlag } from '@neon-transit/core';
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { MATERIALS, srgb } from '@neon-transit/assets';
 import type { Node } from 'three/webgpu';
@@ -18,10 +11,11 @@ import {
   LinearFilter,
   Mesh,
   MeshBasicNodeMaterial,
+  NearestFilter,
   RGBAFormat,
   UnsignedByteType,
 } from 'three/webgpu';
-import { attribute, mix, positionWorld, step, texture, uniform, vec2 } from 'three/tsl';
+import { attribute, floor, mix, mod, positionWorld, step, texture, uniform, vec2 } from 'three/tsl';
 import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
 
 /**
@@ -34,9 +28,10 @@ import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
  * - demand: trip starts (amber) and destinations (cyan) per zone cell.
  * - coverage: how well served by stops each zone cell is, red to green.
  *
- * Buildings read 2 textures over the city by world position: one of lot
- * uses, built once, and one of the zone grid, refilled from sim output and
- * blended by the GPU so cells fade into each other.
+ * Buildings carry their lot's index per vertex and look its use up in a
+ * table built once. The zone overlays read a texture of the zone grid by
+ * world position, refilled from sim output and blended by the GPU so cells
+ * fade into each other.
  */
 export const CITY_OVERLAYS = ['none', 'landuse', 'traffic', 'demand', 'coverage'] as const;
 export type CityOverlayName = (typeof CITY_OVERLAYS)[number];
@@ -74,12 +69,15 @@ const COVERAGE_NONE = 0xff3a2a;
 const COVERAGE_SOME = 0xffd23d;
 const COVERAGE_GOOD = 0x3dff5a;
 
-/** Metres per texel of the lot-use texture. */
-const USE_TEXEL = 4;
 /** How bright the tint glows on a building, in multiples of white before tonemapping. */
 const TINT_GLOW = 0.55;
-/** And the traffic ribbons. */
-const RIBBON_GLOW = 2.2;
+/**
+ * Traffic ribbon brightness as luminance, linear: empty streets at the
+ * first, full ones at the second. Every colour is scaled to it, so yellow
+ * doesn't outshine red, and both stay under the bloom threshold (0.85).
+ */
+const RIBBON_EMPTY = 0.18;
+const RIBBON_FULL = 0.4;
 /** Ribbon cut length, metres, so it follows the ground like the street under it. */
 const RIBBON_STEP = 8;
 
@@ -116,14 +114,20 @@ export class CityOverlay {
 
   constructor(city: City) {
     this.city = city;
-    this.useTexture = lotUseTexture(city);
+    this.useTexture = lotUseTable(city);
     this.zoneTexture = zoneTextureOf(1);
     const p = vec2(positionWorld.x, positionWorld.z.negate());
     const inside = step(0, p.x)
       .mul(step(p.x, city.size))
       .mul(step(0, p.y))
       .mul(step(p.y, city.size));
-    const uses = texture(this.useTexture, p.div(city.size));
+    // Each building's own lot, so a building is one colour however it overhangs.
+    const id = floor(attribute('lot', 'float').add(0.5));
+    const rows = this.useTexture.image.height;
+    const uses = texture(
+      this.useTexture,
+      vec2(mod(id, USE_ROW).add(0.5).div(USE_ROW), floor(id.div(USE_ROW)).add(0.5).div(rows)),
+    );
     this.zoneTextureNode = texture(this.zoneTexture, p.div(this.zoneMetres));
     const zone = this.zoneTextureNode;
     const glow = mix(
@@ -138,7 +142,7 @@ export class CityOverlay {
     const ribbons = buildRibbons(city, this.ribbonEdges);
     this.ribbonColors = ribbons.getAttribute('color') as BufferAttribute;
     const material = new MeshBasicNodeMaterial();
-    material.colorNode = attribute('color', 'vec3').mul(RIBBON_GLOW);
+    material.colorNode = attribute('color', 'vec3');
     material.side = DoubleSide;
     material.polygonOffset = true;
     material.polygonOffsetFactor = -2;
@@ -194,23 +198,23 @@ export class CityOverlay {
       const e = this.ribbonEdges[i] ?? 0;
       const vertices = this.ribbonEdges[i + 1] ?? 0;
       const load = edgeLoad[e] ?? 0;
+      let target = 0.12;
       if (load < 0) {
-        rgb[0] = closed[0] * 0.4;
-        rgb[1] = closed[1] * 0.4;
-        rgb[2] = closed[2] * 0.4;
-      } else if (load < 0.5) {
-        // Empty streets stay dim, so the busy ones stand out.
-        const k = load * 2 * load * 2;
-        const lift = 0.35 + load;
-        for (let c = 0; c < 3; c++) {
-          rgb[c] = (free[c] ?? 0) * lift * (1 - k) + (busy[c] ?? 0) * k;
-        }
+        rgb[0] = closed[0];
+        rgb[1] = closed[1];
+        rgb[2] = closed[2];
       } else {
-        const k = (load - 0.5) * 2;
+        const [lo, hi, k] = load < 0.5 ? [free, busy, load * 2] : [busy, full, (load - 0.5) * 2];
         for (let c = 0; c < 3; c++) {
-          rgb[c] = (busy[c] ?? 0) * (1 - k) + (full[c] ?? 0) * k;
+          rgb[c] = (lo[c] ?? 0) * (1 - k) + (hi[c] ?? 0) * k;
         }
+        // Busier is brighter as well as redder, so full streets read first.
+        target = RIBBON_EMPTY + (RIBBON_FULL - RIBBON_EMPTY) * Math.min(1, load);
       }
+      const scale = target / Math.max(1e-4, 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]);
+      rgb[0] *= scale;
+      rgb[1] *= scale;
+      rgb[2] *= scale;
       for (let n = 0; n < vertices; n++) {
         colors[v++] = rgb[0];
         colors[v++] = rgb[1];
@@ -294,12 +298,17 @@ function zoneTextureOf(cols: number): DataTexture {
   return texture;
 }
 
-/** Each lot's main use painted over the city, USE_TEXEL metres a texel; alpha 0 off lots. */
-function lotUseTexture(city: City): DataTexture {
-  const size = Math.max(1, Math.ceil(city.size / USE_TEXEL));
-  const data = new Uint8Array(size * size * 4);
-  const { polygons } = city.lots;
-  const lots = polygonCount(polygons);
+/** Row width of the lot-use table. */
+const USE_ROW = 256;
+
+/**
+ * Each lot's main use colour in a table, at index lot + 1 (row by row,
+ * USE_ROW a row); index 0 and lots with no use have alpha 0.
+ */
+function lotUseTable(city: City): DataTexture {
+  const lots = polygonCount(city.lots.polygons);
+  const rows = Math.max(1, Math.ceil((lots + 1) / USE_ROW));
+  const data = new Uint8Array(USE_ROW * rows * 4);
   for (let lot = 0; lot < lots; lot++) {
     const use = dominantUse(city.lots, lot);
     if (use === undefined) {
@@ -307,64 +316,16 @@ function lotUseTexture(city: City): DataTexture {
     }
     const [r, g, b] = srgb(USE_COLORS[use]);
     const m = Math.max(r, g, b, 1e-6);
-    const [start, end] = polygonRange(polygons, lot);
-    let x0 = Infinity;
-    let y0 = Infinity;
-    let x1 = -Infinity;
-    let y1 = -Infinity;
-    for (let k = start; k < end; k++) {
-      const x = polygons.x[k] ?? 0;
-      const y = polygons.y[k] ?? 0;
-      x0 = Math.min(x0, x);
-      y0 = Math.min(y0, y);
-      x1 = Math.max(x1, x);
-      y1 = Math.max(y1, y);
-    }
-    const i0 = Math.max(0, Math.floor(x0 / USE_TEXEL));
-    const i1 = Math.min(size - 1, Math.floor(x1 / USE_TEXEL));
-    const j0 = Math.max(0, Math.floor(y0 / USE_TEXEL));
-    const j1 = Math.min(size - 1, Math.floor(y1 / USE_TEXEL));
-    for (let j = j0; j <= j1; j++) {
-      const py = (j + 0.5) * USE_TEXEL;
-      for (let i = i0; i <= i1; i++) {
-        const px = (i + 0.5) * USE_TEXEL;
-        if (inside(polygons.x, polygons.y, start, end, px, py)) {
-          const o = (j * size + i) * 4;
-          data[o] = Math.round((r / m) * 255);
-          data[o + 1] = Math.round((g / m) * 255);
-          data[o + 2] = Math.round((b / m) * 255);
-          data[o + 3] = 255;
-        }
-      }
-    }
+    data.set(
+      [Math.round((r / m) * 255), Math.round((g / m) * 255), Math.round((b / m) * 255), 255],
+      (lot + 1) * 4,
+    );
   }
-  const texture = new DataTexture(data, size, size, RGBAFormat, UnsignedByteType);
-  texture.magFilter = LinearFilter;
-  texture.minFilter = LinearFilter;
-  texture.needsUpdate = true;
-  return texture;
-}
-
-/** Even-odd point in polygon over points[start..end). */
-function inside(
-  xs: Float64Array,
-  ys: Float64Array,
-  start: number,
-  end: number,
-  x: number,
-  y: number,
-): boolean {
-  let hit = false;
-  for (let k = start, prev = end - 1; k < end; prev = k++) {
-    const xk = xs[k] ?? 0;
-    const yk = ys[k] ?? 0;
-    const xp = xs[prev] ?? 0;
-    const yp = ys[prev] ?? 0;
-    if (yk > y !== yp > y && x < ((xp - xk) * (y - yk)) / (yp - yk) + xk) {
-      hit = !hit;
-    }
-  }
-  return hit;
+  const table = new DataTexture(data, USE_ROW, rows, RGBAFormat, UnsignedByteType);
+  table.magFilter = NearestFilter;
+  table.minFilter = NearestFilter;
+  table.needsUpdate = true;
+  return table;
 }
 
 /**

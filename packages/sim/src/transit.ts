@@ -15,25 +15,25 @@ import {
 } from './tuning.ts';
 import type { Zones } from './zones.ts';
 
-/** A bus stop: a point on a street edge, serving both directions. */
+/** A bus stop: a point on one kerb of a street edge, served by buses driving that way. */
 export interface StopState {
   readonly id: number;
   /** Street edge it stands on, and how far along it from `from` to `to`, 0 to 1. */
   readonly edge: number;
   readonly t: number;
+  /** The kerb, as core's stopSide: 1 right of from → to (directed edge 2e), -1 left (2e+1). */
+  readonly side: 1 | -1;
 }
 
 /**
- * A bus line. Its route is a cycle of visits: a loop visits its stops in
- * order and starts again; a there-and-back line goes out through every
- * stop and back through the middle ones, so it's a cycle too.
+ * A bus line. Its route is a round trip: it calls at its stops in order,
+ * then runs from the last back to the first, never turning back mid-street.
  */
 export interface LineState {
   readonly id: number;
   readonly colour: number;
   /** Stop ids in the order drawn. */
   readonly stops: readonly number[];
-  readonly loop: boolean;
   /** Credits per boarding. */
   readonly fare: number;
   readonly path: LinePath;
@@ -181,31 +181,19 @@ export function stopNode(network: RoadNetwork, stop: StopState): number {
   return stop.t < 0.5 ? (network.tail[d] ?? 0) : (network.head[d] ?? 0);
 }
 
-/** Stop ids in visit order: a loop as drawn; there-and-back out and back through the middle. */
-export function visitOrder(stops: readonly number[], loop: boolean): number[] {
-  if (loop || stops.length < 3) {
-    return [...stops];
-  }
-  return [...stops, ...stops.slice(1, -1).reverse()];
-}
-
 /**
- * Plans where a line's buses drive: the quickest cycle through its visits
- * at free-flow bus speeds, choosing which side of the street each stop is
- * served from. Undefined when the stops can't be joined by road.
+ * Plans where a line's buses drive: the quickest round trip through its
+ * stops in order at free-flow bus speeds, each called at from its own kerb.
+ * Buses never take a street straight back the way they came except at a
+ * dead end; they go round the block. Undefined when the stops can't be
+ * joined by road.
  */
 export function planLinePath(
   network: RoadNetwork,
   closed: Uint8Array,
   stops: readonly StopState[],
-  loop: boolean,
 ): LinePath | undefined {
-  const visits = visitOrder(
-    stops.map((s) => s.id),
-    loop,
-  );
-  const K = visits.length;
-  const byId = new Map(stops.map((s) => [s.id, s]));
+  const K = stops.length;
   if (K < 2) {
     return undefined;
   }
@@ -213,118 +201,35 @@ export function planLinePath(
     const speed = busFreeSpeed(network, closed, d);
     return speed > 0 ? network.lengthOf(d) / speed : Infinity;
   };
-  const trees = new Map<number, { dist: Float64Array; prev: Int32Array }>();
-  const tree = (node: number): { dist: Float64Array; prev: Int32Array } => {
-    let found = trees.get(node);
-    if (found === undefined) {
-      found = shortestFrom(network, node, time);
-      trees.set(node, found);
-    }
-    return found;
+  const dirOf = (k: number): number => {
+    const stop = stops[k];
+    return stop === undefined ? 0 : stop.side === 1 ? 2 * stop.edge : 2 * stop.edge + 1;
   };
-  // Per visit and side (0: along the edge's from → to, 1: against it).
-  const edgeOf = (k: number, side: number): number =>
-    2 * (byId.get(visits[k] ?? 0)?.edge ?? 0) + side;
-  const alongOf = (k: number, side: number): number => {
-    const stop = byId.get(visits[k] ?? 0);
-    return stop === undefined ? 0 : stopAlong(network, stop, edgeOf(k, side));
+  const alongOf = (k: number): number => {
+    const stop = stops[k];
+    return stop === undefined ? 0 : stopAlong(network, stop, dirOf(k));
   };
-  const cost = (k: number, a: number, k2: number, b: number): number => {
-    const dA = edgeOf(k, a);
-    const dB = edgeOf(k2, b);
-    const aA = alongOf(k, a);
-    const aB = alongOf(k2, b);
-    if (dA === dB && aB > aA + 0.5) {
-      return (time(dA) * (aB - aA)) / network.lengthOf(dA);
-    }
-    const rest = (time(dA) * (network.lengthOf(dA) - aA)) / network.lengthOf(dA);
-    const between = tree(network.head[dA] ?? 0).dist[network.tail[dB] ?? 0] ?? Infinity;
-    const enter = (time(dB) * aB) / network.lengthOf(dB);
-    return rest + between + enter;
-  };
-
-  // Cheapest choice of sides round the cycle, for each side of the first visit.
-  let bestTotal = Infinity;
-  let bestSides: number[] | undefined;
-  for (const first of [0, 1]) {
-    if (time(edgeOf(0, first)) === Infinity) {
-      continue;
-    }
-    const best = Array.from({ length: K }, () => [Infinity, Infinity]);
-    const back = Array.from({ length: K }, () => [-1, -1]);
-    const row0 = best[0];
-    if (row0 !== undefined) {
-      row0[first] = 0;
-    }
-    for (let k = 1; k < K; k++) {
-      for (const b of [0, 1]) {
-        for (const a of [0, 1]) {
-          const c = (best[k - 1]?.[a] ?? Infinity) + cost(k - 1, a, k, b);
-          const row = best[k];
-          if (row !== undefined && c < (row[b] ?? Infinity)) {
-            row[b] = c;
-            const backRow = back[k];
-            if (backRow !== undefined) {
-              backRow[b] = a;
-            }
-          }
-        }
-      }
-    }
-    let closeSide = -1;
-    let total = Infinity;
-    for (const a of [0, 1]) {
-      const c = (best[K - 1]?.[a] ?? Infinity) + cost(K - 1, a, 0, first);
-      if (c < total) {
-        total = c;
-        closeSide = a;
-      }
-    }
-    if (total < bestTotal) {
-      bestTotal = total;
-      const sides = new Array<number>(K).fill(0);
-      sides[0] = first;
-      let side = closeSide;
-      for (let k = K - 1; k >= 1; k--) {
-        sides[k] = side;
-        side = back[k]?.[side] ?? 0;
-      }
-      bestSides = sides;
-    }
-  }
-  if (bestSides === undefined || bestTotal === Infinity) {
-    return undefined;
-  }
-
-  const sides = bestSides;
-  const edges: number[] = [edgeOf(0, sides[0] ?? 0)];
+  const edges: number[] = [dirOf(0)];
   const visitSeg = new Int32Array(K);
   const visitAlong = new Float64Array(K);
-  visitAlong[0] = alongOf(0, sides[0] ?? 0);
+  visitAlong[0] = alongOf(0);
   for (let k = 0; k < K; k++) {
     const k2 = (k + 1) % K;
-    const dA = edgeOf(k, sides[k] ?? 0);
-    const dB = edgeOf(k2, sides[k2] ?? 0);
-    const aA = alongOf(k, sides[k] ?? 0);
-    const aB = alongOf(k2, sides[k2] ?? 0);
-    if (!(dA === dB && aB > aA + 0.5)) {
-      const { prev } = tree(network.head[dA] ?? 0);
-      const between: number[] = [];
-      let at = network.tail[dB] ?? 0;
-      const start = network.head[dA] ?? 0;
-      while (at !== start) {
-        const e = prev[at] ?? -1;
-        if (e < 0) {
-          return undefined;
-        }
-        between.push(e);
-        at = network.tail[e] ?? 0;
+    const dA = dirOf(k);
+    const dB = dirOf(k2);
+    if (time(dA) === Infinity || time(dB) === Infinity) {
+      return undefined;
+    }
+    if (!(dA === dB && alongOf(k2) > alongOf(k) + 0.5)) {
+      const between = edgesBetween(network, dA, dB, time);
+      if (between === undefined) {
+        return undefined;
       }
-      edges.push(...between.reverse(), dB);
+      edges.push(...between, dB);
     }
     if (k2 !== 0) {
       visitSeg[k2] = edges.length - 1;
-      visitAlong[k2] = aB;
+      visitAlong[k2] = alongOf(k2);
     }
   }
   // The cycle ends on the first visit's edge: fold it into index 0.
@@ -339,45 +244,91 @@ export function planLinePath(
   }
   return {
     edges: Int32Array.from(edges),
-    visitStop: Int32Array.from(visits),
+    visitStop: Int32Array.from(stops, (s) => s.id),
     visitSeg,
     visitAlong,
   };
 }
 
-/** Dijkstra forward from a node: seconds to every node and the edge each was reached by. */
-function shortestFrom(
+/**
+ * Whether a bus may turn from directed edge `from` onto `to` at their
+ * shared node: anything but straight back up the same street, unless the
+ * node is a dead end where there's no other way on.
+ */
+export function canTurn(
   network: RoadNetwork,
-  source: number,
+  from: number,
+  to: number,
   time: (d: number) => number,
-): { dist: Float64Array; prev: Int32Array } {
-  const N = network.nodeCount;
-  const dist = new Float64Array(N).fill(Infinity);
-  const prev = new Int32Array(N).fill(-1);
+): boolean {
+  if (to !== (from ^ 1)) {
+    return true;
+  }
+  const node = network.head[from] ?? 0;
+  for (let i = network.outStart[node] ?? 0; i < (network.outStart[node + 1] ?? 0); i++) {
+    const e = network.outEdges[i] ?? 0;
+    if (e !== to && time(e) < Infinity) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The quickest run of directed edges from the end of `from` to the start of
+ * `to` (neither included), turning only as canTurn allows. Searched over
+ * edges, not nodes, so "no U-turn" can depend on how a node was reached.
+ */
+function edgesBetween(
+  network: RoadNetwork,
+  from: number,
+  to: number,
+  time: (d: number) => number,
+): number[] | undefined {
+  const E = 2 * network.edgeCount;
+  // Seconds to the end of each edge; `from` itself costs nothing.
+  const dist = new Float64Array(E).fill(Infinity);
+  const prev = new Int32Array(E).fill(-1);
   const heap = new MinHeap(256);
-  dist[source] = 0;
-  heap.push(0, source);
-  while (heap.length > 0) {
+  dist[from] = 0;
+  heap.push(0, from);
+  // Keys come off the heap in order, so the first edge that can turn onto `to` is the quickest.
+  let last = -1;
+  while (heap.length > 0 && last < 0) {
     const d = heap.peekKey();
-    const u = heap.pop();
-    if (d > (dist[u] ?? Infinity)) {
+    const e = heap.pop();
+    if (d > (dist[e] ?? Infinity)) {
       continue;
     }
-    for (let i = network.outStart[u] ?? 0; i < (network.outStart[u + 1] ?? 0); i++) {
-      const e = network.outEdges[i] ?? 0;
-      const c = time(e);
-      if (c === Infinity) {
+    const node = network.head[e] ?? 0;
+    for (let i = network.outStart[node] ?? 0; i < (network.outStart[node + 1] ?? 0); i++) {
+      const f = network.outEdges[i] ?? 0;
+      const c = time(f);
+      if (c === Infinity || !canTurn(network, e, f, time)) {
         continue;
       }
-      const v = network.head[e] ?? 0;
-      if (d + c < (dist[v] ?? Infinity)) {
-        dist[v] = d + c;
-        prev[v] = e;
-        heap.push(d + c, v);
+      if (f === to) {
+        last = e;
+        break;
+      }
+      if (d + c < (dist[f] ?? Infinity)) {
+        dist[f] = d + c;
+        prev[f] = e;
+        heap.push(d + c, f);
       }
     }
   }
-  return { dist, prev };
+  if (last < 0) {
+    return undefined;
+  }
+  const out: number[] = [];
+  for (let e = last; e !== from; e = prev[e] ?? -1) {
+    if (e < 0) {
+      return undefined;
+    }
+    out.push(e);
+  }
+  return out.reverse();
 }
 
 /** Metres from the start of the path to the start of each edge, and the whole length at the end. */
@@ -422,40 +373,6 @@ export function legSeconds(
     legs[k] = total + part(ts, ta);
   }
   return legs;
-}
-
-/**
- * Whether a bus at visit v is going the right way for a stop: no other
- * visit to the same stop on the line gets there sooner. Only there-and-back
- * lines visit a stop twice, once each way. `starts` is from pathStarts.
- */
-export function isNearerPass(
-  path: LinePath,
-  starts: Float64Array,
-  v: number,
-  toStop: number,
-): boolean {
-  const K = path.visitStop.length;
-  const total = starts[path.edges.length] ?? 0;
-  const at = (k: number): number =>
-    (starts[path.visitSeg[k] ?? 0] ?? 0) + (path.visitAlong[k] ?? 0);
-  const metresTo = (from: number): number => {
-    for (let step = 1; step < K; step++) {
-      const k = (from + step) % K;
-      if (path.visitStop[k] === toStop) {
-        const d = at(k) - at(from);
-        return d > 0 ? d : d + total;
-      }
-    }
-    return Infinity;
-  };
-  const here = metresTo(v);
-  for (let k = 0; k < K; k++) {
-    if (k !== v && path.visitStop[k] === path.visitStop[v] && metresTo(k) < here) {
-      return false;
-    }
-  }
-  return here < Infinity;
 }
 
 // --- Routes ---

@@ -142,7 +142,7 @@ Bus legs use a frequency-based model (expected wait from headway), recomputed wh
 The transit toolset is small on purpose, and each part earns its place by creating a decision.
 
 - **Stops** snap to street edges. Catchment radius is shown while placing.
-- **Lines** are drawn stop to stop. The path follows streets automatically and you can drag it onto a different street. Loop or there-and-back.
+- **Lines** are drawn stop to stop. The path follows streets automatically and you can drag it onto a different street. Every line is a round trip through its stops in order, as in Cities in Motion.
 - **Vehicles** start with one standard bus. A minibus (cheap, small) and an articulated bus (huge, slow to board, banned from streets tagged narrow) arrive as upgrades. All of them slow down on climbs, the big ones most.
 - **Per line** you set the bus count and the fare. Headway follows from bus count and round-trip time.
 - **Depots** are a single upgradeable building in v1. They cap your fleet size. No depot routing.
@@ -288,11 +288,15 @@ yarn shot city --seed 1 --view street --traffic 20000 --frames 0
 
 ### Buses (G3, as built)
 
-**Tools.** Look, Stop, Line and Close, on keys 1 to 4. Stop places a stop on the street under the cursor (§300), and shift-click removes one. Line clicks stops in order, and clicking a bare street places a stop there first. Clicking the first stop again with 3 or more makes a loop. Clicking the last stop again, or Enter, makes a there-and-back line. Backspace drops the last stop and Esc drops the whole draft. Close is G2's street closing. The tool logic is a pure class (`Tools` in `packages/game/src/tools.ts`), tested without a browser. It turns clicks into sim commands, and the worker applies them at once even while paused.
+**Tools.** Look, Stop, Line and Close, on keys 1 to 4. Stop places a stop on the street under the cursor (§300), on the kerb you click, and shift-click removes one. Line clicks stops in order, and clicking a bare street places a stop there first. Clicking the last or first stop again, or Enter, finishes the line. Backspace drops the last stop and Esc drops the whole draft. Close is G2's street closing. The tool logic is a pure class (`Tools` in `packages/game/src/tools.ts`), tested without a browser. It turns clicks into sim commands, and the worker applies them at once even while paused.
+
+**Stops and routes.** A stop stands on one kerb (`side` 1 is right of the street's from → to, -1 left; `stopSide` in core works it out from a click). Buses drive on the right, so a stop is served only by buses driving its directed edge: `StopView.dir` is 2·edge on the right kerb and 2·edge+1 on the left. The other kerb at the same spot is free for a stop the other way. `x, y` stay on the centre line and `kerbX, kerbY` say where the pole stands.
+
+A line calls at its stops in order, then drives from the last back to the first by the quickest way. There's no there-and-back: to serve the way back, put stops on the other kerb and add them to the line in order. Buses never turn back up the street they're on except at a dead end, so they go round the block to reach a stop on the far kerb or to turn round. The planner (`planLinePath`) searches over directed edges so it can forbid those U-turns. Save version 5 added the side. A version 4 save loads with every stop on the right kerb and its lines planned again as round trips.
 
 **Line panel.** Clicking a line or a new line selects it. The panel shows its stops, buses (−/+ buys at §6,000 and sells for half), fare (±§0.50, up to §10), and the headway and round trip. Headway = round trip / buses.
 
-**The sim.** Buses drive in traffic as two cars' worth of road and slow on climbs. At a stop riders get off, people waiting for the line and heading that way get on (60 seats), and the doors take time per passenger. A bus that's closer than 0.8 of an even spacing to the one ahead holds at the stop for up to about 27 s. Without that, buses bunched into pairs within a day and stranding tripled. People who wait too long give up and walk (stranded). Money starts at §40,000. There's no credit limit yet, so building goes on however negative money gets.
+**The sim.** Buses drive in traffic as two cars' worth of road and slow on climbs. At a stop riders get off, people waiting for the line get on (60 seats), and the doors take time per passenger. A bus that's closer than 0.8 of an even spacing to the one ahead holds at the stop for up to about 27 s. Without that, buses bunched into pairs within a day and stranding tripled. People who wait too long give up and walk (stranded). Money starts at §40,000. There's no credit limit yet, so building goes on however negative money gets.
 
 **Coverage.** `SimOutput.coverage` holds one value per zone cell, from 0 to 1: the best stop within walking reach of the cell's centre (630 m, the same reach the route table uses). Each stop counts by how near it is, times how often a bus calls, with full marks at every 10 minutes or better. A stop that no line with buses calls at counts as 0. Both views' Coverage overlays read it.
 
@@ -300,18 +304,18 @@ yarn shot city --seed 1 --view street --traffic 20000 --frames 0
 
 **What the 3D city draws.** The same network, in `TransitLayer` (`render-3d/src/transit.ts`), which reads the worker's output like the map does and only rebuilds meshes when `transit.version` changes:
 
-- Each line is a band in its colour in the lane the buses drive, one per direction, with dark arrows sliding the way the buses go (Cities in Motion style). Lines sharing a lane split it, and the others dim when one is selected. The band stays under the bloom threshold so the arrows read.
-- Every stop gets a shelter on its kerb (`StopView.dir`, the directed edge it serves; both kerbs for a stop with none) and a ring on the road that grows with the queue. The selected stop's ring is pink.
-- With the Stop or Line tool over a street, a shelter follows the cursor on the kerb it's nearer, so you can see where the stop will go.
+- Each line is a band in its colour along the route the buses drive (`LineView.edges`), in their lane, with dark arrows sliding the way they go (Cities in Motion style). It rounds each junction with a short curve and runs from the last stop back to the first. Lines sharing a lane split it, and the others dim when one is selected. The band stays under the bloom threshold so the arrows read. A line can pass `lanes` (metres right of the centre line entering and leaving each edge) to move the band out of the kerb lane; the sim doesn't send it yet.
+- Every stop gets a shelter on its own kerb (`StopView.side`) and a ring on the road that grows with the queue. The selected stop's ring is pink.
+- With the Stop or Line tool over a street, a shelter follows the cursor on the kerb `stopSide` picks, the same rule a click uses, so you see where the stop will go before placing it.
 - Buses are the `bus` asset in their line's livery, one instanced set per line, gliding between outputs like the cars do. A bus standing at a stop keeps the way it faced.
-- The line being drawn is dashed, straight between its stops, and shows through buildings, since it doesn't follow the streets until it's made.
+- The line being drawn is dashed, straight between its stops, and shows through buildings, since it doesn't follow the streets until it's made. `TransitDraft` also takes a planned `route`, `pending` leg and `closing` leg, drawn as the arrowed band, for when the planner can route a draft.
 - People waiting are standing walkers (agent kind 4) in the agent layer.
 
 `neonTransit.buses` lists where the buses are, so a script can point the camera at one.
 
 **Scripts.**
 
-- `yarn replay one-line --days 5` plays `saves/fixtures/one-line.recipe.json` (7 stops on the demo city, 6 buses) and prints a row a day: trips by mode, boardings, stranded, fares, running costs and money. Use `--every 2` for 2-hour rows. On 2026-12-28 the line carried about 900 boardings a day, about 2% of trips. It earned about §1,800 in fares against §1,440 running costs, and stranded about 30 a day.
+- `yarn replay one-line --days 5` plays `saves/fixtures/one-line.recipe.json` (7 stops down the demo city, 5 more coming back on the other kerb, 6 buses) and prints a row a day: trips by mode, boardings, stranded, fares, running costs and money. Use `--every 2` for 2-hour rows. On 2026-12-28, with sided stops, the line carried about 860 boardings a day, about 2% of trips, with an 11.6-minute round trip. It earned about §1,700 in fares against §1,440 running costs, and stranded 80 to 115 a day (about 30 before stops had sides).
 - `yarn shot play saves/demo.json saves/plays/first-line.play` builds the same line through the line tool and the panel buttons, then screenshots named moments into `shots/play/`. The step list is at the top of `packages/shot/src/play.ts`.
 - Recipes accept every sim command: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineBuses and setLineFare.
 

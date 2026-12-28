@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { City } from './city.ts';
-import { StreetIndex } from './street-index.ts';
+import { StreetIndex, stopDirected, stopSide } from './street-index.ts';
 
 /** A 3-edge city: a horizontal street, a vertical one and a long diagonal. */
 const city: Pick<City, 'size' | 'nodes' | 'edges'> = {
@@ -68,5 +68,21 @@ describe('StreetIndex', () => {
 
   it('skips edges the filter rejects', () => {
     expect(index.nearest(400, 110, 30, (e) => e !== 0)?.edge).toBe(1);
+  });
+});
+
+describe('stopSide', () => {
+  // One street from (0, 0) east to (100, 0); y points north.
+  const street = {
+    nodes: { x: new Float64Array([0, 100]), y: new Float64Array([0, 0]) },
+    edges: { from: new Int32Array([0]), to: new Int32Array([1]) },
+  } as unknown as Pick<City, 'nodes' | 'edges'>;
+
+  it('south of an eastbound street is its right kerb, north its left, the line itself right', () => {
+    expect(stopSide(street, 0, 50, -5)).toBe(1);
+    expect(stopSide(street, 0, 50, 5)).toBe(-1);
+    expect(stopSide(street, 0, 50, 0)).toBe(1);
+    expect(stopDirected(0, 1)).toBe(0);
+    expect(stopDirected(0, -1)).toBe(1);
   });
 });

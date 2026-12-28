@@ -134,3 +134,31 @@ export class StreetIndex {
     return out;
   }
 }
+
+/**
+ * Which kerb of street `edge` a point is on, as a stop's side: 1 right of
+ * the edge's from → to (traffic on directed edge 2e drives there, on the
+ * right), -1 left (directed edge 2e+1). A point on the centre line counts
+ * as right. A third value, 0, is kept for a median stop on an avenue (not
+ * built). The tools and the sim share this, so the ghost pole and the stop
+ * agree.
+ */
+export function stopSide(
+  city: Pick<City, 'nodes' | 'edges'>,
+  edge: number,
+  x: number,
+  y: number,
+): 1 | -1 {
+  const a = city.edges.from[edge] ?? 0;
+  const b = city.edges.to[edge] ?? 0;
+  const ax = city.nodes.x[a] ?? 0;
+  const ay = city.nodes.y[a] ?? 0;
+  const cross = ((city.nodes.x[b] ?? 0) - ax) * (y - ay) - ((city.nodes.y[b] ?? 0) - ay) * (x - ax);
+  // y points north, so a positive cross product is to the left.
+  return cross > 0 ? -1 : 1;
+}
+
+/** The directed edge whose kerb a stop on `edge` at `side` stands by: the way buses calling there drive. */
+export function stopDirected(edge: number, side: 1 | -1): number {
+  return side === 1 ? 2 * edge : 2 * edge + 1;
+}

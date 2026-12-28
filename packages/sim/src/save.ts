@@ -9,7 +9,7 @@ import { START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -69,7 +69,8 @@ export function decodeSave(text: string): Save {
   // shortcut: shape is trusted past the version check; add validation when
   // saves come from outside this repo.
   const sim = record['sim'] as SimSnapshot;
-  return { city: record['city'] as City, sim: version === 3 ? fromVersion3(sim) : sim };
+  const upgraded = version === 3 ? fromVersion3(sim) : version === 4 ? fromVersion4(sim) : sim;
+  return { city: record['city'] as City, sim: upgraded };
 }
 
 /** Adds what G3 added: the bus fields on citizens (nobody's on a bus) and an empty network. */
@@ -84,6 +85,26 @@ function fromVersion3(sim: SimSnapshot): SimSnapshot {
     ...sim,
     citizens: { ...sim.citizens, stop: none(), line: none(), alight: none(), bus: none() },
     transit: emptyTransit(START_MONEY),
+  };
+}
+
+/**
+ * Version 4 stops served both kerbs and lines could go there and back. Stops
+ * take the right kerb; lines lose `loop` and are planned again as round
+ * trips when the network loads (their buses start again spread along them).
+ */
+function fromVersion4(sim: SimSnapshot): SimSnapshot {
+  const transit = sim.transit;
+  return {
+    ...sim,
+    transit: {
+      ...transit,
+      stops: transit.stops.map((s) => ({ ...s, side: 1 as const })),
+      lines: transit.lines.map((l) => {
+        const { loop: _loop, ...rest } = l as typeof l & { loop?: boolean };
+        return rest;
+      }),
+    },
   };
 }
 

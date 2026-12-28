@@ -121,15 +121,15 @@ export function parseRecipe(text: string, file: string): Recipe {
   };
 }
 
-type Field = 'position' | 'boolean' | 'id' | 'ids' | 'count' | 'money';
+type Field = 'position' | 'side' | 'boolean' | 'id' | 'ids' | 'count' | 'money';
 
 /** Each command's fields past its type, and what they must be. */
 const COMMAND_FIELDS: Readonly<Record<Command['type'], Readonly<Record<string, Field>>>> = {
   closeStreet: { x: 'position', y: 'position', closed: 'boolean' },
-  placeStop: { x: 'position', y: 'position' },
+  placeStop: { x: 'position', y: 'position', side: 'side' },
   removeStop: { stop: 'id' },
-  createLine: { stops: 'ids', loop: 'boolean' },
-  editLine: { line: 'id', stops: 'ids', loop: 'boolean' },
+  createLine: { stops: 'ids' },
+  editLine: { line: 'id', stops: 'ids' },
   removeLine: { line: 'id' },
   setLineBuses: { line: 'id', count: 'count' },
   setLineFare: { line: 'id', fare: 'money' },
@@ -137,6 +137,7 @@ const COMMAND_FIELDS: Readonly<Record<Command['type'], Readonly<Record<string, F
 
 const FIELD_RULES: Readonly<Record<Field, [check: (v: unknown) => boolean, rule: string]>> = {
   position: [(v) => typeof v === 'number' && Number.isFinite(v), 'a map position in metres'],
+  side: [(v) => v === 1 || v === -1, '1 (right of the street) or -1 (left)'],
   boolean: [(v) => typeof v === 'boolean', 'true or false'],
   id: [(v) => Number.isInteger(v) && (v as number) >= 0, 'a whole number from 0'],
   ids: [

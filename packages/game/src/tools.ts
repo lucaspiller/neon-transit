@@ -6,23 +6,30 @@ import type { Command, LineView, TransitView } from '@neon-transit/sim';
  *
  * - select: click a line or a stop to look at it.
  * - stop: click a street to put a stop there; shift-click a stop to remove it.
- * - line: click stops (or streets, which places one) in order; click the
- *   first stop again to make a loop, the last again or Enter to finish a
- *   there-and-back line. Backspace takes the last stop off, Escape drops it.
+ * - line: click stops (or streets, which places one) in order; the last
+ *   again, the first again or Enter finishes it. Buses call at the stops in
+ *   order and come back round to the first, so stops for the way back go on
+ *   the other kerb. Backspace takes the last stop off, Escape drops it.
  * - close: click a street to close it to cars, shift-click to open it.
  */
 export type ToolName = 'select' | 'stop' | 'line' | 'close';
 export const TOOL_NAMES: readonly ToolName[] = ['select', 'stop', 'line', 'close'];
 
-/** A click on the ground: where, and the street point it snaps to, if any. */
+/** A click on the ground: where, and the street point it snaps to (and which kerb), if any. */
 export interface ToolHit {
   readonly x: number;
   readonly y: number;
-  readonly street: { readonly x: number; readonly y: number } | null;
+  readonly street: {
+    readonly edge: number;
+    readonly x: number;
+    readonly y: number;
+    readonly side: 1 | -1;
+  } | null;
 }
 
 /** A stop of the line being drawn: placed, or asked for and not placed yet. */
-type DraftStop = { readonly stop: number } | { readonly x: number; readonly y: number };
+type DraftStop =
+  { readonly stop: number } | { readonly x: number; readonly y: number; readonly side: 1 | -1 };
 
 export interface Selection {
   readonly line?: number | undefined;
@@ -40,7 +47,7 @@ export class Tools {
   private draftStops: DraftStop[] = [];
   private pendingAge = 0;
   /** A line asked for; selected once the sim has made it. */
-  private madeLine: { stops: readonly number[]; loop: boolean } | undefined;
+  private madeLine: readonly number[] | undefined;
   private view: TransitView = { version: -1, stops: [], lines: [], nextLineColour: 0xffffff };
 
   setTool(tool: ToolName): void {
@@ -54,6 +61,12 @@ export class Tools {
   /** Clicks at `hit`; `radius` is how many metres count as on a stop or line at this zoom. */
   click(hit: ToolHit, shift: boolean, radius: number): Command[] {
     const near = this.stopNear(hit, radius);
+    // Building: the stop across the street is for the other way, not this click.
+    const across = this.view.stops.find((s) => s.id === near);
+    const nearKerb =
+      across !== undefined && across.edge === hit.street?.edge && across.side !== hit.street.side
+        ? undefined
+        : near;
     switch (this.tool) {
       case 'select': {
         if (near !== undefined) {
@@ -68,16 +81,16 @@ export class Tools {
         if (shift) {
           return near === undefined ? [] : [{ type: 'removeStop', stop: near }];
         }
-        if (hit.street === null || near !== undefined) {
+        if (hit.street === null || nearKerb !== undefined) {
           return [];
         }
-        return [{ type: 'placeStop', x: hit.street.x, y: hit.street.y }];
+        return [{ type: 'placeStop', x: hit.street.x, y: hit.street.y, side: hit.street.side }];
       case 'close': {
         const { x, y } = hit.street ?? hit;
         return [{ type: 'closeStreet', x, y, closed: !shift }];
       }
       case 'line':
-        return this.lineClick(hit, near);
+        return this.lineClick(hit, nearKerb);
     }
   }
 
@@ -90,7 +103,7 @@ export class Tools {
     }
     switch (key) {
       case 'Enter':
-        return this.finish(false);
+        return this.finish();
       case 'Backspace':
         this.draftStops.pop();
         return [];
@@ -110,7 +123,7 @@ export class Tools {
       if ('stop' in d) {
         return ids.has(d.stop) ? [d] : [];
       }
-      const found = this.stopNear(d, PENDING_MATCH);
+      const found = this.stopNear(d, PENDING_MATCH, d.side);
       return [found === undefined ? d : { stop: found }];
     });
     if (this.draftStops.every((d) => 'stop' in d)) {
@@ -121,8 +134,8 @@ export class Tools {
       this.pendingAge = 0;
     }
     if (this.madeLine !== undefined) {
-      const { stops, loop } = this.madeLine;
-      const made = view.lines.findLast((l) => l.loop === loop && l.stops.join() === stops.join());
+      const stops = this.madeLine.join();
+      const made = view.lines.findLast((l) => l.stops.join() === stops);
       if (made !== undefined) {
         this.selection = { line: made.id };
         this.madeLine = undefined;
@@ -149,7 +162,7 @@ export class Tools {
         const stop = this.view.stops.find((s) => s.id === d.stop);
         return { x: stop?.x ?? 0, y: stop?.y ?? 0 };
       }
-      return d;
+      return { x: d.x, y: d.y };
     });
     return { points, colour: this.view.nextLineColour, loop: false };
   }
@@ -161,11 +174,8 @@ export class Tools {
   private lineClick(hit: ToolHit, near: number | undefined): Command[] {
     const placed = this.draftStops.flatMap((d) => ('stop' in d ? [d.stop] : []));
     if (near !== undefined) {
-      if (near === placed[0] && this.draftStops.length >= 3) {
-        return this.finish(true);
-      }
-      if (near === placed.at(-1)) {
-        return this.finish(false);
+      if (near === placed.at(-1) || (near === placed[0] && this.draftStops.length >= 3)) {
+        return this.finish();
       }
       this.draftStops.push({ stop: near });
       return [];
@@ -173,26 +183,37 @@ export class Tools {
     if (hit.street === null) {
       return [];
     }
-    this.draftStops.push({ x: hit.street.x, y: hit.street.y });
-    return [{ type: 'placeStop', x: hit.street.x, y: hit.street.y }];
+    this.draftStops.push({ x: hit.street.x, y: hit.street.y, side: hit.street.side });
+    return [{ type: 'placeStop', x: hit.street.x, y: hit.street.y, side: hit.street.side }];
   }
 
-  private finish(loop: boolean): Command[] {
+  private finish(): Command[] {
     const stops = this.draftStops.flatMap((d) => ('stop' in d ? [d.stop] : []));
     if (stops.length < 2) {
       return [];
     }
     this.draftStops = [];
-    this.madeLine = { stops, loop };
+    this.madeLine = stops;
     this.tool = 'select';
-    return [{ type: 'createLine', stops, loop }];
+    return [{ type: 'createLine', stops }];
   }
 
-  private stopNear(p: { x: number; y: number }, radius: number): number | undefined {
+  /**
+   * The stop nearest p within radius: by where its pole stands on the kerb,
+   * or, given a side, by its centre-line point among stops on that side
+   * (what a placeStop asked for matches).
+   */
+  private stopNear(p: { x: number; y: number }, radius: number, side?: 1 | -1): number | undefined {
     let best: number | undefined;
     let bestD = radius;
     for (const s of this.view.stops) {
-      const d = Math.hypot(s.x - p.x, s.y - p.y);
+      if (side !== undefined && s.side !== side) {
+        continue;
+      }
+      const d =
+        side === undefined
+          ? Math.hypot(s.kerbX - p.x, s.kerbY - p.y)
+          : Math.hypot(s.x - p.x, s.y - p.y);
       if (d <= bestD) {
         best = s.id;
         bestD = d;

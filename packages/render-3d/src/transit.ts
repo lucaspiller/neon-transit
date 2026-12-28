@@ -22,7 +22,7 @@ import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
 
 /**
  * The player's bus network in 3D: a glowing ribbon per line along the
- * streets it drives, a shelter on each kerb at every stop with a ring on the
+ * streets it drives, a shelter on the kerb of every stop with a ring on the
  * road that swells with the crowd, buses in their line's livery, and the
  * line being drawn as a dashed line over everything. `root` is in city
  * space (z up): add it under the city scene's root.
@@ -39,8 +39,8 @@ export interface TransitFrame {
       readonly y: number;
       readonly edge: number;
       readonly t: number;
-      /** The directed edge whose kerb it's on: 2e right of from → to, 2e + 1 left. */
-      readonly dir?: number | undefined;
+      /** The kerb it's on: 1 right of from → to, -1 left (core's stopSide). */
+      readonly side: 1 | -1;
     }[];
     readonly lines: readonly {
       readonly id: number;
@@ -88,7 +88,7 @@ export interface TransitDraft {
   readonly loop: boolean;
 }
 
-/** Where a stop would go: a point on a street's centre line and the kerb, 1 left of from → to, -1 right. */
+/** Where a stop would go: a point on a street's centre line and the kerb, 1 right of from → to, -1 left. */
 export interface StopGhost {
   readonly edge: number;
   readonly t: number;
@@ -478,7 +478,7 @@ export class TransitLayer {
 
   /**
    * Where a shelter stands for a stop at (x, y) on the centre line of
-   * `edge`: on the kerb `side` of it (1 left of from → to, -1 right),
+   * `edge`: on the kerb `side` of it (1 right of from → to, -1 left),
    * facing the road.
    */
   private shelterAt(
@@ -495,8 +495,8 @@ export class TransitLayer {
     const dx = (city.nodes.x[b] ?? 0) - (city.nodes.x[a] ?? 0);
     const dy = (city.nodes.y[b] ?? 0) - (city.nodes.y[a] ?? 0);
     const len = Math.hypot(dx, dy) || 1;
-    const nx = (-dy / len) * side;
-    const ny = (dx / len) * side;
+    const nx = (dy / len) * side;
+    const ny = (-dx / len) * side;
     const reach = halfWidth(city, edge) + SHELTER_SETBACK;
     const x = cx + nx * reach;
     const y = cy + ny * reach;
@@ -535,7 +535,7 @@ export class TransitLayer {
     this.ghost.visible = true;
   }
 
-  /** A shelter on the stop's kerb (both, for stops with no side) and a ring on the road. */
+  /** A shelter on the stop's kerb and a ring on the road. */
   private buildStops(frame: TransitFrame): void {
     this.clearStops();
     const { stops } = frame.transit;
@@ -544,11 +544,7 @@ export class TransitLayer {
     }
     const matrices: Matrix4[] = [];
     for (const stop of stops) {
-      // Driving on the right: a stop for from → to (2e) is on the right kerb.
-      const sides = stop.dir === undefined ? [1, -1] : [(stop.dir & 1) === 1 ? 1 : -1];
-      for (const side of sides) {
-        matrices.push(this.shelterAt(stop.edge, stop.t, stop.x, stop.y, side, new Matrix4()));
-      }
+      matrices.push(this.shelterAt(stop.edge, stop.t, stop.x, stop.y, stop.side, new Matrix4()));
     }
     for (const [name, mesh] of this.shelterModel.parts) {
       if (mesh.vertexCount === 0) {

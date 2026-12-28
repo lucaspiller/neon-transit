@@ -145,7 +145,6 @@ interface TransitState {
   lines: {
     id: number;
     stops: number[];
-    loop: boolean;
     buses: number;
     fare: number;
     headway: number;
@@ -271,7 +270,7 @@ export async function play(args: string[]): Promise<void> {
     `money    ${result.end.transit.money.toFixed(0)}`,
     ...result.end.transit.lines.map(
       (l) =>
-        `line ${String(l.id + 1)}   ${String(l.stops.length)} stops ${l.loop ? 'loop' : 'there and back'}, ${String(l.buses)} buses, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min`,
+        `line ${String(l.id + 1)}   ${String(l.stops.length)} stops, ${String(l.buses)} buses, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min`,
     ),
     `hash     ${result.hash}`,
     `errors   ${String(result.errors.length)}`,

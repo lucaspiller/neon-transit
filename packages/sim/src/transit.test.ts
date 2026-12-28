@@ -1,6 +1,6 @@
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
-import { TICKS_PER_HOUR } from '@neon-transit/core';
+import { stopDirected, TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import { modeShares } from './choice.ts';
 import type { Command } from './commands.ts';
@@ -9,14 +9,7 @@ import { decodeSave, encodeSave } from './save.ts';
 import { Simulation } from './simulation.ts';
 import type { TinyNode } from './test-city.ts';
 import { tinyCity } from './test-city.ts';
-import {
-  climbShare,
-  coverageGrid,
-  isNearerPass,
-  pathStarts,
-  planLinePath,
-  visitOrder,
-} from './transit.ts';
+import { climbShare, coverageGrid, planLinePath } from './transit.ts';
 import { BUS_COST, BUS_HOURLY_COST, BUS_RESALE, START_MONEY, STOP_COST } from './tuning.ts';
 
 /** A straight street east along y = 60, in 150 m blocks, with a home on each. */
@@ -45,41 +38,110 @@ function run(sim: Simulation, commands: readonly Command[]): void {
   sim.step();
 }
 
-describe('line paths', () => {
-  test('there-and-back lines visit the middle stops both ways; loops visit each once', () => {
-    expect(visitOrder([4, 5, 6, 7], false)).toEqual([4, 5, 6, 7, 6, 5]);
-    expect(visitOrder([4, 5, 6, 7], true)).toEqual([4, 5, 6, 7]);
-    expect(visitOrder([4, 5], false)).toEqual([4, 5]);
-  });
+/** Whether a path ever takes a street straight back the way it came, other than at a dead end. */
+function uTurns(network: RoadNetwork, edges: Int32Array): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < edges.length; i++) {
+    const d = edges[i] ?? 0;
+    const next = edges[(i + 1) % edges.length] ?? 0;
+    const node = network.head[d] ?? 0;
+    const degree = (network.outStart[node + 1] ?? 0) - (network.outStart[node] ?? 0);
+    if (next === (d ^ 1) && degree > 1) {
+      out.push(node);
+    }
+  }
+  return out;
+}
 
-  test('a path is a cycle of joined edges through every visit', () => {
-    const city = street(5);
-    const network = new RoadNetwork(city);
+/**
+ * Two 100 m blocks side by side:
+ *   3 - 4 - 5
+ *   |   |   |
+ *   0 - 1 - 2
+ * Edges 0: 0-1, 1: 1-2, 2: 3-4, 3: 4-5, 4: 0-3, 5: 1-4, 6: 2-5.
+ */
+function ladder(): City {
+  return tinyCity(
+    [
+      [0, 0],
+      [100, 0],
+      [200, 0],
+      [0, 100],
+      [100, 100],
+      [200, 100],
+    ],
+    [
+      { from: 0, to: 1 },
+      { from: 1, to: 2 },
+      { from: 3, to: 4 },
+      { from: 4, to: 5 },
+      { from: 0, to: 3 },
+      { from: 1, to: 4 },
+      { from: 2, to: 5 },
+    ],
+    [],
+  );
+}
+
+describe('line paths', () => {
+  test('a round trip calls at each stop once, from its kerb, turning back only at dead ends', () => {
+    const network = new RoadNetwork(street(5));
     const closed = new Uint8Array(network.edgeCount);
     const stops = [
-      { id: 0, edge: 0, t: 0.5 },
-      { id: 1, edge: 2, t: 0.5 },
-      { id: 2, edge: 4, t: 0.5 },
+      { id: 0, edge: 0, t: 0.5, side: 1 as const },
+      { id: 1, edge: 2, t: 0.5, side: 1 as const },
+      { id: 2, edge: 4, t: 0.5, side: 1 as const },
+      { id: 3, edge: 2, t: 0.5, side: -1 as const },
     ];
-    const path = planLinePath(network, closed, stops, false);
-    expect(path).toBeDefined();
+    const path = planLinePath(network, closed, stops);
     if (path === undefined) {
-      return;
+      throw new Error('no path');
     }
     const P = path.edges.length;
     for (let i = 0; i < P; i++) {
       expect(network.head[path.edges[i] ?? 0]).toBe(network.tail[path.edges[(i + 1) % P] ?? 0]);
     }
-    expect(Array.from(path.visitStop)).toEqual([0, 1, 2, 1]);
-    // Out along the street, back the other way.
+    expect(Array.from(path.visitStop)).toEqual([0, 1, 2, 3]);
     for (let k = 0; k < 4; k++) {
-      const d = path.edges[path.visitSeg[k] ?? 0] ?? 0;
-      expect(d >> 1).toBe(stops[path.visitStop[k] ?? 0]?.edge);
+      const stop = stops[k];
+      expect(path.edges[path.visitSeg[k] ?? 0]).toBe(
+        stopDirected(stop?.edge ?? 0, stop?.side ?? 1),
+      );
       expect(path.visitAlong[k]).toBeCloseTo(75, 0);
     }
-    const outbound = path.edges[path.visitSeg[1] ?? 0] ?? 0;
-    const inbound = path.edges[path.visitSeg[3] ?? 0] ?? 0;
-    expect(outbound & 1).not.toBe(inbound & 1);
+    // The street's ends are dead ends: the only places it turns.
+    expect(uTurns(network, path.edges)).toEqual([]);
+    expect(P).toBe(10);
+  });
+
+  test('a stop on the far kerb is reached round the block, never by turning in the street', () => {
+    const network = new RoadNetwork(ladder());
+    const closed = new Uint8Array(network.edgeCount);
+    // Eastbound 0 → 1, then the westbound kerb a little further along the same street.
+    const stops = [
+      { id: 0, edge: 0, t: 0.4, side: 1 as const },
+      { id: 1, edge: 0, t: 0.6, side: -1 as const },
+    ];
+    const path = planLinePath(network, closed, stops);
+    if (path === undefined) {
+      throw new Error('no path');
+    }
+    expect(uTurns(network, path.edges)).toEqual([]);
+    expect(path.edges[path.visitSeg[0] ?? 0]).toBe(0);
+    expect(path.edges[path.visitSeg[1] ?? 0]).toBe(1);
+    // Round a block each way: 0→1, up and round to 1→0, round again back to 0→1.
+    expect(path.edges.length).toBeGreaterThanOrEqual(8);
+  });
+
+  test('a stop after another on the same kerb further along is driven straight to', () => {
+    const network = new RoadNetwork(ladder());
+    const stops = [
+      { id: 0, edge: 0, t: 0.3, side: 1 as const },
+      { id: 1, edge: 0, t: 0.7, side: 1 as const },
+    ];
+    const path = planLinePath(network, new Uint8Array(network.edgeCount), stops);
+    expect(path?.visitSeg[1]).toBe(0);
+    expect(uTurns(network, path?.edges ?? new Int32Array(0))).toEqual([]);
   });
 
   test('stops that roads cannot join give no path', () => {
@@ -98,25 +160,10 @@ describe('line paths', () => {
     );
     const network = new RoadNetwork(city);
     const stops = [
-      { id: 0, edge: 0, t: 0.5 },
-      { id: 1, edge: 1, t: 0.5 },
+      { id: 0, edge: 0, t: 0.5, side: 1 as const },
+      { id: 1, edge: 1, t: 0.5, side: 1 as const },
     ];
-    expect(planLinePath(network, new Uint8Array(2), stops, false)).toBeUndefined();
-  });
-
-  test('a passenger boards only a bus heading their way', () => {
-    const network = new RoadNetwork(street(5));
-    const stops = [0, 2, 4].map((edge, id) => ({ id, edge, t: 0.5 }));
-    const path = planLinePath(network, new Uint8Array(5), stops, false);
-    if (path === undefined) {
-      throw new Error('no path');
-    }
-    const starts = pathStarts(network, path);
-    // Visits 0, 1, 2, 1: at the middle stop going out (visit 1) and coming back (visit 3).
-    expect(isNearerPass(path, starts, 1, 2)).toBe(true);
-    expect(isNearerPass(path, starts, 1, 0)).toBe(false);
-    expect(isNearerPass(path, starts, 3, 0)).toBe(true);
-    expect(isNearerPass(path, starts, 3, 2)).toBe(false);
+    expect(planLinePath(network, new Uint8Array(2), stops)).toBeUndefined();
   });
 });
 
@@ -127,12 +174,12 @@ describe('buses', () => {
     expect(climbShare(network, 1)).toBe(1);
   });
 
-  test('run out to the end of a there-and-back line and back again', () => {
+  test('run out past the far stop, turn at the dead end, and come back', () => {
     const sim = new Simulation(street(6), undefined, { population: 0 });
     run(sim, [
-      { type: 'placeStop', x: 150, y: 62 },
-      { type: 'placeStop', x: 900, y: 62 },
-      { type: 'createLine', stops: [0, 1], loop: false },
+      { type: 'placeStop', x: 150, y: 62, side: -1 },
+      { type: 'placeStop', x: 900, y: 62, side: -1 },
+      { type: 'createLine', stops: [0, 1] },
       { type: 'setLineBuses', line: 0, count: 1 },
     ]);
     expect(sim.output().notices).toEqual([]);
@@ -152,9 +199,9 @@ describe('buses', () => {
   test('cost money to buy and run, and give some back when sold', () => {
     const sim = new Simulation(street(6), undefined, { population: 0 });
     run(sim, [
-      { type: 'placeStop', x: 150, y: 62 },
-      { type: 'placeStop', x: 900, y: 62 },
-      { type: 'createLine', stops: [0, 1], loop: false },
+      { type: 'placeStop', x: 150, y: 62, side: -1 },
+      { type: 'placeStop', x: 900, y: 62, side: -1 },
+      { type: 'createLine', stops: [0, 1] },
       { type: 'setLineBuses', line: 0, count: 3 },
     ]);
     const bought = START_MONEY - 2 * STOP_COST - 3 * BUS_COST;
@@ -172,9 +219,9 @@ describe('buses', () => {
   test('building goes on past zero money: no credit limit yet', () => {
     const sim = new Simulation(street(6), undefined, { population: 0 });
     run(sim, [
-      { type: 'placeStop', x: 150, y: 62 },
-      { type: 'placeStop', x: 900, y: 62 },
-      { type: 'createLine', stops: [0, 1], loop: false },
+      { type: 'placeStop', x: 150, y: 62, side: -1 },
+      { type: 'placeStop', x: 900, y: 62, side: -1 },
+      { type: 'createLine', stops: [0, 1] },
       { type: 'setLineBuses', line: 0, count: 20 },
     ]);
     const output = sim.output();
@@ -186,7 +233,7 @@ describe('buses', () => {
 
   test('a stop far from any street is refused', () => {
     const sim = new Simulation(street(3), undefined, { population: 0 });
-    run(sim, [{ type: 'placeStop', x: 300, y: 900 }]);
+    run(sim, [{ type: 'placeStop', x: 300, y: 900, side: 1 }]);
     const output = sim.output();
     expect(output.transit.stops).toEqual([]);
     expect(output.economy.money).toBe(START_MONEY);
@@ -208,14 +255,18 @@ describe('a line in a city', () => {
   const city = generateCity(7);
   const population = 3000;
 
-  /** Stops every 250 m on a diagonal, each on the middle of the nearest street. */
+  /**
+   * Stops every 250 m on a diagonal, each on the middle of the nearest
+   * street, on the kerb heading to the next one; then back through the
+   * middle ones from the other kerb.
+   */
   function lineCommands(sim: Simulation): Command[] {
     const net = sim.network;
-    const commands: Command[] = [];
+    const spots: { x: number; y: number; e: number }[] = [];
     for (let i = 0; i < 8; i++) {
       const x = 600 + i * 250;
       const y = 600 + i * 250;
-      let best = { d: Infinity, x, y };
+      let best = { d: Infinity, x, y, e: 0 };
       for (let e = 0; e < net.edgeCount; e++) {
         if ((net.carSpeed[2 * e] ?? 0) === 0) {
           continue;
@@ -226,13 +277,28 @@ describe('a line in a city', () => {
         const my = (net.y(a) + net.y(b)) / 2;
         const d = Math.hypot(mx - x, my - y);
         if (d < best.d) {
-          best = { d, x: mx, y: my };
+          best = { d, x: mx, y: my, e };
         }
       }
-      commands.push({ type: 'placeStop', x: best.x, y: best.y });
+      spots.push(best);
+    }
+    // 1 when the edge's from → to heads up the diagonal.
+    const outSide = (e: number): 1 | -1 => {
+      const a = net.tail[2 * e] ?? 0;
+      const b = net.head[2 * e] ?? 0;
+      return net.x(b) + net.y(b) > net.x(a) + net.y(a) ? 1 : -1;
+    };
+    const commands: Command[] = spots.map(({ x, y, e }) => ({
+      type: 'placeStop',
+      x,
+      y,
+      side: outSide(e),
+    }));
+    for (const { x, y, e } of spots.slice(1, -1).reverse()) {
+      commands.push({ type: 'placeStop', x, y, side: outSide(e) === 1 ? -1 : 1 });
     }
     commands.push(
-      { type: 'createLine', stops: [0, 1, 2, 3, 4, 5, 6, 7], loop: false },
+      { type: 'createLine', stops: Array.from({ length: 14 }, (_, i) => i) },
       { type: 'setLineBuses', line: 0, count: 6 },
     );
     return commands;
@@ -276,6 +342,38 @@ describe('a line in a city', () => {
     resumed.runUntil(end);
     expect(resumed.hash()).toBe(straight.hash());
   }, 30_000);
+
+  test('a version 4 save loads its stops on the right kerb and its lines as round trips', () => {
+    const sim = new Simulation(street(6), undefined, { population: 0 });
+    run(sim, [
+      { type: 'placeStop', x: 150, y: 62, side: -1 },
+      { type: 'placeStop', x: 900, y: 62, side: -1 },
+      { type: 'createLine', stops: [0, 1] },
+      { type: 'setLineBuses', line: 0, count: 2 },
+    ]);
+    const text = encodeSave({ city: sim.city, sim: sim.snapshot() });
+    const old = JSON.parse(text) as {
+      version: number;
+      sim: { transit: { stops: Record<string, unknown>[]; lines: Record<string, unknown>[] } };
+    };
+    old.version = 4;
+    for (const stop of old.sim.transit.stops) {
+      delete stop['side'];
+    }
+    for (const line of old.sim.transit.lines) {
+      line['loop'] = false;
+    }
+    const loaded = new Simulation(sim.city, decodeSave(JSON.stringify(old)).sim);
+    const view = loaded.output().transit;
+    expect(view.stops.map((s) => s.side)).toEqual([1, 1]);
+    expect(view.stops.map((s) => s.dir)).toEqual([0, 2 * 5]);
+    expect(view.lines).toHaveLength(1);
+    expect(view.lines[0]?.buses).toBe(2);
+    expect(Array.from(view.lines[0]?.edges ?? []).filter((d) => d === 0 || d === 10)).toEqual([
+      0, 10,
+    ]);
+    loaded.runUntil(loaded.tick + 100);
+  });
 
   test('a G2 save loads with no bus network', () => {
     const sim = new Simulation(street(3), undefined, { population: 20 });

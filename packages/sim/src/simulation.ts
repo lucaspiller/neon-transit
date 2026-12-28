@@ -756,7 +756,8 @@ export class Simulation {
     const dy = net.y(b) - ay;
     const len = Math.hypot(dx, dy) || 1;
     const half = STREET_WIDTH[(this.city.edges.kind[stop.edge] ?? 0) as StreetKind] / 2;
-    const side = (c & 1) === 1 ? half + PAVEMENT_OFFSET : -half - PAVEMENT_OFFSET;
+    // (-dy, dx) is left of from → to; a stop's side is 1 on the right kerb.
+    const side = -stop.side * (half + PAVEMENT_OFFSET);
     // Up to 6 m either side of the stop, by citizen.
     const spread = ((Math.imul(c, 0x9e3779b1) >>> 0) / 0x100000000 - 0.5) * 12;
     const t = Math.min(Math.max(stop.t + spread / len, 0), 1);

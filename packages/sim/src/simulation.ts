@@ -132,12 +132,14 @@ const DEMAND_DECAY = 0.5 ** (DEMAND_DECAY_EVERY / (DEMAND_HALF_LIFE_HOURS * TICK
 /** Cars keep this far right of the centre line, so the 2 directions read apart. */
 /** Cars drive this far right of the centre line, or half the half-width on narrow streets. */
 const CAR_LANE_OFFSET = 1.8;
+
 /** Drawn cars keep this far apart, nose to nose: a car and a gap. */
 const CAR_SPACING = 6.5;
-/** On two-lane streets the inner file of drawn cars is this much nearer the centre line... */
-const INNER_FILE_SHIFT = 3;
-/** ...but at least this far right of it. */
-const INNER_FILE_MIN_OFFSET = 0.6;
+/**
+ * On two-lane streets the second file of drawn cars is this much further
+ * toward the kerb than the first: a car's width (1.85 m at most) plus a gap.
+ */
+const KERB_FILE_SHIFT = 2.8;
 /** Drawn traffic stops this far short of the cross street's kerb. */
 const STOP_LINE_GAP = 1;
 /** Walkers walk this far outside the kerb, on the pavement the 3D streets draw. */
@@ -557,8 +559,7 @@ export class Simulation {
       let side: number;
       if (agentKind[i] !== AgentKind.walker) {
         const outer = Math.min(CAR_LANE_OFFSET, half / 2);
-        side =
-          drawFile[i] === 0 ? -outer : -Math.max(outer - INNER_FILE_SHIFT, INNER_FILE_MIN_OFFSET);
+        side = drawFile[i] === 0 ? -outer : -(outer + KERB_FILE_SHIFT);
       } else {
         const pavement = bridge ? half - BRIDGE_PAVEMENT_INSET : half + PAVEMENT_OFFSET;
         side = (((agentId[i] ?? 0) + street) & 1) === 1 ? pavement : -pavement;

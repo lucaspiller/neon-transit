@@ -1,7 +1,7 @@
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { bus, busStop, srgb, toGeometry } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import { heightAt, SEA_LEVEL } from '@neon-transit/core';
+import { heightAt, LANE_CHANGE, laneAt, SEA_LEVEL } from '@neon-transit/core';
 import {
   BufferAttribute,
   BufferGeometry,
@@ -85,7 +85,6 @@ export interface TransitDraft {
   /** From the last stop (or the cursor's) back to the first, closing the loop. */
   readonly closing?: TransitRoute | undefined;
   readonly colour: number;
-  readonly loop: boolean;
 }
 
 /** Where a stop would go: a point on a street's centre line and the kerb, 1 right of from → to, -1 left. */
@@ -244,7 +243,7 @@ export class TransitLayer {
     if (draft.points.length < 2) {
       return;
     }
-    const points = draft.loop ? [...draft.points, ...draft.points.slice(0, 1)] : draft.points;
+    const { points } = draft;
     const out = new RibbonWriter();
     const colour = srgb(draft.colour);
     for (let i = 0; i + 1 < points.length; i++) {
@@ -419,10 +418,18 @@ export class TransitLayer {
     legs.forEach((leg, k) => {
       const run = leg.length - 2 * leg.trim;
       const steps = Math.max(1, Math.ceil(run / ROUTE_STEP));
+      const alongs: number[] = [];
       for (let s = 0; s <= steps; s++) {
-        const f = s / steps;
-        const along = leg.trim + run * f;
-        const right = leg.enter + (leg.leave - leg.enter) * f;
+        alongs.push(leg.trim + (run * s) / steps);
+      }
+      // A sample where the lane change starts, so the band bends where the bus does.
+      const turn = leg.length - Math.min(LANE_CHANGE, leg.length);
+      if (leg.enter !== leg.leave && turn > leg.trim && turn < leg.length - leg.trim) {
+        alongs.push(turn);
+        alongs.sort((a, b) => a - b);
+      }
+      for (const along of alongs) {
+        const right = laneAt(leg.enter, leg.leave, along, leg.length);
         const x = leg.ax + leg.ux * along + leg.uy * right;
         const y = leg.ay + leg.uy * along - leg.ux * right;
         const t = along / leg.length;

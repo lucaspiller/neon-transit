@@ -160,7 +160,7 @@ export class Tools {
   }
 
   /** The line being drawn, for the map, or undefined. */
-  draft(): { points: { x: number; y: number }[]; colour: number; loop: boolean } | undefined {
+  draft(): { points: { x: number; y: number }[]; colour: number } | undefined {
     if (this.tool !== 'line' || this.draftStops.length === 0) {
       return undefined;
     }
@@ -171,7 +171,7 @@ export class Tools {
       }
       return { x: d.x, y: d.y };
     });
-    return { points, colour: this.view.nextLineColour, loop: false };
+    return { points, colour: this.view.nextLineColour };
   }
 
   /**

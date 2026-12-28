@@ -77,8 +77,6 @@ export interface MapTransitState {
 export interface MapDraft {
   readonly points: readonly { readonly x: number; readonly y: number }[];
   readonly colour: number;
-  /** Closes back to the first point. */
-  readonly loop: boolean;
 }
 
 /** The simulation arrays the map draws; the sim's output has this shape. */
@@ -1423,7 +1421,7 @@ function createTransit(): {
         return;
       }
       const colour = rgb(next.colour);
-      const pts = next.loop ? [...next.points, next.points[0] ?? { x: 0, y: 0 }] : next.points;
+      const pts = next.points;
       const segments: Segment[] = [];
       for (let i = 0; i + 1 < pts.length; i++) {
         const a = pts[i] ?? { x: 0, y: 0 };

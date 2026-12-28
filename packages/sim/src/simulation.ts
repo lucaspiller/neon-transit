@@ -329,12 +329,7 @@ export class Simulation {
 
   step(): void {
     const ctz = this.citizens;
-    while (this.pending.length > 0 && this.pending[0]?.tick === this.tickNow) {
-      const next = this.pending.shift();
-      if (next !== undefined) {
-        this.apply(next.command);
-      }
-    }
+    this.applyDue();
     if (this.rebuildNow || this.tickNow >= this.nextRouteTick) {
       this.routeInputs = this.captureRouteInputs();
       this.routes = this.build(this.routeInputs);
@@ -361,6 +356,20 @@ export class Simulation {
       }
     }
     this.tickNow++;
+  }
+
+  /**
+   * Applies the commands stamped for the current tick now, without moving
+   * time on, so building while paused shows at once. step() would apply them
+   * first thing anyway, so the run is the same either way.
+   */
+  applyDue(): void {
+    while (this.pending.length > 0 && this.pending[0]?.tick === this.tickNow) {
+      const next = this.pending.shift();
+      if (next !== undefined) {
+        this.apply(next.command);
+      }
+    }
   }
 
   runUntil(tick: number): void {

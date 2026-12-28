@@ -121,27 +121,56 @@ export function parseRecipe(text: string, file: string): Recipe {
   };
 }
 
+type Field = 'position' | 'boolean' | 'id' | 'ids' | 'count' | 'money';
+
+/** Each command's fields past its type, and what they must be. */
+const COMMAND_FIELDS: Readonly<Record<Command['type'], Readonly<Record<string, Field>>>> = {
+  closeStreet: { x: 'position', y: 'position', closed: 'boolean' },
+  placeStop: { x: 'position', y: 'position' },
+  removeStop: { stop: 'id' },
+  createLine: { stops: 'ids', loop: 'boolean' },
+  editLine: { line: 'id', stops: 'ids', loop: 'boolean' },
+  removeLine: { line: 'id' },
+  setLineBuses: { line: 'id', count: 'count' },
+  setLineFare: { line: 'id', fare: 'money' },
+};
+
+const FIELD_RULES: Readonly<Record<Field, [check: (v: unknown) => boolean, rule: string]>> = {
+  position: [(v) => typeof v === 'number' && Number.isFinite(v), 'a map position in metres'],
+  boolean: [(v) => typeof v === 'boolean', 'true or false'],
+  id: [(v) => Number.isInteger(v) && (v as number) >= 0, 'a whole number from 0'],
+  ids: [
+    (v) => Array.isArray(v) && v.every((id) => Number.isInteger(id) && (id as number) >= 0),
+    'an array of whole numbers from 0',
+  ],
+  count: [(v) => Number.isInteger(v) && (v as number) >= 0, 'a whole number from 0'],
+  money: [(v) => typeof v === 'number' && Number.isFinite(v) && v >= 0, 'a number from 0'],
+};
+
+function isCommandType(type: unknown): type is Command['type'] {
+  return typeof type === 'string' && Object.hasOwn(COMMAND_FIELDS, type);
+}
+
 function parseCommand(value: unknown, where: string, fail: (message: string) => never): Command {
   if (!isRecord(value)) {
     return fail(`${where} must be an object with a type`);
   }
   const { type } = value;
-  if (type !== 'closeStreet') {
-    return fail(`${where}.type "${String(type)}" isn't a command (known: closeStreet)`);
+  if (!isCommandType(type)) {
+    return fail(
+      `${where}.type "${String(type)}" isn't a command (known: ${Object.keys(COMMAND_FIELDS).join(', ')})`,
+    );
   }
-  const { x, y, closed } = value;
-  if (
-    typeof x !== 'number' ||
-    typeof y !== 'number' ||
-    !Number.isFinite(x) ||
-    !Number.isFinite(y)
-  ) {
-    fail(`${where}: x and y must be map positions in metres`);
+  const command: Record<string, unknown> = { type };
+  for (const [name, field] of Object.entries(COMMAND_FIELDS[type])) {
+    const [check, rule] = FIELD_RULES[field];
+    if (!check(value[name])) {
+      fail(`${where}.${name} must be ${rule}`);
+    }
+    command[name] = value[name];
   }
-  if (typeof closed !== 'boolean') {
-    fail(`${where}.closed must be true or false`);
-  }
-  return { type, x, y, closed };
+  // Checked field by field against COMMAND_FIELDS above.
+  return command as unknown as Command;
 }
 
 export function recipeEndTick(hours: number): number {

@@ -1,0 +1,105 @@
+import type { LineView, StopView, TransitView } from '@neon-transit/sim';
+import { describe, expect, test } from 'vitest';
+import { Tools } from './tools.ts';
+
+function stop(id: number, x: number): StopView {
+  return { id, x, y: 0, z: 0, edge: id, t: 0.5 };
+}
+
+function line(id: number, stops: number[], loop = false): LineView {
+  return {
+    id,
+    colour: 0xff00ff,
+    stops,
+    loop,
+    fare: 2,
+    buses: 0,
+    headway: Infinity,
+    roundTrip: Infinity,
+    points: Float32Array.of(0, 0, 0, 500, 0, 0),
+    edges: new Int32Array(0),
+  };
+}
+
+function network(stops: StopView[], lines: LineView[] = [], version = 1): TransitView {
+  return { version, stops, lines, nextLineColour: 0x00ffff };
+}
+
+const at = (x: number, y = 0): { x: number; y: number; street: { x: number; y: number } } => ({
+  x,
+  y,
+  street: { x, y: 0 },
+});
+
+describe('the line tool', () => {
+  test('clicks on stops in order, then the last again, make a there-and-back line', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0), stop(1, 200), stop(2, 400)]));
+    tools.setTool('line');
+    expect(tools.click(at(2), false, 10)).toEqual([]);
+    expect(tools.click(at(198), false, 10)).toEqual([]);
+    expect(tools.click(at(401), false, 10)).toEqual([]);
+    expect(tools.draft()?.points).toHaveLength(3);
+    expect(tools.click(at(400), false, 10)).toEqual([
+      { type: 'createLine', stops: [0, 1, 2], loop: false },
+    ]);
+    // Selected once the sim has made it.
+    tools.update(network([stop(0, 0), stop(1, 200), stop(2, 400)], [line(5, [0, 1, 2])], 2));
+    expect(tools.selection.line).toBe(5);
+  });
+
+  test('clicking the first stop again closes a loop', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0), stop(1, 200), stop(2, 400)]));
+    tools.setTool('line');
+    for (const x of [0, 200, 400]) {
+      tools.click(at(x), false, 10);
+    }
+    expect(tools.click(at(0), false, 10)).toEqual([
+      { type: 'createLine', stops: [0, 1, 2], loop: true },
+    ]);
+  });
+
+  test('a click on a bare street places a stop and uses it once it shows', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0)]));
+    tools.setTool('line');
+    tools.click(at(0), false, 10);
+    expect(tools.click(at(300, 5), false, 10)).toEqual([{ type: 'placeStop', x: 300, y: 0 }]);
+    tools.update(network([stop(0, 0), stop(1, 301)], [], 2));
+    expect(tools.key('Enter')).toEqual([{ type: 'createLine', stops: [0, 1], loop: false }]);
+  });
+
+  test('a stop the sim refused drops out of the draft', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0)]));
+    tools.setTool('line');
+    tools.click(at(0), false, 10);
+    tools.click(at(300), false, 10);
+    for (let i = 0; i < 5; i++) {
+      tools.update(network([stop(0, 0)]));
+    }
+    expect(tools.draft()?.points).toHaveLength(1);
+    expect(tools.key('Enter')).toEqual([]);
+  });
+});
+
+describe('the other tools', () => {
+  test('stops go on the street point, and shift-click takes them off', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0)]));
+    tools.setTool('stop');
+    expect(tools.click(at(250, 8), false, 10)).toEqual([{ type: 'placeStop', x: 250, y: 0 }]);
+    expect(tools.click(at(3), true, 10)).toEqual([{ type: 'removeStop', stop: 0 }]);
+    expect(tools.click(at(3), false, 10)).toEqual([]);
+  });
+
+  test('looking selects the line under the cursor', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0), stop(1, 500)], [line(3, [0, 1])]));
+    tools.click(at(250, 4), false, 10);
+    expect(tools.selectedLine()?.id).toBe(3);
+    tools.click(at(250, 40), false, 10);
+    expect(tools.selectedLine()).toBeUndefined();
+  });
+});

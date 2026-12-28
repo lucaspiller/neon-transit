@@ -20,7 +20,8 @@ body {
   cursor: crosshair;
 }
 
-#hud {
+#hud,
+#line-panel {
   position: fixed;
   top: 12px;
   left: 12px;
@@ -37,10 +38,69 @@ body {
 }
 
 #hud[hidden],
+#line-panel[hidden],
 #map[hidden],
 #city[hidden],
 #error[hidden] {
   display: none;
+}
+
+#line-panel {
+  top: auto;
+  bottom: 12px;
+  min-width: 220px;
+}
+
+#line-panel .row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+#line-panel .label {
+  width: 48px;
+}
+
+#line-panel button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid rgb(25 230 255 / 40%);
+  border-radius: 4px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+#line-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  box-shadow: 0 0 8px currentcolor;
+}
+
+#money.debt {
+  color: #ff3350;
+}
+
+#notices {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+#notices div {
+  padding: 6px 10px;
+  color: #ffd0f4;
+  background: rgb(40 0 30 / 85%);
+  border: 1px solid rgb(255 43 214 / 60%);
+  border-radius: 4px;
+  font-size: 12px;
 }
 
 #hud .title {

@@ -35,6 +35,8 @@ import {
   BUS_COST,
   BUS_HOURLY_COST,
   BUS_RESALE,
+  BUS_HOLD_MAX,
+  BUS_HOLD_SHARE,
   BUS_TOP_SPEED,
   CREDIT_LIMIT,
   DEFAULT_FARE,
@@ -113,6 +115,8 @@ export interface TransitView {
   readonly version: number;
   readonly stops: readonly StopView[];
   readonly lines: readonly LineView[];
+  /** The colour the next line made will get, for drawing it before it exists. */
+  readonly nextLineColour: number;
 }
 
 export interface Economy {
@@ -691,7 +695,9 @@ export class BusNetwork {
     this.setList(this.queues, stopId, left);
     this.setList(this.riders, busId, staying);
     b.load[i] = staying.length;
-    b.dwell[i] = moved > 0 ? seconds(DWELL_BASE + DWELL_PER_PASSENGER * moved) : 0;
+    const doors = moved > 0 ? DWELL_BASE + DWELL_PER_PASSENGER * moved : 0;
+    const dwell = Math.max(doors, this.holdFor(i, line));
+    b.dwell[i] = dwell > 0 ? seconds(dwell) : 0;
     b.visit[i] = (v + 1) % K;
     // `served` holds the next visit off until the bus leaves this segment,
     // unless it's further along this same one.
@@ -700,6 +706,40 @@ export class BusNetwork {
       (path.visitAlong[(v + 1) % K] ?? 0) > (path.visitAlong[v] ?? 0);
     const flags = b.flags[i] ?? 0;
     b.flags[i] = sameSegAhead ? flags & ~BusFlag.served : flags | BusFlag.served;
+  }
+
+  /**
+   * Seconds bus i should hold at a stop to even out its line: enough to drop
+   * back towards an even spacing behind the bus ahead, at a typical bus
+   * speed, capped. From positions only, so a reloaded save holds the same.
+   */
+  private holdFor(i: number, line: LineState): number {
+    const b = this.buses;
+    const starts = this.paths.get(line.id)?.starts;
+    if (starts === undefined) {
+      return 0;
+    }
+    const total = starts[line.path.edges.length] ?? 0;
+    const at = (j: number): number => (starts[b.seg[j] ?? 0] ?? 0) + (b.along[j] ?? 0);
+    const here = at(i);
+    let ahead = Infinity;
+    let count = 0;
+    for (let j = 0; j < b.count; j++) {
+      if (b.line[j] !== line.id) {
+        continue;
+      }
+      count++;
+      if (j !== i) {
+        const gap = (((at(j) - here) % total) + total) % total;
+        // A bus level with this one counts as ahead only if it came first.
+        ahead = Math.min(ahead, gap > 0 || j < i ? gap : total);
+      }
+    }
+    if (count < 2 || total <= 0) {
+      return 0;
+    }
+    const short = BUS_HOLD_SHARE * (total / count) - ahead;
+    return short > 0 ? Math.min(short / (0.6 * BUS_TOP_SPEED), BUS_HOLD_MAX) : 0;
   }
 
   private rightWay(line: LineState, v: number, toStop: number): boolean {
@@ -992,7 +1032,12 @@ export class BusNetwork {
         edges: Int32Array.from(edges),
       };
     });
-    this.view = { version: this.version, stops, lines };
+    this.view = {
+      version: this.version,
+      stops,
+      lines,
+      nextLineColour: LINE_COLOURS[this.nextLineId % LINE_COLOURS.length] ?? 0xffffff,
+    };
     return this.view;
   }
 

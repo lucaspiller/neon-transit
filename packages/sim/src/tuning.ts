@@ -163,6 +163,14 @@ export const BUS_CAR_EQUIVALENT = 2;
 export const DWELL_BASE = 4 / MOVEMENT_SPEED;
 /** ...plus this per passenger getting on or off. */
 export const DWELL_PER_PASSENGER = 1.2 / MOVEMENT_SPEED;
+/**
+ * Buses left alone bunch up: the one behind a late bus finds fewer people
+ * and catches it. A bus closer than this share of an even spacing behind
+ * the one ahead holds at the stop to drop back...
+ */
+export const BUS_HOLD_SHARE = 0.8;
+/** ...for up to this many seconds a stop. */
+export const BUS_HOLD_MAX = 40 / MOVEMENT_SPEED;
 /** A stop snaps to the nearest street within this many metres; further away the click is refused. */
 export const STOP_SNAP = 60;
 /** Lines take their colour from this list in turn. */

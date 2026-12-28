@@ -33,6 +33,7 @@ import {
   DEFAULT_POPULATION,
   DEMAND_HALF_LIFE_HOURS,
   GIVE_UP_WAIT,
+  LANES,
   STUCK_PUSH,
   ZONE_SIZE,
   INITIAL_PARKED_SHARE,
@@ -133,12 +134,46 @@ const DEMAND_DECAY = 0.5 ** (DEMAND_DECAY_EVERY / (DEMAND_HALF_LIFE_HOURS * TICK
 const CAR_LANE_OFFSET = 1.8;
 /** Drawn cars keep this far apart, nose to nose: a car and a gap. */
 const CAR_SPACING = 6.5;
+/** On two-lane streets the inner file of drawn cars is this much nearer the centre line... */
+const INNER_FILE_SHIFT = 3;
+/** ...but at least this far right of it. */
+const INNER_FILE_MIN_OFFSET = 0.6;
 /** Drawn traffic stops this far short of the cross street's kerb. */
 const STOP_LINE_GAP = 1;
 /** Walkers walk this far outside the kerb, on the pavement the 3D streets draw. */
 const PAVEMENT_OFFSET = 1;
 /** On bridges the pavement is inside the parapets: this far in from the deck edge. */
 const BRIDGE_PAVEMENT_INSET = 0.5;
+
+/**
+ * Spaces one file of cars, front first, in metres along the segment: each at
+ * most where the model has it and CAR_SPACING behind the one ahead, or closer
+ * when the file doesn't fit between start and end, so none share a spot.
+ */
+function spaceQueue(
+  queue: readonly number[],
+  along: Float64Array,
+  start: number,
+  end: number,
+): void {
+  const count = queue.length;
+  if (count === 0) {
+    return;
+  }
+  const gap = Math.min(CAR_SPACING, (end - start) / count);
+  let ahead = Infinity;
+  for (const i of queue) {
+    ahead = Math.min(along[i] ?? 0, ahead - gap);
+    along[i] = ahead;
+  }
+  // From the back: nobody behind the start, and the gap kept going forward.
+  let behind = start - gap;
+  for (let k = count - 1; k >= 0; k--) {
+    const i = queue[k] ?? 0;
+    behind = Math.max(along[i] ?? 0, behind + gap);
+    along[i] = behind;
+  }
+}
 
 /** The ground or the sea surface, the same as the 3D view's streets and doors. */
 function groundAt(city: City, x: number, y: number): number {
@@ -474,7 +509,8 @@ export class Simulation {
     }
 
     // Cars queue nose to tail back from the stop line instead of sharing a
-    // spot; a queue longer than the segment stacks at its start. Drawing only.
+    // spot, in one file per lane; a file too long for the segment spreads
+    // evenly over it. Drawing only: the model counts cars, not places.
     const cars = onEdge.filter((i) => agentKind[i] !== AgentKind.walker);
     cars.sort(
       (p, q) =>
@@ -482,14 +518,25 @@ export class Simulation {
         (drawAlong[q] ?? 0) - (drawAlong[p] ?? 0) ||
         (agentId[p] ?? 0) - (agentId[q] ?? 0),
     );
-    for (let k = 1; k < cars.length; k++) {
-      const p = cars[k - 1] ?? 0;
-      const q = cars[k] ?? 0;
-      if (drawEdge[p] === drawEdge[q]) {
-        const floor = this.drawSpan(drawEdge[q] ?? 0).start;
-        const limit = Math.max((drawAlong[p] ?? 0) - CAR_SPACING, floor);
-        drawAlong[q] = Math.min(drawAlong[q] ?? 0, limit);
+    const drawFile = new Uint8Array(agentX.length);
+    for (let first = 0; first < cars.length;) {
+      const e = drawEdge[cars[first] ?? 0] ?? 0;
+      let last = first;
+      while (last < cars.length && drawEdge[cars[last] ?? 0] === e) {
+        last++;
       }
+      const lanes = LANES[(this.city.edges.kind[e >> 1] ?? 0) as StreetKind];
+      const span = this.drawSpan(e);
+      for (let file = 0; file < lanes; file++) {
+        const queue: number[] = [];
+        for (let k = first + file; k < last; k += lanes) {
+          const i = cars[k] ?? 0;
+          drawFile[i] = file;
+          queue.push(i);
+        }
+        spaceQueue(queue, drawAlong, span.start, span.end);
+      }
+      first = last;
     }
     for (const i of onEdge) {
       const e = drawEdge[i] ?? 0;
@@ -509,7 +556,9 @@ export class Simulation {
       const bridge = ((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) !== 0;
       let side: number;
       if (agentKind[i] !== AgentKind.walker) {
-        side = -Math.min(CAR_LANE_OFFSET, half / 2);
+        const outer = Math.min(CAR_LANE_OFFSET, half / 2);
+        side =
+          drawFile[i] === 0 ? -outer : -Math.max(outer - INNER_FILE_SHIFT, INNER_FILE_MIN_OFFSET);
       } else {
         const pavement = bridge ? half - BRIDGE_PAVEMENT_INSET : half + PAVEMENT_OFFSET;
         side = (((agentId[i] ?? 0) + street) & 1) === 1 ? pavement : -pavement;
@@ -601,7 +650,7 @@ export class Simulation {
     return d > 0 ? { x: nx + (dx / d) * r, y: ny + (dy / d) * r } : { x: nx, y: ny };
   }
 
-  /** Per node: half the widest street meeting there plus a gap; 0 where a street just bends. */
+  /** Per node: half the widest street meeting there plus a gap; less where a street just bends. */
   private junctionClearance(): Float64Array {
     this.junctionKerb();
     return this.clearance ?? new Float64Array(0);
@@ -626,8 +675,11 @@ export class Simulation {
       const kerb = new Float64Array(clear.length);
       for (let node = 0; node < clear.length; node++) {
         kerb[node] = (clear[node] ?? 0) - STOP_LINE_GAP + PAVEMENT_OFFSET;
-        if ((degree[node] ?? 0) <= 2) {
-          clear[node] = 0;
+        const d = degree[node] ?? 0;
+        if (d <= 2) {
+          // A bend: half a car's spacing either side, so the last car of
+          // one segment and the first of the next don't meet at the node.
+          clear[node] = d === 2 ? CAR_SPACING / 2 : 0;
         }
       }
       this.clearance = clear;

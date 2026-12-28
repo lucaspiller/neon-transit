@@ -1,8 +1,11 @@
-import type { City, RngState } from '@neon-transit/core';
+import type { City, RngState, StreetKind } from '@neon-transit/core';
 import {
   createRng,
   Hasher,
   heightAt,
+  SEA_LEVEL,
+  STREET_WIDTH,
+  StreetFlag,
   nextFloat,
   SECONDS_PER_TICK,
   TICKS_PER_HOUR,
@@ -92,7 +95,7 @@ export interface SimOutput {
    * a car's look).
    */
   readonly agentId: Int32Array;
-  /** Height in metres: node heights along the edge (bridge decks), the terrain on door legs. */
+  /** Height in metres: the bridge deck (node heights along the edge) or the ground (at least sea level). */
   readonly agentZ: Float32Array;
   /** Travel direction in radians, atan2(dy, dx); 0 for someone waiting at a node. */
   readonly agentHeading: Float32Array;
@@ -126,7 +129,17 @@ export interface SimOptions {
 const DEMAND_DECAY_EVERY = 25;
 const DEMAND_DECAY = 0.5 ** (DEMAND_DECAY_EVERY / (DEMAND_HALF_LIFE_HOURS * TICKS_PER_HOUR));
 /** Cars keep this far right of the centre line, so the 2 directions read apart. */
-const CAR_OFFSET = 2.5;
+/** Cars drive this far right of the centre line, or half the half-width on narrow streets. */
+const CAR_LANE_OFFSET = 1.8;
+/** Walkers walk this far outside the kerb, on the pavement the 3D streets draw. */
+const PAVEMENT_OFFSET = 1;
+/** On bridges the pavement is inside the parapets: this far in from the deck edge. */
+const BRIDGE_PAVEMENT_INSET = 0.5;
+
+/** The ground or the sea surface, the same as the 3D view's streets and doors. */
+function groundAt(city: City, x: number, y: number): number {
+  return Math.max(heightAt(city, x, y), SEA_LEVEL);
+}
 
 export class Simulation {
   readonly city: City;
@@ -416,7 +429,7 @@ export class Simulation {
         const s = phase === Phase.doorOut ? t : 1 - t;
         x = lx + (ox - lx) * s;
         y = ly + (oy - ly) * s;
-        z = heightAt(this.city, x, y);
+        z = groundAt(this.city, x, y);
         heading =
           phase === Phase.doorOut ? Math.atan2(oy - ly, ox - lx) : Math.atan2(ly - oy, lx - ox);
       } else {
@@ -425,7 +438,7 @@ export class Simulation {
           const node = ctz.node[c] ?? 0;
           x = net.x(node);
           y = net.y(node);
-          z = heightAt(this.city, x, y);
+          z = groundAt(this.city, x, y);
         } else {
           const a = net.tail[e] ?? 0;
           const b = net.head[e] ?? 0;
@@ -434,15 +447,29 @@ export class Simulation {
           const dx = net.x(b) - ax;
           const dy = net.y(b) - ay;
           const t = Math.min((ctz.along[c] ?? 0) / net.lengthOf(e), 1);
-          x = ax + dx * t;
-          y = ay + dy * t;
-          const az = nodeZ[a] ?? 0;
-          z = az + ((nodeZ[b] ?? 0) - az) * t;
           heading = Math.atan2(dy, dx);
+          // Sideways from the centre line, + to the left of travel: cars keep
+          // right in their lane, walkers take a pavement (one side per leg,
+          // by citizen and street, so nobody hops kerbs).
+          const street = e >> 1;
+          const half = STREET_WIDTH[(this.city.edges.kind[street] ?? 0) as StreetKind] / 2;
+          const bridge = ((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) !== 0;
+          let side: number;
           if (phase === Phase.drive) {
-            const len = Math.hypot(dx, dy) || 1;
-            x += (dy / len) * CAR_OFFSET;
-            y -= (dx / len) * CAR_OFFSET;
+            side = -Math.min(CAR_LANE_OFFSET, half / 2);
+          } else {
+            const pavement = bridge ? half - BRIDGE_PAVEMENT_INSET : half + PAVEMENT_OFFSET;
+            side = ((c + street) & 1) === 1 ? pavement : -pavement;
+          }
+          const len = Math.hypot(dx, dy) || 1;
+          x = ax + dx * t - (dy / len) * side;
+          y = ay + dy * t + (dx / len) * side;
+          // The street surface there: the deck on bridges, the ground elsewhere.
+          if (bridge) {
+            const az = nodeZ[a] ?? 0;
+            z = az + ((nodeZ[b] ?? 0) - az) * t;
+          } else {
+            z = groundAt(this.city, x, y);
           }
         }
       }

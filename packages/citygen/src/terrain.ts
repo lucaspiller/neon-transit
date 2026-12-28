@@ -226,7 +226,14 @@ function carveRiver(
   }
 }
 
-/** Distance from each grid sample to a polyline, Infinity beyond `reach`. */
+/** Segments of the polyline that share one scan of the grid. */
+const CHUNK = 8;
+
+/**
+ * Distance from each grid sample to a polyline, Infinity beyond `reach`.
+ * Segments are short next to `reach`, so runs of them share a box, and a
+ * sample skips a run whose box is further than the nearest segment so far.
+ */
 function polylineDistanceGrid(
   line: number[],
   samples: number,
@@ -234,28 +241,48 @@ function polylineDistanceGrid(
   reach: number,
 ): Float64Array {
   const d2 = new Float64Array(samples * samples).fill(Infinity);
-  for (let k = 0; k + 3 < line.length; k += 2) {
-    const ax = line[k] ?? 0;
-    const ay = line[k + 1] ?? 0;
-    const bx = line[k + 2] ?? 0;
-    const by = line[k + 3] ?? 0;
-    const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach) / step));
-    const i1 = Math.min(samples - 1, Math.ceil((Math.max(ax, bx) + reach) / step));
-    const j0 = Math.max(0, Math.floor((Math.min(ay, by) - reach) / step));
-    const j1 = Math.min(samples - 1, Math.ceil((Math.max(ay, by) + reach) / step));
-    const dx = bx - ax;
-    const dy = by - ay;
-    const len2 = dx * dx + dy * dy;
+  for (let start = 0; start + 3 < line.length; start += CHUNK * 2) {
+    const end = Math.min(line.length, start + CHUNK * 2 + 2);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let k = start; k + 1 < end; k += 2) {
+      minX = Math.min(minX, line[k] ?? 0);
+      maxX = Math.max(maxX, line[k] ?? 0);
+      minY = Math.min(minY, line[k + 1] ?? 0);
+      maxY = Math.max(maxY, line[k + 1] ?? 0);
+    }
+    const i0 = Math.max(0, Math.floor((minX - reach) / step));
+    const i1 = Math.min(samples - 1, Math.ceil((maxX + reach) / step));
+    const j0 = Math.max(0, Math.floor((minY - reach) / step));
+    const j1 = Math.min(samples - 1, Math.ceil((maxY + reach) / step));
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
         const x = i * step;
         const y = j * step;
-        const t = len2 === 0 ? 0 : Math.min(Math.max(((x - ax) * dx + (y - ay) * dy) / len2, 0), 1);
-        const v = (x - ax - dx * t) ** 2 + (y - ay - dy * t) ** 2;
         const idx = j * samples + i;
-        if (v < (d2[idx] ?? Infinity)) {
-          d2[idx] = v;
+        let best = d2[idx] ?? Infinity;
+        // Nothing in this run's box can beat what's found already.
+        const ox = Math.max(minX - x, 0, x - maxX);
+        const oy = Math.max(minY - y, 0, y - maxY);
+        if (ox * ox + oy * oy > best * (1 + 1e-9)) {
+          continue;
         }
+        for (let k = start; k + 3 < end; k += 2) {
+          const ax = line[k] ?? 0;
+          const ay = line[k + 1] ?? 0;
+          const dx = (line[k + 2] ?? 0) - ax;
+          const dy = (line[k + 3] ?? 0) - ay;
+          const len2 = dx * dx + dy * dy;
+          const t =
+            len2 === 0 ? 0 : Math.min(Math.max(((x - ax) * dx + (y - ay) * dy) / len2, 0), 1);
+          const v = (x - ax - dx * t) ** 2 + (y - ay - dy * t) ** 2;
+          if (v < best) {
+            best = v;
+          }
+        }
+        d2[idx] = best;
       }
     }
   }
@@ -324,7 +351,11 @@ export function smoothstep(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Binary min-heap of (id, priority); ties pop in insertion order. */
+/**
+ * Binary min-heap of (id, priority); ties pop in insertion order. Sifts move
+ * a hole rather than swapping, and compare (key, order) pairs directly: it
+ * sits in the inner loop of every route and shortest path.
+ */
 export class MinHeap {
   private readonly ids: number[] = [];
   private readonly keys: number[] = [];
@@ -336,10 +367,26 @@ export class MinHeap {
   }
 
   push(id: number, key: number): void {
-    this.ids.push(id);
-    this.keys.push(key);
-    this.order.push(this.counter++);
-    this.up(this.ids.length - 1);
+    const { ids, keys, order } = this;
+    const o = this.counter++;
+    let k = ids.length;
+    ids.push(id);
+    keys.push(key);
+    order.push(o);
+    while (k > 0) {
+      const p = (k - 1) >> 1;
+      const kp = keys[p] ?? 0;
+      if (key > kp || (key === kp && o > (order[p] ?? 0))) {
+        break;
+      }
+      ids[k] = ids[p] ?? 0;
+      keys[k] = kp;
+      order[k] = order[p] ?? 0;
+      k = p;
+    }
+    ids[k] = id;
+    keys[k] = key;
+    order[k] = o;
   }
 
   peekKey(): number {
@@ -347,63 +394,42 @@ export class MinHeap {
   }
 
   pop(): number {
-    const top = this.ids[0] ?? -1;
-    const lastId = this.ids.pop() ?? -1;
-    const lastKey = this.keys.pop() ?? 0;
-    const lastOrder = this.order.pop() ?? 0;
-    if (this.ids.length > 0) {
-      this.ids[0] = lastId;
-      this.keys[0] = lastKey;
-      this.order[0] = lastOrder;
-      this.down(0);
+    const { ids, keys, order } = this;
+    const top = ids[0] ?? -1;
+    const id = ids.pop() ?? -1;
+    const key = keys.pop() ?? 0;
+    const o = order.pop() ?? 0;
+    const n = ids.length;
+    if (n === 0) {
+      return top;
     }
-    return top;
-  }
-
-  private less(a: number, b: number): boolean {
-    const ka = this.keys[a] ?? 0;
-    const kb = this.keys[b] ?? 0;
-    return ka < kb || (ka === kb && (this.order[a] ?? 0) < (this.order[b] ?? 0));
-  }
-
-  private swap(a: number, b: number): void {
-    for (const arr of [this.ids, this.keys, this.order]) {
-      const t = arr[a] ?? 0;
-      arr[a] = arr[b] ?? 0;
-      arr[b] = t;
-    }
-  }
-
-  private up(i: number): void {
-    let k = i;
-    while (k > 0) {
-      const p = (k - 1) >> 1;
-      if (!this.less(k, p)) {
-        break;
-      }
-      this.swap(k, p);
-      k = p;
-    }
-  }
-
-  private down(i: number): void {
-    let k = i;
-    const n = this.ids.length;
+    let k = 0;
     for (;;) {
       const l = k * 2 + 1;
-      const r = l + 1;
-      let m = k;
-      if (l < n && this.less(l, m)) {
-        m = l;
-      }
-      if (r < n && this.less(r, m)) {
-        m = r;
-      }
-      if (m === k) {
+      if (l >= n) {
         break;
       }
-      this.swap(k, m);
+      const r = l + 1;
+      let m = l;
+      if (r < n) {
+        const kl = keys[l] ?? 0;
+        const kr = keys[r] ?? 0;
+        if (kr < kl || (kr === kl && (order[r] ?? 0) < (order[l] ?? 0))) {
+          m = r;
+        }
+      }
+      const km = keys[m] ?? 0;
+      if (key < km || (key === km && o < (order[m] ?? 0))) {
+        break;
+      }
+      ids[k] = ids[m] ?? 0;
+      keys[k] = km;
+      order[k] = order[m] ?? 0;
       k = m;
     }
+    ids[k] = id;
+    keys[k] = key;
+    order[k] = o;
+    return top;
   }
 }

@@ -9,7 +9,6 @@ import { chaikin, MinHeap } from './terrain.ts';
 
 /** Grid the router plans major roads on. */
 const CELL = 15;
-
 interface RouteOptions {
   /** Extra cost per water cell crossed; Infinity forbids water. */
   readonly waterCost: number;
@@ -93,6 +92,7 @@ export class Router {
     heap.push(start, 0);
     const free = 8; // cells around the ends that ignore repel
     while (heap.size > 0) {
+      const key = heap.peekKey();
       const cur = heap.pop();
       if (cur === goal) {
         break;
@@ -100,11 +100,16 @@ export class Router {
       const ci = cur % n;
       const cj = Math.floor(cur / n);
       const base = dist[cur] ?? 0;
+      // A stale entry: this cell was settled from a cheaper one already.
+      if (key > base + Math.hypot(ci - gi, cj - gj) * CELL * 1.6) {
+        continue;
+      }
       for (let dj = -1; dj <= 1; dj++) {
         for (let di = -1; di <= 1; di++) {
           if (di === 0 && dj === 0) {
             continue;
           }
+          const len = Math.hypot(di, dj) * CELL;
           const ni = ci + di;
           const nj = cj + dj;
           if (ni < 0 || nj < 0 || ni >= n || nj >= n) {
@@ -120,7 +125,6 @@ export class Router {
           ) {
             continue;
           }
-          const len = Math.hypot(di, dj) * CELL;
           // Bridges are level: steps onto, over or off water pay no grade.
           const wet = this.water[k] === 1 || this.water[cur] === 1;
           const grade = wet ? 0 : Math.abs((this.height[k] ?? 0) - (this.height[cur] ?? 0)) / len;

@@ -664,6 +664,15 @@ function checkLotsTouchStreets(city: City, streets: EdgeGrid, report: Report): v
       }
       const [ax, ay, bx, by] = streets.segment(e);
       const limit = halfWidth(edges.kind[e] ?? 0) - KERB_SLACK;
+      // Boxes further apart than the limit: the shapes are too.
+      if (
+        Math.min(ax, bx) >= maxX + limit ||
+        Math.max(ax, bx) <= minX - limit ||
+        Math.min(ay, by) >= maxY + limit ||
+        Math.max(ay, by) <= minY - limit
+      ) {
+        return;
+      }
       const d = polygonSegmentDistance(ring, ax, ay, bx, by);
       if (d < limit) {
         intruded = true;
@@ -819,10 +828,11 @@ function checkCoverage(city: City, report: Report): void {
     }
   }
   const fields = createFields(city.terrain.heights, city.terrain.samples, city.size);
-  const airports: number[][] = [];
+  const airports: { ring: number[]; box: [number, number, number, number] }[] = [];
   city.blocks.kind.forEach((k, b) => {
     if (k === BlockKind.airport) {
-      airports.push(ringOf(city.blocks.polygons, b));
+      const ring = ringOf(city.blocks.polygons, b);
+      airports.push({ ring, box: ringBounds(ring) });
     }
   });
   let land = 0;
@@ -835,7 +845,10 @@ function checkCoverage(city: City, report: Report): void {
       if (
         fields.water(x, y) ||
         fields.slope(x, y) > MAX_BUILD_SLOPE ||
-        airports.some((ring) => pointInRing(ring, x, y))
+        airports.some(
+          ({ ring, box: [x0, y0, x1, y1] }) =>
+            x >= x0 && x <= x1 && y >= y0 && y <= y1 && pointInRing(ring, x, y),
+        )
       ) {
         continue;
       }

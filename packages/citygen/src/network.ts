@@ -59,13 +59,15 @@ function isStairs(s: Streets, e: number): boolean {
 /**
  * Shortest paths from the nearest of `starts` over the edges `cost` allows
  * (Infinity bars an edge). Returns distances and the edge each node was
- * reached by.
+ * reached by. With a `target`, stops once that is reached: its distance
+ * and path are final, the rest may not be.
  */
 export function shortestPaths(
   s: Streets,
   around: readonly (readonly number[])[],
   starts: readonly number[],
   cost: (e: number) => number,
+  target = -1,
 ): { dist: Float64Array; via: Int32Array } {
   const n = s.nodes.x.length;
   const dist = new Float64Array(n).fill(Infinity);
@@ -80,6 +82,9 @@ export function shortestPaths(
     const v = heap.pop();
     if (d > (dist[v] ?? Infinity)) {
       continue;
+    }
+    if (v === target) {
+      break;
     }
     for (const e of around[v] ?? []) {
       const c = cost(e);
@@ -132,20 +137,27 @@ export function linkDistricts(
   const major = (e: number): number => (isMajor(streets, e) ? edgeLength(streets, e) : Infinity);
   // Upgrading: main roads are cheapest, then streets; lanes, steep climbs
   // and stairs are avoided so the new avenues stay drivable.
+  // Length and grade per edge, once: only the kind changes as roads are upgraded.
+  const lengths = new Float64Array(edges.from.length);
+  const grades = new Float64Array(edges.from.length);
+  for (let e = 0; e < edges.from.length; e++) {
+    const len = edgeLength(streets, e);
+    const a = edges.from[e] ?? 0;
+    const b = edges.to[e] ?? 0;
+    lengths[e] = len;
+    grades[e] =
+      Math.abs(
+        height(nodes.x[b] ?? 0, nodes.y[b] ?? 0) - height(nodes.x[a] ?? 0, nodes.y[a] ?? 0),
+      ) / Math.max(len, 1);
+  }
   const upgrade = (e: number): number => {
     if (isStairs(streets, e)) {
       return Infinity;
     }
-    const len = edgeLength(streets, e);
-    const a = edges.from[e] ?? 0;
-    const b = edges.to[e] ?? 0;
-    const grade =
-      Math.abs(
-        height(nodes.x[b] ?? 0, nodes.y[b] ?? 0) - height(nodes.x[a] ?? 0, nodes.y[a] ?? 0),
-      ) / Math.max(len, 1);
+    const len = lengths[e] ?? 0;
     const kind = edges.kind[e] ?? 0;
     const factor = kind >= StreetKind.avenue ? 0.6 : kind === StreetKind.street ? 1 : 1.6;
-    return len * factor * (1 + Math.max(0, grade - 0.06) * 25);
+    return len * factor * (1 + Math.max(0, (grades[e] ?? 0) - 0.06) * 25);
   };
   const promote = (end: number, via: Int32Array): void => {
     for (let v = end, guard = 0; via[v] !== -1 && guard < nodes.x.length; guard++) {
@@ -185,11 +197,11 @@ export function linkDistricts(
     if (from < 0 || to < 0) {
       continue;
     }
-    const now = shortestPaths(streets, around, [from], major).dist[to] ?? Infinity;
+    const now = shortestPaths(streets, around, [from], major, to).dist[to] ?? Infinity;
     if (now <= straight * GOOD_ENOUGH) {
       continue;
     }
-    promote(to, shortestPaths(streets, around, [from], upgrade).via);
+    promote(to, shortestPaths(streets, around, [from], upgrade, to).via);
   }
 
   // Loose ends of main road (a radial that stops in a quarter) join the
@@ -269,6 +281,11 @@ export function majorComponents(
  * metres, and how much longer than the straight line the street path may be
  * before a new road is laid. Fine for quarters, coarse for districts.
  */
+/**
+ * The new road must beat min(detour now x 0.7, 1.6), so any detour past
+ * 1.6 / 0.7 = 2.29 decides the same; distances past this are not needed.
+ */
+const CAP_DETOUR = 2.3;
 const GAP_SCALES = [
   { spacing: 400, detour: 1.8 },
   { spacing: 900, detour: 1.6 },
@@ -300,8 +317,8 @@ function closeGapsAt(g: Graph, f: Fields, router: Router, spacing: number, detou
     if (from < 0) {
       return;
     }
-    let dist = graphDistances(g, from);
     // The neighbours east, north-west, north and north-east: each pair once.
+    const targets: number[] = [];
     for (const [di, dj] of [
       [1, 0],
       [-1, 1],
@@ -310,13 +327,25 @@ function closeGapsAt(g: Graph, f: Fields, router: Router, spacing: number, detou
     ] as const) {
       const ci = (i % cols) + di;
       const cj = Math.floor(i / cols) + dj;
-      if (ci < 0 || ci >= cols || cj >= cols) {
-        continue;
+      if (ci >= 0 && ci < cols && cj < cols) {
+        const to = places[cj * cols + ci] ?? -1;
+        if (to >= 0) {
+          targets.push(to);
+        }
       }
-      const to = places[cj * cols + ci] ?? -1;
-      if (to < 0) {
-        continue;
-      }
+    }
+    // A detour past CAP_DETOUR decides the same as no way round at all, so
+    // the search stops there instead of covering the whole city.
+    let limit = 0;
+    for (const to of targets) {
+      const straight = Math.hypot(
+        (g.x[to] ?? 0) - (g.x[from] ?? 0),
+        (g.y[to] ?? 0) - (g.y[from] ?? 0),
+      );
+      limit = Math.max(limit, straight * CAP_DETOUR);
+    }
+    let dist = graphDistances(g, from, limit);
+    for (const to of targets) {
       const ax = g.x[from] ?? 0;
       const ay = g.y[from] ?? 0;
       const bx = g.x[to] ?? 0;
@@ -344,20 +373,26 @@ function closeGapsAt(g: Graph, f: Fields, router: Router, spacing: number, detou
         // A late road can be stopped by the streets already there; whatever
         // of it leads nowhere (a bridge to an empty bank) goes again.
         pruneDangling(g, before);
-        dist = graphDistances(g, from);
+        dist = graphDistances(g, from, limit);
       }
     }
   });
 }
 
-/** Street distance from `start` to every node, by car (no stairs). */
-function graphDistances(g: Graph, start: number): Float64Array {
+/**
+ * Street distance from `start` to every node, by car (no stairs). Nodes
+ * further than `limit` may be left at Infinity.
+ */
+function graphDistances(g: Graph, start: number, limit: number): Float64Array {
   const dist = new Float64Array(g.nodeCount).fill(Infinity);
   const heap = new MinHeap();
   dist[start] = 0;
   heap.push(start, 0);
   while (heap.size > 0) {
     const d = heap.peekKey();
+    if (d > limit) {
+      break;
+    }
     const v = heap.pop();
     if (d > (dist[v] ?? Infinity)) {
       continue;

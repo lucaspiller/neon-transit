@@ -14,9 +14,11 @@ import type {
 import {
   AgentLayer,
   addSkyGlow,
+  CarLights,
   CityOverlay,
   createCityScene,
   groundTop,
+  lightVehicles,
   rayToGround,
   tintBuildings,
   TransitLayer,
@@ -43,6 +45,8 @@ export interface CityViewOptions {
   readonly glow?: number;
   /** Left drag turns the camera too. Off in the game, where left click is the tools'. */
   readonly leftRotates?: boolean;
+  /** Headlights and taillights light the road, walls and cars. On by default; read once, at setCity. */
+  readonly carLights?: boolean;
 }
 
 /**
@@ -58,6 +62,7 @@ export class CityView {
   readonly pipeline: RenderPipeline;
   readonly controls: CityControls;
   readonly glow: SkyGlow;
+  readonly carLights = new CarLights();
   private current:
     | {
         city: City;
@@ -100,6 +105,7 @@ export class CityView {
     this.controls = new CityControls(this.camera, canvas, {
       leftRotates: options.leftRotates ?? true,
     });
+    this.carLights.enabled = options.carLights ?? true;
   }
 
   async init(): Promise<void> {
@@ -130,14 +136,19 @@ export class CityView {
     this.current?.transit.dispose();
     this.current?.built.dispose();
     const materials = createMaterials();
-    const built = createCityScene(city, materials);
+    // Off means not built at all, so it costs exactly what it did before car lights.
+    const carLights = this.carLights.enabled ? this.carLights : undefined;
+    const built = createCityScene(city, materials, carLights?.light);
     // The overlays tint buildings, so moving things and stops get their own set.
     const moving = createMaterials();
-    const agents = new AgentLayer(city, moving);
+    if (carLights !== undefined) {
+      lightVehicles(moving, carLights.light);
+    }
+    const agents = new AgentLayer(city, moving, undefined, carLights);
     const overlay = new CityOverlay(city);
     tintBuildings(materials, overlay.nodes);
     overlay.set(this.overlayName);
-    const transit = new TransitLayer(city, moving);
+    const transit = new TransitLayer(city, moving, carLights);
     transit.setDraft(this.draft);
     transit.setSelection(this.selection);
     built.root.add(agents.root, overlay.ribbons, transit.root);
@@ -220,11 +231,21 @@ export class CityView {
     this.controls.update(dt);
     this.current?.agents.update(now);
     this.current?.transit.update(now);
+    this.render();
+  }
+
+  /** Draws a frame: the car light map, then the scene. */
+  render(): void {
+    this.renderCarLights();
     this.pipeline.render();
   }
 
-  render(): void {
-    this.pipeline.render();
+  /** Redraws the car light map round the camera; render() does it first. */
+  renderCarLights(): void {
+    const city = this.current?.city;
+    if (city !== undefined) {
+      this.carLights.update(this.renderer, this.camera, (x, y) => ground(city, x, y));
+    }
   }
 }
 

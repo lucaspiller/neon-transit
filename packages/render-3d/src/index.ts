@@ -22,3 +22,5 @@ export type {
   TransitSelection,
 } from './transit.ts';
 export { TransitLayer } from './transit.ts';
+export { CarLights, CAR_LIGHT_SIZE } from './carlight.ts';
+export { lightVehicles } from './surfaces.ts';

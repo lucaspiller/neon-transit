@@ -18,6 +18,8 @@ import {
   Vector3,
 } from 'three/webgpu';
 import { abs, attribute, float, fract, mix, oneMinus, smoothstep, time } from 'three/tsl';
+import type { CarLights } from './carlight.ts';
+import { carLightGeometry } from './carlight.ts';
 import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
 
 /**
@@ -127,6 +129,8 @@ const JUNCTION_TRIM = 7;
 const CORNER_STEPS = 8;
 /** Further than this between outputs is a jump, not a drive. */
 const SNAP_DISTANCE = 60;
+/** Bus length, metres: the model and its light splats. */
+const BUS_LENGTH = 12;
 /** The shelter stands this far back from the street edge, metres. */
 const SHELTER_SETBACK = 0.4;
 
@@ -151,7 +155,10 @@ interface Fleet {
 
 export class TransitLayer {
   readonly root = new Group();
+  /** The buses' light splats, city space, drawn into the car light map (see carlight.ts). */
+  readonly lights = new Group();
   private readonly city: City;
+  private readonly carLights: CarLights | undefined;
   private readonly materials: Readonly<Record<MaterialName, AssetMaterial>>;
   private readonly routeMaterial: MeshBasicNodeMaterial;
   private readonly draftMaterial: MeshBasicNodeMaterial;
@@ -178,8 +185,14 @@ export class TransitLayer {
   private readonly one = new Vector3(1, 1, 1);
   private readonly up = new Vector3(0, 0, 1);
 
-  constructor(city: City, materials: Readonly<Record<MaterialName, AssetMaterial>>) {
+  constructor(
+    city: City,
+    materials: Readonly<Record<MaterialName, AssetMaterial>>,
+    carLights?: CarLights,
+  ) {
     this.city = city;
+    this.carLights = carLights;
+    carLights?.add(this.lights);
     this.materials = materials;
     this.root.name = 'transit';
     this.shelterModel = busStop(3);
@@ -328,6 +341,7 @@ export class TransitLayer {
     this.draftMaterial.dispose();
     this.ringMaterial.dispose();
     this.root.removeFromParent();
+    this.lights.removeFromParent();
   }
 
   // --- Routes ---
@@ -607,7 +621,7 @@ export class TransitLayer {
   private clearFleets(): void {
     for (const fleet of this.fleets.values()) {
       for (const mesh of fleet.meshes) {
-        this.root.remove(mesh);
+        mesh.removeFromParent();
         mesh.geometry.dispose();
       }
     }
@@ -622,12 +636,12 @@ export class TransitLayer {
     }
     if (existing !== undefined) {
       for (const mesh of existing.meshes) {
-        this.root.remove(mesh);
+        mesh.removeFromParent();
         mesh.geometry.dispose();
       }
     }
     const capacity = Math.max(8, Math.ceil(needed * 1.5));
-    const build = bus({ seed: 11, lineColor: colour, length: 12 });
+    const build = bus({ seed: 11, lineColor: colour, length: BUS_LENGTH });
     const meshes: InstancedMesh[] = [];
     for (const [name, mesh] of build.parts) {
       if (mesh.vertexCount === 0) {
@@ -639,9 +653,9 @@ export class TransitLayer {
         capacity,
       );
       const first = meshes[0];
-      if (first === undefined) {
-        instanced.instanceMatrix.setUsage(DynamicDrawUsage);
-      } else {
+      // Static usage: a DynamicDrawUsage buffer is uploaded again in every pass
+      // that draws it, and the car light pass draws buses too.
+      if (first !== undefined) {
         // The parts of a bus move together: one matrix buffer for all its meshes.
         instanced.instanceMatrix = first.instanceMatrix;
       }
@@ -650,6 +664,21 @@ export class TransitLayer {
       instanced.name = `bus-${String(line)}-${name}`;
       meshes.push(instanced);
       this.root.add(instanced);
+    }
+    const first = meshes[0];
+    if (this.carLights !== undefined && first !== undefined) {
+      // Headlights and taillights on the road, moving with the bus.
+      const splats = new InstancedMesh(
+        carLightGeometry(BUS_LENGTH),
+        this.carLights.material,
+        capacity,
+      );
+      splats.instanceMatrix = first.instanceMatrix;
+      splats.count = 0;
+      splats.frustumCulled = false;
+      splats.name = `bus-${String(line)}-light`;
+      meshes.push(splats);
+      this.lights.add(splats);
     }
     const fleet = { meshes, capacity };
     this.fleets.set(line, fleet);
@@ -678,7 +707,7 @@ export class TransitLayer {
     for (const line of [...this.fleets.keys()]) {
       if (!perLine.has(line) || !colours.has(line)) {
         for (const mesh of this.fleets.get(line)?.meshes ?? []) {
-          this.root.remove(mesh);
+          mesh.removeFromParent();
           mesh.geometry.dispose();
         }
         this.fleets.delete(line);

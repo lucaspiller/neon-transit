@@ -1,6 +1,7 @@
 import type { AssetBuild, AssetMaterial, LampStyle, MaterialName } from '@neon-transit/assets';
 import { HEX, light, streetLamp, withLowDetail } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
+import type { Node } from 'three/webgpu';
 import { SEA_LEVEL } from '@neon-transit/core';
 import {
   BufferAttribute,
@@ -138,18 +139,20 @@ function packMesh(build: AssetBuild, material: MaterialName): PackedMesh | undef
 
 /**
  * Builds the scene. The materials are changed to read the city's light map,
- * so pass a set made for this city with createMaterials().
+ * so pass a set made for this city with createMaterials(). `carLight` is
+ * CarLights' node, for headlights on the road and walls.
  */
 export function createCityScene(
   city: City,
   materials: Readonly<Record<MaterialName, AssetMaterial>>,
+  carLight?: Node<'vec3'>,
 ): CityScene {
   const started = performance.now();
   // Filled in once the lamps and buildings are placed; materials read it from the start.
   const lightTexture = new DataTexture(null, 1, 1, RGBAFormat, HalfFloatType);
   lightTexture.magFilter = LinearFilter;
   lightTexture.minFilter = LinearFilter;
-  const lit = streetLight(lightTexture, city.size);
+  const lit = streetLight(lightTexture, city.size, carLight);
   lightBuildings(materials, lit);
   const root = new Group();
   root.name = 'city';

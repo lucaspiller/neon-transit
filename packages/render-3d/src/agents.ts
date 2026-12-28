@@ -4,6 +4,8 @@ import type { City } from '@neon-transit/core';
 import { heightAt, SEA_LEVEL, StreetIndex } from '@neon-transit/core';
 import type { BufferGeometry, InstancedBufferAttribute } from 'three/webgpu';
 import { DynamicDrawUsage, Group, InstancedMesh } from 'three/webgpu';
+import type { CarLights } from './carlight.ts';
+import { carLightGeometry } from './carlight.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
@@ -63,6 +65,8 @@ const ON_STREET = 7;
  */
 export class AgentLayer {
   readonly root = new Group();
+  /** Every car's light splats, city space, drawn into the car light map (see carlight.ts). */
+  readonly lights = new Group();
   private readonly city: City;
   private readonly streets: StreetIndex;
   private readonly carMeshes: InstancedMesh[][] = [];
@@ -101,6 +105,7 @@ export class AgentLayer {
     city: City,
     materials: Readonly<Record<MaterialName, AssetMaterial>>,
     capacity = 30_000,
+    carLights?: CarLights,
   ) {
     this.city = city;
     this.streets = new StreetIndex(city);
@@ -121,8 +126,10 @@ export class AgentLayer {
         this.owned.push(geometry);
         const instanced = new InstancedMesh(geometry, materials[name].material, this.perVariant);
         if (shared === undefined) {
+          // Static usage on purpose: three re-uploads a DynamicDrawUsage buffer
+          // whole in every pass that draws it, and the car light pass draws these
+          // too. needsUpdate and the update range upload it once a frame.
           shared = instanced.instanceMatrix;
-          shared.setUsage(DynamicDrawUsage);
         } else {
           // Every part of a car moves together: one matrix buffer for all its meshes.
           instanced.instanceMatrix = shared;
@@ -132,6 +139,17 @@ export class AgentLayer {
         instanced.name = `car-${String(v)}-${name}`;
         meshes.push(instanced);
         this.root.add(instanced);
+      }
+      if (shared !== undefined && carLights !== undefined) {
+        const geometry = carLightGeometry(lengthOf(build.parts.values()));
+        this.owned.push(geometry);
+        const splats = new InstancedMesh(geometry, carLights.material, this.perVariant);
+        splats.instanceMatrix = shared;
+        splats.count = 0;
+        splats.frustumCulled = false;
+        splats.name = `car-${String(v)}-light`;
+        meshes.push(splats);
+        this.lights.add(splats);
       }
       if (shared !== undefined) {
         this.carMeshes.push(meshes);
@@ -147,6 +165,7 @@ export class AgentLayer {
     this.walkerMesh.frustumCulled = false;
     this.walkerMesh.name = 'walkers';
     this.root.add(this.walkerMesh);
+    carLights?.add(this.lights);
   }
 
   get stats(): AgentStats {
@@ -277,6 +296,7 @@ export class AgentLayer {
       geometry.dispose();
     }
     this.root.removeFromParent();
+    this.lights.removeFromParent();
   }
 
   /**
@@ -408,6 +428,20 @@ export class AgentLayer {
     seen.set(this.seenAt);
     this.seenAt = seen;
   }
+}
+
+/** Bumper to bumper along x, for a model facing +x centred on the origin. */
+function lengthOf(parts: Iterable<{ readonly positions: ArrayLike<number> }>): number {
+  let front = 0;
+  let back = 0;
+  for (const part of parts) {
+    for (let i = 0; i < part.positions.length; i += 3) {
+      const x = part.positions[i] ?? 0;
+      front = Math.max(front, x);
+      back = Math.min(back, x);
+    }
+  }
+  return front - back;
 }
 
 function isCar(kind: number): boolean {

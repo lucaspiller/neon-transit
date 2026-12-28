@@ -1,9 +1,10 @@
 // yarn shot city <save> | --seed N [--view overview|district|street|river|all]
 //                                  [--size 1600x1000] [--scale 1] [--frames 120]
-//                                  [--traffic N] [--out <png>]
+//                                  [--traffic N] [--car-lights 0|1] [--out <png>]
 // Renders the 3D city page (city.html) on WebGPU from a named camera preset,
 // and times frames there. --view all puts every preset on one sheet.
 // --traffic adds N made-up moving agents, to see what traffic costs.
+// --car-lights 0 turns off headlights on the road, to see what they cost.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -27,7 +28,7 @@ const SHOT_SAVE = 'shot-city.json';
 const USAGE = [
   'usage: yarn shot city <save> | --seed N [--view overview|district|street|river|all]',
   '                                        [--size 1600x1000] [--scale 1] [--frames 120]',
-  '                                        [--traffic N] [--out <png>]',
+  '                                        [--traffic N] [--car-lights 0|1] [--out <png>]',
 ].join('\n');
 
 /** What the page reports (see packages/game/src/city/main.ts). */
@@ -55,6 +56,7 @@ interface FrameTiming {
   readonly cpuMs: number;
   readonly gpuMs: number | null;
   readonly gpuP95Ms: number | null;
+  readonly carLightGpuMs: number;
 }
 
 export interface CitySource {
@@ -62,6 +64,8 @@ export interface CitySource {
   readonly seed?: number;
   /** Made-up moving agents (city.html?traffic=N). */
   readonly traffic?: number;
+  /** False turns car light on the road off (city.html?carlights=0). */
+  readonly carLights?: boolean;
 }
 
 /**
@@ -77,6 +81,9 @@ export async function openCityPage(
   const query = new URLSearchParams({ hud: '0', view });
   if (source.traffic !== undefined && source.traffic > 0) {
     query.set('traffic', String(source.traffic));
+  }
+  if (source.carLights === false) {
+    query.set('carlights', '0');
   }
   if (source.saveText !== undefined) {
     const { saveText } = source;
@@ -126,6 +133,7 @@ export async function city(args: string[]): Promise<void> {
       frames: { type: 'string', default: '120' },
       scale: { type: 'string', default: '1' },
       traffic: { type: 'string', default: '0' },
+      'car-lights': { type: 'string', default: '1' },
       out: { type: 'string' },
     },
   });
@@ -154,12 +162,13 @@ export async function city(args: string[]): Promise<void> {
     throw new Error(`Bad --traffic "${values.traffic}" (expected 0 to 100000)`);
   }
 
+  const carLights = values['car-lights'] !== '0';
   let source: CitySource;
   let name: string;
   let sourceLine: string;
   if (saveArg === undefined) {
     const seed = parseSeed(values.seed ?? '');
-    source = { seed, traffic };
+    source = { seed, traffic, carLights };
     name = `seed-${String(seed)}`;
     sourceLine = `seed     ${String(seed)}`;
   } else {
@@ -169,6 +178,7 @@ export async function city(args: string[]): Promise<void> {
         throw new Error(`Can't read save ${displayPath(savePath)}`);
       }),
       traffic,
+      carLights,
     };
     name = basename(savePath).replace(/\.json$/, '');
     sourceLine = `save     ${displayPath(savePath)}`;
@@ -252,7 +262,7 @@ export async function city(args: string[]): Promise<void> {
     `build    ${String(s.buildMs)} ms (light map ${String(s.lightMapMs)} ms, load ${String(info.city.loadMs)} ms${info.city.generateMs === null ? '' : `, generate ${String(info.city.generateMs)} ms`})`,
     ...timings.map(
       ({ view, timing: t }) =>
-        `frames   ${view.padEnd(9)} ${String(t.fps)} fps, mean ${String(t.meanMs)} ms, p95 ${String(t.p95Ms)} ms, cpu ${String(t.cpuMs)} ms, gpu ${t.gpuMs === null ? 'n/a' : `${String(t.gpuMs)} ms (p95 ${String(t.gpuP95Ms)})`} (${String(t.frames)})`,
+        `frames   ${view.padEnd(9)} ${String(t.fps)} fps, mean ${String(t.meanMs)} ms, p95 ${String(t.p95Ms)} ms, cpu ${String(t.cpuMs)} ms, gpu ${t.gpuMs === null ? 'n/a' : `${String(t.gpuMs)} ms (p95 ${String(t.gpuP95Ms)}, car lights ${String(t.carLightGpuMs)})`} (${String(t.frames)})`,
     ),
     `backend  ${info.backend}`,
     `errors   ${String(errors.length)}`,

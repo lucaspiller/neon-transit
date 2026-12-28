@@ -38,6 +38,8 @@ export interface FrameTiming {
   /** GPU time for one frame's passes, ms; null where the GPU can't time itself. */
   readonly gpuMs: number | null;
   readonly gpuP95Ms: number | null;
+  /** Of gpuMs, the car light map's pass. */
+  readonly carLightGpuMs: number;
 }
 
 interface CityPageApi {
@@ -56,6 +58,8 @@ interface CityPageApi {
   measure(frames: number): Promise<FrameTiming>;
   /** Sky glow strength, live: 0 is a black sky, 1 the default. */
   setGlow(strength: number): void;
+  /** Pauses the car light map's pass (the materials still read it), to time the pass alone. */
+  setCarLights(on: boolean): void;
   /** Made-up traffic drawn last frame (?traffic=N); zeros without it. */
   readonly agents: AgentStats;
 }
@@ -81,7 +85,10 @@ const scripted = params.get('hud') === '0';
 info.hidden = scripted;
 
 const glowParam = Number(params.get('glow') ?? '1');
-const view3d = new CityView(canvas, { glow: Number.isFinite(glowParam) ? glowParam : 1 });
+const view3d = new CityView(canvas, {
+  glow: Number.isFinite(glowParam) ? glowParam : 1,
+  carLights: params.get('carlights') !== '0',
+});
 const { renderer, camera, pipeline, controls } = view3d;
 const trafficParam = Number(params.get('traffic') ?? '0');
 if (!Number.isInteger(trafficParam) || trafficParam < 0) {
@@ -232,7 +239,9 @@ async function loadCity(): Promise<{ city: City; generateMs: number | null }> {
 async function measure(frames: number): Promise<FrameTiming> {
   const gaps: number[] = [];
   const gpu: Promise<{ delta: number } | null>[] = [];
+  const lightGpu: Promise<{ delta: number } | null>[] = [];
   const timer = new GPUTimer(renderer);
+  const lightTimer = new GPUTimer(renderer);
   let cpu = 0;
   let last = await nextFrame();
   for (let i = 0; i < frames; i++) {
@@ -240,6 +249,11 @@ async function measure(frames: number): Promise<FrameTiming> {
     camera.rotation.y += i % 2 === 0 ? 1e-4 : -1e-4;
     const before = performance.now();
     moveTraffic(before);
+    // Timed apart: one timer runs from its first pass's start to its last's
+    // end, so across both it would count the CPU gap between them as GPU time.
+    lightTimer.begin();
+    view3d.renderCarLights();
+    lightGpu.push(lightTimer.end());
     timer.begin();
     pipeline.render();
     gpu.push(timer.end());
@@ -251,14 +265,18 @@ async function measure(frames: number): Promise<FrameTiming> {
   gaps.sort((p, q) => p - q);
   const mean = gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length;
   const round = (n: number): number => Math.round(n * 100) / 100;
-  const gpuTimes = (await Promise.all(gpu))
-    .flatMap((t) => (t === null || t.delta <= 0 ? [] : [t.delta]))
+  const lightTimes = (await Promise.all(lightGpu)).map((t) => t?.delta ?? 0);
+  const sceneTimes = (await Promise.all(gpu)).map((t) => t?.delta ?? 0);
+  const gpuTimes = sceneTimes
+    .flatMap((t, i) => (t <= 0 ? [] : [t + (lightTimes[i] ?? 0)]))
     .sort((p, q) => p - q);
+  const carLightGpu = lightTimes.reduce((sum, t) => sum + t, 0) / Math.max(1, lightTimes.length);
   const gpuMean =
     gpuTimes.length === 0 ? null : gpuTimes.reduce((sum, t) => sum + t, 0) / gpuTimes.length;
   return {
     gpuMs: gpuMean === null ? null : round(gpuMean),
     gpuP95Ms: gpuMean === null ? null : round(gpuTimes[Math.floor(gpuTimes.length * 0.95)] ?? 0),
+    carLightGpuMs: round(carLightGpu),
     frames,
     meanMs: round(mean),
     p95Ms: round(gaps[Math.floor(gaps.length * 0.95)] ?? mean),
@@ -304,9 +322,9 @@ async function start(): Promise<void> {
     applyPose(poseFor(city, view));
     hud(built.stats, view);
     settleTraffic();
-    pipeline.render();
+    view3d.render();
     await nextFrame();
-    pipeline.render();
+    view3d.render();
     await nextFrame();
     const current = pose ?? poseFor(city, view);
     return { view, eye: current.eye, target: current.target };
@@ -323,15 +341,18 @@ async function start(): Promise<void> {
     look: async (eye, target) => {
       applyPose({ eye, target });
       settleTraffic();
-      pipeline.render();
+      view3d.render();
       await nextFrame();
-      pipeline.render();
+      view3d.render();
       await nextFrame();
     },
     eye: () => view3d.eye(),
     measure,
     setGlow: (strength) => {
       view3d.glow.setStrength(strength);
+    },
+    setCarLights: (on) => {
+      view3d.carLights.enabled = on;
     },
     get agents() {
       return view3d.agents?.stats ?? { cars: 0, walkers: 0, dropped: 0 };
@@ -346,7 +367,7 @@ async function start(): Promise<void> {
       controls.update(Math.min(0.1, (now - last) / 1000));
       last = now;
       moveTraffic(now);
-      pipeline.render();
+      view3d.render();
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);

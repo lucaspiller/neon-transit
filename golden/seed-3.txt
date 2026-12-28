@@ -1,0 +1,16 @@
+seed       3
+generator  1
+city       261df76b
+nodes      3342
+edges      4161
+blocks     812
+lots       5491
+districts  10
+homes      186661
+office     8669
+industry   25381
+school     7108
+retail     49474
+leisure    3239
+clock      Day 1 00:00
+sim        20402bc8

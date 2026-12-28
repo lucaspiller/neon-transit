@@ -7,7 +7,7 @@ import type { SimSnapshot } from './simulation.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 export interface Save {
   readonly city: City;

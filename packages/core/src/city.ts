@@ -1,46 +1,208 @@
 /**
  * City data, as produced by citygen and stored in a save. Coordinates are
  * metres: x east, y north, origin at the south-west corner, z is height.
+ * Everything is flat typed arrays, one per field, so a save is mostly bytes
+ * and a later port to another language is mechanical.
  */
 export interface Terrain {
   /** Samples per side; the grid covers the whole city. */
   readonly samples: number;
-  /** Heights in metres, row by row from the south edge. */
+  /** Heights in metres, row by row from the south edge. Below SEA_LEVEL is water. */
   readonly heights: Float32Array;
 }
+
+/** Ground below this height is water: sea, river or lake. */
+export const SEA_LEVEL = 0;
 
 export interface StreetNodes {
   readonly x: Float64Array;
   readonly y: Float64Array;
+  /** Height of the street surface: the ground, or the deck on a bridge. */
   readonly z: Float64Array;
 }
+
+/** Street kinds, smallest first. Stored in StreetEdges.kind. */
+export const StreetKind = {
+  lane: 0,
+  street: 1,
+  avenue: 2,
+  boulevard: 3,
+  arterial: 4,
+} as const;
+export type StreetKind = (typeof StreetKind)[keyof typeof StreetKind];
+export const STREET_KIND_NAMES = ['lane', 'street', 'avenue', 'boulevard', 'arterial'] as const;
+
+/** Carriageway width in metres by kind, kerb to kerb plus pavements. */
+export const STREET_WIDTH: Readonly<Record<StreetKind, number>> = {
+  0: 6,
+  1: 10,
+  2: 16,
+  3: 24,
+  4: 18,
+};
+
+/** Bit flags in StreetEdges.flags. */
+export const StreetFlag = {
+  /** Crosses water on its own level; ends on land at both ends. */
+  bridge: 1,
+  /** Steps: walking only. */
+  stairs: 2,
+  /** Too narrow for articulated buses. */
+  narrow: 4,
+} as const;
 
 export interface StreetEdges {
   readonly from: Int32Array;
   readonly to: Int32Array;
+  /** A StreetKind per edge. */
+  readonly kind: Uint8Array;
+  /** StreetFlag bits per edge. */
+  readonly flags: Uint8Array;
+}
+
+/**
+ * Simple polygons in one flat list: polygon i has the vertices from start[i]
+ * to start[i + 1] - 1, counter-clockwise, not closed (the last vertex joins
+ * the first).
+ */
+export interface Polygons {
+  readonly start: Int32Array;
+  readonly x: Float64Array;
+  readonly y: Float64Array;
+}
+
+/** What a block is used for. Stored in Blocks.kind. */
+export const BlockKind = {
+  /** Built up around its edges with lots. */
+  built: 0,
+  square: 1,
+  park: 2,
+  market: 3,
+  /** The airport: perimeter lots round the open runway field. */
+  airport: 4,
+} as const;
+export type BlockKind = (typeof BlockKind)[keyof typeof BlockKind];
+export const BLOCK_KIND_NAMES = ['built', 'square', 'park', 'market', 'airport'] as const;
+
+/** Faces of the street graph, bridges left out. */
+export interface Blocks {
+  readonly polygons: Polygons;
+  /** A BlockKind per block. */
+  readonly kind: Uint8Array;
+  /** District index per block. */
+  readonly district: Int16Array;
+}
+
+/**
+ * Capacity per use on each lot. Homes count residents; the job uses count
+ * workplaces (school: pupils and staff); retail and leisure count visitors
+ * at once.
+ */
+export const LAND_USES = ['homes', 'office', 'industry', 'school', 'retail', 'leisure'] as const;
+export type LandUse = (typeof LAND_USES)[number];
+
+export interface Lots {
+  readonly polygons: Polygons;
+  readonly block: Int32Array;
+  /** The street edge the lot fronts onto. */
+  readonly frontEdge: Int32Array;
+  readonly district: Int16Array;
+  /** 0 (village) to 1 (old core tower block). */
+  readonly density: Float32Array;
+  /** 0 to 1: how central and passed-by the lot is in the street graph. */
+  readonly accessibility: Float32Array;
+  readonly uses: Readonly<Record<LandUse, Float32Array>>;
+}
+
+export interface Districts {
+  readonly name: readonly string[];
+  /** Where the name goes on the map. */
+  readonly labelX: Float64Array;
+  readonly labelY: Float64Array;
+}
+
+/** Street styles of growth centres. Stored in Centres.style. */
+export const CentreStyle = {
+  /** Tangled medieval lanes around squares. */
+  medieval: 0,
+  /** Bent streets of a later quarter. */
+  quarter: 1,
+  /** Streets that follow the contours of a hill. */
+  hillside: 2,
+} as const;
+
+export interface Centres {
+  readonly x: Float64Array;
+  readonly y: Float64Array;
+  /** 0 for the old core; later centres are younger, up to 1. */
+  readonly age: Float32Array;
+  readonly style: Uint8Array;
 }
 
 export interface City {
   readonly seed: number;
+  /** citygen's version; the same seed and version give the same city. */
+  readonly generator: number;
   /** Side of the square city in metres. */
   readonly size: number;
   readonly terrain: Terrain;
+  readonly centres: Centres;
   readonly nodes: StreetNodes;
   readonly edges: StreetEdges;
+  readonly blocks: Blocks;
+  readonly lots: Lots;
+  readonly districts: Districts;
 }
 
 /** Height at a point, bilinear between terrain samples. */
-export function heightAt(city: City, x: number, y: number): number {
-  const { samples, heights } = city.terrain;
+export function heightAt(city: Pick<City, 'size' | 'terrain'>, x: number, y: number): number {
+  return sampleGrid(city.terrain.heights, city.terrain.samples, city.size, x, y);
+}
+
+export function isWater(city: Pick<City, 'size' | 'terrain'>, x: number, y: number): boolean {
+  return heightAt(city, x, y) < SEA_LEVEL;
+}
+
+/** Bilinear sample of a square grid covering [0, size] on both axes. */
+export function sampleGrid(
+  grid: Float32Array,
+  samples: number,
+  size: number,
+  x: number,
+  y: number,
+): number {
   const last = samples - 1;
-  const gx = Math.min(Math.max((x / city.size) * last, 0), last);
-  const gy = Math.min(Math.max((y / city.size) * last, 0), last);
+  const gx = Math.min(Math.max((x / size) * last, 0), last);
+  const gy = Math.min(Math.max((y / size) * last, 0), last);
   const x0 = Math.min(Math.floor(gx), last - 1);
   const y0 = Math.min(Math.floor(gy), last - 1);
   const fx = gx - x0;
   const fy = gy - y0;
-  const at = (i: number, j: number): number => heights[j * samples + i] ?? 0;
+  const at = (i: number, j: number): number => grid[j * samples + i] ?? 0;
   const south = at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx;
   const north = at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx;
   return south * (1 - fy) + north * fy;
+}
+
+export function polygonCount(polygons: Polygons): number {
+  return polygons.start.length - 1;
+}
+
+/** Vertex range [begin, end) of polygon i. */
+export function polygonRange(polygons: Polygons, i: number): [number, number] {
+  return [polygons.start[i] ?? 0, polygons.start[i + 1] ?? 0];
+}
+
+/** Use with the largest capacity on a lot, or undefined for an empty lot. */
+export function dominantUse(lots: Lots, lot: number): LandUse | undefined {
+  let best: LandUse | undefined;
+  let bestValue = 0;
+  for (const use of LAND_USES) {
+    const value = lots.uses[use][lot] ?? 0;
+    if (value > bestValue) {
+      bestValue = value;
+      best = use;
+    }
+  }
+  return best;
 }

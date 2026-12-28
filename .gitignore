@@ -34,3 +34,10 @@ dist-ssr
 
 # Screenshots from yarn shot
 /shots
+
+# Fixture saves are built from their recipes by yarn fixtures
+/saves/fixtures/*.json
+!/saves/fixtures/*.recipe.json
+
+# Raw downloads for yarn refcities
+/.cache/reference-cities

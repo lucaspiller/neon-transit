@@ -1,6 +1,18 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { defaultShotPath, oneLine, parseSize, parseTick, REPO_ROOT } from './args.ts';
+import {
+  defaultSeedShotPath,
+  defaultSheetPath,
+  defaultShotPath,
+  oneLine,
+  parseOverlay,
+  parseSeed,
+  parseSeeds,
+  parseSize,
+  parseTick,
+  parseView,
+  REPO_ROOT,
+} from './args.ts';
 
 describe('shot arguments', () => {
   it('parses sizes and rejects junk', () => {
@@ -26,5 +38,28 @@ describe('shot arguments', () => {
 
   it('keeps the first line of an error', () => {
     expect(oneLine(new Error('timed out\n  call log:\n  - a'))).toBe('timed out');
+  });
+
+  it('parses seeds and seed lists', () => {
+    expect(parseSeed('42')).toBe(42);
+    expect(() => parseSeed('-1')).toThrow(/Bad --seed/);
+    expect(parseSeeds('1-3')).toEqual([1, 2, 3]);
+    expect(parseSeeds('1-3,2,9')).toEqual([1, 2, 3, 9]);
+    expect(() => parseSeeds('3-1')).toThrow(/Bad --seeds/);
+    expect(() => parseSeeds('a')).toThrow(/Bad --seeds/);
+  });
+
+  it('checks overlays and views', () => {
+    expect(parseOverlay('districts')).toBe('districts');
+    expect(() => parseOverlay('demand')).toThrow(/Bad --overlay/);
+    expect(parseView('1500,1500,600')).toBe('1500,1500,600');
+    expect(() => parseView('1500,1500')).toThrow(/Bad --view/);
+    expect(() => parseView('1,2,0')).toThrow(/Bad --view/);
+  });
+
+  it('names seed shots and sheets', () => {
+    expect(defaultSeedShotPath(7, 'landuse')).toBe(resolve(REPO_ROOT, 'shots/map-seed-7.png'));
+    expect(defaultSeedShotPath(7, 'plain')).toBe(resolve(REPO_ROOT, 'shots/map-seed-7-plain.png'));
+    expect(defaultSheetPath('1-20', 'landuse')).toBe(resolve(REPO_ROOT, 'shots/sheet-1-20.png'));
   });
 });

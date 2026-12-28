@@ -19,8 +19,12 @@
     "test": "vitest run",
     "sim": "node packages/cli/src/sim.ts",
     "new-save": "node packages/cli/src/new-save.ts",
+    "citycheck": "node packages/cli/src/citycheck.ts",
+    "fixtures": "node packages/cli/src/fixtures.ts",
+    "golden": "node packages/shot/src/golden.ts",
     "shot": "node packages/shot/src/shot.ts",
-    "determinism": "node packages/shot/src/determinism.ts"
+    "determinism": "node packages/shot/src/determinism.ts",
+    "refcities": "node tools/reference-cities/main.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

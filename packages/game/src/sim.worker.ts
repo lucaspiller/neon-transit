@@ -1,5 +1,6 @@
 import { TICKS_PER_SECOND } from '@neon-transit/core';
 import type { SimOutput } from '@neon-transit/sim';
+import { generateCity } from '@neon-transit/citygen';
 import { decodeSave, encodeSave, Simulation } from '@neon-transit/sim';
 import type { CallMessage, Calls, FromWorker, ToWorker } from './protocol.ts';
 
@@ -51,6 +52,17 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       postOutput();
       return { city: save.city, tick: sim.tick };
     }
+    case 'generate': {
+      const started = performance.now();
+      const city = generateCity(message.seed);
+      const generateMs = performance.now() - started;
+      sim = new Simulation(city);
+      scratch = undefined;
+      speed = 0;
+      owed = 0;
+      postOutput();
+      return { city, tick: sim.tick, generateMs };
+    }
     case 'advanceTo': {
       const simulation = current();
       simulation.runUntil(message.tick);
@@ -79,6 +91,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
       owed = 0;
       return;
     case 'load':
+    case 'generate':
     case 'advanceTo':
     case 'save':
     case 'hash':

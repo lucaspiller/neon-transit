@@ -74,16 +74,17 @@ The city is built in layers, each one reading the output of the one before. The 
 
 1. **Land and water.** A heightfield with real hills, ridges and a valley or 2, plus a coastline or a river (sometimes both). Slopes too steep to build on stay as cliffs and parkland. Water and ridges matter for gameplay because bridges and passes are chokepoints.
 2. **Growth centres.** 1 old core and 2 to 5 later centres, placed with spacing rules. Each centre has an age and a street style.
-3. **Arterials.** Roads between centres that follow valleys and the coast, climb hills along the contours, and cross water at sensible places.
-4. **Streets.** Streets grow outward from the centres the way a European city did, with no grid anywhere. The old core is a tangle of narrow lanes around a few squares. A ring boulevard marks where the walls stood. Beyond it, radial avenues fan out and later quarters fill the wedges between them with bent, uneven streets. On hills, streets follow the contours and link with short steep connectors and stairs.
-5. **Blocks and lots.** Faces of the street graph become blocks, and no 2 are the same shape. Bridges are left out when finding blocks, since they cross other streets without meeting them, and their footprint is cut out of the lots below. Blocks are built up around their edges with courtyards inside, and split into lots with frontage on a street: narrow in the old core, wider further out. Lots are irregular polygons, and buildings are fitted to them. Some blocks stay open as squares, markets and parks.
-6. **Land use.** See below.
-7. **Districts.** The city is cut into 6 to 10 districts along the ring, the radial avenues and the water. A district is the one unit for names, licences and signage palettes.
-8. **Buildings and props.** Each lot gets a building from the generator library, sized by density and styled by district.
+3. **Airport.** One per city: a flat, dry site about a kilometre out from the old core (the city may have grown round it since), levelled, fenced by a perimeter road and joined to the arterials by an access road. Streets never grow inside it.
+4. **Arterials.** Roads between centres that follow valleys and the coast, climb hills along the contours, and cross water at sensible places.
+5. **Streets.** Streets grow outward from the centres the way a European city did, with no grid anywhere. The old core is a tangle of narrow lanes around a few squares. A ring boulevard marks where the walls stood. Beyond it, radial avenues fan out and later quarters fill the wedges between them with bent, uneven streets. On hills, streets follow the contours and link with short steep connectors and stairs. Streets fill the land between the centres, so there's no empty countryside inside the city. They're tight in the old core and space out with distance, with bigger blocks and lots further out. The lot budget stays the same, and the wider outer streets leave room for tram and metro lines later. This is a transport game, not a city builder, so the main roads are there from the start: where the streets leave two nearby parts of the city joined only the long way round (a river with no bridge, a hill), a new avenue is routed across, and the best street path between neighbouring districts is upgraded to an avenue. The main roads form one network.
+6. **Blocks and lots.** Faces of the street graph become blocks, and no 2 are the same shape. Bridges are left out when finding blocks, since they cross other streets without meeting them, and their footprint is cut out of the lots below. Blocks are built up around their edges with courtyards inside, and split into lots with frontage on a street: narrow in the old core, wider further out. Lots are irregular polygons, and buildings are fitted to them. Some blocks stay open as squares and markets. Parks are blocks too, each one a single open lot. The airport is one block: terminal and hangar lots round its edge, the runway field open in the middle.
+7. **Land use.** See below.
+8. **Districts.** The city is cut into 6 to 10 districts along the ring, the radial avenues and the water. A district is the one unit for names, licences and signage palettes.
+9. **Buildings and props.** Each lot gets a building from the generator library, sized by density and styled by district.
 
 Target size for v1: roughly 3 by 3 km, 4,000 to 6,000 lots, 15,000 to 25,000 simulated citizens. That's a thin population for the area, and it's a budget for the simulation, so the fiction doesn't lean on the number.
 
-Generated cities are checked by a test over 200 seeds as well as by eye: the street graph is connected, every lot touches a street, no lots overlap, no sliver edges, every bridge lands at both ends.
+Generated cities are checked by a test over 200 seeds as well as by eye: the street graph is connected, every lot touches a street, no lots overlap, no sliver edges, every bridge lands at both ends and leads on into the streets, the main roads form one network that joins neighbouring districts without an absurd detour, and every city has exactly 1 airport, at least 1 park and some industry.
 
 I'd build stages 1 to 6 with a 2D map renderer first (PNG out). It's the fastest way to judge whether cities feel organic, and a contact sheet of 20 seeds tells you more than flying around one.
 
@@ -97,9 +98,15 @@ Clusters come from an agglomeration pass, with no zoning map painted first. City
 2. Hand out a base layer: homes everywhere scaled by density, and a corner shop on a share of residential lots. This guarantees local errands stay local.
 3. Iterate. Offices move toward central lots and toward other offices. Retail moves toward high accessibility (the stand-in for footfall, since nobody's walking yet) and other retail, up to the lot caps. Leisure moves toward water, parks and retail. Industry goes to the edges near arterials, and homes back away from it.
 
+Three kinds of zone sit on top of that, and each one plays like a use that already exists, so the trip model needs nothing new:
+
+- **Industrial estates** are job areas, the same as offices to a citizen: somewhere to commute to. 1 to 3 per city, on gentle ground by the water, the arterials or the airport, with big deep lots for sheds.
+- **Parks** are leisure. A park lot holds visitors in proportion to its area and nothing else, and leisure on nearby lots leans toward it.
+- **The airport** is a terminal and hangars. The terminal counts its travellers as retail visitors and its staff as office jobs; the hangars are industry. One industrial estate always backs onto the airport fence, and homes fade out within 300 m of it, so the airport sits in a belt of depots and sheds, not houses.
+
 After a few rounds you get a business district, a shopping street or 2, a nightlife strip by the water, and corner shops everywhere else. A cluster can straddle 2 districts; it's a pattern in the lots, and districts stay the unit for everything else.
 
-Use is readable from the air: warm amber windows for homes, cyan for offices, magenta for retail, acid green for leisure. That's the art direction doing the job of a zoning overlay.
+Use is readable from the air: warm amber windows for homes, cyan for offices, magenta for retail, acid green for leisure and parks, orange-red for industry. The airport reads as a dark field ringed by hangars. That's the art direction doing the job of a zoning overlay.
 
 ### Citizens and trips
 
@@ -280,7 +287,7 @@ The game track gets to something playable as fast as possible, drawn on a 2D neo
 | # | Milestone | Done when |
 | --- | --- | --- |
 | G0 | **Foundations.** Workspace and packages, simulation in a worker with tick-stamped commands, a map page, save and load, the 3 G0 scripts, the determinism test | The agent can load a save, render a PNG and read it back with one command |
-| G1 | **City on the map.** Terrain with hills and water, streets, blocks, lots, land use, districts, the 200-seed checks, fixtures | A contact sheet of 20 seeds looks like 20 different European cities |
+| G1 | **City on the map.** Terrain with hills and water, streets and a joined-up main road network, bridges that lead somewhere, blocks, lots, land use, industrial estates, parks, an airport, districts, the 200-seed checks, fixtures | A contact sheet of 20 seeds looks like 20 different European cities |
 | G2 | **People.** Citizens, trips, zones and the route table, walking, shared cars and kerb parking, the traffic model, daily rhythm, demand overlays, a benchmark at full population and 4x speed | You can watch the commute build and the roads clog with no buses at all |
 | G3 | **Buses.** Stops, line tool, the standard bus, boarding, fares and costs | The loop is playable: build a line, watch it fill, make money |
 | G4 | **Arcade layer, part 1.** Nightly report, upgrades (including the other bus models), licences, Flow, patience, Hold and Express, sound | An hour of play keeps handing you new problems and new toys |

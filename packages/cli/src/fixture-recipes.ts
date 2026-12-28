@@ -1,0 +1,162 @@
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { generateCity } from '@neon-transit/citygen';
+import type { City } from '@neon-transit/core';
+import { formatClock, hashCity, TICKS_PER_HOUR } from '@neon-transit/core';
+import type { Command, Save, StampedCommand } from '@neon-transit/sim';
+import { encodeSave, MAX_PROBES_PER_COMMAND, Simulation } from '@neon-transit/sim';
+import { UserError } from './common.ts';
+
+/**
+ * Fixtures are recipes (a seed, commands placed by map position, hours to
+ * run), so they survive generator changes: `yarn fixtures` rebuilds the
+ * saves from them. Shared with `yarn golden`, which rebuilds them in-process.
+ */
+export const FIXTURES_DIR = fileURLToPath(new URL('../../../saves/fixtures/', import.meta.url));
+const RECIPE_SUFFIX = '.recipe.json';
+const MAX_HOURS = 24 * 365;
+
+export interface Recipe {
+  readonly seed: number;
+  readonly hours: number;
+  readonly commands: readonly StampedCommand[];
+}
+
+export interface BuiltFixture {
+  readonly save: Save;
+  /** The encoded save, as written to disk and served to the page. */
+  readonly text: string;
+  readonly clock: string;
+  readonly simHash: string;
+  readonly cityHash: string;
+  readonly ms: number;
+}
+
+/** Recipe names in saves/fixtures, sorted. */
+export async function listRecipes(): Promise<string[]> {
+  const files = await readdir(FIXTURES_DIR).catch(() => {
+    throw new UserError(`Can't list ${FIXTURES_DIR}`);
+  });
+  return files
+    .filter((file) => file.endsWith(RECIPE_SUFFIX))
+    .map((file) => file.slice(0, -RECIPE_SUFFIX.length))
+    .sort();
+}
+
+export function recipePath(name: string): string {
+  return join(FIXTURES_DIR, `${name}${RECIPE_SUFFIX}`);
+}
+
+export function fixturePath(name: string): string {
+  return join(FIXTURES_DIR, `${name}.json`);
+}
+
+export async function readRecipe(name: string): Promise<Recipe> {
+  const path = recipePath(name);
+  const text = await readFile(path, 'utf8').catch(() => {
+    throw new UserError(`No recipe ${path}`);
+  });
+  return parseRecipe(text, `${name}${RECIPE_SUFFIX}`);
+}
+
+/** Checks a recipe's shape; errors name the file and the field. */
+export function parseRecipe(text: string, file: string): Recipe {
+  const fail = (message: string): never => {
+    throw new UserError(`${file}: ${message}`);
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return fail(`not JSON (${error instanceof Error ? error.message : String(error)})`);
+  }
+  if (!isRecord(parsed)) {
+    return fail('expected an object with seed, hours and commands');
+  }
+  const { seed, hours, commands } = parsed;
+  if (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
+    fail('seed must be a whole number from 0 to 4294967295');
+  }
+  if (typeof hours !== 'number' || !(hours >= 0 && hours <= MAX_HOURS)) {
+    fail(`hours must be a number from 0 to ${String(MAX_HOURS)}`);
+  }
+  if (!Array.isArray(commands)) {
+    return fail('commands must be an array (empty for none)');
+  }
+  const endTick = recipeEndTick(hours as number);
+  const stamped = commands.map((entry: unknown, i): StampedCommand => {
+    const where = `commands[${String(i)}]`;
+    if (!isRecord(entry)) {
+      return fail(`${where} must be { "tick": N, "command": {...} }`);
+    }
+    const { tick } = entry;
+    if (typeof tick !== 'number' || !Number.isInteger(tick) || tick < 0) {
+      fail(`${where}.tick must be a whole number from 0`);
+    }
+    if ((tick as number) > endTick) {
+      fail(`${where}.tick ${String(tick)} is after the recipe ends at tick ${String(endTick)}`);
+    }
+    return {
+      tick: tick as number,
+      command: parseCommand(entry['command'], `${where}.command`, fail),
+    };
+  });
+  return { seed: seed as number, hours: hours as number, commands: stamped };
+}
+
+function parseCommand(value: unknown, where: string, fail: (message: string) => never): Command {
+  if (!isRecord(value)) {
+    return fail(`${where} must be an object with a type`);
+  }
+  const { type } = value;
+  if (type !== 'spawnProbes') {
+    return fail(`${where}.type "${String(type)}" isn't a command (known: spawnProbes)`);
+  }
+  const { x, y, count } = value;
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y)
+  ) {
+    fail(`${where}: x and y must be map positions in metres`);
+  }
+  if (
+    typeof count !== 'number' ||
+    !Number.isInteger(count) ||
+    count < 0 ||
+    count > MAX_PROBES_PER_COMMAND
+  ) {
+    fail(`${where}.count must be a whole number from 0 to ${String(MAX_PROBES_PER_COMMAND)}`);
+  }
+  return { type, x, y, count };
+}
+
+export function recipeEndTick(hours: number): number {
+  return Math.round(hours * TICKS_PER_HOUR);
+}
+
+/** Generates the city (or takes one already generated for the seed), applies the commands, runs. */
+export function buildFixture(recipe: Recipe, generated?: City): BuiltFixture {
+  const began = performance.now();
+  const city = generated ?? generateCity(recipe.seed);
+  const sim = new Simulation(city);
+  for (const command of recipe.commands) {
+    sim.enqueue(command);
+  }
+  sim.runUntil(recipeEndTick(recipe.hours));
+  const save: Save = { city, sim: sim.snapshot() };
+  return {
+    save,
+    text: encodeSave(save),
+    clock: formatClock(sim.tick),
+    simHash: sim.hash(),
+    cityHash: hashCity(city),
+    ms: performance.now() - began,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}

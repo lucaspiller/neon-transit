@@ -312,7 +312,7 @@ Every line is a loop: it calls at its stops in order, then drives from the last 
 - Every stop gets a shelter on its own kerb (`StopView.side`) and a ring on the road that grows with the queue. The selected stop's ring is pink.
 - With the Stop or Line tool over a street, a shelter follows the cursor on the kerb `stopSide` picks, the same rule a click uses, so you see where the stop will go before placing it.
 - Buses are the `bus` asset in their line's livery, one instanced set per line, gliding between outputs like the cars do. A bus standing at a stop keeps the way it faced.
-- The line being drawn is the same arrowed band along the route the buses will drive, with the leg to the stop under the cursor fainter and the closing leg back to the first stop fainter still.
+- The line being drawn is the same arrowed band along the route the buses will drive (`TransitDraft.route`, from the page's `DraftPlanner`), with the `pending` leg to the stop under the cursor fainter and the `closing` leg back to the first stop fainter still. Before the planner can route it, it's dashed and straight between its stops.
 - People waiting are standing walkers (agent kind 4) in the agent layer.
 
 `neonTransit.buses` lists where the buses are, so a script can point the camera at one.

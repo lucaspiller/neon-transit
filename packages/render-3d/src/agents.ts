@@ -46,6 +46,8 @@ export interface AgentStats {
 const CAR_VARIANTS = 6;
 /** Further than this between outputs is a jump (a car out of a garage), not a drive. */
 const SNAP_DISTANCE = 40;
+/** Sine of the smallest heading change, about 6 degrees, that bends a glide. */
+const MIN_BEND = 0.1;
 /** Look the street surface up again after moving this far, metres. */
 const SURFACE_REFRESH = 8;
 /** How far an agent can be from a street's centre line and still be on it. */
@@ -79,6 +81,9 @@ export class AgentLayer {
   private toY = new Float32Array(0);
   private toZ = new Float32Array(0);
   private toH = new Float32Array(0);
+  /** Corner of a turning glide's curve; NaN for a straight glide. */
+  private bendX = new Float32Array(0);
+  private bendY = new Float32Array(0);
   private kindOf = new Uint8Array(0);
   private seenAt = new Uint32Array(0);
   private surfaceX = new Float32Array(0);
@@ -181,10 +186,11 @@ export class AgentLayer {
         Math.hypot(x - (this.toX[id] ?? 0), y - (this.toY[id] ?? 0)) < SNAP_DISTANCE;
       if (continuing) {
         // Start the next glide from where it's drawn now.
-        this.fromX[id] = lerp(this.fromX[id] ?? 0, this.toX[id] ?? 0, alpha);
-        this.fromY[id] = lerp(this.fromY[id] ?? 0, this.toY[id] ?? 0, alpha);
+        const at = this.at(id, alpha);
+        this.fromX[id] = at.x;
+        this.fromY[id] = at.y;
         this.fromZ[id] = lerp(this.fromZ[id] ?? 0, this.toZ[id] ?? 0, alpha);
-        this.fromH[id] = lerpAngle(this.fromH[id] ?? 0, this.toH[id] ?? 0, alpha);
+        this.fromH[id] = at.h;
       } else {
         this.fromX[id] = x;
         this.fromY[id] = y;
@@ -205,6 +211,7 @@ export class AgentLayer {
       this.toY[id] = y;
       this.toZ[id] = z;
       this.toH[id] = heading;
+      this.bend(id, isCar(kind) && moved);
       this.kindOf[id] = kind;
       this.seenAt[id] = stamp;
       this.active[this.activeCount++] = id;
@@ -220,8 +227,7 @@ export class AgentLayer {
     let dropped = 0;
     for (let k = 0; k < this.activeCount; k++) {
       const id = this.active[k] ?? 0;
-      const x = lerp(this.fromX[id] ?? 0, this.toX[id] ?? 0, alpha);
-      const y = lerp(this.fromY[id] ?? 0, this.toY[id] ?? 0, alpha);
+      const { x, y, h } = this.at(id, alpha);
       const z = lerp(this.fromZ[id] ?? 0, this.toZ[id] ?? 0, alpha);
       if (isCar(this.kindOf[id] ?? 0)) {
         const v = id % this.carMatrices.length;
@@ -231,7 +237,6 @@ export class AgentLayer {
           dropped++;
           continue;
         }
-        const h = lerpAngle(this.fromH[id] ?? 0, this.toH[id] ?? 0, alpha);
         writeMatrix(matrices.array, n, x, y, z, Math.cos(h), Math.sin(h));
         carCounts[v] = n + 1;
       } else {
@@ -272,6 +277,64 @@ export class AgentLayer {
       geometry.dispose();
     }
     this.root.removeFromParent();
+  }
+
+  /**
+   * A car that turns between outputs follows a curve instead of cutting the
+   * corner: a quadratic from where it's drawn, bending at the point where its
+   * old heading and its new one cross. Straight on, or when the two headings
+   * don't meet ahead of it, it glides straight.
+   */
+  private bend(id: number, turning: boolean): void {
+    this.bendX[id] = Number.NaN;
+    if (!turning) {
+      return;
+    }
+    const a = this.fromH[id] ?? 0;
+    const b = this.toH[id] ?? 0;
+    const ux = Math.cos(a);
+    const uy = Math.sin(a);
+    const wx = Math.cos(b);
+    const wy = Math.sin(b);
+    const cross = ux * wy - uy * wx;
+    if (Math.abs(cross) < MIN_BEND) {
+      return;
+    }
+    const dx = (this.toX[id] ?? 0) - (this.fromX[id] ?? 0);
+    const dy = (this.toY[id] ?? 0) - (this.fromY[id] ?? 0);
+    const chord = Math.hypot(dx, dy);
+    const ahead = (dx * wy - dy * wx) / cross;
+    const behind = (ux * dy - uy * dx) / cross;
+    if (ahead <= 0 || behind <= 0 || ahead > chord * 1.5 || behind > chord * 1.5) {
+      return;
+    }
+    this.bendX[id] = (this.fromX[id] ?? 0) + ux * ahead;
+    this.bendY[id] = (this.fromY[id] ?? 0) + uy * ahead;
+  }
+
+  /** Where an agent is drawn, `alpha` along its glide, and the way it faces. */
+  private at(id: number, alpha: number): { x: number; y: number; h: number } {
+    const x0 = this.fromX[id] ?? 0;
+    const y0 = this.fromY[id] ?? 0;
+    const x2 = this.toX[id] ?? 0;
+    const y2 = this.toY[id] ?? 0;
+    const x1 = this.bendX[id] ?? Number.NaN;
+    if (Number.isNaN(x1)) {
+      return {
+        x: lerp(x0, x2, alpha),
+        y: lerp(y0, y2, alpha),
+        h: lerpAngle(this.fromH[id] ?? 0, this.toH[id] ?? 0, alpha),
+      };
+    }
+    const y1 = this.bendY[id] ?? 0;
+    const s = 1 - alpha;
+    const tx = s * (x1 - x0) + alpha * (x2 - x1);
+    const ty = s * (y1 - y0) + alpha * (y2 - y1);
+    return {
+      x: s * s * x0 + 2 * s * alpha * x1 + alpha * alpha * x2,
+      y: s * s * y0 + 2 * s * alpha * y1 + alpha * alpha * y2,
+      h: Math.atan2(ty, tx),
+    };
   }
 
   private alpha(now: number): number {
@@ -333,6 +396,8 @@ export class AgentLayer {
     this.toY = f32(this.toY);
     this.toZ = f32(this.toZ);
     this.toH = f32(this.toH);
+    this.bendX = f32(this.bendX);
+    this.bendY = f32(this.bendY);
     this.surfaceX = f32(this.surfaceX);
     this.surfaceY = f32(this.surfaceY);
     this.surfaceZ = f32(this.surfaceZ);

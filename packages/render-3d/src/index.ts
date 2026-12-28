@@ -8,3 +8,7 @@ export type { CityScene, CitySceneStats } from './scene.ts';
 export { createCityScene } from './scene.ts';
 export { addSkyGlow } from './atmosphere.ts';
 export type { SkyGlow } from './atmosphere.ts';
+export type { AgentFrame, AgentStats } from './agents.ts';
+export { AgentKind, AgentLayer } from './agents.ts';
+export { groundTop, rayToGround } from './pick.ts';
+export { FakeTraffic } from './fake-traffic.ts';

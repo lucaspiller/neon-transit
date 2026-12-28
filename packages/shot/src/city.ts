@@ -1,7 +1,9 @@
 // yarn shot city <save> | --seed N [--view overview|district|street|river|all]
-//                                  [--size 1600x1000] [--scale 1] [--frames 120] [--out <png>]
+//                                  [--size 1600x1000] [--scale 1] [--frames 120]
+//                                  [--traffic N] [--out <png>]
 // Renders the 3D city page (city.html) on WebGPU from a named camera preset,
 // and times frames there. --view all puts every preset on one sheet.
+// --traffic adds N made-up moving agents, to see what traffic costs.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -24,7 +26,8 @@ const SHOT_SAVE = 'shot-city.json';
 
 const USAGE = [
   'usage: yarn shot city <save> | --seed N [--view overview|district|street|river|all]',
-  '                                        [--size 1600x1000] [--scale 1] [--frames 120] [--out <png>]',
+  '                                        [--size 1600x1000] [--scale 1] [--frames 120]',
+  '                                        [--traffic N] [--out <png>]',
 ].join('\n');
 
 /** What the page reports (see packages/game/src/city/main.ts). */
@@ -41,6 +44,7 @@ interface CityInfo {
     readonly buildMs: number;
   };
   readonly city: { seed: number; size: number; generateMs: number | null; loadMs: number };
+  readonly agents: { cars: number; walkers: number; dropped: number };
 }
 
 interface FrameTiming {
@@ -56,6 +60,8 @@ interface FrameTiming {
 export interface CitySource {
   readonly saveText?: string;
   readonly seed?: number;
+  /** Made-up moving agents (city.html?traffic=N). */
+  readonly traffic?: number;
 }
 
 /**
@@ -69,6 +75,9 @@ export async function openCityPage(
   view: string,
 ): Promise<CityInfo> {
   const query = new URLSearchParams({ hud: '0', view });
+  if (source.traffic !== undefined && source.traffic > 0) {
+    query.set('traffic', String(source.traffic));
+  }
   if (source.saveText !== undefined) {
     const { saveText } = source;
     await page.route(`**/saves/${SHOT_SAVE}`, async (route) =>
@@ -95,7 +104,7 @@ export async function openCityPage(
     throw new Error(`City page error: ${pageError}`);
   }
   const info = await page.evaluate<CityInfo>(
-    '({ backend: cityPage.backend, stats: cityPage.stats, city: cityPage.city })',
+    '({ backend: cityPage.backend, stats: cityPage.stats, city: cityPage.city, agents: cityPage.agents })',
   );
   if (info.backend !== 'webgpu') {
     throw new Error(
@@ -116,6 +125,7 @@ export async function city(args: string[]): Promise<void> {
       size: { type: 'string', default: '1600x1000' },
       frames: { type: 'string', default: '120' },
       scale: { type: 'string', default: '1' },
+      traffic: { type: 'string', default: '0' },
       out: { type: 'string' },
     },
   });
@@ -139,12 +149,17 @@ export async function city(args: string[]): Promise<void> {
     throw new Error(`Bad --scale "${values.scale}" (expected 1 to 3)`);
   }
 
+  const traffic = Number(values.traffic);
+  if (!Number.isInteger(traffic) || traffic < 0 || traffic > 100_000) {
+    throw new Error(`Bad --traffic "${values.traffic}" (expected 0 to 100000)`);
+  }
+
   let source: CitySource;
   let name: string;
   let sourceLine: string;
   if (saveArg === undefined) {
     const seed = parseSeed(values.seed ?? '');
-    source = { seed };
+    source = { seed, traffic };
     name = `seed-${String(seed)}`;
     sourceLine = `seed     ${String(seed)}`;
   } else {
@@ -153,6 +168,7 @@ export async function city(args: string[]): Promise<void> {
       saveText: await readFile(savePath, 'utf8').catch(() => {
         throw new Error(`Can't read save ${displayPath(savePath)}`);
       }),
+      traffic,
     };
     name = basename(savePath).replace(/\.json$/, '');
     sourceLine = `save     ${displayPath(savePath)}`;
@@ -228,6 +244,11 @@ export async function city(args: string[]): Promise<void> {
     `view     ${views.join(', ')}${scale === 1 ? '' : ` at ${String(scale)}x`}`,
     `city     ${String(info.city.size)} m, ${String(s.buildings.buildings)} buildings (${archetypes})`,
     `scene    ${s.triangles.toLocaleString('en')} tris, ${String(s.drawables)} draws, ${String(s.tiles)} tiles, ${String(s.lamps)} lamps, ${String(s.pools)} pools`,
+    ...(traffic > 0
+      ? [
+          `traffic  ${String(info.agents.cars)} cars, ${String(info.agents.walkers)} walkers${info.agents.dropped > 0 ? `, ${String(info.agents.dropped)} dropped` : ''}`,
+        ]
+      : []),
     `build    ${String(s.buildMs)} ms (light map ${String(s.lightMapMs)} ms, load ${String(info.city.loadMs)} ms${info.city.generateMs === null ? '' : `, generate ${String(info.city.generateMs)} ms`})`,
     ...timings.map(
       ({ view, timing: t }) =>

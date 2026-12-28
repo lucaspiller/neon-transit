@@ -1,9 +1,22 @@
 import './style.css';
-import { formatClock, nextTickAtTimeOfDay, parseTimeOfDay } from '@neon-transit/core';
+import {
+  formatClock,
+  nextTickAtTimeOfDay,
+  parseTimeOfDay,
+  STREET_KIND_NAMES,
+  StreetIndex,
+} from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
+import type { AgentStats } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
+import type { CityPoint } from './city/view.ts';
+import { CityView, ground } from './city/view.ts';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
+
+/** The map from above, or the city in 3D. Both draw the same simulation. */
+type Mode = 'map' | 'city';
+const MODES: readonly Mode[] = ['map', 'city'];
 
 /** The loaded city, for captions and scripts. */
 interface CitySummary {
@@ -27,7 +40,24 @@ interface NeonTransitApi {
   readonly backend: string;
   /** Null until a city is loaded. */
   readonly city: CitySummary | null;
+  readonly mode: Mode;
+  /** Switches view; the first switch to the city builds it, which takes a few seconds. */
+  setMode(mode: Mode): Promise<void>;
+  /** 3D only: points the camera from `eye` at `target`, city space, and draws. */
+  look(eye: CityPoint, target: CityPoint): Promise<void>;
+  /** What's under a point of the screen (CSS pixels) in the current view. */
+  pick(px: number, py: number): CursorHit | undefined;
+  /** Moving agents the 3D view drew last frame; null before it's built. */
+  readonly agents: AgentStats | null;
   hash(): Promise<string>;
+}
+
+/** A point on the ground, and the street it snaps to if one is close. */
+interface CursorHit {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number | null;
+  readonly street: { edge: number; t: number; x: number; y: number } | null;
 }
 
 declare global {
@@ -37,6 +67,10 @@ declare global {
 }
 
 const SPEEDS = [0, 1, 2, 4];
+/** How close, metres, the cursor has to be for a street to count as under it. */
+const SNAP_RADIUS = 15;
+/** Movement, CSS pixels, that turns a click into a drag. */
+const CLICK_SLOP = 4;
 
 function element<T extends Element>(selector: string, type: new () => T): T {
   const found = document.querySelector(selector);
@@ -47,6 +81,8 @@ function element<T extends Element>(selector: string, type: new () => T): T {
 }
 
 const canvas = element('#map', HTMLCanvasElement);
+const canvas3d = element('#city', HTMLCanvasElement);
+const cursorText = element('#cursor', HTMLDivElement);
 const hud = element('#hud', HTMLDivElement);
 const clockText = element('#clock', HTMLDivElement);
 const peopleText = element('#people', HTMLDivElement);
@@ -56,6 +92,7 @@ const saveButton = element('#save', HTMLButtonElement);
 const loadButton = element('#load', HTMLButtonElement);
 const loadFile = element('#load-file', HTMLInputElement);
 const speedButtons = [...document.querySelectorAll<HTMLButtonElement>('#speeds button')];
+const modeButtons = [...document.querySelectorAll<HTMLButtonElement>('#modes button')];
 
 // --- Worker calls ---
 
@@ -86,6 +123,12 @@ function send(message: ToWorker): void {
 // --- State and drawing ---
 
 let view: MapView | undefined;
+let city3d: CityView | undefined;
+/** The city the 3D view was built for; it's rebuilt when this changes. */
+let city3dFor: City | undefined;
+let currentCity: City | undefined;
+let streets: StreetIndex | undefined;
+let mode: Mode = 'map';
 let tick = 0;
 let moving = { walking: 0, driving: 0, stuck: 0 };
 let speed = 1;
@@ -112,6 +155,24 @@ window.neonTransit = {
   get city() {
     return citySummary;
   },
+  get mode() {
+    return mode;
+  },
+  setMode,
+  look: async (eye, target) => {
+    if (city3d === undefined || mode !== 'city') {
+      throw new Error('look() needs the city view: setMode("city") first');
+    }
+    city3d.look(eye, target);
+    city3d.frame(performance.now(), 0);
+    await nextFrame();
+    city3d.frame(performance.now(), 0);
+    await nextFrame();
+  },
+  pick,
+  get agents() {
+    return city3d?.agents?.stats ?? null;
+  },
   hash: async () => call('hash', {}),
 };
 
@@ -127,6 +188,7 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
         stuck: message.counts.stuck,
       };
       view?.setSim(message);
+      showAgents(message);
       clockText.textContent = formatClock(tick);
       peopleText.textContent = `${String(moving.walking)} walking · ${String(moving.driving)} driving · ${String(moving.stuck)} stuck`;
       dirty = true;
@@ -146,8 +208,34 @@ worker.onerror = (event) => {
   showError(`Simulation worker failed: ${event.message}`);
 };
 
-function frame(): void {
-  if (dirty && view !== undefined) {
+/** Hands the sim's moving things to the 3D view. */
+function showAgents(output: OutputMessage): void {
+  const agents = city3d?.agents;
+  if (agents === undefined || city3dFor !== currentCity) {
+    return;
+  }
+  agents.setFrame(
+    {
+      count: output.agentCount,
+      x: output.agentX,
+      y: output.agentY,
+      kind: output.agentKind,
+      id: output.agentId,
+      z: output.agentZ,
+      heading: output.agentHeading,
+    },
+    performance.now(),
+  );
+}
+
+let lastFrame = performance.now();
+
+function frame(now: number): void {
+  const dt = Math.min(0.1, (now - lastFrame) / 1000);
+  lastFrame = now;
+  if (mode === 'city') {
+    city3d?.frame(performance.now(), dt);
+  } else if (dirty && view !== undefined) {
     view.render();
     dirty = false;
   }
@@ -164,7 +252,90 @@ async function nextFrame(): Promise<void> {
 
 function resize(): void {
   view?.resize(window.innerWidth, window.innerHeight);
+  city3d?.resize(window.innerWidth, window.innerHeight);
   dirty = true;
+}
+
+/**
+ * Where the 3D camera starts: looking north-ish at what the map has in the
+ * middle of the screen, from far enough out to see about as much.
+ */
+function poseFromMap(city: City): { eye: CityPoint; target: CityPoint } {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const centre = view?.screenToWorld(w / 2, h / 2) ?? { x: city.size / 2, y: city.size / 2 };
+  const left = view?.screenToWorld(0, h / 2) ?? { x: 0, y: 0 };
+  const span = Math.min(Math.max(2 * Math.abs(centre.x - left.x), 150), city.size);
+  const g = ground(city, centre.x, centre.y);
+  return {
+    eye: [centre.x - span * 0.25, centre.y - span * 0.6, g + span * 0.6],
+    target: [centre.x, centre.y, g],
+  };
+}
+
+async function setMode(next: Mode): Promise<void> {
+  if (!MODES.includes(next)) {
+    throw new Error(`Unknown mode "${next}" (known: ${MODES.join(', ')})`);
+  }
+  if (next === 'city' && currentCity !== undefined && city3dFor !== currentCity) {
+    if (city3d === undefined) {
+      city3d = new CityView(canvas3d, { leftRotates: false });
+      await city3d.init();
+    }
+    city3d.setCity(currentCity);
+    city3dFor = currentCity;
+    city3d.resize(window.innerWidth, window.innerHeight);
+    const pose = poseFromMap(currentCity);
+    city3d.look(pose.eye, pose.target);
+    await city3d.renderer.compileAsync(city3d.scene, city3d.camera);
+    if (lastOutput !== undefined) {
+      showAgents(lastOutput);
+    }
+  }
+  mode = next;
+  canvas.hidden = mode !== 'map';
+  canvas3d.hidden = mode !== 'city';
+  if (city3d !== undefined) {
+    city3d.controls.enabled = mode === 'city';
+  }
+  for (const button of modeButtons) {
+    button.classList.toggle('active', button.dataset['mode'] === mode);
+  }
+  dirty = true;
+  if (mode === 'city') {
+    city3d?.frame(performance.now(), 0);
+  }
+}
+
+function pick(px: number, py: number): CursorHit | undefined {
+  let point: { x: number; y: number; z: number | null } | undefined;
+  if (mode === 'city') {
+    const hit = city3d?.pick(px, py);
+    point = hit === undefined ? undefined : { x: hit[0], y: hit[1], z: hit[2] };
+  } else if (view !== undefined) {
+    point = { ...view.screenToWorld(px, py), z: null };
+  }
+  if (point === undefined) {
+    return undefined;
+  }
+  const near = streets?.nearest(point.x, point.y, SNAP_RADIUS);
+  return {
+    ...point,
+    street: near === undefined ? null : { edge: near.edge, t: near.t, x: near.x, y: near.y },
+  };
+}
+
+function showCursor(hit: CursorHit | undefined): void {
+  if (hit === undefined) {
+    cursorText.textContent = '--';
+    return;
+  }
+  const at = `${hit.x.toFixed(0)}, ${hit.y.toFixed(0)} m`;
+  const kind = hit.street === null ? undefined : currentCity?.edges.kind[hit.street.edge];
+  cursorText.textContent =
+    hit.street === null || kind === undefined
+      ? at
+      : `${at} · ${STREET_KIND_NAMES[kind] ?? 'street'} ${String(hit.street.edge)}`;
 }
 
 function setSpeed(value: number): void {
@@ -202,6 +373,8 @@ function show(city: City, generateMs: number | null): void {
     districts: [...city.districts.name],
     generateMs: generateMs === null ? null : Math.round(generateMs),
   };
+  currentCity = city;
+  streets = new StreetIndex(city);
   view?.dispose();
   view = createMapView(canvas, city);
   view.setOverlay(overlay);
@@ -210,6 +383,9 @@ function show(city: City, generateMs: number | null): void {
     view.setSim(lastOutput);
   }
   resize();
+  if (mode === 'city') {
+    void setMode('city').catch(reportError);
+  }
 }
 
 /** Loads save text into the worker and shows its city. */
@@ -236,6 +412,7 @@ interface UrlOptions {
   overlay: MapOverlay;
   /** Centre and span in metres; undefined shows the whole city. */
   focus: { x: number; y: number; span: number } | undefined;
+  mode: Mode;
 }
 
 function isOverlay(value: string): value is MapOverlay {
@@ -294,7 +471,18 @@ function urlOptions(): UrlOptions {
     }
     focus = { x, y, span };
   }
-  return { source, target, speed: speedValue, overlay: overlayParam, focus };
+  const modeParam = params.get('mode') ?? 'map';
+  if (!(MODES as readonly string[]).includes(modeParam)) {
+    throw new Error(`mode=${modeParam} must be one of ${MODES.join(', ')}`);
+  }
+  return {
+    source,
+    target,
+    speed: speedValue,
+    overlay: overlayParam,
+    focus,
+    mode: modeParam as Mode,
+  };
 }
 
 async function start(): Promise<void> {
@@ -321,6 +509,9 @@ async function start(): Promise<void> {
   // The output for `target` arrived before the reply; draw it, then let it reach the screen.
   view?.render();
   dirty = false;
+  if (options.mode === 'city') {
+    await setMode('city');
+  }
   await nextFrame();
   document.documentElement.dataset['ready'] = 'true';
   setSpeed(options.speed);
@@ -328,14 +519,59 @@ async function start(): Promise<void> {
 
 // --- Input ---
 
-canvas.addEventListener('click', (event) => {
-  if (view === undefined) {
-    return;
+/** Click closes the street under the cursor to cars; shift-click opens it again. */
+function closeStreetAt(target: HTMLCanvasElement, event: MouseEvent): void {
+  const rect = target.getBoundingClientRect();
+  const hit = pick(event.clientX - rect.left, event.clientY - rect.top);
+  if (hit !== undefined) {
+    // The snapped point, so the sim picks the street the HUD shows.
+    const { x, y } = hit.street ?? hit;
+    send({ type: 'command', command: { type: 'closeStreet', x, y, closed: !event.shiftKey } });
   }
-  const rect = canvas.getBoundingClientRect();
-  const { x, y } = view.screenToWorld(event.clientX - rect.left, event.clientY - rect.top);
-  // Click closes the nearest street to cars; shift-click opens it again.
-  send({ type: 'command', command: { type: 'closeStreet', x, y, closed: !event.shiftKey } });
+}
+
+function hover(target: HTMLCanvasElement, event: MouseEvent): void {
+  const rect = target.getBoundingClientRect();
+  showCursor(pick(event.clientX - rect.left, event.clientY - rect.top));
+}
+
+canvas.addEventListener('click', (event) => {
+  closeStreetAt(canvas, event);
+});
+canvas.addEventListener('pointermove', (event) => {
+  hover(canvas, event);
+});
+
+// In 3D, left click is the tools'; a left press that moves is ignored, so a
+// slip of the hand doesn't close a street.
+let press: { x: number; y: number } | undefined;
+canvas3d.addEventListener('pointerdown', (event) => {
+  press = event.button === 0 ? { x: event.clientX, y: event.clientY } : undefined;
+});
+canvas3d.addEventListener('pointerup', (event) => {
+  if (
+    event.button === 0 &&
+    press !== undefined &&
+    Math.hypot(event.clientX - press.x, event.clientY - press.y) <= CLICK_SLOP
+  ) {
+    closeStreetAt(canvas3d, event);
+  }
+  press = undefined;
+});
+canvas3d.addEventListener('pointermove', (event) => {
+  hover(canvas3d, event);
+});
+
+for (const button of modeButtons) {
+  button.addEventListener('click', () => {
+    setMode(button.dataset['mode'] as Mode).catch(reportError);
+  });
+}
+
+window.addEventListener('keydown', (event) => {
+  if (event.code === 'KeyV' && !event.repeat && !event.metaKey && !event.ctrlKey) {
+    setMode(mode === 'map' ? 'city' : 'map').catch(reportError);
+  }
 });
 
 for (const button of overlayButtons) {

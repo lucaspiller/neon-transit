@@ -1,0 +1,76 @@
+import type { City } from '@neon-transit/core';
+import { heightAt, SEA_LEVEL } from '@neon-transit/core';
+
+type Vec3 = readonly [number, number, number];
+
+/** Marching step along the ray, metres; then bisection finds the crossing. */
+const STEP = 3;
+
+/**
+ * Where a ray first meets the ground or the water, city space (x east, y
+ * north, z up), or undefined if it never does (it points at the sky, or
+ * leaves the city). `top` is the highest ground there is; pass it in so the
+ * march starts where the ray comes down to it.
+ */
+export function rayToGround(
+  city: Pick<City, 'size' | 'terrain'>,
+  origin: Vec3,
+  direction: Vec3,
+  top: number,
+): Vec3 | undefined {
+  const length = Math.hypot(direction[0], direction[1], direction[2]);
+  if (length === 0) {
+    return undefined;
+  }
+  const dx = direction[0] / length;
+  const dy = direction[1] / length;
+  const dz = direction[2] / length;
+  const above = (t: number): number => {
+    const x = origin[0] + dx * t;
+    const y = origin[1] + dy * t;
+    return origin[2] + dz * t - Math.max(heightAt(city, x, y), SEA_LEVEL);
+  };
+  // Skip down to the highest ground level: nothing can be hit above it.
+  let t = 0;
+  if (origin[2] > top) {
+    if (dz >= 0) {
+      return undefined;
+    }
+    t = (top - origin[2]) / dz;
+  }
+  const far = t + city.size * 3;
+  let previous = t;
+  while (t < far) {
+    const x = origin[0] + dx * t;
+    const y = origin[1] + dy * t;
+    if (x < 0 || y < 0 || x > city.size || y > city.size) {
+      if (dz >= 0 || origin[2] + dz * t < SEA_LEVEL) {
+        return undefined;
+      }
+    } else if (above(t) <= 0) {
+      let lo = previous;
+      let hi = t;
+      for (let i = 0; i < 12; i++) {
+        const mid = (lo + hi) / 2;
+        if (above(mid) > 0) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      return [origin[0] + dx * hi, origin[1] + dy * hi, origin[2] + dz * hi];
+    }
+    previous = t;
+    t += STEP;
+  }
+  return undefined;
+}
+
+/** The highest ground in the city, for rayToGround. */
+export function groundTop(city: Pick<City, 'terrain'>): number {
+  let top = SEA_LEVEL;
+  for (const h of city.terrain.heights) {
+    top = Math.max(top, h);
+  }
+  return top;
+}

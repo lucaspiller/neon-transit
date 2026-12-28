@@ -107,23 +107,19 @@ describe('people', () => {
     expect(output.parkedPerEdge.reduce((sum, v) => sum + v, 0)).toBe(counts.parked);
   });
 
-  test('drawn cars on one segment keep apart unless stacked at its start', () => {
-    const sim = ranOnce();
-    const output = sim.output();
-    // Cars at the same heading and lane: group by heading, look for near-identical spots.
-    const spots = new Map<string, number>();
+  test('no two drawn cars share a spot', () => {
+    const output = ranOnce().output();
+    const spots = new Set<string>();
+    let cars = 0;
     for (let i = 0; i < output.agentCount; i++) {
       if (output.agentKind[i] === 1) {
         continue;
       }
-      const key = [output.agentX[i], output.agentY[i], output.agentHeading[i]]
-        .map((v) => (v ?? 0).toFixed(1))
-        .join(',');
-      spots.set(key, (spots.get(key) ?? 0) + 1);
+      cars++;
+      spots.add(`${String(output.agentX[i])},${String(output.agentY[i])}`);
     }
-    const shared = [...spots.values()].filter((count) => count > 1).length;
-    // Only overflowing queues on gridlocked short segments may share a spot.
-    expect(shared).toBeLessThan(spots.size * 0.05);
+    expect(cars).toBeGreaterThan(0);
+    expect(spots.size).toBe(cars);
   });
 });
 

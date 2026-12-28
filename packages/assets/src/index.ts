@@ -12,6 +12,7 @@ export { tower } from './generators/tower.ts';
 export { house } from './generators/house.ts';
 export { shed } from './generators/shed.ts';
 export { bus } from './generators/bus.ts';
+export { car } from './generators/car.ts';
 export { busStop } from './generators/stop.ts';
 export type { LampStyle } from './generators/lamp.ts';
 export { LAMP_STYLES, streetLamp } from './generators/lamp.ts';

@@ -8,6 +8,7 @@
   </head>
   <body>
     <canvas id="map"></canvas>
+    <canvas id="city" hidden></canvas>
     <div id="hud">
       <div class="title">Neon Transit</div>
       <div id="clock">--</div>
@@ -17,6 +18,10 @@
         <button type="button" data-speed="1">1×</button>
         <button type="button" data-speed="2">2×</button>
         <button type="button" data-speed="4">4×</button>
+      </div>
+      <div class="row" id="modes">
+        <button type="button" data-mode="map" class="active">Map</button>
+        <button type="button" data-mode="city">City</button>
       </div>
       <div class="row" id="overlays">
         <button type="button" data-overlay="landuse">Uses</button>
@@ -28,7 +33,10 @@
         <button type="button" id="load">Load</button>
         <input type="file" id="load-file" accept=".json,application/json" hidden />
       </div>
-      <div class="hint">Click a street to close it, shift-click to open it</div>
+      <div id="cursor" class="hint">--</div>
+      <div class="hint" id="hint">
+        Click a street to close it, shift-click to open it · V switches map and city
+      </div>
     </div>
     <div id="error" hidden></div>
     <script type="module" src="/src/main.ts"></script>

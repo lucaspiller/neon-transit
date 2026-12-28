@@ -195,8 +195,8 @@ function tidy(ring: Ring): Ring {
 }
 
 export interface LotOptions {
-  /** Frontage and depth for a lot at this point, in metres. */
-  readonly shape: (x: number, y: number) => { frontage: number; depth: number };
+  /** Frontage and depth for a lot at this point of this block, in metres. */
+  readonly shape: (x: number, y: number, block: number) => { frontage: number; depth: number };
 }
 
 /**
@@ -241,7 +241,7 @@ export function cutLots(
     const nx = -uy;
     const ny = ux;
     const w = halfWidth(edges, e) + KERB;
-    const mid = options.shape(ax + (bx - ax) / 2, ay + (by - ay) / 2);
+    const mid = options.shape(ax + (bx - ax) / 2, ay + (by - ay) / 2, block);
     const count = Math.max(1, Math.round(len / mid.frontage));
     // Uneven cuts so a street isn't a row of equal plots.
     const cuts = [0];
@@ -255,7 +255,7 @@ export function cutLots(
       const sm = (s0 + s1) / 2;
       const px = ax + ux * sm;
       const py = ay + uy * sm;
-      const depth = options.shape(px, py).depth * nextRange(rng, 0.85, 1.15);
+      const depth = options.shape(px, py, block).depth * nextRange(rng, 0.85, 1.15);
       const f0x = ax + ux * s0 + nx * w;
       const f0y = ay + uy * s0 + ny * w;
       const f1x = ax + ux * s1 + nx * w;

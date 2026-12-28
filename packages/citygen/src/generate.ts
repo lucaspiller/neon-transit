@@ -4,7 +4,14 @@ import { findFaces, withoutSpikes } from './blocks.ts';
 import { makeDistricts } from './districts.ts';
 import type { Ring } from './geometry.ts';
 import { centroid, pointInRing } from './geometry.ts';
-import { assignLandUse } from './landuse.ts';
+import { assignLandUse, gauss, placeIndustry } from './landuse.ts';
+import {
+  findAirportSite,
+  layAirportAccess,
+  layAirportLoop,
+  levelSite,
+  siteDistance,
+} from './airport.ts';
 import type { LotDraft } from './lots.ts';
 import { cutLots } from './lots.ts';
 import { createDensity, placeCentres } from './centres.ts';
@@ -34,16 +41,50 @@ export interface GenerateOptions {
 export function generateCity(seed: number, options: GenerateOptions = {}): City {
   const rng = createRng(seed);
   const generated = generateTerrain(rng, CITY_SIZE, TERRAIN_SAMPLES);
-  const terrain = options.terrain ?? generated;
-  const fields = createFields(terrain.heights, terrain.samples, CITY_SIZE);
+  const given = options.terrain ?? generated;
+  const terrain = { samples: given.samples, heights: Float32Array.from(given.heights) };
+  const firstFields = createFields(terrain.heights, terrain.samples, CITY_SIZE);
   const noise = createNoise(rng);
-  const centres = placeCentres(rng, fields);
+  const centres = placeCentres(rng, firstFields);
+  const core = centres[0];
+  if (core === undefined) {
+    throw new Error('No centres');
+  }
+
+  // The airport: levelled ground held back from the streets.
+  const site = findAirportSite(rng, firstFields, centres);
+  if (site !== undefined) {
+    levelSite(terrain.heights, terrain.samples, CITY_SIZE, site, firstFields);
+  }
+  const airportDistance = (x: number, y: number): number =>
+    site === undefined ? Infinity : siteDistance(site, x, y);
+  const fields =
+    site === undefined
+      ? firstFields
+      : createFields(terrain.heights, terrain.samples, CITY_SIZE, airportDistance);
+
   const g = new Graph(CITY_SIZE);
+  const loop = site === undefined ? [] : layAirportLoop(g, site);
   layMajorRoads(rng, g, fields, noise, centres);
+  if (loop.length > 0) {
+    layAirportAccess(g, fields, noise, loop, core);
+  }
   const density = createDensity(centres, fields, noise);
   growStreets(rng, g, fields, centres, density);
   closeDeadEnds(g, fields);
-  cleanupGraph(g, fields);
+  cleanupGraph(g, fields, (e) => {
+    const a = g.a[e] ?? 0;
+    const b = g.b[e] ?? 0;
+    const ax = g.x[a] ?? 0;
+    const ay = g.y[a] ?? 0;
+    const bx = g.x[b] ?? 0;
+    const by = g.y[b] ?? 0;
+    return (
+      Math.abs(airportDistance(ax, ay)) < 1 &&
+      Math.abs(airportDistance(bx, by)) < 1 &&
+      Math.abs(airportDistance((ax + bx) / 2, (ay + by) / 2)) < 1
+    );
+  });
   const { nodes, edges } = compactGraph(g, (x, y) => fields.height(x, y));
 
   // Blocks: faces of the street graph.
@@ -59,13 +100,25 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   const centreBlock = centres.map((c) =>
     faces.findIndex((face) => face.area < 20_000 && pointInRing(face.ring, c.x, c.y)),
   );
+  // The airport: the face round the site's middle that is no bigger than the site.
+  const airportBlock =
+    site === undefined
+      ? -1
+      : faces.findIndex(
+          (face) =>
+            face.area < site.length * site.width * 1.1 &&
+            face.area > site.length * site.width * 0.5 &&
+            pointInRing(face.ring, site.x, site.y),
+        );
   faces.forEach((face, b) => {
     const c = centroid(face.ring);
     blockX[b] = c.x;
     blockY[b] = c.y;
     blockArea[b] = face.area;
     let kind: BlockKind = BlockKind.built;
-    if (centreBlock[0] === b) {
+    if (b === airportBlock) {
+      kind = BlockKind.airport;
+    } else if (centreBlock[0] === b) {
       kind = BlockKind.market;
     } else if (centreBlock.includes(b) || face.area < 700) {
       kind = BlockKind.square;
@@ -77,17 +130,42 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
       parks.push(c);
     }
     blockKind[b] = kind;
-    if (kind === BlockKind.built) {
+    if (kind === BlockKind.built || kind === BlockKind.park || kind === BlockKind.airport) {
       built.push(b);
     }
   });
+  const industryHubs = placeIndustry(
+    rng,
+    blockX,
+    blockY,
+    blockKind,
+    { nodes, edges },
+    fields,
+    density,
+    core,
+    airportDistance,
+  );
 
   // Frontage scales so every city lands in the target lot count.
   const cut = (scale: number): LotDraft[] =>
     cutLots(rng, { nodes, edges, size: CITY_SIZE }, faces, built, fields, {
-      shape: (x, y) => {
+      shape: (x, y, block) => {
+        const kind = blockKind[block];
+        if (kind === BlockKind.park) {
+          // One lot fills the park; the clipping trims it to the block.
+          return { frontage: 400, depth: 400 };
+        }
+        if (kind === BlockKind.airport) {
+          // Terminal and hangars round the edge, the runway field open inside.
+          return { frontage: 160, depth: 80 };
+        }
         const d = density(x, y);
-        return { frontage: (34 - d * 20) * scale, depth: (44 - d * 20) * Math.sqrt(scale) };
+        // Industrial estates: big, deep sheds.
+        const estate = 1 + 1.2 * gauss(industryHubs, x, y);
+        return {
+          frontage: (34 - d * 20) * scale * estate,
+          depth: (44 - d * 20) * Math.sqrt(scale) * Math.sqrt(estate),
+        };
       },
     });
   let scale = 1;
@@ -96,7 +174,19 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
     scale *= Math.min(Math.max(drafts.length / 5000, 0.5), 2);
     drafts = cut(scale);
   }
-  const land = assignLandUse(rng, drafts, edges, centres, parks, fields, density, noise);
+  const land = assignLandUse(
+    rng,
+    drafts,
+    edges,
+    centres,
+    parks,
+    fields,
+    density,
+    noise,
+    blockKind,
+    industryHubs,
+    airportDistance,
+  );
   const districts = makeDistricts(rng, blockX, blockY, blockArea, centres, fields);
 
   return {

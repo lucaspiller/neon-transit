@@ -362,7 +362,9 @@ function angleOk(g: Graph, n: number, dx: number, dy: number, minAngle: number):
 export function clearOfWater(f: Fields, ax: number, ay: number, bx: number, by: number): boolean {
   const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 5));
   for (let i = 0; i <= n; i++) {
-    if (f.water(ax + ((bx - ax) * i) / n, ay + ((by - ay) * i) / n)) {
+    const x = ax + ((bx - ax) * i) / n;
+    const y = ay + ((by - ay) * i) / n;
+    if (f.water(x, y) || f.reserved(x, y)) {
       return false;
     }
   }

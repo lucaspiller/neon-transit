@@ -15,6 +15,12 @@ export interface TerrainResult {
 
 /** Height of land right at the water's edge. */
 const SHORE = 1.5;
+/**
+ * Grade of the ground through the waterline. Heights cross sea level on a
+ * ramp rather than a step so the bilinear shoreline follows the true line
+ * instead of the sample grid.
+ */
+const RAMP = 0.15;
 
 export function generateTerrain(rng: RngState, size: number, samples: number): TerrainResult {
   const noise = createNoise(rng);
@@ -68,11 +74,11 @@ export function generateTerrain(rng: RngState, size: number, samples: number): T
         const k = j * samples + i;
         const h = heights[k] ?? 0;
         if (inland < 0) {
-          heights[k] = Math.min(SEA_LEVEL - 2 + inland * 0.02, h);
+          heights[k] = Math.min(Math.max(inland * RAMP, SEA_LEVEL - 2 + inland * 0.02), h);
         } else {
           // Low ground along the shore, the full relief further in.
           const t = smoothstep(0, 500, inland);
-          heights[k] = Math.min(h, SHORE + (h - SHORE) * t);
+          heights[k] = Math.min(h, SHORE + (h - SHORE) * t, inland * RAMP);
         }
       }
     }
@@ -207,11 +213,15 @@ function carveRiver(
     const d = dist[k] ?? Infinity;
     const h = heights[k] ?? 0;
     if (d < halfWidth) {
-      heights[k] = SEA_LEVEL - 3;
+      heights[k] = Math.max((d - halfWidth) * RAMP, SEA_LEVEL - 3);
     } else if (d < reach) {
       // Flat banks, then the valley sides rise to the original ground.
       const t = smoothstep(halfWidth, reach, d);
-      heights[k] = Math.min(h, SHORE + (h - SHORE) * t * t * (0.6 + 0.4 * t));
+      heights[k] = Math.min(
+        h,
+        SHORE + (h - SHORE) * t * t * (0.6 + 0.4 * t),
+        (d - halfWidth) * RAMP,
+      );
     }
   }
 }

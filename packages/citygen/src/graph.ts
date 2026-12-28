@@ -242,7 +242,21 @@ export class Graph {
     this.edgesNear(ax, ay, bx, by, (e) => {
       const a = this.a[e] ?? 0;
       const b = this.b[e] ?? 0;
-      if (a === from || b === from || a === to || b === to || skip?.(e) === true) {
+      if (skip?.(e) === true) {
+        return;
+      }
+      // An end of the other edge lying on this segment is a hit too: it
+      // catches edges that run along each other, which never intersect.
+      for (const v of [a, b]) {
+        if (v === from || v === to) {
+          continue;
+        }
+        const t = onSegment(ax, ay, bx, by, this.x[v] ?? 0, this.y[v] ?? 0);
+        if (t !== undefined && (found === undefined || t < found.t)) {
+          found = { edge: e, t, u: v === a ? 0 : 1 };
+        }
+      }
+      if (a === from || b === from || a === to || b === to) {
         return;
       }
       const hit = segmentIntersection(
@@ -279,4 +293,26 @@ export class Graph {
     }
     return best;
   }
+}
+
+/** Where (px, py) lies on the open segment a-b (as t in 0..1), within 5 cm; else undefined. */
+function onSegment(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  px: number,
+  py: number,
+): number | undefined {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) {
+    return undefined;
+  }
+  const t = ((px - ax) * dx + (py - ay) * dy) / len2;
+  if (t <= 1e-6 || t >= 1 - 1e-6) {
+    return undefined;
+  }
+  return Math.hypot(ax + dx * t - px, ay + dy * t - py) <= 0.05 ? t : undefined;
 }

@@ -1,5 +1,7 @@
 import type { City, Polygons } from '@neon-transit/core';
 import {
+  BLOCK_KIND_NAMES,
+  BlockKind,
   isWater,
   LAND_USES,
   polygonCount,
@@ -26,6 +28,7 @@ export const CITY_CHECKS = [
   'lot-shape',
   'districts',
   'scale',
+  'zones',
 ] as const;
 export type CityCheck = (typeof CITY_CHECKS)[number];
 
@@ -99,6 +102,9 @@ export function validateCity(city: City, options: ValidateOptions = {}): CityPro
   }
   if (run('scale')) {
     checkScale(city, report);
+  }
+  if (run('zones')) {
+    checkZones(city, report);
   }
   return report.problems();
 }
@@ -186,7 +192,7 @@ function checkReferences(city: City, report: Report): void {
   const blockCount = checkPolygons(bad, 'block', blocks.polygons);
   sameLength(bad, 'blocks', [blocks.kind, blocks.district], blockCount);
   for (let i = 0; i < blocks.kind.length; i++) {
-    if ((blocks.kind[i] ?? 0) > 3) {
+    if ((blocks.kind[i] ?? 0) >= BLOCK_KIND_NAMES.length) {
       bad(`block ${String(i)} has unknown kind ${String(blocks.kind[i])}`);
     }
     if (!inRange(blocks.district[i] ?? -1, districtCount)) {
@@ -659,6 +665,44 @@ function checkScale(city: City, report: Report): void {
       'scale',
       `${String(lots)} lots, expected ${String(MIN_LOTS)} to ${String(MAX_LOTS)}`,
     );
+  }
+}
+
+// zones
+
+/**
+ * One airport with a terminal (travellers as retail) and hangars (industry),
+ * parks open to visitors (leisure), and industrial jobs somewhere.
+ */
+function checkZones(city: City, report: Report): void {
+  const { kind } = city.blocks;
+  const airports: number[] = [];
+  kind.forEach((k, b) => {
+    if (k === BlockKind.airport) {
+      airports.push(b);
+    }
+  });
+  if (airports.length !== 1) {
+    report.add('zones', `${String(airports.length)} airports, expected 1`);
+  }
+  const sum = (use: (typeof LAND_USES)[number], on: (k: number) => boolean): number => {
+    let total = 0;
+    city.lots.block.forEach((b, i) => {
+      if (on(kind[b] ?? 0)) {
+        total += city.lots.uses[use][i] ?? 0;
+      }
+    });
+    return total;
+  };
+  const airport = (k: number): boolean => k === BlockKind.airport;
+  if (airports.length === 1 && (sum('retail', airport) <= 0 || sum('industry', airport) <= 0)) {
+    report.add('zones', 'the airport needs a terminal (retail) and hangars (industry)');
+  }
+  if (sum('leisure', (k) => k === BlockKind.park) <= 0) {
+    report.add('zones', 'no park lot has leisure capacity');
+  }
+  if (sum('industry', (k) => k === BlockKind.built) <= 0) {
+    report.add('zones', 'no industrial jobs outside the airport');
   }
 }
 

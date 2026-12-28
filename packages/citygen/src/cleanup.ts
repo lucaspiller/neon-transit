@@ -13,10 +13,15 @@ const MIN_JUNCTION_ANGLE = (18 * Math.PI) / 180;
  * drops streets that meet at a sliver angle, and keeps only the part of the
  * network a car can reach (stairs included where both ends are reachable).
  */
-export function cleanupGraph(g: Graph, f: Fields): void {
+/** `keep` marks edges that must survive (the airport perimeter). */
+export function cleanupGraph(
+  g: Graph,
+  f: Fields,
+  keep: (e: number) => boolean = () => false,
+): void {
   for (let round = 0; round < 4; round++) {
-    const merged = mergeShortEdges(g, f);
-    const dropped = dropSliverAngles(g);
+    const merged = mergeShortEdges(g, f, keep);
+    const dropped = dropSliverAngles(g, keep);
     if (merged + dropped === 0) {
       break;
     }
@@ -24,7 +29,7 @@ export function cleanupGraph(g: Graph, f: Fields): void {
   keepMainComponent(g);
 }
 
-function mergeShortEdges(g: Graph, f: Fields): number {
+function mergeShortEdges(g: Graph, f: Fields, keepEdge: (e: number) => boolean): number {
   let count = 0;
   for (let e = 0; e < g.edgeCount; e++) {
     if (g.alive[e] !== true || g.length(e) >= MIN_EDGE) {
@@ -37,6 +42,9 @@ function mergeShortEdges(g: Graph, f: Fields): number {
     if (!canFold(g, f, keep, drop)) {
       [keep, drop] = [drop, keep];
       if (!canFold(g, f, keep, drop)) {
+        if (keepEdge(e)) {
+          continue;
+        }
         // Neither end can move: lose the stub; components are fixed after.
         g.removeEdge(e);
         count++;
@@ -87,7 +95,7 @@ function canFold(g: Graph, f: Fields, keep: number, drop: number): boolean {
   return true;
 }
 
-function dropSliverAngles(g: Graph): number {
+function dropSliverAngles(g: Graph, keep: (e: number) => boolean): number {
   let count = 0;
   for (let n = 0; n < g.nodeCount; n++) {
     const edges = g.adj[n] ?? [];
@@ -108,7 +116,8 @@ function dropSliverAngles(g: Graph): number {
       }
       if (gap < MIN_JUNCTION_ANGLE) {
         // Drop the minor street, or the longer one if they're equal.
-        const rank = (e: number): number => (g.kind[e] ?? 0) * 1e6 - g.length(e);
+        const rank = (e: number): number =>
+          (keep(e) ? 1e9 : 0) + (g.kind[e] ?? 0) * 1e6 - g.length(e);
         g.removeEdge(rank(p) < rank(q) ? p : q);
         count++;
         break;

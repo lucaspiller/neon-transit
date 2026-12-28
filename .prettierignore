@@ -6,3 +6,4 @@ yarn.lock
 docs/local
 saves/*.json
 docs/plan.md
+reference/*.json

@@ -30,6 +30,8 @@ export class Router {
   private readonly n: number;
   private readonly height: Float32Array;
   private readonly water: Uint8Array;
+  /** 1 on reserved land, which routes never enter. */
+  private readonly blocked: Uint8Array;
   private readonly wiggle: Float32Array;
   /** 1 near existing major roads. */
   readonly near: Uint8Array;
@@ -39,6 +41,7 @@ export class Router {
     const n = this.n;
     this.height = new Float32Array(n * n);
     this.water = new Uint8Array(n * n);
+    this.blocked = new Uint8Array(n * n);
     this.wiggle = new Float32Array(n * n);
     this.near = new Uint8Array(n * n);
     for (let j = 0; j < n; j++) {
@@ -48,6 +51,8 @@ export class Router {
         const y = j * CELL;
         this.height[k] = f.height(x, y);
         this.water[k] = f.water(x, y) ? 1 : 0;
+        // Reserved land and a band round it, so routes don't hug its fence.
+        this.blocked[k] = f.reserved(x, y, -10) ? 1 : 0;
         this.wiggle[k] = 1 + 0.45 * (noise(x / 180 + 500, y / 180 - 300) + 1);
       }
     }
@@ -106,8 +111,19 @@ export class Router {
             continue;
           }
           const k = nj * n + ni;
+          // Reserved land is off limits, except right by the ends (an
+          // airport gate sits on its own fence).
+          if (
+            this.blocked[k] === 1 &&
+            Math.max(Math.abs(ni - si), Math.abs(nj - sj)) > 2 &&
+            Math.max(Math.abs(ni - gi), Math.abs(nj - gj)) > 2
+          ) {
+            continue;
+          }
           const len = Math.hypot(di, dj) * CELL;
-          const grade = Math.abs((this.height[k] ?? 0) - (this.height[cur] ?? 0)) / len;
+          // Bridges are level: steps onto, over or off water pay no grade.
+          const wet = this.water[k] === 1 || this.water[cur] === 1;
+          const grade = wet ? 0 : Math.abs((this.height[k] ?? 0) - (this.height[cur] ?? 0)) / len;
           let cost = len * (this.wiggle[k] ?? 1);
           cost *= 1 + (grade / o.maxGrade) ** 2 * (grade > o.maxGrade ? 8 : 1);
           if (this.water[k] === 1) {
@@ -320,7 +336,7 @@ export function layMajorRoads(
       majorOptions,
     );
     if (line !== undefined) {
-      layLine(g, f, gate.node, target, line, StreetKind.arterial, 260, 60);
+      layLine(g, f, gate.node, target, line, StreetKind.arterial, 340, 60);
       router.markRoad(line);
     }
   });
@@ -335,7 +351,7 @@ export function layMajorRoads(
     const exit = edgePoint(core.x, core.y, gate.angle + nextRange(rng, -0.25, 0.25), size);
     const line = router.route(gx, gy, exit.x, exit.y, { ...majorOptions, repel: 4 });
     if (line !== undefined) {
-      layLine(g, f, gate.node, -1, line, StreetKind.avenue, 220, 60);
+      layLine(g, f, gate.node, -1, line, StreetKind.avenue, 260, 60);
       router.markRoad(line);
     }
   }
@@ -353,7 +369,7 @@ export function layMajorRoads(
     }
     const line = router.route(g.x[na] ?? 0, g.y[na] ?? 0, g.x[nb] ?? 0, g.y[nb] ?? 0, majorOptions);
     if (line !== undefined) {
-      layLine(g, f, na, nb, line, StreetKind.arterial, 260, 60);
+      layLine(g, f, na, nb, line, StreetKind.arterial, 340, 60);
       router.markRoad(line);
     }
   }
@@ -369,7 +385,7 @@ export function layMajorRoads(
     }
     const line = router.route(g.x[start] ?? 0, g.y[start] ?? 0, exit.x, exit.y, majorOptions);
     if (line !== undefined) {
-      layLine(g, f, start, -1, line, StreetKind.avenue, 220, 60);
+      layLine(g, f, start, -1, line, StreetKind.avenue, 260, 60);
       router.markRoad(line);
     }
   });

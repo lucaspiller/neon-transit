@@ -78,6 +78,7 @@ const BLOCK_COLORS: Readonly<Record<BlockKind, number>> = {
   [BlockKind.square]: 0x23212e,
   [BlockKind.park]: 0x0f3519,
   [BlockKind.market]: 0x2e2420,
+  [BlockKind.airport]: 0x1c2433,
 };
 
 /** Districts by index, cycling past the end. */

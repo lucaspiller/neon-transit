@@ -78,9 +78,11 @@ export const BlockKind = {
   square: 1,
   park: 2,
   market: 3,
+  /** The airport: perimeter lots round the open runway field. */
+  airport: 4,
 } as const;
 export type BlockKind = (typeof BlockKind)[keyof typeof BlockKind];
-export const BLOCK_KIND_NAMES = ['built', 'square', 'park', 'market'] as const;
+export const BLOCK_KIND_NAMES = ['built', 'square', 'park', 'market', 'airport'] as const;
 
 /** Faces of the street graph, bridges left out. */
 export interface Blocks {

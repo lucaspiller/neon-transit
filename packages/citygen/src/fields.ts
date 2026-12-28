@@ -11,12 +11,23 @@ export interface Fields {
   gradient(x: number, y: number): { gx: number; gy: number };
   /** Metres to the nearest water, 0 on water; capped at about 2 km. */
   waterDistance(x: number, y: number): number;
+  /** Land held back from streets (the airport), more than `inset` metres inside. */
+  reserved(x: number, y: number, inset?: number): boolean;
 }
 
 /** Grade above which land isn't built on: cliffs and steep parkland. */
 export const MAX_BUILD_SLOPE = 0.2;
 
-export function createFields(heights: Float32Array, samples: number, size: number): Fields {
+/**
+ * `reserve` gives the signed distance outside held-back land (negative
+ * inside); streets keep out of it.
+ */
+export function createFields(
+  heights: Float32Array,
+  samples: number,
+  size: number,
+  reserve?: (x: number, y: number) => number,
+): Fields {
   const height = (x: number, y: number): number => sampleGrid(heights, samples, size, x, y);
   const eps = size / (samples - 1);
   const gradient = (x: number, y: number): { gx: number; gy: number } => ({
@@ -88,5 +99,6 @@ export function createFields(heights: Float32Array, samples: number, size: numbe
     },
     gradient,
     waterDistance: (x, y) => sampleGrid(dist, n, size, x, y),
+    reserved: (x, y, inset = 3) => reserve !== undefined && reserve(x, y) < -inset,
   };
 }

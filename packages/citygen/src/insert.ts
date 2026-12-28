@@ -200,6 +200,10 @@ export function drawRoad(
         const y = anchors[k + 1] ?? 0;
         if (cur < 0) {
           cur = attach(g, x, y);
+        } else if (Math.hypot(x - (g.x[cur] ?? 0), y - (g.y[cur] ?? 0)) < 1) {
+          // The first point past a bridge is its landing: a second node on
+          // the same spot would read as crossing the bridge and stop the road.
+          continue;
         } else {
           const next = through(g, f, cur, x, y, options.kind);
           if (next === cur) {

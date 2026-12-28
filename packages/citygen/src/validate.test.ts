@@ -193,13 +193,34 @@ describe('validateCity', () => {
       ],
       edges: [],
     };
-    expect(checks({ ...base, edges: [[0, 1, 1, StreetFlag.bridge]] }, 'bridge-ends')).toEqual([]);
+    // Streets carry on up both banks: nodes 3-7 west, 8-12 east.
+    const banks: Spec = {
+      ...base,
+      nodes: [
+        ...base.nodes,
+        ...[110, 120, 130, 140, 150].map((y): [number, number] => [40, y]),
+        ...[110, 120, 130, 140, 150].map((y): [number, number] => [160, y]),
+      ],
+    };
+    const chain = (from: number): [number, number][] =>
+      [0, 1, 2, 3, 4].map((k): [number, number] => [
+        k === 0 ? (from < 8 ? 0 : 1) : from + k - 1,
+        from + k,
+      ]);
+    const both = [...chain(3), ...chain(8)];
+    expect(
+      checks({ ...banks, edges: [[0, 1, 1, StreetFlag.bridge], ...both] }, 'bridge-ends'),
+    ).toEqual([]);
+    // A bridge that stops at the bank goes nowhere.
+    expect(
+      checks({ ...banks, edges: [[0, 1, 1, StreetFlag.bridge], ...chain(3)] }, 'bridge-ends'),
+    ).toEqual(['bridge-ends: bridge 0 leads nowhere']);
     expect(checks({ ...base, edges: [[0, 1]] }, 'bridge-ends')).toEqual([
       "bridge-ends: edge 0 runs through water and isn't a bridge",
     ]);
-    expect(checks({ ...base, edges: [[0, 2, 1, StreetFlag.bridge]] }, 'bridge-ends')).toEqual([
+    expect(checks({ ...base, edges: [[0, 2, 1, StreetFlag.bridge]] }, 'bridge-ends')).toContain(
       'bridge-ends: bridge 0 ends in water',
-    ]);
+    );
   });
 
   test('sliver-edge: a clean square passes; short, loop, duplicate and tight-angle edges fail', () => {

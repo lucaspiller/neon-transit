@@ -152,9 +152,13 @@ function dropSliverAngles(g: Graph, keep: (e: number) => boolean): number {
         gap += Math.PI * 2;
       }
       if (gap < MIN_JUNCTION_ANGLE) {
-        // Drop the minor street, or the longer one if they're equal.
+        // Drop the minor street, or the longer one if they're equal. Never
+        // the only way on from a bridge: that would leave it going nowhere.
         const rank = (e: number): number =>
-          (keep(e) ? 1e9 : 0) + (g.kind[e] ?? 0) * 1e6 - g.length(e);
+          (keep(e) ? 1e9 : 0) +
+          (onlyWayOn(g, e, n) ? 5e8 : 0) +
+          (g.kind[e] ?? 0) * 1e6 -
+          g.length(e);
         g.removeEdge(rank(p) < rank(q) ? p : q);
         count++;
         break;
@@ -162,6 +166,15 @@ function dropSliverAngles(g: Graph, keep: (e: number) => boolean): number {
     }
   }
   return count;
+}
+
+/** True when e, seen from n, is all that joins a bridge end to the rest. */
+function onlyWayOn(g: Graph, e: number, n: number): boolean {
+  const o = g.other(e, n);
+  const ends = g.adj[o] ?? [];
+  return (
+    ends.length === 2 && ends.some((d) => d !== e && ((g.flags[d] ?? 0) & StreetFlag.bridge) !== 0)
+  );
 }
 
 /** Removes everything not in the largest car-reachable component. */

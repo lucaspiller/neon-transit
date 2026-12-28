@@ -61,6 +61,8 @@ export const MIN_LOTS = 4000;
 export const MAX_LOTS = 6000;
 /** Distance between water samples along a street. */
 const WATER_STEP = 5;
+/** Nodes a bridge end must reach, within as many hops, without the bridge. */
+const BRIDGE_REACH = 6;
 /** Shared lot boundaries may overlap by this much. */
 const OVERLAP_TOLERANCE = 0.05;
 /** Two streets closer than this without a shared node count as touching. */
@@ -428,7 +430,20 @@ function checkPlanar(city: City, streets: EdgeGrid, report: Report): void {
 function checkBridgeEnds(city: City, report: Report): void {
   const { from, to, flags } = city.edges;
   const { x, y } = city.nodes;
+  const around: number[][] = Array.from({ length: x.length }, () => []);
   for (let e = 0; e < from.length; e++) {
+    around[from[e] ?? 0]?.push(e);
+    around[to[e] ?? 0]?.push(e);
+  }
+  for (let e = 0; e < from.length; e++) {
+    if (((flags[e] ?? 0) & StreetFlag.bridge) !== 0) {
+      for (const n of [from[e] ?? 0, to[e] ?? 0]) {
+        if (!leadsOn(around, from, to, n, e)) {
+          const [px, py] = nodeAt(city, n);
+          report.add('bridge-ends', `bridge ${String(e)} leads nowhere`, px, py);
+        }
+      }
+    }
     const ax = x[from[e] ?? 0] ?? 0;
     const ay = y[from[e] ?? 0] ?? 0;
     const bx = x[to[e] ?? 0] ?? 0;
@@ -459,6 +474,35 @@ function checkBridgeEnds(city: City, report: Report): void {
       }
     }
   }
+}
+
+/**
+ * True when the streets past a bridge end reach a few junctions without
+ * crossing back: a bridge must carry on into the network, not stop at the bank.
+ */
+function leadsOn(
+  around: readonly (readonly number[])[],
+  from: ArrayLike<number>,
+  to: ArrayLike<number>,
+  start: number,
+  bridge: number,
+): boolean {
+  const seen = new Set([start]);
+  let frontier = [start];
+  for (let hop = 0; hop < BRIDGE_REACH && seen.size < BRIDGE_REACH; hop++) {
+    const next: number[] = [];
+    for (const n of frontier) {
+      for (const e of around[n] ?? []) {
+        const o = from[e] === n ? (to[e] ?? 0) : (from[e] ?? 0);
+        if (e !== bridge && !seen.has(o)) {
+          seen.add(o);
+          next.push(o);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return seen.size >= BRIDGE_REACH;
 }
 
 // sliver-edge

@@ -7,15 +7,18 @@ import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 
 /** Street lamp styles: old-core lantern, a single arm, a double arm. */
-const STYLES = ['lantern', 'arm', 'double'] as const;
+export const LAMP_STYLES = ['lantern', 'arm', 'double'] as const;
+export type LampStyle = (typeof LAMP_STYLES)[number];
 
 /**
  * A street lamp standing at the origin, its arm reaching toward +y (the
  * road). Old-core lanterns are sodium amber, modern arms mostly cold LED.
  */
-export function streetLamp(seed: number): AssetBuild {
+export function streetLamp(seed: number, only?: LampStyle): AssetBuild {
   const random = new Random(seed);
-  const style = random.pick(STYLES);
+  // Picked even when forced, so a seed gives the same lamp either way.
+  const picked = random.pick(LAMP_STYLES);
+  const style = only ?? picked;
   return style === 'lantern' ? lantern(random) : armLamp(random, style === 'double');
 }
 

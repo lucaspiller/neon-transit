@@ -1,5 +1,6 @@
 import { ShapeUtils, Vector2 } from 'three';
 import type { Paint, Vec3, Vec4 } from './mesh.ts';
+import { isLowDetail, sides } from './detail.ts';
 import { MeshData } from './mesh.ts';
 import type { Polygon, Vec2 } from './polygon.ts';
 import { ccw, edgeLength, inset, rect } from './polygon.ts';
@@ -106,7 +107,8 @@ export function extrude(
   options: ExtrudeOptions = {},
 ): MeshData {
   const shape = ccw(polygon);
-  const b = Math.min(options.bevel ?? 0, height / 2);
+  const low = isLowDetail();
+  const b = low ? 0 : Math.min(options.bevel ?? 0, height / 2);
   const rings: Ring[] = [];
   if (b > 0 && options.bevelBottom === true) {
     rings.push({ polygon: inset(shape, b), z: 0 }, { polygon: shape, z: b });
@@ -120,7 +122,7 @@ export function extrude(
   }
   const loftOptions: LoftOptions = {
     top: true,
-    bottom: options.bottom ?? true,
+    bottom: options.bottom ?? !low,
     ...(options.capPaint === undefined ? {} : { capPaint: options.capPaint }),
   };
   return loft(rings, paint, loftOptions);
@@ -135,8 +137,9 @@ export function box(w: number, d: number, h: number, paint: Paint, bevel = 0): M
  * Turns a profile of [radius, z] points around the z axis. Smooth around,
  * hard between profile segments. Profile points at radius 0 close the ends.
  */
-export function lathe(profile: readonly Vec2[], paint: Paint, segments = 12): MeshData {
+export function lathe(profile: readonly Vec2[], paint: Paint, wanted = 12): MeshData {
   const mesh = new MeshData();
+  const segments = sides(wanted);
   for (let p = 0; p + 1 < profile.length; p++) {
     const [r0, z0] = profile[p] ?? [0, 0];
     const [r1, z1] = profile[p + 1] ?? [0, 0];
@@ -195,8 +198,9 @@ export function cylinder(r: number, h: number, paint: Paint, segments = 12, rTop
  * A tube of radius r along a polyline, with rotation-minimising frames and
  * open ends (cap them with a small cylinder or a sphere if they show).
  */
-export function tube(path: readonly Vec3[], r: number, paint: Paint, segments = 8): MeshData {
+export function tube(path: readonly Vec3[], r: number, paint: Paint, wanted = 8): MeshData {
   const mesh = new MeshData();
+  const segments = sides(wanted);
   if (path.length < 2) {
     return mesh;
   }

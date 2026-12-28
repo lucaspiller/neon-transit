@@ -1,0 +1,115 @@
+import type { AssetBuild, LightSpec, MaterialName, MeshData } from '@neon-transit/assets';
+
+/**
+ * Geometry as typed arrays, ready for the GPU and cheap to post between
+ * threads. MeshData keeps plain number arrays, which is fine for one asset
+ * and far too heavy for a city, so meshes are packed as soon as a tile is
+ * done.
+ */
+export interface PackedMesh {
+  readonly positions: Float32Array;
+  readonly normals: Float32Array;
+  readonly uvs: Float32Array;
+  readonly colors: Float32Array;
+  /** Only on materials that read them (the facade). */
+  readonly facade?: Float32Array;
+  readonly windows?: Float32Array;
+}
+
+/** Materials whose shader reads the facade and windows attributes. */
+const WITH_FACADE: ReadonlySet<MaterialName> = new Set(['facade', 'sign']);
+
+/** Appends meshes in one material and packs them in one go. */
+export class MeshBatch {
+  private readonly parts: { mesh: MeshData; dx: number; dy: number; dz: number }[] = [];
+  private vertices = 0;
+
+  readonly material: MaterialName;
+
+  constructor(material: MaterialName) {
+    this.material = material;
+  }
+
+  /** Queues a mesh moved by (dx, dy, dz); copied when packed. */
+  add(mesh: MeshData, dx: number, dy: number, dz: number): void {
+    this.parts.push({ mesh, dx, dy, dz });
+    this.vertices += mesh.vertexCount;
+  }
+
+  get vertexCount(): number {
+    return this.vertices;
+  }
+
+  pack(): PackedMesh {
+    const n = this.vertices;
+    const facade = WITH_FACADE.has(this.material);
+    const out = {
+      positions: new Float32Array(n * 3),
+      normals: new Float32Array(n * 3),
+      uvs: new Float32Array(n * 2),
+      colors: new Float32Array(n * 3),
+      ...(facade ? { facade: new Float32Array(n * 4), windows: new Float32Array(n * 4) } : {}),
+    };
+    let v = 0;
+    for (const { mesh, dx, dy, dz } of this.parts) {
+      const p = mesh.positions;
+      for (let i = 0; i < p.length; i += 3) {
+        out.positions[v * 3 + i] = (p[i] ?? 0) + dx;
+        out.positions[v * 3 + i + 1] = (p[i + 1] ?? 0) + dy;
+        out.positions[v * 3 + i + 2] = (p[i + 2] ?? 0) + dz;
+      }
+      out.normals.set(mesh.normals, v * 3);
+      out.uvs.set(mesh.uvs, v * 2);
+      out.colors.set(mesh.colors, v * 3);
+      if (out.facade !== undefined && out.windows !== undefined) {
+        out.facade.set(mesh.facade, v * 4);
+        out.windows.set(mesh.windows, v * 4);
+      }
+      v += mesh.vertexCount;
+    }
+    return out;
+  }
+}
+
+/** Collects whole builds per material, each moved to its place in the city. */
+export class BuildBatch {
+  private readonly batches = new Map<MaterialName, MeshBatch>();
+  readonly lights: LightSpec[] = [];
+
+  add(build: AssetBuild, x: number, y: number, z: number): void {
+    for (const [material, mesh] of build.parts) {
+      this.mesh(material).add(mesh, x, y, z);
+    }
+    for (const light of build.lights) {
+      const [lx, ly, lz] = light.position;
+      this.lights.push({ ...light, position: [lx + x, ly + y, lz + z] });
+    }
+  }
+
+  mesh(material: MaterialName): MeshBatch {
+    let batch = this.batches.get(material);
+    if (batch === undefined) {
+      batch = new MeshBatch(material);
+      this.batches.set(material, batch);
+    }
+    return batch;
+  }
+
+  get triangles(): number {
+    let sum = 0;
+    for (const batch of this.batches.values()) {
+      sum += batch.vertexCount / 3;
+    }
+    return sum;
+  }
+
+  pack(): Map<MaterialName, PackedMesh> {
+    const out = new Map<MaterialName, PackedMesh>();
+    for (const [material, batch] of this.batches) {
+      if (batch.vertexCount > 0) {
+        out.set(material, batch.pack());
+      }
+    }
+    return out;
+  }
+}

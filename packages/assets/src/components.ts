@@ -7,6 +7,7 @@ import type { AssetBuild } from './kit/build.ts';
 import { AssetBuilder, place } from './kit/build.ts';
 import type { Paint, Vec3 } from './kit/mesh.ts';
 import { box, cylinder, extrude, lathe, tube } from './kit/shapes.ts';
+import { isLowDetail } from './kit/detail.ts';
 import { circle } from './kit/polygon.ts';
 import { HEX, light, scale, srgb } from './palette.ts';
 import type { Random } from './random.ts';
@@ -70,11 +71,12 @@ export function shopfront(
       b.add('metal', box(0.08, 0.1, openingH, METAL), place(x, 0.08, 0.5));
     }
   } else {
-    // Roller shutter: dark ribbed metal.
-    for (let z = 0.5; z < 0.5 + openingH; z += 0.25) {
+    // Roller shutter: dark ribbed metal, one slab at low detail.
+    const step = isLowDetail() ? openingH : 0.25;
+    for (let z = 0.5; z < 0.5 + openingH - 0.01; z += step) {
       b.add(
         'metal',
-        box(width - 0.36, 0.08, 0.2, { color: scale(srgb(HEX.metal), 1.4) }),
+        box(width - 0.36, 0.08, step - 0.05, { color: scale(srgb(HEX.metal), 1.4) }),
         place(0, 0.1, z),
       );
     }

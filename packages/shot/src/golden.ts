@@ -1,8 +1,9 @@
 // yarn golden [name...] [--update]
 // Rebuilds the fixtures and a few extra seeds, and compares each one's text
 // summary and map PNG with the committed references in golden/. Does the same
-// for each asset generator at seed 1, rendered on WebGPU. Prints only what
-// changed; --update rewrites the references.
+// for each asset generator at seed 1, and for the 3D city of seed 1 from a
+// few camera presets, both rendered on WebGPU. Prints only what changed;
+// --update rewrites the references.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -12,6 +13,7 @@ import { LAND_USES } from '@neon-transit/core';
 import { displayPath, oneLine, REPO_ROOT } from './args.ts';
 import type { Harness } from './harness.ts';
 import { openAssetViewer } from './asset.ts';
+import { openCityPage } from './city.ts';
 import { startHarness } from './harness.ts';
 
 const USAGE = 'usage: yarn golden [name...] [--update]';
@@ -28,10 +30,16 @@ const PIXEL_TOLERANCE = 0.005;
 
 type Entry =
   | { readonly kind: 'city'; readonly name: string; readonly recipe: Recipe }
-  | { readonly kind: 'asset'; readonly name: string; readonly asset: string };
+  | { readonly kind: 'asset'; readonly name: string; readonly asset: string }
+  | { readonly kind: 'city3d'; readonly name: string; readonly view: string };
 
 /** Asset generators checked at seed 1. Asset images come from WebGPU, so they are this machine's GPU. */
-const ASSETS = ['tenement', 'midrise', 'tower', 'bus', 'stop', 'lamp'];
+const ASSETS = ['tenement', 'midrise', 'tower', 'house', 'shed', 'bus', 'stop', 'lamp'];
+/** 3D city presets, of seed 1's fixture city so the city comes from Node, like the maps. */
+const CITY_3D_VIEWS = ['overview', 'district', 'street'];
+const CITY_3D_SEED = 1;
+const CITY_3D_WIDTH = 1000;
+const CITY_3D_HEIGHT = 625;
 const ASSET_WIDTH = 800;
 const ASSET_HEIGHT = 600;
 
@@ -69,6 +77,9 @@ async function main(): Promise<void> {
   for (const asset of ASSETS) {
     all.push({ kind: 'asset', name: `asset-${asset}`, asset });
   }
+  for (const view of CITY_3D_VIEWS) {
+    all.push({ kind: 'city3d', name: `city3d-${view}`, view });
+  }
   const unknown = positionals.filter((name) => !all.some((entry) => entry.name === name));
   if (unknown.length > 0) {
     throw new Error(
@@ -82,19 +93,27 @@ async function main(): Promise<void> {
   const started = performance.now();
   const lines: string[] = [];
   let changes = 0;
-  // Maps use the headless shell; assets need a real GPU adapter for WebGPU.
-  for (const kind of ['city', 'asset'] as const) {
-    const batch = entries.filter((entry) => entry.kind === kind);
+  // Maps use the headless shell; assets and the 3D city need a real GPU adapter for WebGPU.
+  for (const gpu of [false, true]) {
+    const batch = entries.filter((entry) => (entry.kind !== 'city') === gpu);
     if (batch.length === 0) {
       continue;
     }
-    const harness = await startHarness({ webgpu: kind === 'asset' });
+    const harness = await startHarness({ webgpu: gpu });
     try {
       for (const entry of batch) {
-        const rendered =
-          entry.kind === 'city'
-            ? await renderCity(harness, entry.recipe)
-            : await renderAsset(harness, entry.asset);
+        let rendered: Rendered;
+        switch (entry.kind) {
+          case 'city':
+            rendered = await renderCity(harness, entry.recipe);
+            break;
+          case 'asset':
+            rendered = await renderAsset(harness, entry.asset);
+            break;
+          case 'city3d':
+            rendered = await renderCity3d(harness, entry.view);
+            break;
+        }
         const found = await compareEntry(harness, entry.name, rendered, values.update);
         changes += found.length;
         lines.push(...found);
@@ -211,6 +230,45 @@ async function compareEntry(
 }
 
 /** The fixed-format text reference: what the city and the sim came out as. */
+let city3dSave: string | undefined;
+
+/** Renders seed 1's fixture city in 3D from one camera preset. */
+async function renderCity3d(harness: Harness, view: string): Promise<Rendered> {
+  city3dSave ??= buildFixture({ seed: CITY_3D_SEED, hours: 0, commands: [] }).text;
+  const page = await harness.browser.newPage({
+    viewport: { width: CITY_3D_WIDTH, height: CITY_3D_HEIGHT },
+  });
+  const errors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      errors.push(message.text());
+    }
+  });
+  page.on('pageerror', (error) => errors.push(error.message));
+  try {
+    const info = await openCityPage(page, harness.base, { saveText: city3dSave }, view);
+    await page.evaluate(`cityPage.show(${JSON.stringify(view)})`);
+    const png = await page.screenshot();
+    const s = info.stats;
+    const rows: [string, string][] = [
+      ['seed', String(CITY_3D_SEED)],
+      ['view', view],
+      ['buildings', String(s.buildings.buildings)],
+      ...Object.entries(s.buildings.byArchetype).map(([k, v]): [string, string] => [k, String(v)]),
+      ['triangles', String(s.triangles)],
+      ['draws', String(s.drawables)],
+      ['tiles', String(s.tiles)],
+      ['lamps', String(s.lamps)],
+      ['pools', String(s.pools)],
+    ];
+    const width = Math.max(...rows.map(([label]) => label.length));
+    const summary = `${rows.map(([label, value]) => `${label.padEnd(width)}  ${value}`).join('\n')}\n`;
+    return { summary, png, errors };
+  } finally {
+    await page.close();
+  }
+}
+
 function summarise(recipe: Recipe, fixture: ReturnType<typeof buildFixture>): string {
   const { city } = fixture.save;
   const rows: [string, string][] = [

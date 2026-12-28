@@ -1,6 +1,8 @@
 import type { AssetBuild } from './kit/build.ts';
 import { fittedGenerator } from './generators/building.ts';
 import { bus } from './generators/bus.ts';
+import { house, sampleHouse } from './generators/house.ts';
+import { sampleShed, shed } from './generators/shed.ts';
 import { streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
 import { busStop } from './generators/stop.ts';
@@ -42,6 +44,20 @@ export const GENERATORS: readonly AssetGenerator[] = [
     summary: 'Business-district tower: curtain wall, set-backs, lit crown',
     front: 25,
     generate: fittedGenerator(sampleTower, tower),
+  },
+  {
+    name: 'house',
+    kind: 'fitted',
+    summary: 'Outskirts house: 1 to 3 floors, hipped roof, porch lamp',
+    front: 25,
+    generate: fittedGenerator(sampleHouse, house),
+  },
+  {
+    name: 'shed',
+    kind: 'fitted',
+    summary: 'Industrial shed: high windows, loading doors, skylights',
+    front: 25,
+    generate: fittedGenerator(sampleShed, shed),
   },
   {
     name: 'bus',

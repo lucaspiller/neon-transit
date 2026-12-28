@@ -199,9 +199,9 @@ The setting does a lot of the work in 3D. Night, fog and glowing signs hide simp
 
 - Three.js on its WebGPU renderer, with clustered lighting for hundreds of small neon lights. It ships the PBR, instancing and post-processing we'd otherwise write.
 - Debug outputs (normals, depth, albedo, emissive) as switchable views for the agent.
-- Instancing for vehicles and props, merged tiles for buildings, culling by tile. Level-of-detail waits until the frame timing shows a need.
+- Instancing for vehicles and props, merged tiles for buildings, culling by tile. One level of detail for city buildings (see below); more waits until the frame timing shows a need.
 - Emissive materials and a wide HDR bloom. This is 60% of the look.
-- Instanced unshadowed point lights for signs and street lamps. Sky glow is an unshadowed ambient term.
+- Street lamps baked into a light map (see below). Instanced unshadowed point lights wait for signs and vehicles. Sky glow is an unshadowed ambient term.
 - Windows as a facade shader: per-window random on or off, colour by land use, lit share driven by time of day and occupancy.
 - Height and distance fog with a colour gradient.
 - Wet streets with screen-space reflections.
@@ -212,6 +212,38 @@ The setting does a lot of the work in 3D. Night, fog and glowing signs hide simp
 Left for later: rain, volumetric light shafts, holograms, flying traffic, a full day and night cycle.
 
 Camera: pan, orbit and zoom from whole-city down to a few buildings. Target is 60 fps at 1440p in Chrome on the M3 Pro and the RTX 3060.
+
+### How the 3D city is built
+
+`render-3d` turns city data into one Three.js group, and `packages/game/city.html` shows it with a fly camera (drag to look, WASD to move, Q and E for down and up, 1 to 4 for the camera presets). Everything is built in city space with z up, then turned into Three's y-up once at the root, the same way the asset viewer does it.
+
+The parts, in the order they're built:
+
+1. **Terrain** is one indexed grid with a vertex per height sample. Water is a big flat plane at sea level that runs well past the city edge, so the overview doesn't end in a cliff.
+2. **Streets** are a ribbon per edge, cut every 8 m so they follow the ground, with a disc at each junction. A street attribute carries half width, kind and a bridge flag, and the street shader draws kerbs, gutters, dashed centre lines and wet patches from it. Bridges keep their deck height and get a slab, parapets with a lit strip, and piers every 30 m. Seed 1 happens to have no bridges, so that path has only been checked in tests.
+3. **Buildings** come from `fit.ts`. Each lot gets an archetype from its main use, density and plot shape (industry gets a shed, dense office a tower, low density a house, narrow dense plots a tenement, wide ones a midrise). A lot bigger than its archetype builds keeps its street front and the building shrinks back from it, leaving a yard. Each building stands at the highest ground under its corners, on a stone plinth down to the lowest, so slopes step down without the building sinking in.
+4. **Tiles.** Buildings are grouped by 300 m tile and merged into one mesh per material per tile, which comes to about 730 draw calls for the whole city.
+5. **Lamps** go along every street by kind: lanterns in the old core, single arms elsewhere, doubles down boulevards. Sodium in and around the core, cold LED further out. There's one instanced mesh per style, colour and material.
+
+City buildings are built at low detail (`withLowDetail` in `assets`). Round things get a third of the sides, bevels go, hidden bottoms are skipped and roller shutters become one slab. That took seed 1 from 4.4 to 2.8 million building triangles. Randomness isn't touched, so a seed gives the same building at either detail, and the V1 contact sheets don't change.
+
+Lamp light is baked. Every lamp's pool, and every building's own lights (shed door lamps, mostly), go into one 2048 square texture over the city: RGB is light, A is the ground height there. The ground and street shaders read it at each fragment, so pools follow the terrain exactly and stop at the water's edge. Building materials read it too and fade it out over the first 7 m of a wall, so ground floors catch the street light and rooflines stay dark. I tried instanced additive discs first; on hills they float in mid-air, and 5000 point lights was never an option.
+
+### Checking the 3D city
+
+`yarn shot city` is the loop for this, the same way `yarn shot asset` is for generators. It refuses anything but WebGPU, prints the scene budget and times frames on the GPU with Three's `GPUTimer`, since the frame interval is capped by vsync and hides the headroom.
+
+```
+yarn shot city --seed 1 --view all                 # overview, district, street and river on one sheet
+yarn shot city saves/demo.json --view street
+yarn shot city --seed 1 --view all --size 2880x1800 --scale 2   # Retina cost
+```
+
+On this Mac (M3 Pro), seed 1 is about 4.1 million triangles in 730 draws, and takes 1.9 s to build in the page. GPU time is 6 to 8 ms per frame at 1600x1000, and 7 to 10 ms at 2880x1800 with a pixel ratio of 2, so 60 fps holds with room to spare. `yarn golden` keeps 3 presets of seed 1's fixture city (overview, district, street). Like the asset references, they're tied to this Mac's GPU.
+
+**Known gap:** the browser and Node generate different cities from the same seed (seed 1 gives 5301 lots in the page and 5196 in Node). It's in `citygen` and predates V2; saves carry the city, so play and the goldens aren't affected. The 3D goldens load the Node-built fixture for that reason.
+
+Left for V4, as planned: reflections on the wet streets and the water, more variety, and quality settings for weaker devices. The water is flat black-blue for now, and the overview leans on the street lamps to show the street pattern.
 
 ## Code layout
 

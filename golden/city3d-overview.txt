@@ -1,0 +1,13 @@
+seed       1
+view       overview
+buildings  5196
+house      848
+tenement   1622
+midrise    2424
+tower      16
+shed       286
+triangles  4064006
+draws      732
+tiles      82
+lamps      4801
+pools      5958

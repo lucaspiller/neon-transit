@@ -1,0 +1,308 @@
+import type { RngState } from '@neon-transit/core';
+import { CentreStyle, nextFloat, nextRange, StreetFlag, StreetKind } from '@neon-transit/core';
+import type { Centre } from './centres.ts';
+import type { Fields } from './fields.ts';
+import type { Graph } from './graph.ts';
+import { growStep } from './insert.ts';
+import { MinHeap } from './terrain.ts';
+
+/**
+ * Minor streets grow out from the major roads one segment at a time. Each
+ * growing tip carries on roughly straight, sometimes branches, and stops
+ * when it joins another street, reaches thin density or meets water. The
+ * local style comes from the nearest centre: winding lanes in the old core,
+ * straighter long blocks in the later quarters, contour-following terraces
+ * with stairs on hills.
+ */
+
+interface Tip {
+  node: number;
+  /** Heading in radians. */
+  dir: number;
+  kind: number;
+  depth: number;
+}
+
+interface Style {
+  /** Segment length range in metres. */
+  readonly step: readonly [number, number];
+  /** Random turn per segment, radians. */
+  readonly wander: number;
+  /** Chance per segment to branch to each side. */
+  readonly branch: number;
+  /** Grid heading the street snaps toward, if any. */
+  readonly grid: number | undefined;
+}
+
+const MIN_ANGLE = (32 * Math.PI) / 180;
+/** Streets never come closer than this to a street they don't meet. */
+const MIN_GAP = 16;
+const MARGIN = 4;
+
+export function growStreets(
+  rng: RngState,
+  g: Graph,
+  f: Fields,
+  centres: readonly Centre[],
+  density: (x: number, y: number) => number,
+): void {
+  const grids = centres.map(() => nextRange(rng, 0, Math.PI / 2));
+  const styleAt = (x: number, y: number): Style => {
+    let best = 0;
+    let bestD = Infinity;
+    centres.forEach((c, i) => {
+      const d = Math.hypot(x - c.x, y - c.y) / (i === 0 ? 1.4 : 1);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    const c = centres[best];
+    const dens = density(x, y);
+    if (c?.style === CentreStyle.medieval && bestD < 560) {
+      return { step: [26, 48], wander: 0.32, branch: 0.4, grid: undefined };
+    }
+    if (c?.style === CentreStyle.quarter) {
+      const near = Math.max(0, 1 - bestD / 900);
+      return {
+        step: [55 - near * 10, 95 - dens * 25],
+        wander: 0.06,
+        branch: 0.45,
+        grid: near > 0.15 ? grids[best] : undefined,
+      };
+    }
+    return { step: [45 - dens * 12, 85 - dens * 25], wander: 0.16, branch: 0.35, grid: undefined };
+  };
+
+  const heap = new MinHeap();
+  const tips: Tip[] = [];
+  const push = (tip: Tip, delay: number): void => {
+    tips.push(tip);
+    heap.push(tips.length - 1, tip.depth + delay);
+  };
+
+  // Branches off every major road, both sides, spaced by local style.
+  const majorEdges: number[] = [];
+  for (let e = 0; e < g.edgeCount; e++) {
+    if (g.alive[e] === true && !((g.flags[e] ?? 0) & StreetFlag.bridge)) {
+      majorEdges.push(e);
+    }
+  }
+  for (const e of majorEdges) {
+    if (g.alive[e] !== true) {
+      continue;
+    }
+    const a = g.a[e] ?? 0;
+    const b = g.b[e] ?? 0;
+    const heading = Math.atan2((g.y[b] ?? 0) - (g.y[a] ?? 0), (g.x[b] ?? 0) - (g.x[a] ?? 0));
+    for (const n of [a, b]) {
+      for (const side of [1, -1]) {
+        if (nextFloat(rng) < 0.55) {
+          push(
+            {
+              node: n,
+              dir: heading + (side * Math.PI) / 2 + nextRange(rng, -0.15, 0.15),
+              kind: StreetKind.street,
+              depth: 0,
+            },
+            nextFloat(rng) * 2,
+          );
+        }
+      }
+    }
+  }
+
+  let budget = 40000;
+  while (heap.size > 0 && budget-- > 0) {
+    const tip = tips[heap.pop()];
+    if (tip === undefined) {
+      continue;
+    }
+    const fx = g.x[tip.node] ?? 0;
+    const fy = g.y[tip.node] ?? 0;
+    const dens = density(fx, fy);
+    // Thin density stops growth, softly.
+    if (dens < 0.12 + nextFloat(rng) * 0.18) {
+      continue;
+    }
+    const style = styleAt(fx, fy);
+    let dir = tip.dir + nextRange(rng, -style.wander, style.wander);
+    if (style.grid !== undefined) {
+      dir = snapToGrid(dir, style.grid, 0.6);
+    }
+    // On slopes, turn along the contour.
+    const slope = f.slope(fx, fy);
+    if (slope > 0.06) {
+      const gr = f.gradient(fx, fy);
+      const contour = Math.atan2(gr.gx, -gr.gy);
+      const along = closestHeading(dir, [contour, contour + Math.PI]);
+      const pull = Math.min((slope - 0.06) * 8, 0.85);
+      dir = blendAngle(dir, along, pull);
+    }
+    const len = nextRange(rng, style.step[0], style.step[1]);
+    let tx = fx + Math.cos(dir) * len;
+    let ty = fy + Math.sin(dir) * len;
+    if (tx < MARGIN || ty < MARGIN || tx > g.size - MARGIN || ty > g.size - MARGIN) {
+      tx = Math.min(Math.max(tx, MARGIN), g.size - MARGIN);
+      ty = Math.min(Math.max(ty, MARGIN), g.size - MARGIN);
+      if (Math.hypot(tx - fx, ty - fy) < 15) {
+        continue;
+      }
+    }
+    if (tooClose(g, tip.node, fx, fy, tx, ty)) {
+      continue;
+    }
+    const kind = tip.depth > 6 && style.step[0] < 30 ? StreetKind.lane : tip.kind;
+    const step = growStep(g, f, tip.node, tx, ty, kind, len * 0.4, MIN_ANGLE);
+    if (step === undefined || step.joined) {
+      continue;
+    }
+    const heading = Math.atan2((g.y[step.node] ?? 0) - fy, (g.x[step.node] ?? 0) - fx);
+    push(
+      { node: step.node, dir: heading, kind: tip.kind, depth: tip.depth + 1 },
+      nextFloat(rng) * 0.5,
+    );
+    for (const side of [1, -1]) {
+      if (nextFloat(rng) < style.branch) {
+        push(
+          {
+            node: step.node,
+            dir: heading + side * (Math.PI / 2 + nextRange(rng, -0.25, 0.25)),
+            kind: tip.kind,
+            depth: tip.depth + 1,
+          },
+          0.5 + nextFloat(rng),
+        );
+      }
+    }
+  }
+}
+
+/** True when the segment's middle stretch runs too close beside another street. */
+function tooClose(g: Graph, from: number, ax: number, ay: number, bx: number, by: number): boolean {
+  for (const t of [0.5, 0.8, 1]) {
+    const x = ax + (bx - ax) * t;
+    const y = ay + (by - ay) * t;
+    const near = g.nearestEdge(x, y, MIN_GAP, (e) => g.a[e] === from || g.b[e] === from);
+    if (near !== undefined) {
+      // Close to the end is fine when it's a T-junction (handled by snapping).
+      if (t === 1) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function snapToGrid(dir: number, grid: number, strength: number): number {
+  const quarter = Math.PI / 2;
+  const k = Math.round((dir - grid) / quarter);
+  return blendAngle(dir, grid + k * quarter, strength);
+}
+
+function closestHeading(dir: number, options: readonly number[]): number {
+  let best = options[0] ?? dir;
+  let bestD = Infinity;
+  for (const o of options) {
+    const d = Math.abs(wrap(o - dir));
+    if (d < bestD) {
+      bestD = d;
+      best = o;
+    }
+  }
+  return best;
+}
+
+function blendAngle(a: number, b: number, t: number): number {
+  return a + wrap(b - a) * t;
+}
+
+function wrap(a: number): number {
+  return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+/**
+ * Most dead ends join up: each is carried forward to the street ahead or
+ * linked to a junction nearby. Short stubs that can't join are removed;
+ * longer ones stay as cul-de-sacs.
+ */
+export function closeDeadEnds(g: Graph, f: Fields): void {
+  for (let round = 0; round < 3; round++) {
+    let changed = false;
+    for (let n = 0; n < g.nodeCount; n++) {
+      if (g.degree(n) !== 1) {
+        continue;
+      }
+      const e = g.adj[n]?.[0] ?? 0;
+      if ((g.kind[e] ?? 0) >= StreetKind.avenue) {
+        continue; // major roads end at the map edge or a bridge on purpose
+      }
+      const m = g.other(e, n);
+      const nx = g.x[n] ?? 0;
+      const ny = g.y[n] ?? 0;
+      const dx = nx - (g.x[m] ?? 0);
+      const dy = ny - (g.y[m] ?? 0);
+      const len = Math.hypot(dx, dy) || 1;
+      const kind = g.kind[e] ?? StreetKind.street;
+      const reach = 80;
+      const hit = g.firstCrossing(nx, ny, nx + (dx / len) * reach, ny + (dy / len) * reach, n);
+      if (hit !== undefined) {
+        const t = hit.t * reach + 0.5;
+        const step = growStep(
+          g,
+          f,
+          n,
+          nx + (dx / len) * t,
+          ny + (dy / len) * t,
+          kind,
+          4,
+          MIN_ANGLE,
+        );
+        if (step !== undefined) {
+          changed = true;
+          continue;
+        }
+      }
+      // A junction ahead within 60 m and 55 degrees.
+      let best = -1;
+      let bestScore = Infinity;
+      for (let r = 20; r <= 60 && best < 0; r += 20) {
+        for (let k = -2; k <= 2; k++) {
+          const a = Math.atan2(dy, dx) + k * 0.45;
+          const c = g.nearestNode(
+            nx + Math.cos(a) * r,
+            ny + Math.sin(a) * r,
+            20,
+            (o) => o === n || o === m,
+          );
+          if (c < 0) {
+            continue;
+          }
+          const cx = (g.x[c] ?? 0) - nx;
+          const cy = (g.y[c] ?? 0) - ny;
+          const cl = Math.hypot(cx, cy);
+          const cos = (cx * dx + cy * dy) / (cl * len || 1);
+          if (cos > 0.57 && cl < bestScore) {
+            bestScore = cl;
+            best = c;
+          }
+        }
+      }
+      if (best >= 0) {
+        const step = growStep(g, f, n, g.x[best] ?? 0, g.y[best] ?? 0, kind, 2, MIN_ANGLE);
+        if (step !== undefined) {
+          changed = true;
+          continue;
+        }
+      }
+      if (len < 35) {
+        g.removeEdge(e);
+        changed = true;
+      }
+    }
+    if (!changed) {
+      break;
+    }
+  }
+}

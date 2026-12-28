@@ -1,5 +1,6 @@
 import type { RngState } from '@neon-transit/core';
 import { nextFloat, nextRange, sampleGrid, SEA_LEVEL } from '@neon-transit/core';
+import type { Noise2 } from './noise.ts';
 import { createNoise, fbm, ridged } from './noise.ts';
 
 export type WaterKind = 'coast' | 'river' | 'both';
@@ -47,10 +48,10 @@ export function generateTerrain(rng: RngState, size: number, samples: number): T
   const seaAngle = nextRange(rng, 0, Math.PI * 2);
   const seaNx = Math.cos(seaAngle);
   const seaNy = Math.sin(seaAngle);
-  const coastOffset = size * nextRange(rng, 0.18, 0.4);
+  const coastOffset = size * nextRange(rng, 0.12, 0.32);
   let river: number[] = [];
   if (water !== 'coast') {
-    river = traceRiver(rng, heights, samples, size, water === 'both' ? seaAngle : undefined);
+    river = traceRiver(rng, noise, heights, samples, size, water === 'both' ? seaAngle : undefined);
     carveRiver(rng, heights, samples, size, river);
   }
   if (water !== 'river') {
@@ -62,7 +63,8 @@ export function generateTerrain(rng: RngState, size: number, samples: number): T
         const along = (x - size / 2) * -seaNy + (y - size / 2) * seaNx;
         const bend =
           fbm(noise, along / 900 + 91, 3.7, 3) * 260 + fbm(noise, x / 350, y / 350 + 50, 2) * 50;
-        const inland = (size / 2 - coastOffset) - ((x - size / 2) * seaNx + (y - size / 2) * seaNy) + bend;
+        const inland =
+          size / 2 - coastOffset - ((x - size / 2) * seaNx + (y - size / 2) * seaNy) + bend;
         const k = j * samples + i;
         const h = heights[k] ?? 0;
         if (inland < 0) {
@@ -81,6 +83,7 @@ export function generateTerrain(rng: RngState, size: number, samples: number): T
 /** A river bed from one edge to another along low ground, as a smooth line. */
 function traceRiver(
   rng: RngState,
+  noise: Noise2,
   heights: Float32Array,
   samples: number,
   size: number,
@@ -88,7 +91,8 @@ function traceRiver(
 ): number[] {
   const n = 49;
   const cell = size / (n - 1);
-  const h = (i: number, j: number): number => sampleGrid(heights, samples, size, i * cell, j * cell);
+  const h = (i: number, j: number): number =>
+    sampleGrid(heights, samples, size, i * cell, j * cell);
   // Entry on one edge, exit on the opposite one (toward the sea if there is one).
   const angle = seaAngle ?? nextRange(rng, 0, Math.PI * 2);
   const edgePoint = (a: number, spread: number): [number, number] => {
@@ -102,7 +106,10 @@ function traceRiver(
       Math.round(Math.min(Math.max(py, 0), 1) * (n - 1)),
     ];
   };
-  const [ei, ej] = edgePoint(angle + Math.PI + nextRange(rng, -0.4, 0.4), nextRange(rng, -0.25, 0.25));
+  const [ei, ej] = edgePoint(
+    angle + Math.PI + nextRange(rng, -0.4, 0.4),
+    nextRange(rng, -0.25, 0.25),
+  );
   const [xi, xj] = edgePoint(angle + nextRange(rng, -0.3, 0.3), nextRange(rng, -0.25, 0.25));
 
   // Dijkstra on the coarse grid; climbing is expensive, so the path finds valleys.
@@ -137,7 +144,11 @@ function traceRiver(
         }
         const k = nj * n + ni;
         const len = Math.hypot(di, dj);
-        const cost = len * (1 + h(ni, nj) * 0.12 + Math.max(0, h(ni, nj) - h(ci, cj)) * 0.4);
+        // Noise wanders the path; the pull to the middle keeps it in town.
+        const wander = 1 + 0.9 * (noise(ni * 0.23 + 70, nj * 0.23 - 20) + 1);
+        const middle = Math.hypot(ni - n / 2, nj - n / 2) / n;
+        const cost =
+          len * (wander + h(ni, nj) * 0.06 + Math.max(0, h(ni, nj) - h(ci, cj)) * 0.3 + middle * 3);
         const d = (dist[cur] ?? 0) + cost;
         if (d < (dist[k] ?? Infinity)) {
           dist[k] = d;
@@ -155,10 +166,29 @@ function traceRiver(
   // Stretch the ends past the map edge so the river leaves it cleanly.
   extendEnds(path, size * 0.1);
   let smooth = path;
-  for (let r = 0; r < 4; r++) {
+  for (let r = 0; r < 3; r++) {
     smooth = chaikin(smooth);
   }
-  return smooth;
+  // Meanders: push the line sideways by low-frequency noise along its length.
+  const out: number[] = [];
+  let along = 0;
+  const amp = nextRange(rng, 60, 160);
+  for (let k = 0; k < smooth.length; k += 2) {
+    const p = Math.max(k - 2, 0);
+    const q = Math.min(k + 2, smooth.length - 2);
+    const dx = (smooth[q] ?? 0) - (smooth[p] ?? 0);
+    const dy = (smooth[q + 1] ?? 0) - (smooth[p + 1] ?? 0);
+    const len = Math.hypot(dx, dy) || 1;
+    if (k > 0) {
+      along += Math.hypot(
+        (smooth[k] ?? 0) - (smooth[k - 2] ?? 0),
+        (smooth[k + 1] ?? 0) - (smooth[k - 1] ?? 0),
+      );
+    }
+    const off = fbm(noise, along / 700 + 300, 11.1, 2) * amp;
+    out.push((smooth[k] ?? 0) - (dy / len) * off, (smooth[k + 1] ?? 0) + (dx / len) * off);
+  }
+  return chaikin(chaikin(out));
 }
 
 function carveRiver(
@@ -171,22 +201,58 @@ function carveRiver(
   const halfWidth = nextRange(rng, 28, 55);
   const valley = nextRange(rng, 350, 700);
   const step = size / (samples - 1);
-  for (let j = 0; j < samples; j++) {
-    for (let i = 0; i < samples; i++) {
-      const x = i * step;
-      const y = j * step;
-      const d = distanceToPolyline(river, x, y);
-      const k = j * samples + i;
-      const h = heights[k] ?? 0;
-      if (d < halfWidth) {
-        heights[k] = SEA_LEVEL - 3;
-      } else {
-        // Flat banks, then the valley sides rise to the original ground.
-        const t = smoothstep(halfWidth, halfWidth + valley, d);
-        heights[k] = Math.min(h, SHORE + (h - SHORE) * t * t * (0.6 + 0.4 * t));
+  const reach = halfWidth + valley;
+  const dist = polylineDistanceGrid(river, samples, step, reach);
+  for (let k = 0; k < dist.length; k++) {
+    const d = dist[k] ?? Infinity;
+    const h = heights[k] ?? 0;
+    if (d < halfWidth) {
+      heights[k] = SEA_LEVEL - 3;
+    } else if (d < reach) {
+      // Flat banks, then the valley sides rise to the original ground.
+      const t = smoothstep(halfWidth, reach, d);
+      heights[k] = Math.min(h, SHORE + (h - SHORE) * t * t * (0.6 + 0.4 * t));
+    }
+  }
+}
+
+/** Distance from each grid sample to a polyline, Infinity beyond `reach`. */
+function polylineDistanceGrid(
+  line: number[],
+  samples: number,
+  step: number,
+  reach: number,
+): Float64Array {
+  const d2 = new Float64Array(samples * samples).fill(Infinity);
+  for (let k = 0; k + 3 < line.length; k += 2) {
+    const ax = line[k] ?? 0;
+    const ay = line[k + 1] ?? 0;
+    const bx = line[k + 2] ?? 0;
+    const by = line[k + 3] ?? 0;
+    const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach) / step));
+    const i1 = Math.min(samples - 1, Math.ceil((Math.max(ax, bx) + reach) / step));
+    const j0 = Math.max(0, Math.floor((Math.min(ay, by) - reach) / step));
+    const j1 = Math.min(samples - 1, Math.ceil((Math.max(ay, by) + reach) / step));
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const x = i * step;
+        const y = j * step;
+        const t = len2 === 0 ? 0 : Math.min(Math.max(((x - ax) * dx + (y - ay) * dy) / len2, 0), 1);
+        const v = (x - ax - dx * t) ** 2 + (y - ay - dy * t) ** 2;
+        const idx = j * samples + i;
+        if (v < (d2[idx] ?? Infinity)) {
+          d2[idx] = v;
+        }
       }
     }
   }
+  for (let k = 0; k < d2.length; k++) {
+    d2[k] = Math.sqrt(d2[k] ?? Infinity);
+  }
+  return d2;
 }
 
 export function distanceToPolyline(line: number[], x: number, y: number): number {
@@ -232,7 +298,12 @@ export function chaikin(line: number[]): number[] {
     const ay = line[k + 1] ?? 0;
     const bx = line[k + 2] ?? 0;
     const by = line[k + 3] ?? 0;
-    out.push(ax * 0.75 + bx * 0.25, ay * 0.75 + by * 0.25, ax * 0.25 + bx * 0.75, ay * 0.25 + by * 0.75);
+    out.push(
+      ax * 0.75 + bx * 0.25,
+      ay * 0.75 + by * 0.25,
+      ax * 0.25 + bx * 0.75,
+      ay * 0.25 + by * 0.75,
+    );
   }
   out.push(line[line.length - 2] ?? 0, line[line.length - 1] ?? 0);
   return out;

@@ -1,24 +1,49 @@
-import type { City } from '@neon-transit/core';
+import type { City, StreetKind } from '@neon-transit/core';
+import {
+  BlockKind,
+  dominantUse,
+  LAND_USES,
+  polygonCount,
+  polygonRange,
+  STREET_WIDTH,
+  StreetFlag,
+} from '@neon-transit/core';
+import type { LandUse } from '@neon-transit/core';
+import type { Blending } from 'three';
 import {
   AdditiveBlending,
   BufferAttribute,
   BufferGeometry,
+  DataTexture,
+  FloatType,
   Mesh,
+  NormalBlending,
   OrthographicCamera,
   Points,
+  RGFormat,
   Scene,
   ShaderMaterial,
+  ShapeUtils,
+  Vector2,
   Vector3,
   WebGLRenderer,
 } from 'three';
 
+/** What the map colours: land use, districts, or nothing but streets and terrain. */
+export const MAP_OVERLAYS = ['landuse', 'districts', 'plain'] as const;
+export type MapOverlay = (typeof MAP_OVERLAYS)[number];
+
 /**
- * The 2D neon map: terrain, streets and probes seen straight down, x east
- * and y north in metres. A view only: it draws what it is given.
+ * The 2D neon map: terrain, water, blocks, lots, streets, districts and
+ * probes seen straight down, x east and y north in metres. A view only: it
+ * draws what it is given.
  */
 export interface MapView {
   /** Probe positions in metres; the first `count` entries are drawn. */
   setProbes(x: Float32Array, y: Float32Array, count: number): void;
+  setOverlay(overlay: MapOverlay): void;
+  /** Centres the view on (x, y) showing `span` metres across the shorter side; no args shows the whole city. */
+  setFocus(focus?: { x: number; y: number; span: number }): void;
   /** Canvas size in CSS pixels. */
   resize(width: number, height: number): void;
   render(): void;
@@ -29,17 +54,59 @@ export interface MapView {
 }
 
 const BACKGROUND = 0x04040a;
-const GROUND_LOW = 0x05060d;
-const GROUND_HIGH = 0x141a30;
+const GROUND_LOW = 0x07080f;
+const GROUND_HIGH = 0x161b2e;
 const CONTOUR = 0x2a3460;
-const STREET = 0x19e6ff;
-const STREET_CORE = 0xb8fbff;
+const WATER_SHALLOW = 0x061a3d;
+const WATER_DEEP = 0x020a1e;
+const SHORE = 0x3fa8ff;
 const PROBE = 0xff2bd6;
+
+/** Land-use colours: what lit windows of that use look like from the air. */
+export const USE_COLORS: Readonly<Record<LandUse, number>> = {
+  homes: 0xffa63d,
+  office: 0x24e1ff,
+  industry: 0xff4a1c,
+  school: 0xd2c4ff,
+  retail: 0xff2bd6,
+  leisure: 0xb4ff2b,
+};
+
+/** Fill per block kind; built blocks are near the ground, the lots carry them. */
+const BLOCK_COLORS: Readonly<Record<BlockKind, number>> = {
+  [BlockKind.built]: 0x0d0f1b,
+  [BlockKind.square]: 0x23212e,
+  [BlockKind.park]: 0x0f3519,
+  [BlockKind.market]: 0x2e2420,
+};
+
+/** Districts by index, cycling past the end. */
+const DISTRICT_COLORS = [
+  0xff2bd6, 0x24e1ff, 0xffa63d, 0xb4ff2b, 0x8a5cff, 0xff5a3c, 0x2bffa0, 0xffe14d, 0x4d8bff,
+  0xff7aa8,
+];
+
+/** Streets by kind: centre line width as a share of the carriageway, brightness, minimum pixels. */
+const STREET_STYLE: Readonly<Record<StreetKind, { share: number; light: number; px: number }>> = {
+  0: { share: 0.4, light: 0.5, px: 0.7 },
+  1: { share: 0.4, light: 0.65, px: 0.9 },
+  2: { share: 0.45, light: 0.8, px: 1.3 },
+  3: { share: 0.45, light: 1, px: 2 },
+  4: { share: 0.5, light: 1, px: 1.8 },
+};
+const STREET_COLOR = 0xc8e6ff;
+const STREET_GLOW = 0x2f6bff;
+const STREET_MINOR = 0x5a8cff;
+const BRIDGE_CASING = 0xf4f8ff;
+const STAIRS_COLOR = 0x9d8cff;
+const BOUNDARY_COLOR = 0xe6dcff;
 
 /** Margin around the city, as a fraction of its size. */
 const MARGIN = 0.03;
 /** Contour line spacing in metres of height. */
 const CONTOUR_STEP = 5;
+/** Slope (rise over run) above which ground is drawn as too steep to build on. */
+const STEEP = 0.35;
 
 export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
   const renderer = new WebGLRenderer({ canvas, antialias: true });
@@ -51,53 +118,76 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
   let cssWidth = 1;
   let cssHeight = 1;
   let metresPerPixel = 1;
+  let focus: { x: number; y: number; span: number } | undefined;
+  let overlay: MapOverlay = 'landuse';
 
   const ground = createGround(city);
-  const glow = createStreets(city, {
-    width: 70,
-    minPixels: 14,
-    color: STREET,
-    opacity: 0.3,
-    cap: 0,
+  const blocks = createBlocks(city);
+  const lots = createLots(city);
+  const streets = createStreetLayers(city);
+  const boundaries = createSegments(districtBoundaries(city), {
+    profile: 'solid',
+    widthScale: 1,
+    opacity: 0.4,
   });
-  const core = createStreets(city, {
-    width: 9,
-    minPixels: 2.2,
-    color: STREET_CORE,
-    opacity: 1,
-    cap: 1,
-  });
-  glow.renderOrder = 1;
-  core.renderOrder = 2;
   const probes = createProbes();
-  probes.points.renderOrder = 3;
-  scene.add(ground, glow, core, probes.points);
-  const streetMaterials = [glow.material, core.material];
+  const layers = [ground, blocks, lots, ...streets, boundaries, probes.points];
+  layers.forEach((layer, order) => {
+    layer.renderOrder = order;
+  });
+  scene.add(...layers);
+  const pixelMaterials = [...streets, boundaries].map((mesh) => mesh.material);
+  const labels = createLabels(canvas, city);
+
+  function applyOverlay(): void {
+    const mode = overlay === 'districts' ? 1 : 0;
+    blocks.visible = overlay !== 'plain';
+    lots.visible = overlay !== 'plain';
+    boundaries.visible = overlay !== 'plain';
+    setUniform(blocks.material, 'mode', mode);
+    setUniform(lots.material, 'mode', mode);
+    setUniform(boundaries.material, 'opacity', overlay === 'districts' ? 0.9 : 0.3);
+    labels.setStyle(overlay);
+  }
 
   function resize(width: number, height: number): void {
     cssWidth = Math.max(width, 1);
     cssHeight = Math.max(height, 1);
     renderer.setSize(cssWidth, cssHeight, false);
-    const span = city.size * (1 + 2 * MARGIN);
+    const centreX = focus?.x ?? city.size / 2;
+    const centreY = focus?.y ?? city.size / 2;
+    const span = focus?.span ?? city.size * (1 + 2 * MARGIN);
     metresPerPixel = span / Math.min(cssWidth, cssHeight);
     const halfW = (cssWidth * metresPerPixel) / 2;
     const halfH = (cssHeight * metresPerPixel) / 2;
-    const centre = city.size / 2;
-    camera.left = centre - halfW;
-    camera.right = centre + halfW;
-    camera.top = centre + halfH;
-    camera.bottom = centre - halfH;
+    camera.left = centreX - halfW;
+    camera.right = centreX + halfW;
+    camera.top = centreY + halfH;
+    camera.bottom = centreY - halfH;
     camera.updateProjectionMatrix();
-    for (const material of streetMaterials) {
+    for (const material of pixelMaterials) {
       setUniform(material, 'metresPerPixel', metresPerPixel);
     }
     setUniform(probes.points.material, 'pixelRatio', renderer.getPixelRatio());
+    labels.place(canvas, cssWidth, cssHeight, (x, y) => ({
+      left: (x - camera.left) / metresPerPixel,
+      top: (camera.top - y) / metresPerPixel,
+    }));
   }
 
+  applyOverlay();
   resize(canvas.clientWidth, canvas.clientHeight);
 
   return {
     setProbes: probes.set,
+    setOverlay(next) {
+      overlay = next;
+      applyOverlay();
+    },
+    setFocus(next) {
+      focus = next;
+      resize(cssWidth, cssHeight);
+    },
     resize,
     render() {
       renderer.render(scene, camera);
@@ -108,173 +198,621 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
     // three's WebGLRenderer is WebGL 2 only.
     backend: 'webgl2',
     dispose() {
-      for (const object of [ground, glow, core, probes.points]) {
+      for (const object of layers) {
         object.geometry.dispose();
         object.material.dispose();
       }
+      const terrain: unknown = ground.material.uniforms['terrain']?.value;
+      if (terrain instanceof DataTexture) {
+        terrain.dispose();
+      }
+      labels.dispose();
       renderer.dispose();
     },
   };
 }
 
+// --- Ground and water ---
+
+/**
+ * One quad over the city. Heights and slopes come from a texture sampled
+ * bilinearly in the shader, the same way heightAt does, so the shoreline
+ * drawn is exactly where isWater says the water is.
+ */
 function createGround(city: City): Mesh<BufferGeometry, ShaderMaterial> {
   const { samples, heights } = city.terrain;
-  const positions = new Float32Array(samples * samples * 3);
+  const cell = city.size / (samples - 1);
+  const at = (i: number, j: number): number =>
+    heights[
+      Math.min(Math.max(j, 0), samples - 1) * samples + Math.min(Math.max(i, 0), samples - 1)
+    ] ?? 0;
+  // Height and slope (rise over run) per sample.
+  const texels = new Float32Array(samples * samples * 2);
   let low = Infinity;
   let high = -Infinity;
   for (let j = 0; j < samples; j++) {
     for (let i = 0; i < samples; i++) {
-      const v = j * samples + i;
-      positions[v * 3] = (i / (samples - 1)) * city.size;
-      positions[v * 3 + 1] = (j / (samples - 1)) * city.size;
-      const h = heights[v] ?? 0;
+      const h = at(i, j);
       low = Math.min(low, h);
       high = Math.max(high, h);
+      const dx = (at(i + 1, j) - at(i - 1, j)) / (2 * cell);
+      const dy = (at(i, j + 1) - at(i, j - 1)) / (2 * cell);
+      texels[(j * samples + i) * 2] = h;
+      texels[(j * samples + i) * 2 + 1] = Math.hypot(dx, dy);
     }
   }
-  const index: number[] = [];
-  for (let j = 0; j < samples - 1; j++) {
-    for (let i = 0; i < samples - 1; i++) {
-      const a = j * samples + i;
-      index.push(a, a + 1, a + samples + 1, a, a + samples + 1, a + samples);
-    }
-  }
+  const texture = new DataTexture(texels, samples, samples, RGFormat, FloatType);
+  texture.needsUpdate = true;
+  const size = city.size;
   const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new BufferAttribute(positions, 3));
-  geometry.setAttribute('height', new BufferAttribute(Float32Array.from(heights), 1));
-  geometry.setIndex(index);
+  geometry.setAttribute(
+    'position',
+    new BufferAttribute(new Float32Array([0, 0, 0, size, 0, 0, size, size, 0, 0, size, 0]), 3),
+  );
+  geometry.setIndex([0, 1, 2, 0, 2, 3]);
   const material = new ShaderMaterial({
     uniforms: {
-      low: { value: low },
-      range: { value: Math.max(high - low, 1) },
+      terrain: { value: texture },
+      samples: { value: samples },
+      size: { value: size },
+      low: { value: Math.max(low, 0) },
+      range: { value: Math.max(high - Math.max(low, 0), 1) },
       lowColor: { value: rgb(GROUND_LOW) },
       highColor: { value: rgb(GROUND_HIGH) },
       contourColor: { value: rgb(CONTOUR) },
       contourStep: { value: CONTOUR_STEP },
+      waterShallow: { value: rgb(WATER_SHALLOW) },
+      waterDeep: { value: rgb(WATER_DEEP) },
+      shoreColor: { value: rgb(SHORE) },
+      steep: { value: STEEP },
     },
     vertexShader: /* glsl */ `
-      attribute float height;
-      varying float vHeight;
+      varying vec2 vWorld;
       void main() {
-        vHeight = height;
+        vWorld = position.xy;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform float low, range, contourStep;
-      uniform vec3 lowColor, highColor, contourColor;
-      varying float vHeight;
+      uniform sampler2D terrain;
+      uniform float samples, size, low, range, contourStep, steep;
+      uniform vec3 lowColor, highColor, contourColor, waterShallow, waterDeep, shoreColor;
+      varying vec2 vWorld;
+      // Bilinear between samples, as heightAt does.
+      vec2 terrainAt(vec2 p) {
+        float last = samples - 1.0;
+        vec2 g = clamp(p / size * last, 0.0, last);
+        vec2 g0 = min(floor(g), last - 1.0);
+        vec2 f = g - g0;
+        ivec2 i = ivec2(g0);
+        vec2 south = mix(texelFetch(terrain, i, 0).rg, texelFetch(terrain, i + ivec2(1, 0), 0).rg, f.x);
+        vec2 north = mix(texelFetch(terrain, i + ivec2(0, 1), 0).rg, texelFetch(terrain, i + ivec2(1, 1), 0).rg, f.x);
+        return mix(south, north, f.y);
+      }
       float contour(float h) {
         return 1.0 - clamp(abs(fract(h - 0.5) - 0.5) / max(fwidth(h), 1e-5), 0.0, 1.0);
       }
       void main() {
-        float t = clamp((vHeight - low) / range, 0.0, 1.0);
-        vec3 color = mix(lowColor, highColor, t);
-        // Contours from the interpolated height: one pixel wide at any zoom.
-        float h = vHeight / contourStep;
-        float minor = contour(vHeight / contourStep);
-        float major = contour(vHeight / (contourStep * 5.0));
-        // No contour at sea level, where the flat ground would draw one.
-        float shown = step(0.5, vHeight);
-        color = mix(color, contourColor, max(minor * 0.45, major) * shown);
+        vec2 t = terrainAt(vWorld);
+        float height = t.x;
+        // Pixels from the shoreline, signed: negative in the water.
+        float shorePx = height / max(fwidth(height), 1e-5);
+        vec3 color;
+        if (height < 0.0) {
+          color = mix(waterShallow, waterDeep, clamp(-height / 8.0, 0.0, 1.0));
+          // A soft halo off the shore, a few pixels wide at any zoom.
+          color += shoreColor * 0.22 * exp(shorePx / 3.0);
+        } else {
+          color = mix(lowColor, highColor, clamp((height - low) / range, 0.0, 1.0));
+          // Too steep to build on: darker, with a fine hatch.
+          float s = smoothstep(steep, steep * 1.3, t.y);
+          float hatch = step(0.5, fract((gl_FragCoord.x + gl_FragCoord.y) / 5.0));
+          color *= 1.0 - s * (0.35 + 0.25 * hatch);
+          // Contours: one pixel wide at any zoom.
+          float minor = contour(height / contourStep);
+          float major = contour(height / (contourStep * 5.0));
+          color = mix(color, contourColor, max(minor * 0.4, major * 0.8));
+        }
+        float shore = 1.0 - clamp(abs(shorePx) - 0.3, 0.0, 1.0);
+        color = mix(color, shoreColor, shore * 0.75);
         gl_FragColor = vec4(color, 1.0);
       }`,
+    depthTest: false,
+    depthWrite: false,
   });
   return new Mesh(geometry, material);
 }
 
-interface StreetStyle {
+// --- Blocks and lots ---
+
+/**
+ * Polygons filled with one shader. Each vertex carries a land-use colour and
+ * a district colour (the overlay picks one) and `rim`, 0 at the polygon's
+ * centre and 1 on its outline, which the shader turns into a hairline gap
+ * of constant pixel width that fades out when the polygon gets too small.
+ */
+interface FillBuffers {
+  position: number[];
+  colorA: number[];
+  colorB: number[];
+  rim: number[];
+  index: number[];
+}
+
+function emptyFill(): FillBuffers {
+  return { position: [], colorA: [], colorB: [], rim: [], index: [] };
+}
+
+function pushVertex(
+  out: FillBuffers,
+  x: number,
+  y: number,
+  a: Vector3,
+  b: Vector3,
+  rim: number,
+): number {
+  const v = out.rim.length;
+  out.position.push(x, y, 0);
+  out.colorA.push(a.x, a.y, a.z);
+  out.colorB.push(b.x, b.y, b.z);
+  out.rim.push(rim);
+  return v;
+}
+
+function createBlocks(city: City): Mesh<BufferGeometry, ShaderMaterial> {
+  const { polygons, kind, district } = city.blocks;
+  const out = emptyFill();
+  for (let b = 0; b < polygonCount(polygons); b++) {
+    const [begin, end] = polygonRange(polygons, b);
+    const contour: Vector2[] = [];
+    for (let v = begin; v < end; v++) {
+      contour.push(new Vector2(polygons.x[v] ?? 0, polygons.y[v] ?? 0));
+    }
+    if (contour.length < 3) {
+      continue;
+    }
+    const blockKind = (kind[b] ?? 0) as BlockKind;
+    const a = rgb(BLOCK_COLORS[blockKind]);
+    const tint = rgb(districtColor(district[b] ?? 0)).multiplyScalar(0.13);
+    const bColor = blockKind === BlockKind.park ? a.clone().lerp(tint, 0.5) : tint;
+    const first = out.rim.length;
+    for (const p of contour) {
+      pushVertex(out, p.x, p.y, a, bColor, 0);
+    }
+    // Blocks aren't convex: ear clipping.
+    for (const [i, j, k] of ShapeUtils.triangulateShape(contour, [])) {
+      out.index.push(first + (i ?? 0), first + (j ?? 0), first + (k ?? 0));
+    }
+  }
+  return fillMesh(out, 0);
+}
+
+function createLots(city: City): Mesh<BufferGeometry, ShaderMaterial> {
+  const lots = city.lots;
+  const { polygons } = lots;
+  const out = emptyFill();
+  const useColors = Object.fromEntries(
+    LAND_USES.map((use) => [use, rgb(USE_COLORS[use])]),
+  ) as Record<LandUse, Vector3>;
+  const empty = rgb(0x30303c);
+  for (let l = 0; l < polygonCount(polygons); l++) {
+    const [begin, end] = polygonRange(polygons, l);
+    if (end - begin < 3) {
+      continue;
+    }
+    const density = lots.density[l] ?? 0;
+    const use = dominantUse(lots, l);
+    // Denser lots glow brighter; never quite black, never quite full.
+    const a = (use === undefined ? empty : useColors[use])
+      .clone()
+      .multiplyScalar(0.16 + 0.36 * density);
+    const b = rgb(districtColor(lots.district[l] ?? 0)).multiplyScalar(0.2 + 0.35 * density);
+    // Convex: a fan around the centroid, so rim runs 0 to 1 towards the outline.
+    let cx = 0;
+    let cy = 0;
+    for (let v = begin; v < end; v++) {
+      cx += polygons.x[v] ?? 0;
+      cy += polygons.y[v] ?? 0;
+    }
+    const centre = pushVertex(out, cx / (end - begin), cy / (end - begin), a, b, 0);
+    for (let v = begin; v < end; v++) {
+      pushVertex(out, polygons.x[v] ?? 0, polygons.y[v] ?? 0, a, b, 1);
+    }
+    const count = end - begin;
+    for (let k = 0; k < count; k++) {
+      out.index.push(centre, centre + 1 + k, centre + 1 + ((k + 1) % count));
+    }
+  }
+  return fillMesh(out, 1);
+}
+
+function fillMesh(out: FillBuffers, outline: number): Mesh<BufferGeometry, ShaderMaterial> {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new BufferAttribute(Float32Array.from(out.position), 3));
+  geometry.setAttribute('colorA', new BufferAttribute(Float32Array.from(out.colorA), 3));
+  geometry.setAttribute('colorB', new BufferAttribute(Float32Array.from(out.colorB), 3));
+  geometry.setAttribute('rim', new BufferAttribute(Float32Array.from(out.rim), 1));
+  geometry.setIndex(new BufferAttribute(Uint32Array.from(out.index), 1));
+  const material = new ShaderMaterial({
+    uniforms: { mode: { value: 0 }, outline: { value: outline } },
+    vertexShader: /* glsl */ `
+      attribute vec3 colorA, colorB;
+      attribute float rim;
+      uniform float mode;
+      varying vec3 vColor;
+      varying float vRim;
+      void main() {
+        vColor = mix(colorA, colorB, mode);
+        vRim = rim;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float outline;
+      varying vec3 vColor;
+      varying float vRim;
+      void main() {
+        float w = fwidth(vRim);
+        // Roughly pixels in from the outline.
+        float px = (1.0 - vRim) / max(w, 1e-6);
+        float edge = 1.0 - smoothstep(0.4, 1.4, px);
+        // Below about 8 pixels across, a gap per lot is noise: let lots merge.
+        float shown = outline * (1.0 - smoothstep(0.14, 0.3, w));
+        gl_FragColor = vec4(mix(vColor, vColor * 0.2, edge * shown), 1.0);
+      }`,
+    depthTest: false,
+    depthWrite: false,
+  });
+  return new Mesh(geometry, material);
+}
+
+// --- Streets and lines ---
+
+/** A straight piece of line with its own width and colour. */
+interface Segment {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
   /** Width in metres. */
   width: number;
-  /** Never thinner than this on screen, so streets survive zooming out. */
+  /** Never thinner than this on screen, so lines survive zooming out. */
   minPixels: number;
-  color: number;
+  /** Colour already scaled by brightness. */
+  color: Vector3;
+  /** Dashed in screen space. */
+  dashed: boolean;
+}
+
+interface SegmentStyle {
+  /** glow: soft falloff, added on top; solid: an antialiased line. */
+  profile: 'glow' | 'solid';
+  widthScale: number;
   opacity: number;
-  /** How far past each end the quad reaches, in half widths. */
-  cap: number;
+  /** How far past each end the quad reaches, in half widths, so joins have no notches. */
+  cap?: number;
+}
+
+function streetSegments(
+  city: City,
+  pick: (
+    edge: number,
+    kind: StreetKind,
+    flags: number,
+  ) => Omit<Segment, 'ax' | 'ay' | 'bx' | 'by'> | undefined,
+): Segment[] {
+  const { from, to, kind, flags } = city.edges;
+  const { x, y } = city.nodes;
+  const out: Segment[] = [];
+  for (let e = 0; e < from.length; e++) {
+    const style = pick(e, (kind[e] ?? 0) as StreetKind, flags[e] ?? 0);
+    if (style === undefined) {
+      continue;
+    }
+    const a = from[e] ?? 0;
+    const b = to[e] ?? 0;
+    out.push({ ax: x[a] ?? 0, ay: y[a] ?? 0, bx: x[b] ?? 0, by: y[b] ?? 0, ...style });
+  }
+  return out;
 }
 
 /**
- * One quad per street segment. The core reaches half its width past each end
- * so segments meet at junctions without notches; the glow doesn't, or the
- * overlaps would pile up into bright knots. The shader sets
- * the width, so it can keep a minimum size in pixels.
+ * Bottom to top: a glow under the major streets, a bright casing and a dark
+ * deck for bridges, the street centre lines, then stairs as dashes.
  */
-function createStreets(city: City, style: StreetStyle): Mesh<BufferGeometry, ShaderMaterial> {
-  const { from, to } = city.edges;
-  const { x, y } = city.nodes;
-  const count = from.length;
+function createStreetLayers(city: City): Mesh<BufferGeometry, ShaderMaterial>[] {
+  const isStairs = (flags: number): boolean => (flags & StreetFlag.stairs) !== 0;
+  const isBridge = (flags: number): boolean => (flags & StreetFlag.bridge) !== 0;
+  const core = rgb(STREET_COLOR);
+  const minor = rgb(STREET_MINOR);
+  const glow = createSegments(
+    streetSegments(city, (_e, kind, flags) =>
+      kind < 2 || isStairs(flags)
+        ? undefined
+        : {
+            width: STREET_WIDTH[kind] * 2.6,
+            minPixels: 7,
+            color: rgb(STREET_GLOW).multiplyScalar(STREET_STYLE[kind].light),
+            dashed: false,
+          },
+    ),
+    { profile: 'glow', widthScale: 1, opacity: 0.35 },
+  );
+  const casing = createSegments(
+    streetSegments(city, (_e, kind, flags) =>
+      isBridge(flags)
+        ? {
+            width: STREET_WIDTH[kind] + 8,
+            minPixels: STREET_STYLE[kind].px + 4,
+            color: rgb(BRIDGE_CASING),
+            dashed: false,
+          }
+        : undefined,
+    ),
+    { profile: 'solid', widthScale: 1, opacity: 1, cap: 0 },
+  );
+  const deck = createSegments(
+    streetSegments(city, (_e, kind, flags) =>
+      isBridge(flags)
+        ? {
+            width: STREET_WIDTH[kind] + 3,
+            minPixels: STREET_STYLE[kind].px + 2,
+            color: rgb(WATER_DEEP),
+            dashed: false,
+          }
+        : undefined,
+    ),
+    { profile: 'solid', widthScale: 1, opacity: 1, cap: 0 },
+  );
+  const centre = createSegments(
+    streetSegments(city, (_e, kind, flags) =>
+      isStairs(flags)
+        ? undefined
+        : {
+            width: STREET_WIDTH[kind] * STREET_STYLE[kind].share,
+            minPixels: STREET_STYLE[kind].px,
+            // Minor streets lean blue, so the major ones read as the brightest.
+            color: core
+              .clone()
+              .lerp(minor, 1 - STREET_STYLE[kind].light)
+              .multiplyScalar(STREET_STYLE[kind].light),
+            dashed: false,
+          },
+    ),
+    { profile: 'solid', widthScale: 1, opacity: 1, cap: 1 },
+  );
+  const stairs = createSegments(
+    streetSegments(city, (_e, _kind, flags) =>
+      isStairs(flags)
+        ? { width: 2.5, minPixels: 1, color: rgb(STAIRS_COLOR), dashed: true }
+        : undefined,
+    ),
+    { profile: 'solid', widthScale: 1, opacity: 0.9, cap: 0 },
+  );
+  return [glow, casing, deck, centre, stairs];
+}
+
+/**
+ * Edges between blocks of different districts, found by matching block
+ * outlines: neighbouring blocks share the street between them.
+ */
+function districtBoundaries(city: City): Segment[] {
+  const { polygons, district } = city.blocks;
+  const seen = new Map<string, number>();
+  const out: Segment[] = [];
+  const color = rgb(BOUNDARY_COLOR);
+  const key = (x: number, y: number): string => `${x.toFixed(1)},${y.toFixed(1)}`;
+  for (let b = 0; b < polygonCount(polygons); b++) {
+    const [begin, end] = polygonRange(polygons, b);
+    const d = district[b] ?? 0;
+    for (let v = begin; v < end; v++) {
+      const w = v + 1 < end ? v + 1 : begin;
+      const ax = polygons.x[v] ?? 0;
+      const ay = polygons.y[v] ?? 0;
+      const bx = polygons.x[w] ?? 0;
+      const by = polygons.y[w] ?? 0;
+      const ka = key(ax, ay);
+      const kb = key(bx, by);
+      const edge = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      const other = seen.get(edge);
+      if (other === undefined) {
+        seen.set(edge, d);
+      } else if (other !== d) {
+        out.push({ ax, ay, bx, by, width: 3, minPixels: 1.4, color, dashed: true });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * One quad per segment, all in one mesh. The shader sets the width, so it
+ * can keep a minimum size in pixels and dash in screen space.
+ */
+function createSegments(
+  segments: readonly Segment[],
+  style: SegmentStyle,
+): Mesh<BufferGeometry, ShaderMaterial> {
+  const count = segments.length;
   const centre = new Float32Array(count * 4 * 3);
   const side = new Float32Array(count * 4 * 2);
   const along = new Float32Array(count * 4 * 2);
   const across = new Float32Array(count * 4);
+  const distance = new Float32Array(count * 4);
+  const width = new Float32Array(count * 4 * 2);
+  const color = new Float32Array(count * 4 * 4);
   const index = new Uint32Array(count * 6);
-  for (let e = 0; e < count; e++) {
-    const a = from[e] ?? 0;
-    const b = to[e] ?? 0;
-    const ax = x[a] ?? 0;
-    const ay = y[a] ?? 0;
-    const bx = x[b] ?? 0;
-    const by = y[b] ?? 0;
-    const length = Math.hypot(bx - ax, by - ay) || 1;
-    const dx = (bx - ax) / length;
-    const dy = (by - ay) / length;
+  segments.forEach((s, e) => {
+    const length = Math.hypot(s.bx - s.ax, s.by - s.ay) || 1;
+    const dx = (s.bx - s.ax) / length;
+    const dy = (s.by - s.ay) / length;
     // Corners: start-left, start-right, end-right, end-left.
     const corners = [
-      [ax, ay, 1, -1],
-      [ax, ay, -1, -1],
-      [bx, by, -1, 1],
-      [bx, by, 1, 1],
+      [s.ax, s.ay, 1, -1, 0],
+      [s.ax, s.ay, -1, -1, 0],
+      [s.bx, s.by, -1, 1, length],
+      [s.bx, s.by, 1, 1, length],
     ] as const;
-    corners.forEach(([cx, cy, s, end], k) => {
+    corners.forEach(([cx, cy, sideSign, end, d], k) => {
       const v = e * 4 + k;
       centre.set([cx, cy, 0], v * 3);
-      side.set([-dy * s, dx * s], v * 2);
+      side.set([-dy * sideSign, dx * sideSign], v * 2);
       along.set([dx * end, dy * end], v * 2);
-      across[v] = s;
+      across[v] = sideSign;
+      distance[v] = d;
+      width.set([s.width * style.widthScale, s.minPixels], v * 2);
+      color.set([s.color.x, s.color.y, s.color.z, s.dashed ? 1 : 0], v * 4);
     });
     index.set([e * 4, e * 4 + 1, e * 4 + 2, e * 4, e * 4 + 2, e * 4 + 3], e * 6);
-  }
+  });
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(centre, 3));
   geometry.setAttribute('side', new BufferAttribute(side, 2));
   geometry.setAttribute('along', new BufferAttribute(along, 2));
   geometry.setAttribute('across', new BufferAttribute(across, 1));
+  geometry.setAttribute('distance', new BufferAttribute(distance, 1));
+  geometry.setAttribute('widths', new BufferAttribute(width, 2));
+  geometry.setAttribute('tint', new BufferAttribute(color, 4));
   geometry.setIndex(new BufferAttribute(index, 1));
+  const glow = style.profile === 'glow';
+  const blending: Blending = glow ? AdditiveBlending : NormalBlending;
   const material = new ShaderMaterial({
     uniforms: {
-      width: { value: style.width },
-      minPixels: { value: style.minPixels },
-      cap: { value: style.cap },
+      cap: { value: style.cap ?? 0 },
       metresPerPixel: { value: 1 },
-      color: { value: rgb(style.color) },
       opacity: { value: style.opacity },
     },
+    defines: glow ? { GLOW: 1 } : {},
     vertexShader: /* glsl */ `
-      uniform float width, minPixels, metresPerPixel, cap;
-      attribute vec2 side, along;
-      attribute float across;
-      varying float vAcross;
+      uniform float metresPerPixel, cap;
+      attribute vec2 side, along, widths;
+      attribute float across, distance;
+      attribute vec4 tint;
+      varying float vAcross, vHalfPx, vDistancePx, vDashed;
+      varying vec3 vColor;
       void main() {
-        float halfWidth = max(width, minPixels * metresPerPixel) * 0.5;
-        vec2 p = position.xy + (side + along * cap) * halfWidth;
-        vAcross = across;
+        float halfWidth = max(widths.x, widths.y * metresPerPixel) * 0.5;
+        // At least a pixel and a half wide, so thin lines antialias instead of vanishing.
+        float drawn = max(halfWidth, 0.75 * metresPerPixel);
+        vec2 p = position.xy + (side + along * cap) * drawn;
+        vAcross = across * drawn / halfWidth;
+        vHalfPx = halfWidth / metresPerPixel;
+        vDistancePx = distance / metresPerPixel;
+        vDashed = tint.w;
+        vColor = tint.rgb;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 0.0, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform vec3 color;
       uniform float opacity;
-      varying float vAcross;
+      varying float vAcross, vHalfPx, vDistancePx, vDashed;
+      varying vec3 vColor;
       void main() {
-        float d = 1.0 - abs(vAcross);
-        gl_FragColor = vec4(color, opacity * d * d);
+        if (vDashed > 0.5 && fract(vDistancePx / 7.0) > 0.55) discard;
+      #ifdef GLOW
+        float d = clamp(1.0 - abs(vAcross), 0.0, 1.0);
+        float alpha = d * d;
+      #else
+        // Coverage of a line antialiased over a pixel; one thinner than a
+        // pixel fades rather than shrinking.
+        float fromCentre = abs(vAcross) * vHalfPx;
+        float alpha = clamp(vHalfPx - fromCentre + 0.5, 0.0, 1.0) * min(vHalfPx * 2.0, 1.0);
+      #endif
+        gl_FragColor = vec4(vColor, opacity * alpha);
       }`,
     transparent: true,
     depthTest: false,
     depthWrite: false,
-    blending: AdditiveBlending,
+    blending,
   });
   return new Mesh(geometry, material);
 }
+
+// --- District labels ---
+
+interface Labels {
+  place(
+    canvas: HTMLCanvasElement,
+    width: number,
+    height: number,
+    toScreen: (x: number, y: number) => { left: number; top: number },
+  ): void;
+  setStyle(overlay: MapOverlay): void;
+  dispose(): void;
+}
+
+/**
+ * District names as HTML over the canvas: crisp text for free, and page
+ * screenshots include them. The layer tracks the canvas box on resize.
+ */
+function createLabels(canvas: HTMLCanvasElement, city: City): Labels {
+  const layer = document.createElement('div');
+  layer.className = 'map-labels';
+  Object.assign(layer.style, {
+    position: 'absolute',
+    overflow: 'hidden',
+    pointerEvents: 'none',
+    fontFamily: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace",
+    textTransform: 'uppercase',
+    whiteSpace: 'nowrap',
+  });
+  canvas.insertAdjacentElement('afterend', layer);
+  const { name, labelX, labelY } = city.districts;
+  const items = name.map((text, d) => {
+    const label = document.createElement('div');
+    label.textContent = text;
+    const color = hex(districtColor(d));
+    Object.assign(label.style, {
+      position: 'absolute',
+      transform: 'translate(-50%, -50%)',
+      letterSpacing: '0.25em',
+    });
+    label.dataset['color'] = color;
+    layer.append(label);
+    return { label, x: labelX[d] ?? 0, y: labelY[d] ?? 0 };
+  });
+  let size = 12;
+  let overlay: MapOverlay = 'landuse';
+
+  function restyle(): void {
+    layer.hidden = overlay === 'plain';
+    for (const { label } of items) {
+      const districts = overlay === 'districts';
+      const color = districts ? (label.dataset['color'] ?? '#fff') : '#e6dcff';
+      Object.assign(label.style, {
+        fontSize: `${String(Math.round(districts ? size * 1.3 : size))}px`,
+        fontWeight: districts ? '700' : '500',
+        color,
+        opacity: districts ? '1' : '0.8',
+        textShadow: `0 0 ${String(Math.round(size * 0.5))}px ${color}, 0 0 2px #000, 0 0 4px #000`,
+      });
+    }
+  }
+
+  return {
+    place(target, width, height, toScreen) {
+      Object.assign(layer.style, {
+        left: `${String(target.offsetLeft)}px`,
+        top: `${String(target.offsetTop)}px`,
+        width: `${String(width)}px`,
+        height: `${String(height)}px`,
+      });
+      size = Math.max(9, Math.round(Math.min(width, height) / 75));
+      for (const { label, x, y } of items) {
+        const { left, top } = toScreen(x, y);
+        label.style.left = `${left.toFixed(1)}px`;
+        label.style.top = `${top.toFixed(1)}px`;
+      }
+      restyle();
+    },
+    setStyle(next) {
+      overlay = next;
+      restyle();
+    },
+    dispose() {
+      layer.remove();
+    },
+  };
+}
+
+// --- Probes ---
 
 function createProbes(): {
   points: Points<BufferGeometry, ShaderMaterial>;
@@ -327,6 +865,12 @@ function createProbes(): {
   };
 }
 
+// --- Helpers ---
+
+function districtColor(district: number): number {
+  return DISTRICT_COLORS[district % DISTRICT_COLORS.length] ?? 0xffffff;
+}
+
 function setUniform(material: ShaderMaterial, name: string, value: number): void {
   const uniform = material.uniforms[name];
   if (uniform !== undefined) {
@@ -335,6 +879,10 @@ function setUniform(material: ShaderMaterial, name: string, value: number): void
 }
 
 /** A hex colour as shader RGB, as written (the shaders work in display space). */
-function rgb(hex: number): Vector3 {
-  return new Vector3(((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255);
+function rgb(color: number): Vector3 {
+  return new Vector3(((color >> 16) & 255) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255);
+}
+
+function hex(color: number): string {
+  return `#${color.toString(16).padStart(6, '0')}`;
 }

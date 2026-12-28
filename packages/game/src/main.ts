@@ -1,8 +1,22 @@
 import './style.css';
 import { formatClock, nextTickAtTimeOfDay, parseTimeOfDay } from '@neon-transit/core';
-import type { MapView } from '@neon-transit/render-map';
-import { createMapView } from '@neon-transit/render-map';
+import type { City } from '@neon-transit/core';
+import type { MapOverlay, MapView } from '@neon-transit/render-map';
+import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
+
+/** The loaded city, for captions and scripts. */
+interface CitySummary {
+  readonly seed: number;
+  readonly generator: number;
+  readonly nodes: number;
+  readonly edges: number;
+  readonly blocks: number;
+  readonly lots: number;
+  readonly districts: readonly string[];
+  /** Milliseconds generateCity took in the worker; null for a city from a save. */
+  readonly generateMs: number | null;
+}
 
 /** What scripts (and people in the console) can read off the page. */
 interface NeonTransitApi {
@@ -10,6 +24,8 @@ interface NeonTransitApi {
   readonly clock: string;
   readonly probes: number;
   readonly backend: string;
+  /** Null until a city is loaded. */
+  readonly city: CitySummary | null;
   hash(): Promise<string>;
 }
 
@@ -72,6 +88,9 @@ let view: MapView | undefined;
 let tick = 0;
 let probes = 0;
 let speed = 1;
+let overlay: MapOverlay = 'landuse';
+let focus: UrlOptions['focus'];
+let citySummary: CitySummary | null = null;
 let dirty = false;
 /** Kept so a view made after the output arrived (on load) can show it. */
 let lastOutput: OutputMessage | undefined;
@@ -88,6 +107,9 @@ window.neonTransit = {
   },
   get backend() {
     return view?.backend ?? 'none';
+  },
+  get city() {
+    return citySummary;
   },
   hash: async () => call('hash', {}),
 };
@@ -154,21 +176,59 @@ function showError(message: string): void {
   errorBox.hidden = false;
 }
 
-/** Loads save text into the worker and builds a map view for its city. */
-async function load(text: string): Promise<number> {
-  const loaded = await call('load', { text });
+/** Builds a map view for the worker's new city. */
+function show(city: City, generateMs: number | null): void {
+  citySummary = {
+    seed: city.seed,
+    generator: city.generator,
+    nodes: city.nodes.x.length,
+    edges: city.edges.from.length,
+    blocks: city.blocks.kind.length,
+    lots: city.lots.block.length,
+    districts: [...city.districts.name],
+    generateMs: generateMs === null ? null : Math.round(generateMs),
+  };
   view?.dispose();
-  view = createMapView(canvas, loaded.city);
+  view = createMapView(canvas, city);
+  view.setOverlay(overlay);
+  view.setFocus(focus);
   if (lastOutput !== undefined) {
     view.setProbes(lastOutput.probeX, lastOutput.probeY, lastOutput.probeCount);
   }
   resize();
+}
+
+/** Loads save text into the worker and shows its city. */
+async function load(text: string): Promise<number> {
+  const loaded = await call('load', { text });
+  show(loaded.city, null);
   return loaded.tick;
+}
+
+/** Generates the seed's city in the worker and shows it. */
+async function generate(seed: number): Promise<number> {
+  const generated = await call('generate', { seed });
+  show(generated.city, generated.generateMs);
+  return generated.tick;
 }
 
 // --- Start-up from the URL ---
 
-function urlOptions(): { save: string; target: (saveTick: number) => number; speed: number } {
+interface UrlOptions {
+  /** A save name, or a seed to generate when there's no save. */
+  source: { save: string } | { seed: number };
+  target: (saveTick: number) => number;
+  speed: number;
+  overlay: MapOverlay;
+  /** Centre and span in metres; undefined shows the whole city. */
+  focus: { x: number; y: number; span: number } | undefined;
+}
+
+function isOverlay(value: string): value is MapOverlay {
+  return (MAP_OVERLAYS as readonly string[]).includes(value);
+}
+
+function urlOptions(): UrlOptions {
   const params = new URLSearchParams(window.location.search);
   const tickParam = params.get('tick');
   const timeParam = params.get('time');
@@ -191,17 +251,54 @@ function urlOptions(): { save: string; target: (saveTick: number) => number; spe
     }
     target = (saveTick) => nextTickAtTimeOfDay(saveTick, timeOfDay);
   }
-  return { save: params.get('save') ?? 'demo.json', target, speed: speedValue };
+  const overlayParam = params.get('overlay') ?? 'landuse';
+  if (!isOverlay(overlayParam)) {
+    throw new Error(`overlay=${overlayParam} must be one of ${MAP_OVERLAYS.join(', ')}`);
+  }
+  const saveParam = params.get('save');
+  const seedParam = params.get('seed');
+  let source: UrlOptions['source'] = { save: saveParam ?? 'demo.json' };
+  if (saveParam === null && seedParam !== null) {
+    const seed = Number(seedParam);
+    if (!/^\d+$/.test(seedParam) || seed > 0xffffffff) {
+      throw new Error(`seed=${seedParam} must be a whole number below 2^32`);
+    }
+    source = { seed };
+  }
+  const viewParam = params.get('view');
+  let focus: UrlOptions['focus'];
+  if (viewParam !== null) {
+    const [x, y, span] = viewParam.split(',').map(Number);
+    if (
+      x === undefined ||
+      y === undefined ||
+      span === undefined ||
+      ![x, y, span].every(Number.isFinite) ||
+      span <= 0
+    ) {
+      throw new Error(`view=${viewParam} must be x,y,span in metres`);
+    }
+    focus = { x, y, span };
+  }
+  return { source, target, speed: speedValue, overlay: overlayParam, focus };
 }
 
 async function start(): Promise<void> {
   hud.hidden = new URLSearchParams(window.location.search).get('hud') === '0';
   const options = urlOptions();
-  const response = await fetch(`/saves/${encodeURIComponent(options.save)}`);
-  if (!response.ok) {
-    throw new Error(`Couldn't load save ${options.save}: HTTP ${String(response.status)}`);
+  overlay = options.overlay;
+  focus = options.focus;
+  let saveTick: number;
+  if ('seed' in options.source) {
+    saveTick = await generate(options.source.seed);
+  } else {
+    const { save } = options.source;
+    const response = await fetch(`/saves/${encodeURIComponent(save)}`);
+    if (!response.ok) {
+      throw new Error(`Couldn't load save ${save}: HTTP ${String(response.status)}`);
+    }
+    saveTick = await load(await response.text());
   }
-  const saveTick = await load(await response.text());
   const target = options.target(saveTick);
   if (target < saveTick) {
     throw new Error(`tick=${String(target)} is before the save's tick ${String(saveTick)}`);

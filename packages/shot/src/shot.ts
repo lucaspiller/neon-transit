@@ -1,36 +1,54 @@
-// yarn shot map <save> [--time HH:MM] [--tick N] [--out <png>] [--size WxH]
+// yarn shot map <save> | --seed N [--overlay O] [--view x,y,span] [--time HH:MM] [--tick N] [--out <png>] [--size WxH]
+// yarn shot sheet [--seeds 1-20] [--tile 600] [--cols 5] [--overlay landuse] [--out <png>]
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseTimeOfDay } from '@neon-transit/core';
 import {
+  defaultSeedShotPath,
   defaultShotPath,
   displayPath,
   oneLine,
+  parseOverlay,
+  parseSeed,
   parseSize,
   parseTick,
+  parseView,
   resolveFromCaller,
 } from './args.ts';
 import { withGamePage } from './harness.ts';
+import { sheet } from './sheet.ts';
 
-const USAGE = 'usage: yarn shot map <save> [--time HH:MM] [--tick N] [--out <png>] [--size WxH]';
+const USAGE = [
+  'usage: yarn shot map <save> | --seed N [--overlay landuse|districts|plain] [--view x,y,span]',
+  '                     [--time HH:MM] [--tick N] [--out <png>] [--size WxH]',
+  '       yarn shot sheet [--seeds 1-20] [--tile 600] [--cols 5] [--overlay landuse] [--out <png>]',
+].join('\n');
 
-async function main(): Promise<void> {
+async function map(args: string[]): Promise<void> {
   const started = performance.now();
   const { values, positionals } = parseArgs({
+    args,
     allowPositionals: true,
     options: {
+      seed: { type: 'string' },
+      overlay: { type: 'string', default: 'landuse' },
+      view: { type: 'string' },
       time: { type: 'string' },
       tick: { type: 'string' },
       out: { type: 'string' },
       size: { type: 'string', default: '1600x1200' },
     },
   });
-  const [kind, saveArg] = positionals;
-  if (kind !== 'map' || saveArg === undefined || positionals.length > 2) {
+  const [saveArg] = positionals;
+  if (positionals.length > 1 || (saveArg === undefined) === (values.seed === undefined)) {
     throw new Error(USAGE);
   }
-  const params: Record<string, string> = {};
+  const overlay = parseOverlay(values.overlay);
+  const params: Record<string, string> = { overlay };
+  if (values.view !== undefined) {
+    params['view'] = parseView(values.view);
+  }
   if (values.time !== undefined) {
     if (parseTimeOfDay(values.time) === undefined) {
       throw new Error(`Bad --time "${values.time}" (expected HH:MM)`);
@@ -41,28 +59,51 @@ async function main(): Promise<void> {
     params['tick'] = String(parseTick(values.tick));
   }
   const { width, height } = parseSize(values.size);
-  const savePath = resolveFromCaller(saveArg);
-  const outPath =
-    values.out === undefined
-      ? defaultShotPath(savePath, values.time)
-      : resolveFromCaller(values.out);
-  const saveText = await readFile(savePath, 'utf8').catch(() => {
-    throw new Error(`Can't read save ${displayPath(savePath)}`);
-  });
+
+  let source: { saveText: string } | { seed: number };
+  let outPath: string;
+  let sourceLine: string;
+  if (saveArg === undefined) {
+    const seed = parseSeed(values.seed ?? '');
+    source = { seed };
+    outPath = defaultSeedShotPath(seed, overlay);
+    sourceLine = `seed     ${String(seed)}`;
+  } else {
+    const savePath = resolveFromCaller(saveArg);
+    source = {
+      saveText: await readFile(savePath, 'utf8').catch(() => {
+        throw new Error(`Can't read save ${displayPath(savePath)}`);
+      }),
+    };
+    outPath = defaultShotPath(savePath, values.time);
+    sourceLine = `save     ${displayPath(savePath)}`;
+  }
+  if (values.out !== undefined) {
+    outPath = resolveFromCaller(values.out);
+  }
   await mkdir(dirname(outPath), { recursive: true });
 
   const { state, errors, hash } = await withGamePage(
-    { saveText, params, width, height },
+    { ...source, params, width, height },
     async (game) => {
       await game.page.screenshot({ path: outPath });
       return { state: game.state, errors: game.errors, hash: await game.hash() };
     },
   );
 
+  const city = state.city;
   const lines = [
     `png      ${displayPath(outPath)}`,
     `size     ${String(width)}x${String(height)}`,
-    `save     ${displayPath(savePath)}`,
+    sourceLine,
+    `overlay  ${overlay}`,
+    ...(city === null
+      ? []
+      : [
+          `city     ${String(city.nodes)} nodes, ${String(city.edges)} edges, ${String(city.blocks)} blocks, ${String(city.lots)} lots`,
+          `district ${String(city.districts.length)}: ${city.districts.join(', ')}`,
+          ...(city.generateMs === null ? [] : [`generate ${String(city.generateMs)} ms`]),
+        ]),
     `clock    ${state.clock}`,
     `tick     ${String(state.tick)}`,
     `probes   ${String(state.probes)}`,
@@ -75,7 +116,20 @@ async function main(): Promise<void> {
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
+async function main(): Promise<void> {
+  const [kind, ...rest] = process.argv.slice(2);
+  if (kind === 'map') {
+    await map(rest);
+  } else if (kind === 'sheet') {
+    await sheet(rest);
+  } else {
+    throw new Error(USAGE);
+  }
+}
+
 main().catch((error: unknown) => {
-  process.stderr.write(`shot: ${oneLine(error)}\n`);
+  const text = error instanceof Error ? error.message : String(error);
+  // Usage is several lines; everything else keeps to its first.
+  process.stderr.write(text.startsWith('usage:') ? `${text}\n` : `shot: ${oneLine(error)}\n`);
   process.exit(1);
 });

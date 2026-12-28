@@ -75,6 +75,6 @@ describe('saves', () => {
 
   test('refuse other versions', () => {
     const text = encodeSave({ city, sim: new Simulation(city).snapshot() });
-    expect(() => decodeSave(text.replace('"version":1', '"version":99'))).toThrow(/version 99/);
+    expect(() => decodeSave(text.replace('"version":2', '"version":99'))).toThrow(/version 99/);
   });
 });

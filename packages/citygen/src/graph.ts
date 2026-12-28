@@ -209,7 +209,14 @@ export class Graph {
       }
       const a = this.a[e] ?? 0;
       const b = this.b[e] ?? 0;
-      const p = projectToSegment(x, y, this.x[a] ?? 0, this.y[a] ?? 0, this.x[b] ?? 0, this.y[b] ?? 0);
+      const p = projectToSegment(
+        x,
+        y,
+        this.x[a] ?? 0,
+        this.y[a] ?? 0,
+        this.x[b] ?? 0,
+        this.y[b] ?? 0,
+      );
       if (p.d2 < bestD) {
         bestD = p.d2;
         found = { edge: e, x: p.x, y: p.y, t: p.t, d: Math.sqrt(p.d2) };

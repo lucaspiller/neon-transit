@@ -210,7 +210,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@neon-transit/cli@workspace:packages/cli":
+"@neon-transit/cli@workspace:*, @neon-transit/cli@workspace:packages/cli":
   version: 0.0.0-use.local
   resolution: "@neon-transit/cli@workspace:packages/cli"
   dependencies:
@@ -234,6 +234,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@neon-transit/game@workspace:packages/game"
   dependencies:
+    "@neon-transit/citygen": "workspace:*"
     "@neon-transit/core": "workspace:*"
     "@neon-transit/render-map": "workspace:*"
     "@neon-transit/sim": "workspace:*"
@@ -257,6 +258,8 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@neon-transit/shot@workspace:packages/shot"
   dependencies:
+    "@neon-transit/citygen": "workspace:*"
+    "@neon-transit/cli": "workspace:*"
     "@neon-transit/core": "workspace:*"
     "@neon-transit/sim": "workspace:*"
     "@types/node": "npm:^26.0.0"

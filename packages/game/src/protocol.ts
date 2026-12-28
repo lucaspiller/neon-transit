@@ -8,6 +8,11 @@ import type { Command } from '@neon-transit/sim';
 export interface Calls {
   /** Replaces the simulation with the save's; it starts paused. */
   load: { args: { text: string }; result: { city: City; tick: number } };
+  /** Generates the seed's city and starts a fresh simulation on it, paused. */
+  generate: {
+    args: { seed: number };
+    result: { city: City; tick: number; generateMs: number };
+  };
   /** Steps synchronously up to a tick (never backwards); posts output first. */
   advanceTo: { args: { tick: number }; result: number };
   /** The current state as save file text. */

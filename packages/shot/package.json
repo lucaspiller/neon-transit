@@ -7,6 +7,8 @@
     "typecheck": "tsc"
   },
   "dependencies": {
+    "@neon-transit/citygen": "workspace:*",
+    "@neon-transit/cli": "workspace:*",
     "@neon-transit/core": "workspace:*",
     "@neon-transit/sim": "workspace:*",
     "playwright": "^1.66.1",

@@ -1,0 +1,160 @@
+import { StreetFlag } from '@neon-transit/core';
+import type { Fields } from './fields.ts';
+import type { Graph } from './graph.ts';
+import { clearOfWater } from './insert.ts';
+
+/** Shortest street edge kept; shorter ones are merged into a junction. */
+export const MIN_EDGE = 8;
+/** Streets meeting at a node closer than this in angle lose the minor one. */
+const MIN_JUNCTION_ANGLE = (18 * Math.PI) / 180;
+
+/**
+ * Final tidy-up of the street graph: merges near-coincident junctions,
+ * drops streets that meet at a sliver angle, and keeps only the part of the
+ * network a car can reach (stairs included where both ends are reachable).
+ */
+export function cleanupGraph(g: Graph, f: Fields): void {
+  for (let round = 0; round < 4; round++) {
+    const merged = mergeShortEdges(g, f);
+    const dropped = dropSliverAngles(g);
+    if (merged + dropped === 0) {
+      break;
+    }
+  }
+  keepMainComponent(g);
+}
+
+function mergeShortEdges(g: Graph, f: Fields): number {
+  let count = 0;
+  for (let e = 0; e < g.edgeCount; e++) {
+    if (g.alive[e] !== true || g.length(e) >= MIN_EDGE) {
+      continue;
+    }
+    const a = g.a[e] ?? 0;
+    const b = g.b[e] ?? 0;
+    // Keep the busier node where it is; fold the other into it.
+    let [keep, drop] = g.degree(a) >= g.degree(b) ? [a, b] : [b, a];
+    if (!canFold(g, f, keep, drop)) {
+      [keep, drop] = [drop, keep];
+      if (!canFold(g, f, keep, drop)) {
+        // Neither end can move: lose the stub; components are fixed after.
+        g.removeEdge(e);
+        count++;
+        continue;
+      }
+    }
+    g.removeEdge(e);
+    for (const d of [...(g.adj[drop] ?? [])]) {
+      const o = g.other(d, drop);
+      const kind = g.kind[d] ?? 0;
+      const flags = g.flags[d] ?? 0;
+      g.removeEdge(d);
+      if (o === keep) {
+        continue;
+      }
+      const twin = g.edgeBetween(keep, o);
+      if (twin >= 0) {
+        g.kind[twin] = Math.max(g.kind[twin] ?? 0, kind);
+      } else {
+        g.addEdge(keep, o, kind, flags);
+      }
+    }
+    count++;
+  }
+  return count;
+}
+
+/** True when moving drop's streets onto keep crosses nothing and stays dry. */
+function canFold(g: Graph, f: Fields, keep: number, drop: number): boolean {
+  const kx = g.x[keep] ?? 0;
+  const ky = g.y[keep] ?? 0;
+  for (const d of g.adj[drop] ?? []) {
+    const o = g.other(d, drop);
+    if (o === keep) {
+      continue;
+    }
+    const ox = g.x[o] ?? 0;
+    const oy = g.y[o] ?? 0;
+    const bridge = ((g.flags[d] ?? 0) & StreetFlag.bridge) !== 0;
+    if (bridge ? f.water(kx, ky) : !clearOfWater(f, kx, ky, ox, oy)) {
+      return false;
+    }
+    const skip = (e: number): boolean => g.a[e] === drop || g.b[e] === drop;
+    if (g.firstCrossing(kx, ky, ox, oy, keep, o, skip) !== undefined) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function dropSliverAngles(g: Graph): number {
+  let count = 0;
+  for (let n = 0; n < g.nodeCount; n++) {
+    const edges = g.adj[n] ?? [];
+    if (edges.length < 2) {
+      continue;
+    }
+    const angle = (e: number): number => {
+      const o = g.other(e, n);
+      return Math.atan2((g.y[o] ?? 0) - (g.y[n] ?? 0), (g.x[o] ?? 0) - (g.x[n] ?? 0));
+    };
+    const sorted = [...edges].sort((p, q) => angle(p) - angle(q));
+    for (let i = 0; i < sorted.length; i++) {
+      const p = sorted[i] ?? 0;
+      const q = sorted[(i + 1) % sorted.length] ?? 0;
+      let gap = angle(q) - angle(p);
+      if (gap < 0) {
+        gap += Math.PI * 2;
+      }
+      if (gap < MIN_JUNCTION_ANGLE) {
+        // Drop the minor street, or the longer one if they're equal.
+        const rank = (e: number): number => (g.kind[e] ?? 0) * 1e6 - g.length(e);
+        g.removeEdge(rank(p) < rank(q) ? p : q);
+        count++;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
+/** Removes everything not in the largest car-reachable component. */
+function keepMainComponent(g: Graph): void {
+  const comp = new Int32Array(g.nodeCount).fill(-1);
+  const sizes: number[] = [];
+  for (let s = 0; s < g.nodeCount; s++) {
+    if (comp[s] !== -1 || g.degree(s) === 0) {
+      continue;
+    }
+    const id = sizes.length;
+    let size = 0;
+    const stack = [s];
+    comp[s] = id;
+    while (stack.length > 0) {
+      const n = stack.pop() ?? 0;
+      size++;
+      for (const e of g.adj[n] ?? []) {
+        if ((g.flags[e] ?? 0) & StreetFlag.stairs) {
+          continue;
+        }
+        const o = g.other(e, n);
+        if (comp[o] === -1) {
+          comp[o] = id;
+          stack.push(o);
+        }
+      }
+    }
+    sizes.push(size);
+  }
+  let main = 0;
+  sizes.forEach((v, i) => {
+    if (v > (sizes[main] ?? 0)) {
+      main = i;
+    }
+  });
+  for (let e = 0; e < g.edgeCount; e++) {
+    if (g.alive[e] === true && (comp[g.a[e] ?? 0] !== main || comp[g.b[e] ?? 0] !== main)) {
+      g.removeEdge(e);
+    }
+  }
+}

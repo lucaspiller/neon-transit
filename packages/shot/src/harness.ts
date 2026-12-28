@@ -9,11 +9,25 @@ const READY_TIMEOUT_MS = 20_000;
 /** The page fetches this name; the harness answers with the save it was given. */
 const SHOT_SAVE = '__shot__.json';
 
+/** The page's summary of its city (window.neonTransit.city). */
+export interface CitySummary {
+  readonly seed: number;
+  readonly generator: number;
+  readonly nodes: number;
+  readonly edges: number;
+  readonly blocks: number;
+  readonly lots: number;
+  readonly districts: readonly string[];
+  /** Null for a city loaded from a save. */
+  readonly generateMs: number | null;
+}
+
 export interface PageState {
   readonly tick: number;
   readonly clock: string;
   readonly probes: number;
   readonly backend: string;
+  readonly city: CitySummary | null;
 }
 
 export interface GamePage {
@@ -33,15 +47,27 @@ export interface OpenOptions {
   readonly height: number;
 }
 
-/**
- * Starts the game's dev server and headless Chromium, opens the page on the
- * given save paused with no HUD, waits for the page contract's data-ready,
- * runs `use`, and always closes both.
- */
-export async function withGamePage<T>(
-  options: OpenOptions,
-  use: (game: GamePage) => Promise<T>,
-): Promise<T> {
+export interface OpenSeedOptions {
+  /** Generated in the page's worker instead of loading a save. */
+  readonly seed: number;
+  /** Extra URL parameters (time, tick, overlay, view). */
+  readonly params: Readonly<Record<string, string>>;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** A dev server and a headless browser, shared by any number of pages. */
+export interface Harness {
+  readonly browser: Browser;
+  /** The game page's URL, ending in a slash. */
+  readonly base: string;
+  /** Opens the game page and waits for it to be ready; close it with `game.page.close()`. */
+  open(options: OpenOptions | OpenSeedOptions): Promise<GamePage>;
+  close(): Promise<void>;
+}
+
+/** Starts the game's dev server and headless Chromium. */
+export async function startHarness(): Promise<Harness> {
   let server: ViteDevServer | undefined;
   let browser: Browser | undefined;
   try {
@@ -56,11 +82,37 @@ export async function withGamePage<T>(
     if (base === undefined) {
       throw new Error('Vite dev server did not report a URL');
     }
-
     browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({
-      viewport: { width: options.width, height: options.height },
-    });
+    const started = { server, browser, base };
+    return {
+      browser,
+      base,
+      open: async (options) => openGamePage(started.browser, started.base, options),
+      async close() {
+        await started.browser.close();
+        await started.server.close();
+      },
+    };
+  } catch (error) {
+    await browser?.close();
+    await server?.close();
+    throw error;
+  }
+}
+
+/**
+ * Opens the page on a save or a seed, paused with no HUD, and waits for the
+ * page contract's data-ready. Throws on data-error, closing the page.
+ */
+export async function openGamePage(
+  browser: Browser,
+  base: string,
+  options: OpenOptions | OpenSeedOptions,
+): Promise<GamePage> {
+  const page = await browser.newPage({
+    viewport: { width: options.width, height: options.height },
+  });
+  try {
     const errors: string[] = [];
     page.on('console', (message) => {
       if (message.type() === 'error') {
@@ -68,11 +120,18 @@ export async function withGamePage<T>(
       }
     });
     page.on('pageerror', (error) => errors.push(error.message));
-    await page.route(`**/saves/${SHOT_SAVE}`, async (route) =>
-      route.fulfill({ body: options.saveText, contentType: 'application/json' }),
-    );
+    const source: Record<string, string> = {};
+    if ('saveText' in options) {
+      const { saveText } = options;
+      await page.route(`**/saves/${SHOT_SAVE}`, async (route) =>
+        route.fulfill({ body: saveText, contentType: 'application/json' }),
+      );
+      source['save'] = SHOT_SAVE;
+    } else {
+      source['seed'] = String(options.seed);
+    }
 
-    const query = new URLSearchParams({ save: SHOT_SAVE, hud: '0', speed: '0', ...options.params });
+    const query = new URLSearchParams({ ...source, hud: '0', speed: '0', ...options.params });
     await page.goto(`${base}?${query.toString()}`);
     await page
       .waitForFunction(
@@ -92,16 +151,33 @@ export async function withGamePage<T>(
       throw new Error(`Page error: ${pageError}`);
     }
     const state = await page.evaluate<PageState>(
-      '({ tick: neonTransit.tick, clock: neonTransit.clock, probes: neonTransit.probes, backend: neonTransit.backend })',
+      '({ tick: neonTransit.tick, clock: neonTransit.clock, probes: neonTransit.probes, backend: neonTransit.backend, city: neonTransit.city })',
     );
-    return await use({
+    return {
       page,
       state,
       errors,
       hash: async () => page.evaluate<string>('neonTransit.hash()'),
-    });
+    };
+  } catch (error) {
+    await page.close();
+    throw error;
+  }
+}
+
+/**
+ * Starts the game's dev server and headless Chromium, opens the page on the
+ * given save paused with no HUD, waits for the page contract's data-ready,
+ * runs `use`, and always closes both.
+ */
+export async function withGamePage<T>(
+  options: OpenOptions | OpenSeedOptions,
+  use: (game: GamePage) => Promise<T>,
+): Promise<T> {
+  const harness = await startHarness();
+  try {
+    return await use(await harness.open(options));
   } finally {
-    await browser?.close();
-    await server?.close();
+    await harness.close();
   }
 }

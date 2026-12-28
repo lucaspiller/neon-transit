@@ -7,7 +7,8 @@ export function signedArea(ring: Ring): number {
   const n = ring.length / 2;
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
-    sum += (ring[i * 2] ?? 0) * (ring[j * 2 + 1] ?? 0) - (ring[j * 2] ?? 0) * (ring[i * 2 + 1] ?? 0);
+    sum +=
+      (ring[i * 2] ?? 0) * (ring[j * 2 + 1] ?? 0) - (ring[j * 2] ?? 0) * (ring[i * 2 + 1] ?? 0);
   }
   return sum / 2;
 }
@@ -124,7 +125,7 @@ export function clipHalfPlane(ring: Ring, ax: number, ay: number, dx: number, dy
     if (s0 >= 0) {
       out.push(x0, y0);
     }
-    if ((s0 >= 0) !== (s1 >= 0)) {
+    if (s0 >= 0 !== s1 >= 0) {
       const t = s0 / (s0 - s1);
       out.push(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
     }
@@ -219,7 +220,13 @@ export function simplifyRing(ring: Ring, epsilon = 0.3): Ring {
     }
     out.push(x, y);
   }
-  if (out.length >= 4 && Math.hypot((out[0] ?? 0) - (out[out.length - 2] ?? 0), (out[1] ?? 0) - (out[out.length - 1] ?? 0)) < epsilon) {
+  if (
+    out.length >= 4 &&
+    Math.hypot(
+      (out[0] ?? 0) - (out[out.length - 2] ?? 0),
+      (out[1] ?? 0) - (out[out.length - 1] ?? 0),
+    ) < epsilon
+  ) {
     out = out.slice(0, -2);
   }
   // Collinear removal.

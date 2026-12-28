@@ -203,8 +203,6 @@ export const MAX_STOP_WAIT = 240;
 
 /** Credits at the start of a game. */
 export const START_MONEY = 40_000;
-/** Money may go this far negative; at the limit, nothing can be bought until it's back above 0. */
-export const CREDIT_LIMIT = 20_000;
 export const STOP_COST = 300;
 export const BUS_COST = 6_000;
 /** Share of the price back when a bus is taken off a line. */

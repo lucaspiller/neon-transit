@@ -17,14 +17,7 @@ import {
   planLinePath,
   visitOrder,
 } from './transit.ts';
-import {
-  BUS_COST,
-  BUS_HOURLY_COST,
-  BUS_RESALE,
-  CREDIT_LIMIT,
-  START_MONEY,
-  STOP_COST,
-} from './tuning.ts';
+import { BUS_COST, BUS_HOURLY_COST, BUS_RESALE, START_MONEY, STOP_COST } from './tuning.ts';
 
 /** A straight street east along y = 60, in 150 m blocks, with a home on each. */
 function street(blocks: number, z: (i: number) => number = () => 0): City {
@@ -176,7 +169,7 @@ describe('buses', () => {
     );
   });
 
-  test('nothing is bought past the credit limit', () => {
+  test('building goes on past zero money: no credit limit yet', () => {
     const sim = new Simulation(street(6), undefined, { population: 0 });
     run(sim, [
       { type: 'placeStop', x: 150, y: 62 },
@@ -185,10 +178,10 @@ describe('buses', () => {
       { type: 'setLineBuses', line: 0, count: 20 },
     ]);
     const output = sim.output();
-    const affordable = Math.floor((START_MONEY + CREDIT_LIMIT - 2 * STOP_COST) / BUS_COST);
-    expect(output.busCount).toBe(affordable);
-    expect(output.economy.money).toBeGreaterThanOrEqual(-CREDIT_LIMIT);
-    expect(output.notices.join()).toMatch(/credit/);
+    expect(output.busCount).toBe(20);
+    // Within a few ticks of running costs.
+    expect(output.economy.money).toBeCloseTo(START_MONEY - 2 * STOP_COST - 20 * BUS_COST, -1);
+    expect(output.economy.locked).toBe(false);
   });
 
   test('a stop far from any street is refused', () => {

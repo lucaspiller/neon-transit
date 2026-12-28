@@ -126,7 +126,7 @@ export interface TransitSnapshot {
   readonly nextLineId: number;
   readonly nextBusId: number;
   readonly money: number;
-  /** Hit the credit limit: no buying until money is back above 0. */
+  /** Always false for now: kept in saves for the credit limit that comes later. */
   readonly locked: boolean;
   readonly stats: TransitStats;
 }

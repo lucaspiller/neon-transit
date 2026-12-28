@@ -52,7 +52,7 @@ A pure simulation lets you sit and watch. These mechanics give you something to 
 - **Surges.** Timed events with a countdown: a concert letting out, a stadium match, a blackout closing an avenue, acid rain that doubles demand. Each one is a small contract with a reward.
 - **Dispatcher abilities.** 3 cooldown-based powers you trigger by hand: Green Wave (one line gets signal priority for 30 real seconds), Express (a temporary extra bus on a line), Hold (freeze a bunched bus to restore spacing).
 
-There's no fail state and no end. Money can go negative up to a credit limit, after which you can't buy until you're back in the black. Scenarios with win conditions can come later on top of the same systems.
+There's no fail state and no end. Money can go negative up to a credit limit, after which you can't buy until you're back in the black. (Not built yet: for now building never stops, however negative money goes.) Scenarios with win conditions can come later on top of the same systems.
 
 ### Time and speed
 
@@ -292,7 +292,7 @@ yarn shot city --seed 1 --view street --traffic 20000 --frames 0
 
 **Line panel.** Clicking a line or a new line selects it. The panel shows its stops, buses (−/+ buys at §6,000 and sells for half), fare (±§0.50, up to §10), and the headway and round trip. Headway = round trip / buses.
 
-**The sim.** Buses drive in traffic as two cars' worth of road and slow on climbs. At a stop riders get off, people waiting for the line and heading that way get on (60 seats), and the doors take time per passenger. A bus that's closer than 0.8 of an even spacing to the one ahead holds at the stop for up to about 27 s. Without that, buses bunched into pairs within a day and stranding tripled. People who wait too long give up and walk (stranded). Money starts at §40,000 and may go down to −§20,000. Past that, nothing can be bought until fares bring it back up.
+**The sim.** Buses drive in traffic as two cars' worth of road and slow on climbs. At a stop riders get off, people waiting for the line and heading that way get on (60 seats), and the doors take time per passenger. A bus that's closer than 0.8 of an even spacing to the one ahead holds at the stop for up to about 27 s. Without that, buses bunched into pairs within a day and stranding tripled. People who wait too long give up and walk (stranded). Money starts at §40,000. There's no credit limit yet, so building goes on however negative money gets.
 
 **Coverage.** `SimOutput.coverage` holds one value per zone cell, from 0 to 1: the best stop within walking reach of the cell's centre (630 m, the same reach the route table uses). Each stop counts by how near it is, times how often a bus calls, with full marks at every 10 minutes or better. A stop that no line with buses calls at counts as 0. Both views' Coverage overlays read it.
 

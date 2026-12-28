@@ -38,7 +38,6 @@ import {
   BUS_HOLD_MAX,
   BUS_HOLD_SHARE,
   BUS_TOP_SPEED,
-  CREDIT_LIMIT,
   DEFAULT_FARE,
   DWELL_BASE,
   DWELL_PER_PASSENGER,
@@ -121,7 +120,7 @@ export interface TransitView {
 
 export interface Economy {
   readonly money: number;
-  /** At the credit limit: nothing can be bought until money is back above 0. */
+  /** Always false: kept for the credit limit that comes later (none for now). */
   readonly locked: boolean;
   readonly stats: Readonly<TransitStats>;
 }
@@ -143,7 +142,8 @@ export class BusNetwork {
   private nextLineId: number;
   private nextBusId: number;
   private moneyNow: number;
-  private lockedNow: boolean;
+  /** No credit limit for now, so never locked; a save made while locked loads unlocked. */
+  private readonly lockedNow = false;
   private readonly statsNow: TransitStats;
   /** Waiting citizens per stop id, by (start of wait, citizen). Rebuilt from citizens on load. */
   private readonly queues = new Map<number, number[]>();
@@ -164,7 +164,6 @@ export class BusNetwork {
     this.nextLineId = snapshot.nextLineId;
     this.nextBusId = snapshot.nextBusId;
     this.moneyNow = snapshot.money;
-    this.lockedNow = snapshot.locked;
     this.statsNow = { ...snapshot.stats };
     for (const line of this.lines) {
       this.paths.set(line.id, { starts: pathStarts(host.network, line.path) });
@@ -435,13 +434,8 @@ export class BusNetwork {
     return false;
   }
 
+  /** No credit limit yet: money may go as negative as building takes it. */
   private spend(cost: number): boolean {
-    if (this.lockedNow) {
-      return this.refuse('Over the credit limit: earn back above 0 first');
-    }
-    if (this.moneyNow - cost < -CREDIT_LIMIT) {
-      return this.refuse('Not enough credit');
-    }
     this.moneyNow -= cost;
     this.statsNow.capitalSpent += cost;
     return true;
@@ -572,9 +566,6 @@ export class BusNetwork {
       const cost = (b.count * BUS_HOURLY_COST) / TICKS_PER_HOUR;
       this.moneyNow -= cost;
       this.statsNow.runningCosts += cost;
-      if (this.moneyNow <= -CREDIT_LIMIT) {
-        this.lockedNow = true;
-      }
     }
   }
 
@@ -688,9 +679,6 @@ export class BusNetwork {
       } else {
         left.push(c);
       }
-    }
-    if (this.lockedNow && this.moneyNow >= 0) {
-      this.lockedNow = false;
     }
     this.setList(this.queues, stopId, left);
     this.setList(this.riders, busId, staying);
@@ -1117,7 +1105,7 @@ export class BusNetwork {
       h.bytes(this.buses[name].subarray(0, this.buses.count));
     }
     h.number(this.nextStopId).number(this.nextLineId).number(this.nextBusId);
-    h.number(this.moneyNow).number(this.lockedNow ? 1 : 0);
+    h.number(this.moneyNow).number(0); // the locked flag, always 0 until there is a credit limit
     for (const value of Object.values(this.statsNow) as number[]) {
       h.number(value);
     }

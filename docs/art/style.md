@@ -35,7 +35,7 @@ The ground and structures stay close to black. Colour comes from emissive light.
 
 A city sky is never black. Its own light comes back off haze and low cloud, so the sky is a dull cool grey, brightest at the horizon, and it lights every wall and roof a little. No surface in the city reads as pure black.
 
-Unlit surfaces never go above about 30% brightness in albedo. Pure white albedo doesn't exist in this city.
+Unlit surfaces never go above about 30% brightness in albedo. Pure white albedo doesn't exist in this city. The table's wall, roof and stone colours are what each surface is, and the 3D shader lifts them by 2.2 in linear light (about 1.4 on screen) on top. Without that the whole city was one black mass and roofs didn't read at all from above.
 
 ## Emissive budget
 

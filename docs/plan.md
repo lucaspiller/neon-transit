@@ -247,7 +247,7 @@ On this Mac (M3 Pro), seed 1 is about 4.1 million triangles in 730 draws, and ta
 
 **Known gap:** the browser and Node generate different cities from the same seed (seed 1 gives 5301 lots in the page and 5196 in Node). It's in `citygen` and predates V2; saves carry the city, so play and the goldens aren't affected. The 3D goldens load the Node-built fixture for that reason.
 
-Left for V4, as planned: reflections on the wet streets and the water, more variety, and quality settings for weaker devices. The water is flat for now, and from straight above the roofs only just show: walls and roofs are near black by design, so more ambient light alone won't lift them.
+Left for V4, as planned: reflections on the wet streets and the water, more variety, and quality settings for weaker devices. The water is flat for now. Walls, roofs and stonework get a 2.2 albedo lift in the shader (`WALL_ALBEDO` and `ROOF_ALBEDO` in `materials.ts`), so roofs read from above while walls stay dark masses. 3 reads even better from the district view, if 2.2 turns out too timid in play.
 
 ## Code layout
 

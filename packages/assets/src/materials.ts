@@ -43,6 +43,14 @@ export interface AssetMaterial {
 const WINDOW_LIGHT = 1.4;
 const WINDOW_DIM = 0.7;
 
+/**
+ * Albedo lift for building walls, roofs and stonework over the palette's
+ * values. The palette colours are what each surface is; this is how much
+ * of the sky glow and lamp light a dark, wet city surface sends back.
+ */
+const WALL_ALBEDO = 2.2;
+const ROOF_ALBEDO = 2.2;
+
 type Float = Node<'float'>;
 type Vec3Node = Node<'vec3'>;
 
@@ -130,7 +138,7 @@ function facade(): AssetMaterial {
   const brightness = level.mul(curtain).mul(area);
   const emissive = useColor(useIdx).mul(lit.mul(brightness).mul(WINDOW_LIGHT));
 
-  const base = vertexColor();
+  const base = vertexColor().mul(WALL_ALBEDO);
   const groundDarken = mix(float(0.55), float(1), smoothstep(0, 3, p.y));
   const wall = base
     .mul(stains(0.15))
@@ -149,6 +157,7 @@ function roof(): AssetMaterial {
   const p = uv();
   const puddle = smoothstep(0.25, 0.5, mx_noise_float(vec3(p.x.mul(0.12), p.y.mul(0.12), 1.7)));
   const color = vertexColor()
+    .mul(ROOF_ALBEDO)
     .mul(stains(0.3))
     .mul(mix(float(1), float(0.6), puddle));
   return standard({
@@ -159,10 +168,11 @@ function roof(): AssetMaterial {
   });
 }
 
-function surface(roughness: number, metalness: number, grime = 0): AssetMaterial {
+function surface(roughness: number, metalness: number, grime = 0, lift = 1): AssetMaterial {
   // Dirt toward the ground, in asset space (z up).
   const low = smoothstep(1.2, 0, positionLocal.z).mul(grime);
   const color = vertexColor()
+    .mul(lift)
     .mul(stains(0.6))
     .mul(float(1).sub(low.mul(0.5)));
   return standard({
@@ -230,7 +240,7 @@ export function createMaterials(): Record<MaterialName, AssetMaterial> {
   return {
     facade: facade(),
     roof: roof(),
-    stone: surface(0.85, 0, 1),
+    stone: surface(0.85, 0, 1, WALL_ALBEDO),
     metal: surface(0.45, 0.7),
     paint: surface(0.35, 0.25, 1),
     rubber: surface(0.9, 0),

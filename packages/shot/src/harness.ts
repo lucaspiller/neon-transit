@@ -25,7 +25,7 @@ export interface CitySummary {
 export interface PageState {
   readonly tick: number;
   readonly clock: string;
-  readonly probes: number;
+  readonly moving: { readonly walking: number; readonly driving: number; readonly stuck: number };
   readonly backend: string;
   readonly city: CitySummary | null;
 }
@@ -162,7 +162,7 @@ export async function openGamePage(
       throw new Error(`Page error: ${pageError}`);
     }
     const state = await page.evaluate<PageState>(
-      '({ tick: neonTransit.tick, clock: neonTransit.clock, probes: neonTransit.probes, backend: neonTransit.backend, city: neonTransit.city })',
+      '({ tick: neonTransit.tick, clock: neonTransit.clock, moving: neonTransit.moving, backend: neonTransit.backend, city: neonTransit.city })',
     );
     return {
       page,

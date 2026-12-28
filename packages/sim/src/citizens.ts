@@ -1,0 +1,241 @@
+import type { City, RngState } from '@neon-transit/core';
+import { nextFloat } from '@neon-transit/core';
+import {
+  EARLY_SHIFT_SHARE,
+  EMPLOYED_SHARE,
+  SCHOOL_DISTANCE_SCALE,
+  WORK_DISTANCE_SCALE,
+} from './tuning.ts';
+import type { ZoneUse, Zones } from './zones.ts';
+import { pickLot } from './zones.ts';
+
+/** What a citizen is doing. Stored in Citizens.phase. */
+export const Phase = {
+  /** At a lot (home, work, a shop); wakes to start the next trip. */
+  at: 0,
+  /** Walking from the door to the origin zone's street node; wakes there. */
+  doorOut: 1,
+  /** Walking along streets. */
+  walk: 2,
+  /** Driving along streets. */
+  drive: 3,
+  /** Walking from the destination zone's street node (or a lot in the same zone) to the door; wakes there. */
+  doorIn: 4,
+} as const;
+
+/** Why someone is somewhere. Stored in Citizens.activity and Citizens.purpose. */
+export const Activity = {
+  home: 0,
+  work: 1,
+  dailyGoods: 2,
+  bigShop: 3,
+  nightOut: 4,
+} as const;
+export type Activity = (typeof Activity)[keyof typeof Activity];
+
+/** Kinds of job. Stored in Citizens.job. */
+export const Job = { none: 0, office: 1, industry: 2, school: 3 } as const;
+export type Job = (typeof Job)[keyof typeof Job];
+
+/** Journey shapes. Stored in Citizens.mode. */
+export const Mode = { walk: 0, drive: 1 } as const;
+
+/** Bits in Citizens.flags. */
+export const CitizenFlag = {
+  /** Has waited at the signal at the end of the current segment. */
+  signalServed: 1,
+  /** Gave up in a jam this trip; the trip ended off the map. */
+  gaveUp: 2,
+  /** This trip stays in one zone: a single walk door to door. */
+  direct: 4,
+  /** Gave up in a jam with no kerb space at hand: pulls over at the next free one. */
+  ditching: 8,
+} as const;
+
+/**
+ * Citizen state, one typed array per field, indexed by citizen. Listed here
+ * once so allocation, copying, saving and hashing can't miss a field.
+ */
+export const CITIZEN_FIELDS = {
+  /** Lots: where they live and work (-1 for no job). */
+  home: Int32Array,
+  work: Int32Array,
+  /** A Job. */
+  job: Uint8Array,
+  /** Industry only: 0 early shift, 1 late shift. */
+  shift: Uint8Array,
+  /** A Phase. */
+  phase: Uint8Array,
+  /** The lot they're at, or left from on the current trip. */
+  lot: Int32Array,
+  /** The activity at `lot`. */
+  activity: Uint8Array,
+  /** The lot of the next or current trip, and the activity there. */
+  dest: Int32Array,
+  purpose: Uint8Array,
+  /** Where to go after an errand. */
+  after: Int32Array,
+  /** Tick of the next scheduled event: a departure or the end of a door leg. */
+  wake: Int32Array,
+  /** Tick the current door leg began, for drawing. */
+  legStart: Int32Array,
+  /** Last day (from 0) each optional part of the day was decided. */
+  workDay: Int32Array,
+  errandDay: Int32Array,
+  nightDay: Int32Array,
+  lunchDay: Int32Array,
+  /** A Mode for the current trip. */
+  mode: Uint8Array,
+  /** CitizenFlag bits. */
+  flags: Uint8Array,
+  /** Street node they stand at when not on a segment. */
+  node: Int32Array,
+  /** Directed edge they're on, or -1. */
+  edge: Int32Array,
+  /** Metres along it. */
+  along: Float64Array,
+  /** Ticks waited to get onto a full segment. */
+  wait: Int32Array,
+  /** Ticks left at a signal. */
+  hold: Int32Array,
+  /** Tick the current trip began. */
+  tripStart: Int32Array,
+} as const;
+
+type FieldName = keyof typeof CITIZEN_FIELDS;
+export type CitizenArrays = {
+  -readonly [K in FieldName]: InstanceType<(typeof CITIZEN_FIELDS)[K]>;
+};
+export interface Citizens extends CitizenArrays {
+  readonly count: number;
+}
+export const CITIZEN_FIELD_NAMES = Object.keys(CITIZEN_FIELDS) as FieldName[];
+
+export function allocateCitizens(count: number): Citizens {
+  const arrays = {} as Record<FieldName, unknown>;
+  for (const name of CITIZEN_FIELD_NAMES) {
+    arrays[name] = new CITIZEN_FIELDS[name](count);
+  }
+  return { count, ...(arrays as CitizenArrays) };
+}
+
+export function copyCitizens(source: Citizens): Citizens {
+  const arrays = {} as Record<FieldName, unknown>;
+  for (const name of CITIZEN_FIELD_NAMES) {
+    arrays[name] = source[name].slice(0, source.count);
+  }
+  return { count: source.count, ...(arrays as CitizenArrays) };
+}
+
+/**
+ * Creates the population: homes in proportion to each lot's homes, and
+ * jobs picked once by a gravity model, so most people work near home and
+ * some commute across town. Everyone starts at home.
+ */
+export function populate(city: City, zones: Zones, rng: RngState, population: number): Citizens {
+  const citizens = allocateCitizens(population);
+  const homes = city.lots.uses.homes;
+  let total = 0;
+  for (const h of homes) {
+    total += h;
+  }
+  if (total <= 0 || population <= 0) {
+    return allocateCitizens(0);
+  }
+  // Systematic sampling: evenly spaced picks along the running total of homes.
+  const step = total / population;
+  let mark = nextFloat(rng) * step;
+  let running = 0;
+  let lot = 0;
+  for (let c = 0; c < population; c++) {
+    while (lot < homes.length - 1 && running + (homes[lot] ?? 0) <= mark) {
+      running += homes[lot] ?? 0;
+      lot++;
+    }
+    citizens.home[c] = lot;
+    mark += step;
+  }
+
+  const kinds: { job: Job; use: ZoneUse; scale: number }[] = [
+    { job: Job.office, use: zones.uses.office, scale: WORK_DISTANCE_SCALE },
+    { job: Job.industry, use: zones.uses.industry, scale: WORK_DISTANCE_SCALE },
+    { job: Job.school, use: zones.uses.school, scale: SCHOOL_DISTANCE_SCALE },
+  ];
+  const kindTotals = kinds.map(({ use }) => use.total.reduce((sum, v) => sum + v, 0));
+  const kindSum = kindTotals.reduce((sum, v) => sum + v, 0);
+  // Per (home zone, job kind): running gravity weights over destination zones.
+  const gravity = new Map<number, Float64Array>();
+  const weights = (homeZone: number, kind: number): Float64Array => {
+    const key = homeZone * kinds.length + kind;
+    let cumulative = gravity.get(key);
+    if (cumulative === undefined) {
+      const { use, scale } = kinds[kind] ?? { use: zones.uses.office, scale: 1 };
+      const from = zones.centre(homeZone);
+      cumulative = new Float64Array(zones.count);
+      let sum = 0;
+      for (let z = 0; z < zones.count; z++) {
+        const to = zones.centre(z);
+        const d = Math.hypot(to.x - from.x, to.y - from.y);
+        sum += (use.total[z] ?? 0) * Math.exp(-d / scale);
+        cumulative[z] = sum;
+      }
+      gravity.set(key, cumulative);
+    }
+    return cumulative;
+  };
+
+  for (let c = 0; c < population; c++) {
+    const home = citizens.home[c] ?? 0;
+    citizens.lot[c] = home;
+    citizens.activity[c] = Activity.home;
+    citizens.dest[c] = home;
+    citizens.after[c] = home;
+    citizens.edge[c] = -1;
+    citizens.work[c] = -1;
+    citizens.workDay[c] = -1;
+    citizens.errandDay[c] = -1;
+    citizens.nightDay[c] = -1;
+    citizens.lunchDay[c] = -1;
+    if (kindSum <= 0 || nextFloat(rng) >= EMPLOYED_SHARE) {
+      continue;
+    }
+    let pick = nextFloat(rng) * kindSum;
+    let kind = 0;
+    while (kind < kinds.length - 1 && pick >= (kindTotals[kind] ?? 0)) {
+      pick -= kindTotals[kind] ?? 0;
+      kind++;
+    }
+    const cumulative = weights(zones.lotZone[home] ?? 0, kind);
+    const zone = searchCumulative(cumulative, nextFloat(rng));
+    const use = kinds[kind]?.use;
+    const workLot = zone < 0 || use === undefined ? -1 : pickLot(use, zone, nextFloat(rng));
+    if (workLot < 0) {
+      continue;
+    }
+    citizens.work[c] = workLot;
+    citizens.job[c] = kinds[kind]?.job ?? Job.none;
+    citizens.shift[c] = nextFloat(rng) < EARLY_SHIFT_SHARE ? 0 : 1;
+  }
+  return citizens;
+}
+
+/** Index of the first entry above u × the last entry; -1 when the total is 0. */
+export function searchCumulative(cumulative: Float64Array, u: number): number {
+  const n = cumulative.length;
+  const totalWeight = cumulative[n - 1] ?? 0;
+  if (n === 0 || totalWeight <= 0) {
+    return -1;
+  }
+  const target = u * totalWeight;
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((cumulative[mid] ?? 0) > target) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return lo;
+}

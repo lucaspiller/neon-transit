@@ -1,10 +1,10 @@
 /**
- * The simulation clock. A game day lasts 10 real minutes at 1x, and the
+ * The simulation clock. A game day lasts 45 real minutes at 1x, and the
  * simulation steps at a fixed rate in real seconds.
  */
 export const TICKS_PER_SECOND = 20;
 export const SECONDS_PER_TICK = 1 / TICKS_PER_SECOND;
-export const REAL_SECONDS_PER_DAY = 600;
+export const REAL_SECONDS_PER_DAY = 45 * 60;
 export const TICKS_PER_DAY = REAL_SECONDS_PER_DAY * TICKS_PER_SECOND;
 export const TICKS_PER_HOUR = TICKS_PER_DAY / 24;
 

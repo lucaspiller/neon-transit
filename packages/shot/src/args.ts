@@ -86,7 +86,7 @@ export function defaultSheetPath(seedsText: string, overlay: string): string {
   return resolve(REPO_ROOT, 'shots', `sheet-${seedsText.replaceAll(',', '_')}${suffix}.png`);
 }
 
-export const OVERLAYS = ['landuse', 'districts', 'plain'] as const;
+export const OVERLAYS = ['landuse', 'districts', 'plain', 'traffic', 'demand'] as const;
 
 export function parseOverlay(text: string): string {
   if (!(OVERLAYS as readonly string[]).includes(text)) {

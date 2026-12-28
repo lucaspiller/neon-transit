@@ -22,9 +22,16 @@ export interface AgentFrame {
   readonly kind: Uint8Array;
   /** Stable per agent across frames, so it glides between outputs. Defaults to the index. */
   readonly id?: Int32Array | undefined;
-  /** Height in metres. Defaults to the street surface under the agent. */
+  /**
+   * Height of the street surface (or ground) under the agent, metres; the
+   * layer lifts it onto the drawn street. Looked up here when missing.
+   */
   readonly z?: Float32Array | undefined;
-  /** Radians, 0 facing east. Defaults to the direction of travel. */
+  /**
+   * Radians, 0 facing east. Only read while the agent moves: the sim sends 0
+   * for someone waiting, who keeps the way they last faced. Defaults to the
+   * direction of travel.
+   */
   readonly heading?: Float32Array | undefined;
 }
 
@@ -165,7 +172,8 @@ export class AgentLayer {
       this.reserve(id);
       const x = frame.x[i] ?? 0;
       const y = frame.y[i] ?? 0;
-      const z = frame.z?.[i] ?? this.surface(id, x, y);
+      const given = frame.z?.[i];
+      const z = given === undefined ? this.surface(id, x, y) : given + STREET_LIFT;
       const kind = frame.kind[i] ?? AgentKind.walker;
       const continuing =
         this.seenAt[id] === stamp - 1 &&
@@ -184,13 +192,12 @@ export class AgentLayer {
       }
       const dx = x - (this.toX[id] ?? 0);
       const dy = y - (this.toY[id] ?? 0);
-      const heading =
-        frame.heading?.[i] ??
-        (continuing && dx * dx + dy * dy > 0.01
-          ? Math.atan2(dy, dx)
-          : continuing
-            ? (this.toH[id] ?? 0)
-            : this.streetHeading(x, y));
+      const moved = continuing && dx * dx + dy * dy > 0.01;
+      const heading = moved
+        ? (frame.heading?.[i] ?? Math.atan2(dy, dx))
+        : continuing
+          ? (this.toH[id] ?? 0)
+          : (frame.heading?.[i] ?? this.streetHeading(x, y));
       if (!continuing) {
         this.fromH[id] = heading;
       }

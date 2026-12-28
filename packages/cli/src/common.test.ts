@@ -6,9 +6,9 @@ describe('cli helpers', () => {
     expect(
       formatTable([
         ['tick', '3000'],
-        ['probe km', '12.5'],
+        ['trips', '12.5'],
       ]),
-    ).toBe('tick      3000\nprobe km  12.5');
+    ).toBe('tick   3000\ntrips  12.5');
   });
 
   test('parseInteger accepts whole numbers in range and rejects the rest', () => {

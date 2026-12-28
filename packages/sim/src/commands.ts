@@ -4,18 +4,18 @@
  * before the stamped tick is stepped, so a replay of the same commands on
  * the same save gives the same state.
  */
-export type Command = SpawnProbes;
+export type Command = CloseStreet;
 
 /**
- * G0 test agents: probes wander the street graph so the map, the worker,
- * saves and the determinism test have something moving. Citizens replace
- * them in G2. Placed by map position, snapped to the nearest street node.
+ * Closes the street nearest a map position to vehicles, or opens it again.
+ * People still walk it. The route table is rebuilt on the tick it applies.
+ * The first network change; G3's stops and lines follow the same path.
  */
-export interface SpawnProbes {
-  readonly type: 'spawnProbes';
+export interface CloseStreet {
+  readonly type: 'closeStreet';
   readonly x: number;
   readonly y: number;
-  readonly count: number;
+  readonly closed: boolean;
 }
 
 export interface StampedCommand {
@@ -23,4 +23,8 @@ export interface StampedCommand {
   readonly command: Command;
 }
 
-export const MAX_PROBES_PER_COMMAND = 1000;
+/** A command as numbers, for state hashes. */
+export function commandNumbers({ tick, command }: StampedCommand): number[] {
+  // The 1 is closeStreet's type code; G3's commands get their own.
+  return [tick, 1, command.x, command.y, command.closed ? 1 : 0];
+}

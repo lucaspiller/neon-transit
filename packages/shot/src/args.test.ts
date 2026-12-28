@@ -51,7 +51,8 @@ describe('shot arguments', () => {
 
   it('checks overlays and views', () => {
     expect(parseOverlay('districts')).toBe('districts');
-    expect(() => parseOverlay('demand')).toThrow(/Bad --overlay/);
+    expect(parseOverlay('demand')).toBe('demand');
+    expect(() => parseOverlay('heat')).toThrow(/Bad --overlay/);
     expect(parseView('1500,1500,600')).toBe('1500,1500,600');
     expect(() => parseView('1500,1500')).toThrow(/Bad --view/);
     expect(() => parseView('1,2,0')).toThrow(/Bad --view/);

@@ -15,7 +15,7 @@ test('every minute of the day round-trips through parse and format', () => {
 });
 
 test('clock and next time of day', () => {
-  expect(formatClock(TICKS_PER_DAY + 4000)).toBe('Day 2 08:00');
+  expect(formatClock(TICKS_PER_DAY + TICKS_PER_DAY / 3)).toBe('Day 2 08:00');
   expect(parseTimeOfDay('24:00')).toBeUndefined();
   const eight = parseTimeOfDay('08:00') ?? 0;
   expect(nextTickAtTimeOfDay(eight, eight)).toBe(eight);

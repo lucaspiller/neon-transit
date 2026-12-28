@@ -8,7 +8,6 @@ import {
 } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
 import type { AgentStats } from '@neon-transit/render-3d';
-import { AgentKind } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
@@ -36,7 +35,8 @@ interface CitySummary {
 interface NeonTransitApi {
   readonly tick: number;
   readonly clock: string;
-  readonly probes: number;
+  /** Who's out: walking, driving, and of the drivers, held at a full street. */
+  readonly moving: { walking: number; driving: number; stuck: number };
   readonly backend: string;
   /** Null until a city is loaded. */
   readonly city: CitySummary | null;
@@ -67,7 +67,6 @@ declare global {
 }
 
 const SPEEDS = [0, 1, 2, 4];
-const PROBES_PER_CLICK = 20;
 /** How close, metres, the cursor has to be for a street to count as under it. */
 const SNAP_RADIUS = 15;
 /** Movement, CSS pixels, that turns a click into a drag. */
@@ -86,7 +85,8 @@ const canvas3d = element('#city', HTMLCanvasElement);
 const cursorText = element('#cursor', HTMLDivElement);
 const hud = element('#hud', HTMLDivElement);
 const clockText = element('#clock', HTMLDivElement);
-const probesText = element('#probes', HTMLDivElement);
+const peopleText = element('#people', HTMLDivElement);
+const overlayButtons = [...document.querySelectorAll<HTMLButtonElement>('#overlays button')];
 const errorBox = element('#error', HTMLDivElement);
 const saveButton = element('#save', HTMLButtonElement);
 const loadButton = element('#load', HTMLButtonElement);
@@ -129,10 +129,8 @@ let city3dFor: City | undefined;
 let currentCity: City | undefined;
 let streets: StreetIndex | undefined;
 let mode: Mode = 'map';
-/** Probes are drawn as cars until the sim has real traffic. */
-let probeKinds = new Uint8Array(0);
 let tick = 0;
-let probes = 0;
+let moving = { walking: 0, driving: 0, stuck: 0 };
 let speed = 1;
 let overlay: MapOverlay = 'landuse';
 let focus: UrlOptions['focus'];
@@ -148,8 +146,8 @@ window.neonTransit = {
   get clock() {
     return formatClock(tick);
   },
-  get probes() {
-    return probes;
+  get moving() {
+    return moving;
   },
   get backend() {
     return view?.backend ?? 'none';
@@ -184,11 +182,15 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
     case 'output':
       lastOutput = message;
       tick = message.tick;
-      probes = message.probeCount;
-      view?.setProbes(message.probeX, message.probeY, message.probeCount);
+      moving = {
+        walking: message.counts.walking,
+        driving: message.counts.driving,
+        stuck: message.counts.stuck,
+      };
+      view?.setSim(message);
       showAgents(message);
       clockText.textContent = formatClock(tick);
-      probesText.textContent = `${String(probes)} probes`;
+      peopleText.textContent = `${String(moving.walking)} walking · ${String(moving.driving)} driving · ${String(moving.stuck)} stuck`;
       dirty = true;
       return;
     case 'result':
@@ -212,11 +214,16 @@ function showAgents(output: OutputMessage): void {
   if (agents === undefined || city3dFor !== currentCity) {
     return;
   }
-  if (probeKinds.length < output.probeCount) {
-    probeKinds = new Uint8Array(Math.ceil(output.probeCount * 1.5)).fill(AgentKind.car);
-  }
   agents.setFrame(
-    { count: output.probeCount, x: output.probeX, y: output.probeY, kind: probeKinds },
+    {
+      count: output.agentCount,
+      x: output.agentX,
+      y: output.agentY,
+      kind: output.agentKind,
+      id: output.agentId,
+      z: output.agentZ,
+      heading: output.agentHeading,
+    },
     performance.now(),
   );
 }
@@ -339,6 +346,15 @@ function setSpeed(value: number): void {
   }
 }
 
+function setOverlay(value: MapOverlay): void {
+  overlay = value;
+  view?.setOverlay(overlay);
+  for (const button of overlayButtons) {
+    button.classList.toggle('active', button.dataset['overlay'] === overlay);
+  }
+  dirty = true;
+}
+
 function showError(message: string): void {
   document.documentElement.dataset['error'] = message;
   errorBox.textContent = message;
@@ -364,7 +380,7 @@ function show(city: City, generateMs: number | null): void {
   view.setOverlay(overlay);
   view.setFocus(focus);
   if (lastOutput !== undefined) {
-    view.setProbes(lastOutput.probeX, lastOutput.probeY, lastOutput.probeCount);
+    view.setSim(lastOutput);
   }
   resize();
   if (mode === 'city') {
@@ -472,7 +488,7 @@ function urlOptions(): UrlOptions {
 async function start(): Promise<void> {
   hud.hidden = new URLSearchParams(window.location.search).get('hud') === '0';
   const options = urlOptions();
-  overlay = options.overlay;
+  setOverlay(options.overlay);
   focus = options.focus;
   let saveTick: number;
   if ('seed' in options.source) {
@@ -503,12 +519,14 @@ async function start(): Promise<void> {
 
 // --- Input ---
 
-function spawnAt(target: HTMLCanvasElement, event: MouseEvent): void {
+/** Click closes the street under the cursor to cars; shift-click opens it again. */
+function closeStreetAt(target: HTMLCanvasElement, event: MouseEvent): void {
   const rect = target.getBoundingClientRect();
   const hit = pick(event.clientX - rect.left, event.clientY - rect.top);
   if (hit !== undefined) {
-    const { x, y } = hit;
-    send({ type: 'command', command: { type: 'spawnProbes', x, y, count: PROBES_PER_CLICK } });
+    // The snapped point, so the sim picks the street the HUD shows.
+    const { x, y } = hit.street ?? hit;
+    send({ type: 'command', command: { type: 'closeStreet', x, y, closed: !event.shiftKey } });
   }
 }
 
@@ -518,14 +536,14 @@ function hover(target: HTMLCanvasElement, event: MouseEvent): void {
 }
 
 canvas.addEventListener('click', (event) => {
-  spawnAt(canvas, event);
+  closeStreetAt(canvas, event);
 });
 canvas.addEventListener('pointermove', (event) => {
   hover(canvas, event);
 });
 
 // In 3D, left click is the tools'; a left press that moves is ignored, so a
-// slip of the hand doesn't drop probes.
+// slip of the hand doesn't close a street.
 let press: { x: number; y: number } | undefined;
 canvas3d.addEventListener('pointerdown', (event) => {
   press = event.button === 0 ? { x: event.clientX, y: event.clientY } : undefined;
@@ -536,7 +554,7 @@ canvas3d.addEventListener('pointerup', (event) => {
     press !== undefined &&
     Math.hypot(event.clientX - press.x, event.clientY - press.y) <= CLICK_SLOP
   ) {
-    spawnAt(canvas3d, event);
+    closeStreetAt(canvas3d, event);
   }
   press = undefined;
 });
@@ -555,6 +573,15 @@ window.addEventListener('keydown', (event) => {
     setMode(mode === 'map' ? 'city' : 'map').catch(reportError);
   }
 });
+
+for (const button of overlayButtons) {
+  button.addEventListener('click', () => {
+    const value = button.dataset['overlay'] ?? '';
+    if (isOverlay(value)) {
+      setOverlay(value);
+    }
+  });
+}
 
 for (const button of speedButtons) {
   button.addEventListener('click', () => {

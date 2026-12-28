@@ -1,0 +1,312 @@
+import type { City, LandUse } from '@neon-transit/core';
+import { LAND_USES, polygonRange } from '@neon-transit/core';
+import type { RoadNetwork } from './network.ts';
+import { DOOR_DETOUR, NEAREST_SHOPS, WALK_SPEED, ZONE_SIZE } from './tuning.ts';
+
+/**
+ * Route zones: a grid of ZONE_SIZE cells, kept where there are lots. Each
+ * zone has one node on the drivable network where its journeys join the
+ * street graph; the walk between a door and that node is a timed leg.
+ */
+export class Zones {
+  /** Cells per side of the grid. */
+  readonly cols: number;
+  readonly count: number;
+  /** Per zone: its grid cell (row-major from the south-west) and its street node. */
+  readonly cell: Int32Array;
+  readonly node: Int32Array;
+  /** Per grid cell: its zone, or -1. */
+  readonly zoneOfCell: Int32Array;
+  /** Per lot: centre and zone. */
+  readonly lotX: Float64Array;
+  readonly lotY: Float64Array;
+  readonly lotZone: Int32Array;
+  /**
+   * Per lot: the drivable street node its trips start from (the nearer end
+   * of the street it fronts), and seconds to walk between it and the door.
+   */
+  readonly lotNode: Int32Array;
+  readonly lotDoor: Float64Array;
+  /** Per street node: the zone whose cell it's in, or -1. Trips end at the first node in their zone. */
+  readonly nodeZone: Int32Array;
+  /** Per zone: street edges with kerb spaces in the zone's cell, nearest the node first. */
+  readonly kerbEdges: readonly Int32Array[];
+  /** Per zone: lots of each use with their capacity, for picking destinations. */
+  readonly uses: Readonly<Record<LandUse, ZoneUse>>;
+  /** Per zone: the nearest shops for daily goods. */
+  readonly nearestShops: readonly Int32Array[];
+
+  constructor(city: City, network: RoadNetwork) {
+    const cols = Math.ceil(city.size / ZONE_SIZE);
+    this.cols = cols;
+    const lotCount = city.lots.block.length;
+    this.lotX = new Float64Array(lotCount);
+    this.lotY = new Float64Array(lotCount);
+    const { polygons } = city.lots;
+    for (let l = 0; l < lotCount; l++) {
+      const [begin, end] = polygonRange(polygons, l);
+      let sx = 0;
+      let sy = 0;
+      for (let v = begin; v < end; v++) {
+        sx += polygons.x[v] ?? 0;
+        sy += polygons.y[v] ?? 0;
+      }
+      const count = Math.max(end - begin, 1);
+      this.lotX[l] = sx / count;
+      this.lotY[l] = sy / count;
+    }
+
+    // Zones in cell order, so numbering is stable.
+    const cellOf = (x: number, y: number): number => {
+      const i = Math.min(Math.max(Math.floor(x / ZONE_SIZE), 0), cols - 1);
+      const j = Math.min(Math.max(Math.floor(y / ZONE_SIZE), 0), cols - 1);
+      return j * cols + i;
+    };
+    const lotCell = new Int32Array(lotCount);
+    const hasLots = new Uint8Array(cols * cols);
+    for (let l = 0; l < lotCount; l++) {
+      const c = cellOf(this.lotX[l] ?? 0, this.lotY[l] ?? 0);
+      lotCell[l] = c;
+      hasLots[c] = 1;
+    }
+    this.zoneOfCell = new Int32Array(cols * cols).fill(-1);
+    const cells: number[] = [];
+    for (let c = 0; c < cols * cols; c++) {
+      if (hasLots[c] === 1) {
+        this.zoneOfCell[c] = cells.length;
+        cells.push(c);
+      }
+    }
+    this.count = cells.length;
+    this.cell = Int32Array.from(cells);
+    this.lotZone = Int32Array.from(lotCell, (c) => this.zoneOfCell[c] ?? 0);
+
+    // Each zone's node: the drivable node nearest the middle of its lots.
+    const zones = this.count;
+    const meanX = new Float64Array(zones);
+    const meanY = new Float64Array(zones);
+    const lotsIn = new Int32Array(zones);
+    for (let l = 0; l < lotCount; l++) {
+      const z = this.lotZone[l] ?? 0;
+      meanX[z] = (meanX[z] ?? 0) + (this.lotX[l] ?? 0);
+      meanY[z] = (meanY[z] ?? 0) + (this.lotY[l] ?? 0);
+      lotsIn[z] = (lotsIn[z] ?? 0) + 1;
+    }
+    const finder = new NodeFinder(network, cols, cellOf);
+    this.node = new Int32Array(zones);
+    for (let z = 0; z < zones; z++) {
+      const n = Math.max(lotsIn[z] ?? 0, 1);
+      meanX[z] = (meanX[z] ?? 0) / n;
+      meanY[z] = (meanY[z] ?? 0) / n;
+      this.node[z] = finder.nearest(meanX[z] ?? 0, meanY[z] ?? 0);
+    }
+    this.lotNode = new Int32Array(lotCount);
+    this.lotDoor = new Float64Array(lotCount);
+    const front = city.lots.frontEdge;
+    for (let l = 0; l < lotCount; l++) {
+      const lx = this.lotX[l] ?? 0;
+      const ly = this.lotY[l] ?? 0;
+      const e = front[l] ?? -1;
+      let node = this.node[this.lotZone[l] ?? 0] ?? 0;
+      let best = Math.hypot(lx - network.x(node), ly - network.y(node));
+      if (e >= 0 && e < network.edgeCount) {
+        for (const end of [network.tail[2 * e] ?? 0, network.head[2 * e] ?? 0]) {
+          const d = Math.hypot(lx - network.x(end), ly - network.y(end));
+          if (network.drivable[end] === 1 && d < best + 1e-9) {
+            best = d;
+            node = end;
+          }
+        }
+      }
+      this.lotNode[l] = node;
+      this.lotDoor[l] = (best * DOOR_DETOUR) / WALK_SPEED;
+    }
+    this.nodeZone = Int32Array.from({ length: network.nodeCount }, (_, v) =>
+      network.drivable[v] === 1 ? (this.zoneOfCell[cellOf(network.x(v), network.y(v))] ?? -1) : -1,
+    );
+
+    // Kerbs by zone, nearest the zone's node first.
+    const kerbs: { edge: number; d: number }[][] = Array.from({ length: zones }, () => []);
+    for (let e = 0; e < network.edgeCount; e++) {
+      if ((network.kerbSpaces[e] ?? 0) === 0) {
+        continue;
+      }
+      const a = network.tail[2 * e] ?? 0;
+      const b = network.head[2 * e] ?? 0;
+      const mx = (network.x(a) + network.x(b)) / 2;
+      const my = (network.y(a) + network.y(b)) / 2;
+      const z = this.zoneOfCell[cellOf(mx, my)] ?? -1;
+      if (z < 0) {
+        continue;
+      }
+      const node = this.node[z] ?? 0;
+      kerbs[z]?.push({ edge: e, d: Math.hypot(mx - network.x(node), my - network.y(node)) });
+    }
+    this.kerbEdges = kerbs.map((list) =>
+      Int32Array.from(list.sort((p, q) => p.d - q.d || p.edge - q.edge).map((k) => k.edge)),
+    );
+
+    const uses = {} as Record<LandUse, ZoneUse>;
+    for (const use of LAND_USES) {
+      uses[use] = buildZoneUse(city.lots.uses[use], this.lotZone, zones);
+    }
+    this.uses = uses;
+
+    // Daily goods: the few nearest shops to the middle of each zone.
+    const retail = city.lots.uses.retail;
+    const shops: number[] = [];
+    for (let l = 0; l < lotCount; l++) {
+      if ((retail[l] ?? 0) > 0) {
+        shops.push(l);
+      }
+    }
+    this.nearestShops = Array.from({ length: zones }, (_, z) => {
+      const best: { lot: number; d: number }[] = [];
+      for (const lot of shops) {
+        const d =
+          ((this.lotX[lot] ?? 0) - (meanX[z] ?? 0)) ** 2 +
+          ((this.lotY[lot] ?? 0) - (meanY[z] ?? 0)) ** 2;
+        if (best.length < NEAREST_SHOPS || d < (best[best.length - 1]?.d ?? Infinity)) {
+          best.push({ lot, d });
+          best.sort((p, q) => p.d - q.d || p.lot - q.lot);
+          best.length = Math.min(best.length, NEAREST_SHOPS);
+        }
+      }
+      return Int32Array.from(best.map((b) => b.lot));
+    });
+  }
+
+  /** Seconds to walk between a street node and a lot's door. */
+  doorSeconds(node: number, lot: number, network: RoadNetwork): number {
+    const metres = Math.hypot(
+      (this.lotX[lot] ?? 0) - network.x(node),
+      (this.lotY[lot] ?? 0) - network.y(node),
+    );
+    return (metres * DOOR_DETOUR) / WALK_SPEED;
+  }
+
+  /** Zone centre in metres (the middle of its grid cell). */
+  centre(zone: number): { x: number; y: number } {
+    const c = this.cell[zone] ?? 0;
+    return {
+      x: ((c % this.cols) + 0.5) * ZONE_SIZE,
+      y: (Math.floor(c / this.cols) + 0.5) * ZONE_SIZE,
+    };
+  }
+}
+
+/** One use's lots grouped by zone, with running totals for weighted picks. */
+export interface ZoneUse {
+  /** Per zone: total capacity. */
+  readonly total: Float64Array;
+  /** Lots with this use, grouped by zone: zone z owns start[z] to start[z + 1]. */
+  readonly start: Int32Array;
+  readonly lots: Int32Array;
+  /** Running capacity within each zone's group, for weighted picks. */
+  readonly cumulative: Float64Array;
+}
+
+function buildZoneUse(capacity: Float32Array, lotZone: Int32Array, zones: number): ZoneUse {
+  const total = new Float64Array(zones);
+  const start = new Int32Array(zones + 1);
+  for (let l = 0; l < capacity.length; l++) {
+    if ((capacity[l] ?? 0) > 0) {
+      const z = lotZone[l] ?? 0;
+      start[z + 1] = (start[z + 1] ?? 0) + 1;
+      total[z] = (total[z] ?? 0) + (capacity[l] ?? 0);
+    }
+  }
+  for (let z = 0; z < zones; z++) {
+    start[z + 1] = (start[z + 1] ?? 0) + (start[z] ?? 0);
+  }
+  const lots = new Int32Array(start[zones] ?? 0);
+  const cumulative = new Float64Array(lots.length);
+  const fill = start.slice(0, zones);
+  const running = new Float64Array(zones);
+  for (let l = 0; l < capacity.length; l++) {
+    const c = capacity[l] ?? 0;
+    if (c > 0) {
+      const z = lotZone[l] ?? 0;
+      const at = fill[z] ?? 0;
+      lots[at] = l;
+      running[z] = (running[z] ?? 0) + c;
+      cumulative[at] = running[z] ?? 0;
+      fill[z] = at + 1;
+    }
+  }
+  return { total, start, lots, cumulative };
+}
+
+/** A lot in the zone, picked by capacity given a uniform draw u in [0, 1); -1 if the zone has none. */
+export function pickLot(use: ZoneUse, zone: number, u: number): number {
+  const begin = use.start[zone] ?? 0;
+  const end = use.start[zone + 1] ?? 0;
+  if (end <= begin) {
+    return -1;
+  }
+  const target = u * (use.cumulative[end - 1] ?? 0);
+  let lo = begin;
+  let hi = end - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((use.cumulative[mid] ?? 0) > target) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return use.lots[lo] ?? -1;
+}
+
+/** Nearest drivable node, searched ring by ring over a bucket grid. */
+class NodeFinder {
+  private readonly buckets: number[][];
+  private readonly network: RoadNetwork;
+  private readonly cols: number;
+  private readonly cellOf: (x: number, y: number) => number;
+
+  constructor(network: RoadNetwork, cols: number, cellOf: (x: number, y: number) => number) {
+    this.network = network;
+    this.cols = cols;
+    this.cellOf = cellOf;
+    this.buckets = Array.from({ length: cols * cols }, () => []);
+    for (let v = 0; v < network.nodeCount; v++) {
+      if (network.drivable[v] === 1) {
+        this.buckets[cellOf(network.x(v), network.y(v))]?.push(v);
+      }
+    }
+  }
+
+  nearest(x: number, y: number): number {
+    const home = this.cellOf(x, y);
+    const ci = home % this.cols;
+    const cj = Math.floor(home / this.cols);
+    let best = -1;
+    let bestD = Infinity;
+    for (let ring = 0; ring < this.cols; ring++) {
+      for (let j = cj - ring; j <= cj + ring; j++) {
+        for (let i = ci - ring; i <= ci + ring; i++) {
+          const onRing = Math.max(Math.abs(i - ci), Math.abs(j - cj)) === ring;
+          if (!onRing || i < 0 || j < 0 || i >= this.cols || j >= this.cols) {
+            continue;
+          }
+          for (const v of this.buckets[j * this.cols + i] ?? []) {
+            const d = (this.network.x(v) - x) ** 2 + (this.network.y(v) - y) ** 2;
+            if (d < bestD || (d === bestD && v < best)) {
+              bestD = d;
+              best = v;
+            }
+          }
+        }
+      }
+      // Anything in a further ring is at least `ring` cells away.
+      if (best >= 0 && Math.sqrt(bestD) <= ring * ZONE_SIZE) {
+        break;
+      }
+    }
+    if (best < 0) {
+      throw new Error('The city has no drivable streets');
+    }
+    return best;
+  }
+}

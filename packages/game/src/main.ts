@@ -2,6 +2,7 @@ import './style.css';
 import heroImg from './assets/hero.png';
 import typescriptLogo from './assets/typescript.svg';
 import viteLogo from './assets/vite.svg';
+import { GAME_TITLE } from '@neon-transit/core';
 import { setupCounter } from './counter.ts';
 
 function mustQuery<T extends Element>(selector: string, type: new () => T): T {
@@ -20,8 +21,8 @@ mustQuery('#app', HTMLDivElement).innerHTML = `
     <img src="${viteLogo}" class="vite" alt="Vite logo" />
   </div>
   <div>
-    <h1>Get started</h1>
-    <p>Edit <code>src/main.ts</code> and save to test <code>HMR</code></p>
+    <h1>${GAME_TITLE}</h1>
+    <p>Edit <code>packages/game/src/main.ts</code> and save to test <code>HMR</code></p>
   </div>
   <button id="counter" type="button" class="counter"></button>
 </section>

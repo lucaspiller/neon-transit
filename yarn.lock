@@ -170,6 +170,24 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@neon-transit/core@workspace:*, @neon-transit/core@workspace:packages/core":
+  version: 0.0.0-use.local
+  resolution: "@neon-transit/core@workspace:packages/core"
+  dependencies:
+    typescript7: "npm:typescript@7.1.2"
+  languageName: unknown
+  linkType: soft
+
+"@neon-transit/game@workspace:packages/game":
+  version: 0.0.0-use.local
+  resolution: "@neon-transit/game@workspace:packages/game"
+  dependencies:
+    "@neon-transit/core": "workspace:*"
+    typescript7: "npm:typescript@7.1.2"
+    vite: "npm:^8.4.6"
+  languageName: unknown
+  linkType: soft
+
 "@oxc-project/types@npm:0.164.0, @oxc-project/types@npm:=0.164.0":
   version: 0.164.0
   resolution: "@oxc-project/types@npm:0.164.0"
@@ -1268,7 +1286,6 @@ __metadata:
     typescript: "npm:@typescript/typescript6@6.0.2"
     typescript-eslint: "npm:^8.77.0"
     typescript7: "npm:typescript@7.1.2"
-    vite: "npm:^8.4.6"
   languageName: unknown
   linkType: soft
 

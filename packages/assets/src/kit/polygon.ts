@@ -110,6 +110,38 @@ export function inset(polygon: Polygon, distance: number): Polygon {
   return out;
 }
 
+/**
+ * Cleans an outline for building on: drops repeated and nearly repeated
+ * corners (edges under `minEdge`), corners where the outline runs on nearly
+ * straight, and needle spikes where it doubles back. Every one of those
+ * gives an edge normal that points anywhere, and insets (eaves, cornices,
+ * ridges) shoot off along it. Keeps at least 3 corners.
+ */
+export function simplify(polygon: Polygon, minEdge = 0.6): Polygon {
+  const STRAIGHT = Math.cos((6 * Math.PI) / 180);
+  const SPIKE = -Math.cos((20 * Math.PI) / 180);
+  const out = [...polygon];
+  let changed = true;
+  while (changed && out.length > 3) {
+    changed = false;
+    for (let i = 0; i < out.length && out.length > 3; i++) {
+      const [ax, ay] = at(out, i - 1 + out.length);
+      const [px, py] = at(out, i);
+      const [bx, by] = at(out, i + 1);
+      const l1 = Math.hypot(px - ax, py - ay);
+      const l2 = Math.hypot(bx - px, by - py);
+      const cos =
+        l1 > 0 && l2 > 0 ? ((px - ax) * (bx - px) + (py - ay) * (by - py)) / (l1 * l2) : 1;
+      if (l2 < minEdge || cos > STRAIGHT || cos < SPIKE) {
+        out.splice(i, 1);
+        changed = true;
+        i--;
+      }
+    }
+  }
+  return out;
+}
+
 export interface Bounds {
   readonly minX: number;
   readonly minY: number;

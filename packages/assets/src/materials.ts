@@ -35,8 +35,13 @@ export interface AssetMaterial {
   readonly nodes: MaterialNodes;
 }
 
-/** Brightness of a lit window, in multiples of white before tonemapping. */
-const WINDOW_LIGHT = 2.6;
+/**
+ * Brightness of a lit window, in multiples of white before tonemapping.
+ * There are 2 levels, a lamp-lit room and a dimmer one; a spread of
+ * brighter ones bloomed into white dots and fought the signs.
+ */
+const WINDOW_LIGHT = 1.4;
+const WINDOW_DIM = 0.7;
 
 type Float = Node<'float'>;
 type Vec3Node = Node<'vec3'>;
@@ -121,7 +126,8 @@ function facade(): AssetMaterial {
   const curtain = select(h3.lessThan(0.25), smoothstep(0.75, 0.55, fy), float(1));
   // Big panes glow less each, so a curtain wall doesn't outshine its street.
   const area = float(1.25).sub(w.x.mul(w.y)).clamp(0.4, 1);
-  const brightness = h3.mul(0.9).add(0.55).mul(curtain).mul(area);
+  const level = select(h2.fract().mul(7).fract().lessThan(0.5), float(1), float(WINDOW_DIM));
+  const brightness = level.mul(curtain).mul(area);
   const emissive = useColor(useIdx).mul(lit.mul(brightness).mul(WINDOW_LIGHT));
 
   const base = vertexColor();

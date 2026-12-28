@@ -26,11 +26,14 @@ The ground and structures stay close to black. Colour comes from emissive light.
 | Schools                    | pale lilac                | `#d2c4ff`              |
 | Sodium street light        | deep amber                | `#ff9a3c`              |
 | LED street light           | cold white                | `#cfe6ff`              |
-| Sky glow (ambient)         | dark blue-violet          | `#141a33`              |
+| Sky glow, overhead         | dark grey-blue            | `#0e1222` (x1.5 in 3D) |
+| Sky glow, horizon and haze | cool grey                 | `#3a4258` (x1.5 in 3D) |
 | Ground, asphalt            | near black, slightly blue | `#0a0b12`              |
 | Stone, plaster             | dark warm grey            | `#2a2624` to `#4a4440` |
 | Concrete                   | dark cool grey            | `#2b2e33` to `#45494f` |
 | Glass (unlit)              | blue-black, glossy        | `#05070d`              |
+
+A city sky is never black. Its own light comes back off haze and low cloud, so the sky is a dull cool grey, brightest at the horizon, and it lights every wall and roof a little. No surface in the city reads as pure black.
 
 Unlit surfaces never go above about 30% brightness in albedo. Pure white albedo doesn't exist in this city.
 
@@ -39,7 +42,7 @@ Unlit surfaces never go above about 30% brightness in albedo. Pure white albedo 
 Bloom does 60% of the look, so emissive is the most important thing a generator outputs, and the easiest to overdo. Rules of thumb, as share of a building's visible facade area:
 
 - **Lit windows:** 15 to 40% of windows lit on homes, 30 to 70% on offices. Never 100%. Never a perfectly regular pattern: whole floors dark, a run of lit windows, one odd colour.
-- **Window intensity:** a lit window is around 2 to 4 times the brightness that maps to white before tonemapping, so it blooms a little. Signs are brighter (4 to 8), so they're the first thing the eye finds.
+- **Window intensity:** a lit window is 1.4 times the brightness that maps to white before tonemapping, or 0.7 of that for a dimmer room. 2 levels and no more: a spread up to 4x turned the city into bloomed white dots that fought the signs. Signs are brighter (4 to 8), so they're the first thing the eye finds.
 - **Big panes glow less each.** A curtain wall's windows are most of the facade, so the shader dims each pane by its area. The first tower sheet without this was a solid cyan column with no dark mass left.
 - **Interiors are dim.** Shop windows, lobbies and bus interiors sit at 0.3 to 0.8, well under a window light. Anything brighter reads as a flat white slab once it's bigger than a window.
 - **Signs:** 0 to 2 big signs per building, plus small stuff at street level. A sign is a shape (a blade, a box, a strip) with a bright edge or face. Text isn't needed; abstract glyph patterns read as text from play height.

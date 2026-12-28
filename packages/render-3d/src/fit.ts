@@ -153,14 +153,17 @@ export function lotSeed(city: City, lot: number): number {
   return ((h ^ (h >>> 13)) >>> 0) % 1_000_000;
 }
 
-/** Fits a lot, or undefined for an empty one. */
+/** Smallest footprint, m², worth a building. */
+const MIN_FOOTPRINT = 20;
+
+/** Fits a lot, or undefined for an empty one or a sliver. */
 export function fitLot(city: City, lot: number): FittedLot | undefined {
   const use = dominantUse(city.lots, lot);
   if (use === undefined) {
     return undefined;
   }
-  let ring = polygon.ccw(lotRing(city, lot));
-  const front = frontEdge(city, ring, lot);
+  let ring = polygon.ccw(polygon.simplify(lotRing(city, lot), 1));
+  let front = frontEdge(city, ring, lot);
   const area = polygon.signedArea(ring);
   const density = city.lots.density[lot] ?? 0;
   const archetype = chooseArchetype(use, density, area, polygon.edgeLength(ring, front));
@@ -174,6 +177,14 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
   }
   // A little air between neighbours and off the kerb.
   ring = polygon.inset(ring, archetype === 'house' ? 0.8 : 0.3);
+  // Shrinking can leave short edges again; clean up and find the front anew.
+  const [mx, my] = polygon.alongEdge(ring, front, 0.5);
+  ring = polygon.simplify(ring, 1);
+  front = nearestEdge(ring, mx, my);
+  // Slivers can fold over when cleaned up; nothing worth building is that small.
+  if (polygon.signedArea(ring) < MIN_FOOTPRINT) {
+    return undefined;
+  }
 
   const [cx, cy] = polygon.centroid(ring);
   const footprint = ring.map(([x, y]): Vec2 => [x - cx, y - cy]);
@@ -196,6 +207,21 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
 }
 
 /** Builds a fitted lot's asset in its own space (origin at x, y), at city detail. */
+/** The edge whose midpoint is nearest (x, y). */
+function nearestEdge(ring: Polygon, x: number, y: number): number {
+  let best = 0;
+  let bestDistance = Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const [ex, ey] = polygon.alongEdge(ring, i, 0.5);
+    const distance = Math.hypot(ex - x, ey - y);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = i;
+    }
+  }
+  return best;
+}
+
 export function buildLot(fitted: FittedLot): AssetBuild {
   return withLowDetail(() => GENERATE[fitted.archetype](fitted.input));
 }

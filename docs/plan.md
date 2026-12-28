@@ -215,7 +215,7 @@ Camera: pan, orbit and zoom from whole-city down to a few buildings. Target is 6
 
 ### How the 3D city is built
 
-`render-3d` turns city data into one Three.js group, and `packages/game/city.html` shows it with a fly camera (drag to look, WASD to move, Q and E for down and up, 1 to 4 for the camera presets). Everything is built in city space with z up, then turned into Three's y-up once at the root, the same way the asset viewer does it.
+`render-3d` turns city data into one Three.js group, and `packages/game/city.html` shows it with a city builder camera: the wheel zooms toward the cursor, right drag grabs the ground and pans, left or middle drag turns and tilts, WASD pans, Q and E turn, and 1 to 4 jump to the camera presets. Left drag goes to the tools in V3. Everything is built in city space with z up, then turned into Three's y-up once at the root, the same way the asset viewer does it.
 
 The parts, in the order they're built:
 
@@ -226,6 +226,10 @@ The parts, in the order they're built:
 5. **Lamps** go along every street by kind: lanterns in the old core, single arms elsewhere, doubles down boulevards. Sodium in and around the core, cold LED further out. There's one instanced mesh per style, colour and material.
 
 City buildings are built at low detail (`withLowDetail` in `assets`). Round things get a third of the sides, bevels go, hidden bottoms are skipped and roller shutters become one slab. That took seed 1 from 4.4 to 2.8 million building triangles. Randomness isn't touched, so a seed gives the same building at either detail, and the V1 contact sheets don't change.
+
+Lots are cleaned before anything is built on them. Citygen's outlines carry corners under a metre apart, near-straight corners and the odd needle where the outline doubles back. Each gives an edge normal that points anywhere, and every inset off it (eaves, cornices, ridges, the yard round a shed) shot a roof out past its walls. `polygon.simplify` drops those corners, once on the raw lot and again after it's shrunk, and slivers under 20 m² stay empty. On seed 1 that took roofs and cornices more than 1.5 m outside their walls from about 500 buildings to 44, and those 44 are tenement cornices mitred round a sharp corner (2.5 m at worst) plus 2 odd triangular houses. Shop signs and balconies also cross that mark, and they're meant to.
+
+The sky is never black (see the style bible). `atmosphere.ts` gives the scene a sky that runs from dark grey-blue overhead to a lighter cool grey at the horizon, fog that takes the colour of the sky behind each fragment, and a hemisphere fill in the same grey. The fog is exponential height fog, integrated along the view ray: thick at street level, thin up high, so streets fade into haze a few hundred metres out while the overview stays clear. One strength drives all 3, and `?glow=` or `cityPage.setGlow()` changes it live.
 
 Lamp light is baked. Every lamp's pool, and every building's own lights (shed door lamps, mostly), go into one 2048 square texture over the city: RGB is light, A is the ground height there. The ground and street shaders read it at each fragment, so pools follow the terrain exactly and stop at the water's edge. Building materials read it too and fade it out over the first 7 m of a wall, so ground floors catch the street light and rooflines stay dark. I tried instanced additive discs first; on hills they float in mid-air, and 5000 point lights was never an option.
 
@@ -239,11 +243,11 @@ yarn shot city saves/demo.json --view street
 yarn shot city --seed 1 --view all --size 2880x1800 --scale 2   # Retina cost
 ```
 
-On this Mac (M3 Pro), seed 1 is about 4.1 million triangles in 730 draws, and takes 1.9 s to build in the page. GPU time is 6 to 8 ms per frame at 1600x1000, and 7 to 10 ms at 2880x1800 with a pixel ratio of 2, so 60 fps holds with room to spare. `yarn golden` keeps 3 presets of seed 1's fixture city (overview, district, street). Like the asset references, they're tied to this Mac's GPU.
+On this Mac (M3 Pro), seed 1 is about 4.1 million triangles in 730 draws, and takes 1.9 s to build in the page. GPU time is 5 to 8 ms per frame at 1600x1000, and 7 to 10 ms at 2880x1800 with a pixel ratio of 2, so 60 fps holds with room to spare. `yarn golden` keeps 3 presets of seed 1's fixture city (overview, district, street). Like the asset references, they're tied to this Mac's GPU.
 
 **Known gap:** the browser and Node generate different cities from the same seed (seed 1 gives 5301 lots in the page and 5196 in Node). It's in `citygen` and predates V2; saves carry the city, so play and the goldens aren't affected. The 3D goldens load the Node-built fixture for that reason.
 
-Left for V4, as planned: reflections on the wet streets and the water, more variety, and quality settings for weaker devices. The water is flat black-blue for now, and the overview leans on the street lamps to show the street pattern.
+Left for V4, as planned: reflections on the wet streets and the water, more variety, and quality settings for weaker devices. The water is flat for now, and from straight above the roofs only just show: walls and roofs are near black by design, so more ambient light alone won't lift them.
 
 ## Code layout
 

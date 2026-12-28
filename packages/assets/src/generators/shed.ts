@@ -2,7 +2,8 @@ import { antenna, roofHut } from '../components.ts';
 import type { AssetBuild, LightSpec } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
-import { bounds, edgeLength, inset } from '../kit/polygon.ts';
+import type { Polygon, Vec2 } from '../kit/polygon.ts';
+import { ccw, edgeLength, edgeNormal, inset } from '../kit/polygon.ts';
 import { box, cylinder, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -68,15 +69,27 @@ export function shed(input: BuildingInput): AssetBuild {
     b.light(lightAt(lot, front, t, 5, 0.6));
   }
 
-  // Skylight strips: dim, warm, seen from above.
-  const box2 = bounds(inset(lot, 2));
-  const strips = Math.floor((box2.maxX - box2.minX) / random.range(6, 9));
+  // Skylight strips: dim, warm, seen from above. They run back from the
+  // front edge and are cut to the roof, which is rarely square to anything.
+  const roof = ccw(inset(lot, 2));
+  const [nx, ny] = edgeNormal(roof, front);
+  const across = (p: Vec2): number => p[0] * ny - p[1] * nx;
+  const span = roof.map(across);
+  const lo = Math.min(...span);
+  const hi = Math.max(...span);
+  const strips = Math.floor((hi - lo) / random.range(6, 9));
   const glass: Paint = { color: light(0xffc890, random.range(0.05, 0.12)) };
   for (let i = 0; i < strips; i++) {
-    const x = box2.minX + ((i + 0.5) * (box2.maxX - box2.minX)) / strips;
-    const length = (box2.maxY - box2.minY) * 0.8;
-    if (length > 3) {
-      b.add('glow', box(1.4, length, 0.3, glass), place(x, (box2.minY + box2.maxY) / 2, height));
+    const offset = lo + ((i + 0.5) * (hi - lo)) / strips;
+    for (const [a, z] of crossings(roof, ny, -nx, offset)) {
+      const length = (z - a) * 0.9;
+      if (length > 3) {
+        const mid = (a + z) / 2;
+        // Along the edge by offset, then -mid along the outward normal.
+        const x = ny * offset - nx * mid;
+        const y = -nx * offset - ny * mid;
+        b.add('glow', box(1.4, length, 0.3, glass), place(x, y, height, Math.atan2(-nx, ny)));
+      }
     }
   }
 
@@ -92,6 +105,38 @@ export function shed(input: BuildingInput): AssetBuild {
     }
   }
   return b.build();
+}
+
+/**
+ * Where the line of points p with p . (ux, uy) = offset crosses the polygon,
+ * as spans of the inward distance -p . n (n the outward normal turned back
+ * from u), in pairs: inside runs of a possibly concave roof.
+ */
+function crossings(polygon: Polygon, ux: number, uy: number, offset: number): [number, number][] {
+  const hits: number[] = [];
+  for (let i = 0; i < polygon.length; i++) {
+    const p = polygon[i];
+    const q = polygon[(i + 1) % polygon.length];
+    if (p === undefined || q === undefined) {
+      continue;
+    }
+    const sp = p[0] * ux + p[1] * uy - offset;
+    const sq = q[0] * ux + q[1] * uy - offset;
+    if (sp < 0 === sq < 0) {
+      continue;
+    }
+    const t = sp / (sp - sq);
+    const x = p[0] + (q[0] - p[0]) * t;
+    const y = p[1] + (q[1] - p[1]) * t;
+    // n = (-uy, ux) turned back: inward distance is x * uy - y * ux.
+    hits.push(x * uy - y * ux);
+  }
+  hits.sort((a, b) => a - b);
+  const spans: [number, number][] = [];
+  for (let i = 0; i + 1 < hits.length; i += 2) {
+    spans.push([hits[i] ?? 0, hits[i + 1] ?? 0]);
+  }
+  return spans;
 }
 
 /** A lamp just off the wall at edge `i`, `t` along it. */

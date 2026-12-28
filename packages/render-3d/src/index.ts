@@ -6,3 +6,5 @@ export type { Lamp, Pool } from './lamps.ts';
 export { lampPools, placeLamps } from './lamps.ts';
 export type { CityScene, CitySceneStats } from './scene.ts';
 export { createCityScene } from './scene.ts';
+export { addSkyGlow } from './atmosphere.ts';
+export type { SkyGlow } from './atmosphere.ts';

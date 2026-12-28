@@ -1,21 +1,19 @@
 // The 3D city: a save or a seed built into terrain, streets, buildings and
 // lamps, at night, in the real renderer. `yarn shot city` drives it through
-// window.cityPage; people open /city.html?seed=1 and fly round it.
+// window.cityPage; people open /city.html?seed=1 and move round it
+// like a city builder (see controls.ts).
 import { createMaterials } from '@neon-transit/assets';
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
 import { heightAt, SEA_LEVEL, StreetKind } from '@neon-transit/core';
 import type { CitySceneStats } from '@neon-transit/render-3d';
-import { createCityScene } from '@neon-transit/render-3d';
+import { addSkyGlow, createCityScene } from '@neon-transit/render-3d';
 import { decodeSave } from '@neon-transit/sim';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import {
   ACESFilmicToneMapping,
-  Color,
   DirectionalLight,
-  FogExp2,
   GPUTimer,
-  HemisphereLight,
   PerspectiveCamera,
   RenderPipeline,
   Scene,
@@ -23,7 +21,7 @@ import {
   WebGPURenderer,
 } from 'three/webgpu';
 import { pass } from 'three/tsl';
-import { FlyControls } from './fly.ts';
+import { CityControls } from './controls.ts';
 
 /** Named camera positions, so shots of different cities frame the same way. */
 const VIEWS = ['overview', 'district', 'street', 'river'] as const;
@@ -60,9 +58,16 @@ interface CityPageApi {
   readonly stats: CitySceneStats;
   readonly city: { seed: number; size: number; generateMs: number | null; loadMs: number };
   show(view: View): Promise<ShowResult>;
+  /** Points the camera from `eye` at `target`, city space, and draws a frame. */
+  look(
+    eye: readonly [number, number, number],
+    target: readonly [number, number, number],
+  ): Promise<void>;
   /** Where the camera is now, city space. */
   eye(): readonly [number, number, number];
   measure(frames: number): Promise<FrameTiming>;
+  /** Sky glow strength, live: 0 is a black sky, 1 the default. */
+  setGlow(strength: number): void;
 }
 
 declare global {
@@ -70,9 +75,6 @@ declare global {
     cityPage: CityPageApi;
   }
 }
-
-const BACKGROUND = 0x0b0e1c;
-const FOG = 0x0d1020;
 
 function element<T extends Element>(selector: string, type: new () => T): T {
   const found = document.querySelector(selector);
@@ -94,18 +96,17 @@ renderer.toneMapping = ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1;
 
 const scene = new Scene();
-scene.background = new Color(BACKGROUND);
-scene.fog = new FogExp2(FOG, 0.00024);
+const glowParam = Number(params.get('glow') ?? '1');
+const glow = addSkyGlow(scene, Number.isFinite(glowParam) ? glowParam : 1);
 const camera = new PerspectiveCamera(45, 1, 0.5, 12_000);
 
-// Night: a dim sky, a cool moon rim so roofs read against the sky, and a
-// low warm wash standing in for the street light bouncing off everything.
-const sky = new HemisphereLight(0x34407a, 0x0a0806, 1.6);
+// Night: sky glow fills from above, a cool moon rim picks out roof edges,
+// and a low warm wash stands in for street light bouncing off everything.
 const moon = new DirectionalLight(0x8090ff, 0.6);
 moon.position.set(-1, 2, -1.5);
 const bounce = new DirectionalLight(0xff9a3c, 0.35);
 bounce.position.set(0.4, -0.6, 1);
-scene.add(sky, moon, bounce);
+scene.add(glow.fill, moon, bounce);
 
 const pipeline = new RenderPipeline(renderer);
 const scenePass = pass(scene, camera);
@@ -114,7 +115,7 @@ const sceneColor = scenePass.getTextureNode();
 // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
 pipeline.outputNode = sceneColor.add(bloom(sceneColor, 0.7, 0.45, 0.85));
 
-const controls = new FlyControls(camera, canvas);
+const controls = new CityControls(camera, canvas);
 
 function resize(): void {
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -224,12 +225,7 @@ let pose: CameraPose | undefined;
 
 function applyPose(next: CameraPose): void {
   pose = next;
-  camera.position.copy(toThree(next.eye));
-  camera.lookAt(toThree(next.target));
-  const height = next.eye[2];
-  camera.near = height < 30 ? 0.3 : 2;
-  camera.far = 12_000;
-  camera.updateProjectionMatrix();
+  controls.setPose(toThree(next.eye), toThree(next.target));
 }
 
 function backendName(): string {
@@ -297,7 +293,7 @@ function hud(stats: CitySceneStats, view: string): void {
   info.textContent = [
     `city ${view} · ${backendName()}`,
     `${stats.buildings.buildings.toLocaleString('en')} buildings · ${stats.triangles.toLocaleString('en')} tris · ${String(stats.drawables)} draws · built in ${String(stats.buildMs)} ms`,
-    'drag look · WASD move · Q/E down/up · shift fast · wheel speed · 1-4 views',
+    'wheel zoom · right drag pan · left drag turn and tilt · WASD pan · Q/E turn · 1-4 views',
   ].join('\n');
 }
 
@@ -341,8 +337,18 @@ async function start(): Promise<void> {
     stats: built.stats,
     city: { seed: city.seed, size: city.size, generateMs, loadMs },
     show,
+    look: async (eye, target) => {
+      applyPose({ eye, target });
+      pipeline.render();
+      await nextFrame();
+      pipeline.render();
+      await nextFrame();
+    },
     eye: () => [camera.position.x, -camera.position.z, camera.position.y],
     measure,
+    setGlow: (strength) => {
+      glow.setStrength(strength);
+    },
   };
   await show(firstView);
   document.documentElement.dataset['ready'] = 'true';

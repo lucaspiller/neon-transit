@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { generatePlaceholderCity } from '@neon-transit/citygen';
+import { generateCity } from '@neon-transit/citygen';
 import { formatClock, nextTickAtTimeOfDay, parseTimeOfDay } from '@neon-transit/core';
 import { MAX_PROBES_PER_COMMAND, Simulation } from '@neon-transit/sim';
 import {
@@ -37,7 +37,7 @@ runMain(async (args) => {
     throw new UserError(`--time must be HH:MM, got "${values.time}"`);
   }
 
-  const city = generatePlaceholderCity(seed);
+  const city = generateCity(seed);
   const sim = new Simulation(city);
   // Near the middle; the sim snaps to the nearest street node.
   sim.enqueue({

@@ -1,11 +1,11 @@
-import { generatePlaceholderCity } from '@neon-transit/citygen';
+import { generateCity } from '@neon-transit/citygen';
 import { TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import type { StampedCommand } from './commands.ts';
 import { decodeSave, encodeSave } from './save.ts';
 import { Simulation } from './simulation.ts';
 
-const city = generatePlaceholderCity(7);
+const city = generateCity(7);
 const commands: StampedCommand[] = [
   { tick: 0, command: { type: 'spawnProbes', x: 1500, y: 1500, count: 50 } },
   { tick: 10, command: { type: 'spawnProbes', x: 400, y: 2600, count: 30 } },

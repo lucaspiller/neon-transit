@@ -70,8 +70,18 @@ interface NeonTransitApi {
   setTool(tool: ToolName): void;
   /** Clicks with the current tool at a screen point (CSS pixels), as a person would. */
   click(px: number, py: number, shift?: boolean): void;
+  /** Clicks with the current tool at a map point, metres, snapping to a street as the cursor does. */
+  clickWorld(x: number, y: number, shift?: boolean): void;
+  /** Presses a key for the tools (Enter, Escape, Backspace). */
+  key(key: string): void;
   /** Sends sim commands straight to the worker. */
   command(...commands: Command[]): void;
+  /** Runs the sim on by `ticks` and draws. */
+  advance(ticks: number): Promise<void>;
+  /** Resolves once the worker has handled everything sent so far and the page has drawn it. */
+  settle(): Promise<void>;
+  /** Map only: centre and span in metres, or the whole city. */
+  setView(focus?: { x: number; y: number; span: number }): void;
   /** Moving agents the 3D view drew last frame; null before it's built. */
   readonly agents: AgentStats | null;
   hash(): Promise<string>;
@@ -239,8 +249,41 @@ window.neonTransit = {
   click(px, py, shift = false) {
     useTool(px, py, shift);
   },
+  clickWorld(x, y, shift = false) {
+    const near = streets?.nearest(x, y, SNAP_RADIUS);
+    sendCommands(
+      tools.click(
+        { x, y, street: near === undefined ? null : { x: near.x, y: near.y } },
+        shift,
+        pickRadius(),
+      ),
+    );
+    showToolState();
+  },
+  key(key) {
+    sendCommands(tools.key(key));
+    showToolState();
+  },
   command(...commands) {
     sendCommands(commands);
+  },
+  async advance(ticks) {
+    await call('advanceTo', { tick: tick + ticks });
+    await window.neonTransit.settle();
+  },
+  async settle() {
+    // Replies come in order, so once this one is back every output before it has arrived.
+    await call('hash', {});
+    if (mode === 'map') {
+      view?.render();
+      dirty = false;
+    }
+    await nextFrame();
+  },
+  setView(next) {
+    focus = next;
+    view?.setFocus(next);
+    dirty = true;
   },
   get agents() {
     return city3d?.agents?.stats ?? null;

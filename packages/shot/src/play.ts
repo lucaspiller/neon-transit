@@ -1,0 +1,282 @@
+// yarn shot play <save> <script> [--size WxH] [--out <dir>]
+import { mkdir, readFile } from 'node:fs/promises';
+import { basename, extname, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { nextTickAtTimeOfDay, parseTimeOfDay, TICKS_PER_HOUR } from '@neon-transit/core';
+import { displayPath, parseSize, REPO_ROOT, resolveFromCaller } from './args.ts';
+import { withGamePage } from './harness.ts';
+
+export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [--out <dir>]';
+
+/**
+ * One line of a play script. Scripts play the game page as a person would,
+ * through its tools, so they exercise the same path a click does:
+ *
+ *   # comment               a # then a space; #id stays a selector
+ *   tool line                 select | stop | line | close
+ *   click 1980 662 [shift]    a click with the tool at a map point, metres
+ *   tap 800 600 [shift]       a real mouse click at a screen point, CSS pixels
+ *   key Enter                 Enter, Escape, Backspace, or 1-4 for the tools
+ *   press #buses-up [3]       clicks a page button, optionally several times
+ *   wait 2h | 30m | 90s       runs the sim on by game time
+ *   until 17:30               runs on to the next time of day
+ *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
+ *   mode map | city
+ *   shot [name]               a screenshot, and a line of the state
+ */
+export type PlayStep =
+  | { readonly kind: 'tool'; readonly tool: string }
+  | { readonly kind: 'click'; readonly x: number; readonly y: number; readonly shift: boolean }
+  | { readonly kind: 'tap'; readonly x: number; readonly y: number; readonly shift: boolean }
+  | { readonly kind: 'key'; readonly key: string }
+  | { readonly kind: 'press'; readonly selector: string; readonly times: number }
+  | { readonly kind: 'wait'; readonly ticks: number }
+  | { readonly kind: 'until'; readonly time: string }
+  | {
+      readonly kind: 'view';
+      readonly focus: { x: number; y: number; span: number } | undefined;
+    }
+  | { readonly kind: 'mode'; readonly mode: 'map' | 'city' }
+  | { readonly kind: 'shot'; readonly name: string | undefined };
+
+const TOOLS = ['select', 'stop', 'line', 'close'];
+const DURATION = /^(\d+(?:\.\d+)?)(h|m|s)$/;
+const GAME_SECONDS = { h: 3600, m: 60, s: 1 } as const;
+
+/** Parses a play script; errors name the line. */
+export function parsePlayScript(text: string, file: string): PlayStep[] {
+  const steps: PlayStep[] = [];
+  text.split('\n').forEach((raw, i) => {
+    // A comment is # and a space (or the line's end); #buses-up is a selector.
+    const line = raw.replace(/(^|\s)#(\s.*)?$/, '').trim();
+    if (line === '') {
+      return;
+    }
+    const fail = (message: string): never => {
+      throw new Error(`${file}:${String(i + 1)}: ${message}`);
+    };
+    const [word = '', ...args] = line.split(/\s+/);
+    const number = (text: string | undefined, what: string): number => {
+      const value = Number(text);
+      return text === undefined || !Number.isFinite(value)
+        ? fail(`${what} must be a number`)
+        : value;
+    };
+    const shift = (text: string | undefined): boolean =>
+      text === undefined
+        ? false
+        : text === 'shift'
+          ? true
+          : fail(`expected "shift", not "${text}"`);
+    switch (word) {
+      case 'tool': {
+        const tool = args[0] ?? '';
+        if (!TOOLS.includes(tool)) {
+          fail(`tool must be one of ${TOOLS.join(', ')}`);
+        }
+        steps.push({ kind: 'tool', tool });
+        return;
+      }
+      case 'click':
+      case 'tap':
+        steps.push({
+          kind: word,
+          x: number(args[0], 'x'),
+          y: number(args[1], 'y'),
+          shift: shift(args[2]),
+        });
+        return;
+      case 'key':
+        steps.push({ kind: 'key', key: args[0] ?? fail('key needs a key name') });
+        return;
+      case 'press': {
+        const times = args[1] === undefined ? 1 : number(args[1], 'times');
+        steps.push({ kind: 'press', selector: args[0] ?? fail('press needs a selector'), times });
+        return;
+      }
+      case 'wait': {
+        const match = DURATION.exec(args[0] ?? '');
+        if (match === null) {
+          return fail('wait needs a game duration like 2h, 30m or 90s');
+        }
+        const seconds = Number(match[1]) * GAME_SECONDS[match[2] as 'h' | 'm' | 's'];
+        steps.push({ kind: 'wait', ticks: Math.round((seconds / 3600) * TICKS_PER_HOUR) });
+        return;
+      }
+      case 'until':
+        if (parseTimeOfDay(args[0] ?? '') === undefined) {
+          fail('until needs a time of day, HH:MM');
+        }
+        steps.push({ kind: 'until', time: args[0] ?? '' });
+        return;
+      case 'view': {
+        if (args[0] === 'all') {
+          steps.push({ kind: 'view', focus: undefined });
+          return;
+        }
+        const [x, y, span] = (args[0] ?? '').split(',').map(Number);
+        if (x === undefined || y === undefined || span === undefined || !(span > 0)) {
+          return fail('view needs x,y,span in metres, or all');
+        }
+        steps.push({ kind: 'view', focus: { x, y, span } });
+        return;
+      }
+      case 'mode':
+        if (args[0] !== 'map' && args[0] !== 'city') {
+          fail('mode must be map or city');
+        }
+        steps.push({ kind: 'mode', mode: args[0] as 'map' | 'city' });
+        return;
+      case 'shot':
+        steps.push({ kind: 'shot', name: args[0] });
+        return;
+      default:
+        fail(
+          `"${word}" isn't a step (known: tool, click, tap, key, press, wait, until, view, mode, shot)`,
+        );
+    }
+  });
+  return steps;
+}
+
+interface TransitState {
+  money: number;
+  stops: number;
+  lines: {
+    id: number;
+    stops: number[];
+    loop: boolean;
+    buses: number;
+    fare: number;
+    headway: number;
+  }[];
+  boardings: number;
+  riding: number;
+  waiting: number;
+}
+
+export async function play(args: string[]): Promise<void> {
+  const started = performance.now();
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { size: { type: 'string', default: '1600x1000' }, out: { type: 'string' } },
+  });
+  const [saveArg, scriptArg, ...extra] = positionals;
+  if (saveArg === undefined || scriptArg === undefined || extra.length > 0) {
+    throw new Error(PLAY_USAGE);
+  }
+  const savePath = resolveFromCaller(saveArg);
+  const scriptPath = resolveFromCaller(scriptArg);
+  const [saveText, scriptText] = await Promise.all([
+    readFile(savePath, 'utf8').catch(() => {
+      throw new Error(`Can't read save ${displayPath(savePath)}`);
+    }),
+    readFile(scriptPath, 'utf8').catch(() => {
+      throw new Error(`Can't read script ${displayPath(scriptPath)}`);
+    }),
+  ]);
+  const scriptName = basename(scriptPath, extname(scriptPath));
+  const steps = parsePlayScript(scriptText, displayPath(scriptPath));
+  const outDir =
+    values.out === undefined ? resolve(REPO_ROOT, 'shots', 'play') : resolveFromCaller(values.out);
+  await mkdir(outDir, { recursive: true });
+  const { width, height } = parseSize(values.size);
+
+  const result = await withGamePage(
+    { saveText, params: { hud: '1' }, width, height },
+    async (game) => {
+      const { page } = game;
+      const lines: string[] = [];
+      let shots = 0;
+      const state = async (): Promise<{ clock: string; tick: number; transit: TransitState }> =>
+        page.evaluate(
+          '({ clock: neonTransit.clock, tick: neonTransit.tick, transit: neonTransit.transit })',
+        );
+      const settle = async (): Promise<void> => {
+        await page.evaluate('neonTransit.settle()');
+      };
+      for (const step of steps) {
+        switch (step.kind) {
+          case 'tool':
+            await page.evaluate(`neonTransit.setTool(${JSON.stringify(step.tool)})`);
+            break;
+          case 'click':
+            await page.evaluate(
+              `neonTransit.clickWorld(${String(step.x)}, ${String(step.y)}, ${String(step.shift)})`,
+            );
+            break;
+          case 'tap':
+            if (step.shift) {
+              await page.keyboard.down('Shift');
+            }
+            await page.mouse.click(step.x, step.y);
+            if (step.shift) {
+              await page.keyboard.up('Shift');
+            }
+            break;
+          case 'key':
+            await page.keyboard.press(step.key);
+            break;
+          case 'press':
+            for (let n = 0; n < step.times; n++) {
+              await page.click(step.selector);
+              await settle();
+            }
+            break;
+          case 'wait':
+            await page.evaluate(`neonTransit.advance(${String(step.ticks)})`);
+            break;
+          case 'until': {
+            const { tick } = await state();
+            const time = parseTimeOfDay(step.time) ?? 0;
+            await page.evaluate(
+              `neonTransit.advance(${String(nextTickAtTimeOfDay(tick, time) - tick)})`,
+            );
+            break;
+          }
+          case 'view':
+            await page.evaluate(`neonTransit.setView(${JSON.stringify(step.focus)})`);
+            break;
+          case 'mode':
+            await page.evaluate(`neonTransit.setMode(${JSON.stringify(step.mode)})`);
+            break;
+          case 'shot': {
+            shots++;
+            const path = join(
+              outDir,
+              `${scriptName}-${step.name ?? String(shots).padStart(2, '0')}.png`,
+            );
+            await settle();
+            await page.screenshot({ path });
+            const s = await state();
+            lines.push(
+              `shot     ${displayPath(path)}  ${s.clock} · money ${s.transit.money.toFixed(0)} · ${String(s.transit.stops)} stops · ${String(s.transit.lines.length)} lines · ${String(s.transit.waiting)} waiting · ${String(s.transit.riding)} riding · ${String(s.transit.boardings)} boarded`,
+            );
+            break;
+          }
+        }
+        await settle();
+      }
+      const end = await state();
+      return { lines, end, errors: game.errors, hash: await game.hash() };
+    },
+  );
+
+  const out = [
+    `save     ${displayPath(savePath)}`,
+    `script   ${displayPath(scriptPath)} (${String(steps.length)} steps)`,
+    ...result.lines,
+    `clock    ${result.end.clock}`,
+    `money    ${result.end.transit.money.toFixed(0)}`,
+    ...result.end.transit.lines.map(
+      (l) =>
+        `line ${String(l.id + 1)}   ${String(l.stops.length)} stops ${l.loop ? 'loop' : 'there and back'}, ${String(l.buses)} buses, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min`,
+    ),
+    `hash     ${result.hash}`,
+    `errors   ${String(result.errors.length)}`,
+    ...result.errors.slice(0, 3).map((error) => `  ${error.split('\n')[0] ?? ''}`),
+    `wall     ${String(Math.round(performance.now() - started))} ms`,
+  ];
+  process.stdout.write(`${out.join('\n')}\n`);
+}

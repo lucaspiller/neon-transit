@@ -1243,8 +1243,8 @@ function createTransit(): {
       varying vec3 vColor;
       varying float vHeading, vFill;
       void main() {
-        // The sprite holds the bus at any heading: its length, never under 14 px.
-        gl_PointSize = max(${BUS_LENGTH.toFixed(1)} * 1.15 / metresPerPixel, 14.0) * pixelRatio;
+        // The sprite holds the bus at any heading: its length, never under 22 px.
+        gl_PointSize = max(${BUS_LENGTH.toFixed(1)} * 1.3 / metresPerPixel, 22.0) * pixelRatio;
         vColor = tint;
         vHeading = heading;
         vFill = fill;
@@ -1259,16 +1259,17 @@ function createTransit(): {
         float c = cos(vHeading), s = sin(vHeading);
         // Into the bus's frame: x forward, y to the left.
         vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y);
-        vec2 half = vec2(0.43, 0.15);
-        vec2 d = abs(q) - half;
+        vec2 extent = vec2(0.4, 0.15);
+        vec2 d = abs(q) - extent;
         float outside = max(d.x, d.y);
-        if (outside > 0.03) discard;
-        float edge = 1.0 - smoothstep(-0.03, 0.0, outside);
+        if (outside > 0.07) discard;
+        // A dark outline lifts the bus off its own route, drawn in the same colour.
+        float edge = 1.0 - smoothstep(0.05, 0.07, outside);
+        float shell = smoothstep(-0.01, 0.01, outside);
         // Loaded from the back: the filled share burns white-hot.
-        float loaded = step((q.x + half.x) / (2.0 * half.x), vFill);
-        float rim = smoothstep(-0.05, -0.02, outside);
-        vec3 body = mix(vColor * 0.55, mix(vColor, vec3(1.0), 0.55), loaded);
-        gl_FragColor = vec4(mix(body, vColor * 1.2, rim), edge);
+        float loaded = step((q.x + extent.x) / (2.0 * extent.x), vFill);
+        vec3 body = mix(mix(vColor, vec3(1.0), 0.25), vec3(1.0), loaded * 0.85);
+        gl_FragColor = vec4(mix(body, vec3(0.01, 0.01, 0.04), shell), edge);
       }`,
     transparent: true,
     depthTest: false,

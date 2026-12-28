@@ -1,0 +1,624 @@
+import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
+import { bus, busStop, srgb, toGeometry } from '@neon-transit/assets';
+import type { City } from '@neon-transit/core';
+import { heightAt, SEA_LEVEL } from '@neon-transit/core';
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  DoubleSide,
+  DynamicDrawUsage,
+  Group,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  MeshBasicNodeMaterial,
+  Quaternion,
+  RingGeometry,
+  Vector3,
+} from 'three/webgpu';
+import { attribute } from 'three/tsl';
+import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
+
+/**
+ * The player's bus network in 3D: a glowing ribbon per line along the
+ * streets it drives, a shelter on each kerb at every stop with a ring on the
+ * road that swells with the crowd, buses in their line's livery, and the
+ * line being drawn as a dashed line over everything. `root` is in city
+ * space (z up): add it under the city scene's root.
+ */
+
+/** The sim output this layer reads; the sim's output has this shape. */
+export interface TransitFrame {
+  readonly transit: {
+    /** Changes whenever stops or lines do; meshes are only rebuilt then. */
+    readonly version: number;
+    readonly stops: readonly {
+      readonly id: number;
+      readonly x: number;
+      readonly y: number;
+      readonly edge: number;
+      readonly t: number;
+    }[];
+    readonly lines: readonly {
+      readonly id: number;
+      /** 0xRRGGBB. */
+      readonly colour: number;
+      readonly buses: number;
+      /** Directed edges in order: 2e runs from → to, 2e + 1 back. */
+      readonly edges: Int32Array;
+    }[];
+  };
+  /** Per stop in transit.stops order: people waiting. */
+  readonly stopWaiting: Uint16Array;
+  readonly busCount: number;
+  readonly busId: Int32Array;
+  readonly busX: Float32Array;
+  readonly busY: Float32Array;
+  /** Street surface under the bus. */
+  readonly busZ: Float32Array;
+  readonly busHeading: Float32Array;
+  readonly busLine: Int32Array;
+}
+
+/** A line being drawn: straight between its stops so far. */
+export interface TransitDraft {
+  readonly points: readonly { readonly x: number; readonly y: number }[];
+  readonly colour: number;
+  readonly loop: boolean;
+}
+
+export interface TransitSelection {
+  readonly line?: number | undefined;
+  readonly stop?: number | undefined;
+}
+
+/** The map's stop ring, and the selected one. */
+const STOP_RING = 0xf4f8ff;
+const STOP_MARKED = 0xff40d8;
+/** Ring radius, metres, before it swells with a crowd (up to 1.9x at 80 waiting). */
+const RING_RADIUS = 4.5;
+/** Route ribbon: width of one line's band and how brightly it glows. */
+const ROUTE_WIDTH = 1.1;
+const ROUTE_GLOW = 1.6;
+/** Other lines while one is selected. */
+const ROUTE_DIM = 0.25;
+/** Ribbon cut length, metres, so it follows the ground like the street. */
+const ROUTE_STEP = 8;
+/** Above the street, metres: over the traffic overlay's ribbon. */
+const ROUTE_LIFT = 0.16;
+const DRAFT_DASH = 5;
+/** Further than this between outputs is a jump, not a drive. */
+const SNAP_DISTANCE = 60;
+/** The shelter stands this far back from the street edge, metres. */
+const SHELTER_SETBACK = 0.4;
+
+interface Glide {
+  fx: number;
+  fy: number;
+  fz: number;
+  fh: number;
+  tx: number;
+  ty: number;
+  tz: number;
+  th: number;
+  line: number;
+  seen: number;
+}
+
+/** One line's buses: the bus model in its livery, a mesh per material sharing one matrix buffer. */
+interface Fleet {
+  readonly meshes: InstancedMesh[];
+  readonly capacity: number;
+}
+
+export class TransitLayer {
+  readonly root = new Group();
+  private readonly city: City;
+  private readonly materials: Readonly<Record<MaterialName, AssetMaterial>>;
+  private readonly routeMaterial: MeshBasicNodeMaterial;
+  private readonly draftMaterial: MeshBasicNodeMaterial;
+  private readonly ringMaterial: MeshBasicNodeMaterial;
+  private readonly ringGeometry = new RingGeometry(0.78, 1, 32);
+  private readonly shelterModel: AssetBuild;
+  private routes: Mesh | undefined;
+  private draft: Mesh | undefined;
+  private rings: InstancedMesh | undefined;
+  private shelters: InstancedMesh[] = [];
+  private readonly fleets = new Map<number, Fleet>();
+  private readonly glides = new Map<number, Glide>();
+  private version = -1;
+  private selection: TransitSelection = {};
+  private last: TransitFrame | undefined;
+  private frameNumber = 0;
+  private frameTime = 0;
+  private frameGap = 100;
+  private readonly matrix = new Matrix4();
+  private readonly turn = new Quaternion();
+  private readonly at = new Vector3();
+  private readonly one = new Vector3(1, 1, 1);
+  private readonly up = new Vector3(0, 0, 1);
+
+  constructor(city: City, materials: Readonly<Record<MaterialName, AssetMaterial>>) {
+    this.city = city;
+    this.materials = materials;
+    this.root.name = 'transit';
+    this.shelterModel = busStop(3);
+    this.routeMaterial = glowMaterial(ROUTE_GLOW);
+    this.draftMaterial = glowMaterial(ROUTE_GLOW);
+    // The draft shows through buildings: it's straight between stops, not along streets.
+    this.draftMaterial.depthTest = false;
+    this.draftMaterial.transparent = true;
+    this.draftMaterial.opacity = 0.9;
+    this.ringMaterial = new MeshBasicNodeMaterial();
+    this.ringMaterial.side = DoubleSide;
+    this.ringMaterial.polygonOffset = true;
+    this.ringMaterial.polygonOffsetFactor = -3;
+    this.ringMaterial.polygonOffsetUnits = -6;
+  }
+
+  /** Takes a sim output, `now` in milliseconds (performance.now()). */
+  set(frame: TransitFrame, now: number): void {
+    this.last = frame;
+    if (frame.transit.version !== this.version) {
+      this.version = frame.transit.version;
+      this.buildRoutes(frame);
+      this.buildStops(frame);
+    }
+    this.paintRings(frame);
+    this.setBuses(frame, now);
+  }
+
+  setDraft(draft: TransitDraft | undefined): void {
+    if (this.draft !== undefined) {
+      this.root.remove(this.draft);
+      this.draft.geometry.dispose();
+      this.draft = undefined;
+    }
+    if (draft === undefined || draft.points.length < 2) {
+      return;
+    }
+    const points = draft.loop ? [...draft.points, ...draft.points.slice(0, 1)] : draft.points;
+    const out = new RibbonWriter();
+    const colour = srgb(draft.colour);
+    for (let i = 0; i + 1 < points.length; i++) {
+      const a = points[i] ?? { x: 0, y: 0 };
+      const b = points[i + 1] ?? { x: 0, y: 0 };
+      const length = Math.hypot(b.x - a.x, b.y - a.y);
+      for (let s = 0; s < length; s += DRAFT_DASH * 2) {
+        const t0 = s / length;
+        const t1 = Math.min(1, (s + DRAFT_DASH) / length);
+        out.strip(
+          [
+            [a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0],
+            [a.x + (b.x - a.x) * t1, a.y + (b.y - a.y) * t1],
+          ],
+          ROUTE_WIDTH / 2,
+          0,
+          (x, y) => ground(this.city, x, y) + STREET_LIFT + 1,
+          colour,
+        );
+      }
+    }
+    this.draft = out.mesh(this.draftMaterial);
+    this.draft.name = 'transit-draft';
+    this.draft.renderOrder = 10;
+    this.root.add(this.draft);
+  }
+
+  setSelection(selection: TransitSelection): void {
+    if (selection.line === this.selection.line && selection.stop === this.selection.stop) {
+      return;
+    }
+    this.selection = selection;
+    if (this.last !== undefined) {
+      this.buildRoutes(this.last);
+      this.paintRings(this.last);
+    }
+  }
+
+  /** Moves the buses to `now`. */
+  update(now: number): void {
+    const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
+    const used = new Map<number, number>();
+    for (const [, g] of this.glides) {
+      const fleet = this.fleets.get(g.line);
+      if (fleet === undefined) {
+        continue;
+      }
+      const slot = used.get(g.line) ?? 0;
+      if (slot >= fleet.capacity) {
+        continue;
+      }
+      used.set(g.line, slot + 1);
+      const h = g.fh + angleTo(g.fh, g.th) * alpha;
+      this.turn.setFromAxisAngle(this.up, h);
+      this.at.set(lerp(g.fx, g.tx, alpha), lerp(g.fy, g.ty, alpha), lerp(g.fz, g.tz, alpha));
+      this.matrix.compose(this.at, this.turn, this.one);
+      fleet.meshes[0]?.setMatrixAt(slot, this.matrix);
+    }
+    for (const [line, fleet] of this.fleets) {
+      const count = used.get(line) ?? 0;
+      for (const mesh of fleet.meshes) {
+        mesh.count = count;
+      }
+      const first = fleet.meshes[0];
+      if (first !== undefined) {
+        first.instanceMatrix.needsUpdate = true;
+      }
+    }
+  }
+
+  dispose(): void {
+    this.clearStops();
+    this.clearFleets();
+    for (const mesh of [this.routes, this.draft]) {
+      mesh?.geometry.dispose();
+    }
+    this.ringGeometry.dispose();
+    this.routeMaterial.dispose();
+    this.draftMaterial.dispose();
+    this.ringMaterial.dispose();
+    this.root.removeFromParent();
+  }
+
+  // --- Routes ---
+
+  /** A band per line along every street it drives; lines sharing a street sit side by side. */
+  private buildRoutes(frame: TransitFrame): void {
+    if (this.routes !== undefined) {
+      this.root.remove(this.routes);
+      this.routes.geometry.dispose();
+      this.routes = undefined;
+    }
+    const { city } = this;
+    const perEdge = new Map<number, number[]>();
+    for (const line of frame.transit.lines) {
+      const seen = new Set<number>();
+      for (const d of line.edges) {
+        const e = d >> 1;
+        if (!seen.has(e)) {
+          seen.add(e);
+          const list = perEdge.get(e) ?? [];
+          list.push(line.id);
+          perEdge.set(e, list);
+        }
+      }
+    }
+    const colours = new Map(frame.transit.lines.map((l) => [l.id, l.colour]));
+    const out = new RibbonWriter();
+    for (const [e, lines] of perEdge) {
+      const a = city.edges.from[e] ?? 0;
+      const b = city.edges.to[e] ?? 0;
+      const ax = city.nodes.x[a] ?? 0;
+      const ay = city.nodes.y[a] ?? 0;
+      const bx = city.nodes.x[b] ?? 0;
+      const by = city.nodes.y[b] ?? 0;
+      const length = Math.hypot(bx - ax, by - ay);
+      if (length < 0.01) {
+        continue;
+      }
+      const steps = Math.max(1, Math.ceil(length / ROUTE_STEP));
+      const centre: [number, number][] = [];
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        centre.push([ax + (bx - ax) * t, ay + (by - ay) * t]);
+      }
+      const width = Math.min(ROUTE_WIDTH, (halfWidth(city, e) * 1.2) / lines.length);
+      lines.forEach((id, slot) => {
+        const dim = this.selection.line !== undefined && this.selection.line !== id;
+        const colour = srgb(colours.get(id) ?? 0xffffff).map((c) => c * (dim ? ROUTE_DIM : 1)) as [
+          number,
+          number,
+          number,
+        ];
+        const offset = (slot - (lines.length - 1) / 2) * width;
+        out.strip(
+          centre,
+          width / 2 - 0.05,
+          offset,
+          (x, y, t) => surfaceAt(city, e, t, x, y) + STREET_LIFT + ROUTE_LIFT,
+          colour,
+        );
+      });
+    }
+    this.routes = out.mesh(this.routeMaterial);
+    this.routes.name = 'transit-routes';
+    this.root.add(this.routes);
+  }
+
+  // --- Stops ---
+
+  private clearStops(): void {
+    for (const mesh of this.shelters) {
+      this.root.remove(mesh);
+      mesh.geometry.dispose();
+    }
+    this.shelters = [];
+    if (this.rings !== undefined) {
+      this.root.remove(this.rings);
+      this.rings.dispose();
+      this.rings = undefined;
+    }
+  }
+
+  /** A shelter on each kerb (people wait on both) and a ring on the road. */
+  private buildStops(frame: TransitFrame): void {
+    this.clearStops();
+    const { stops } = frame.transit;
+    if (stops.length === 0) {
+      return;
+    }
+    const { city } = this;
+    const matrices: Matrix4[] = [];
+    for (const stop of stops) {
+      const a = city.edges.from[stop.edge] ?? 0;
+      const b = city.edges.to[stop.edge] ?? 0;
+      const dx = (city.nodes.x[b] ?? 0) - (city.nodes.x[a] ?? 0);
+      const dy = (city.nodes.y[b] ?? 0) - (city.nodes.y[a] ?? 0);
+      const len = Math.hypot(dx, dy) || 1;
+      // Left of the street's direction.
+      const nx = -dy / len;
+      const ny = dx / len;
+      const reach = halfWidth(city, stop.edge) + SHELTER_SETBACK;
+      for (const side of [1, -1]) {
+        const x = stop.x + nx * side * reach;
+        const y = stop.y + ny * side * reach;
+        // The model's road is at +y: turn it to face back across the street.
+        const angle = Math.atan2(side * nx, -side * ny);
+        this.turn.setFromAxisAngle(this.up, angle);
+        this.at.set(x, y, surfaceAt(city, stop.edge, stop.t, x, y) + STREET_LIFT);
+        matrices.push(new Matrix4().compose(this.at, this.turn, this.one));
+      }
+    }
+    for (const [name, mesh] of this.shelterModel.parts) {
+      if (mesh.vertexCount === 0) {
+        continue;
+      }
+      const instanced = new InstancedMesh(
+        toGeometry(mesh),
+        this.materials[name].material,
+        matrices.length,
+      );
+      matrices.forEach((m, i) => {
+        instanced.setMatrixAt(i, m);
+      });
+      instanced.computeBoundingSphere();
+      instanced.name = `stop-${name}`;
+      this.shelters.push(instanced);
+      this.root.add(instanced);
+    }
+    this.rings = new InstancedMesh(this.ringGeometry, this.ringMaterial, stops.length);
+    this.rings.instanceMatrix.setUsage(DynamicDrawUsage);
+    this.rings.frustumCulled = false;
+    this.rings.name = 'stop-rings';
+    this.root.add(this.rings);
+  }
+
+  /** Rings swell with the crowd waiting; the selected stop's is pink. */
+  private paintRings(frame: TransitFrame): void {
+    const rings = this.rings;
+    if (rings === undefined) {
+      return;
+    }
+    const colour = new Color();
+    const plain = srgb(STOP_RING);
+    const marked = srgb(STOP_MARKED);
+    frame.transit.stops.forEach((stop, i) => {
+      const waiting = frame.stopWaiting[i] ?? 0;
+      const size = RING_RADIUS * (1 + 0.9 * Math.sqrt(Math.min(waiting, 80) / 80));
+      const z = surfaceAt(this.city, stop.edge, stop.t, stop.x, stop.y) + STREET_LIFT + 0.2;
+      this.matrix.makeScale(size, size, 1).setPosition(stop.x, stop.y, z);
+      rings.setMatrixAt(i, this.matrix);
+      const [r, g, b] = stop.id === this.selection.stop ? marked : plain;
+      rings.setColorAt(i, colour.setRGB(r * 1.4, g * 1.4, b * 1.4));
+    });
+    rings.count = frame.transit.stops.length;
+    rings.instanceMatrix.needsUpdate = true;
+    if (rings.instanceColor !== null) {
+      rings.instanceColor.needsUpdate = true;
+    }
+  }
+
+  // --- Buses ---
+
+  private clearFleets(): void {
+    for (const fleet of this.fleets.values()) {
+      for (const mesh of fleet.meshes) {
+        this.root.remove(mesh);
+        mesh.geometry.dispose();
+      }
+    }
+    this.fleets.clear();
+  }
+
+  /** The bus model in each line's livery, with room for its buses. */
+  private fleetFor(line: number, colour: number, needed: number): Fleet | undefined {
+    const existing = this.fleets.get(line);
+    if (existing !== undefined && existing.capacity >= needed) {
+      return existing;
+    }
+    if (existing !== undefined) {
+      for (const mesh of existing.meshes) {
+        this.root.remove(mesh);
+        mesh.geometry.dispose();
+      }
+    }
+    const capacity = Math.max(8, Math.ceil(needed * 1.5));
+    const build = bus({ seed: 11, lineColor: colour, length: 12 });
+    const meshes: InstancedMesh[] = [];
+    for (const [name, mesh] of build.parts) {
+      if (mesh.vertexCount === 0) {
+        continue;
+      }
+      const instanced = new InstancedMesh(
+        toGeometry(mesh),
+        this.materials[name].material,
+        capacity,
+      );
+      const first = meshes[0];
+      if (first === undefined) {
+        instanced.instanceMatrix.setUsage(DynamicDrawUsage);
+      } else {
+        // The parts of a bus move together: one matrix buffer for all its meshes.
+        instanced.instanceMatrix = first.instanceMatrix;
+      }
+      instanced.count = 0;
+      instanced.frustumCulled = false;
+      instanced.name = `bus-${String(line)}-${name}`;
+      meshes.push(instanced);
+      this.root.add(instanced);
+    }
+    const fleet = { meshes, capacity };
+    this.fleets.set(line, fleet);
+    return fleet;
+  }
+
+  private setBuses(frame: TransitFrame, now: number): void {
+    if (this.frameNumber > 0) {
+      const gap = Math.min(Math.max(now - this.frameTime, 8), 1000);
+      this.frameGap += (gap - this.frameGap) * 0.3;
+    }
+    const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
+    this.frameTime = now;
+    this.frameNumber++;
+    const stamp = this.frameNumber;
+
+    const perLine = new Map<number, number>();
+    for (let i = 0; i < frame.busCount; i++) {
+      const line = frame.busLine[i] ?? -1;
+      perLine.set(line, (perLine.get(line) ?? 0) + 1);
+    }
+    const colours = new Map(frame.transit.lines.map((l) => [l.id, l.colour]));
+    for (const [line, count] of perLine) {
+      this.fleetFor(line, colours.get(line) ?? 0xffffff, count);
+    }
+    for (const line of [...this.fleets.keys()]) {
+      if (!perLine.has(line) || !colours.has(line)) {
+        for (const mesh of this.fleets.get(line)?.meshes ?? []) {
+          this.root.remove(mesh);
+          mesh.geometry.dispose();
+        }
+        this.fleets.delete(line);
+      }
+    }
+
+    for (let i = 0; i < frame.busCount; i++) {
+      const id = frame.busId[i] ?? i;
+      const x = frame.busX[i] ?? 0;
+      const y = frame.busY[i] ?? 0;
+      const z = (frame.busZ[i] ?? 0) + STREET_LIFT;
+      const h = frame.busHeading[i] ?? 0;
+      const line = frame.busLine[i] ?? -1;
+      const g = this.glides.get(id);
+      if (
+        g?.seen === stamp - 1 &&
+        g.line === line &&
+        Math.hypot(x - g.tx, y - g.ty) < SNAP_DISTANCE
+      ) {
+        // Carry on from where it's drawn now.
+        g.fx = lerp(g.fx, g.tx, alpha);
+        g.fy = lerp(g.fy, g.ty, alpha);
+        g.fz = lerp(g.fz, g.tz, alpha);
+        g.fh += angleTo(g.fh, g.th) * alpha;
+        // A bus standing at a stop keeps facing the way it was.
+        const moved = Math.hypot(x - g.tx, y - g.ty) > 0.05;
+        Object.assign(g, { tx: x, ty: y, tz: z, th: moved ? h : g.th, seen: stamp });
+      } else {
+        this.glides.set(id, {
+          fx: x,
+          fy: y,
+          fz: z,
+          fh: h,
+          tx: x,
+          ty: y,
+          tz: z,
+          th: h,
+          line,
+          seen: stamp,
+        });
+      }
+    }
+    for (const [id, g] of this.glides) {
+      if (g.seen !== stamp) {
+        this.glides.delete(id);
+      }
+    }
+    this.update(now);
+  }
+}
+
+/** Collects flat strips of quads with a colour per vertex. */
+class RibbonWriter {
+  private readonly positions: number[] = [];
+  private readonly colours: number[] = [];
+  private readonly index: number[] = [];
+
+  /**
+   * A strip `half` either side of the polyline, shifted `offset` to its
+   * left; `z(x, y, t)` is the height at each point, t from 0 to 1 along.
+   */
+  strip(
+    points: readonly (readonly [number, number])[],
+    half: number,
+    offset: number,
+    z: (x: number, y: number, t: number) => number,
+    colour: readonly [number, number, number],
+  ): void {
+    const n = points.length;
+    for (let i = 0; i < n; i++) {
+      const [x, y] = points[i] ?? [0, 0];
+      const [px, py] = points[Math.max(0, i - 1)] ?? [x, y];
+      const [qx, qy] = points[Math.min(n - 1, i + 1)] ?? [x, y];
+      const length = Math.hypot(qx - px, qy - py) || 1;
+      const nx = -(qy - py) / length;
+      const ny = (qx - px) / length;
+      const t = n > 1 ? i / (n - 1) : 0;
+      const v = this.positions.length / 3;
+      for (const side of [1, -1]) {
+        const sx = x + nx * (offset + side * half);
+        const sy = y + ny * (offset + side * half);
+        this.positions.push(sx, sy, z(sx, sy, t));
+        this.colours.push(...colour);
+      }
+      if (i > 0) {
+        this.index.push(v - 2, v - 1, v + 1, v - 2, v + 1, v);
+      }
+    }
+  }
+
+  mesh(material: MeshBasicNodeMaterial): Mesh {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(new Float32Array(this.positions), 3));
+    geometry.setAttribute('color', new BufferAttribute(new Float32Array(this.colours), 3));
+    geometry.setIndex(this.index);
+    geometry.computeBoundingSphere();
+    const mesh = new Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    return mesh;
+  }
+}
+
+/** Unlit, in the vertex colour times `glow`, drawn just over the street. */
+function glowMaterial(glow: number): MeshBasicNodeMaterial {
+  const material = new MeshBasicNodeMaterial();
+  material.colorNode = attribute('color', 'vec3').mul(glow);
+  material.side = DoubleSide;
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = -3;
+  material.polygonOffsetUnits = -6;
+  return material;
+}
+
+function ground(city: City, x: number, y: number): number {
+  return Math.max(heightAt(city, x, y), SEA_LEVEL);
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+/** The signed turn from angle a to angle b, the short way round. */
+function angleTo(a: number, b: number): number {
+  return Math.atan2(Math.sin(b - a), Math.cos(b - a));
+}

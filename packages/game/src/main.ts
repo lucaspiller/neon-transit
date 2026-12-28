@@ -85,6 +85,8 @@ interface NeonTransitApi {
   setView(focus?: { x: number; y: number; span: number }): void;
   /** Moving agents the 3D view drew last frame; null before it's built. */
   readonly agents: AgentStats | null;
+  /** Where the buses are, from the latest output, city space. */
+  readonly buses: { x: number; y: number; z: number; line: number }[];
   hash(): Promise<string>;
 }
 
@@ -293,6 +295,15 @@ window.neonTransit = {
   get agents() {
     return city3d?.agents?.stats ?? null;
   },
+  get buses() {
+    const o = lastOutput;
+    return Array.from({ length: o?.busCount ?? 0 }, (_, i) => ({
+      x: o?.busX[i] ?? 0,
+      y: o?.busY[i] ?? 0,
+      z: o?.busZ[i] ?? 0,
+      line: o?.busLine[i] ?? -1,
+    }));
+  },
   hash: async () => call('hash', {}),
 };
 
@@ -366,6 +377,8 @@ function showTransit(output: OutputMessage): void {
 function showToolState(): void {
   view?.setDraft(tools.draft());
   view?.setSelection(tools.selection);
+  city3d?.setDraft(tools.draft());
+  city3d?.setSelection(tools.selection);
   const line = tools.selectedLine();
   linePanel.hidden = line === undefined;
   if (line !== undefined) {

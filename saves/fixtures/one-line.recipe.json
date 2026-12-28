@@ -2,17 +2,128 @@
   "seed": 42,
   "hours": 8,
   "commands": [
-    { "tick": 0, "command": { "type": "placeStop", "x": 1980, "y": 662 } },
-    { "tick": 0, "command": { "type": "placeStop", "x": 1710, "y": 790 } },
-    { "tick": 0, "command": { "type": "placeStop", "x": 1695, "y": 1209 } },
-    { "tick": 0, "command": { "type": "placeStop", "x": 1695, "y": 1598 } },
-    { "tick": 0, "command": { "type": "placeStop", "x": 1487, "y": 1933 } },
-    { "tick": 0, "command": { "type": "placeStop", "x": 1358, "y": 2306 } },
-    { "tick": 0, "command": { "type": "placeStop", "x": 1037, "y": 2470 } },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1980,
+        "y": 662,
+        "side": 1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1710,
+        "y": 790,
+        "side": -1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1695,
+        "y": 1209,
+        "side": -1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1695,
+        "y": 1598,
+        "side": -1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1487,
+        "y": 1933,
+        "side": -1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1358,
+        "y": 2306,
+        "side": 1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1037,
+        "y": 2470,
+        "side": 1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1358,
+        "y": 2306,
+        "side": -1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1487,
+        "y": 1933,
+        "side": 1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1695,
+        "y": 1598,
+        "side": 1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1695,
+        "y": 1209,
+        "side": 1
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "placeStop",
+        "x": 1710,
+        "y": 790,
+        "side": 1
+      }
+    },
     {
       "tick": 1,
-      "command": { "type": "createLine", "stops": [0, 1, 2, 3, 4, 5, 6], "loop": false }
+      "command": {
+        "type": "createLine",
+        "stops": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
     },
-    { "tick": 2, "command": { "type": "setLineBuses", "line": 0, "count": 6 } }
+    {
+      "tick": 2,
+      "command": {
+        "type": "setLineBuses",
+        "line": 0,
+        "count": 6
+      }
+    }
   ]
 }

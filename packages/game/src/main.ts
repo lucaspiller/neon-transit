@@ -5,6 +5,7 @@ import {
   parseTimeOfDay,
   STREET_KIND_NAMES,
   StreetIndex,
+  stopSide,
 } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
 import type { AgentStats, CityOverlayName } from '@neon-transit/render-3d';
@@ -58,7 +59,6 @@ interface NeonTransitApi {
     lines: {
       id: number;
       stops: number[];
-      loop: boolean;
       buses: number;
       fare: number;
       headway: number;
@@ -95,7 +95,7 @@ interface CursorHit {
   readonly x: number;
   readonly y: number;
   readonly z: number | null;
-  readonly street: { edge: number; t: number; x: number; y: number } | null;
+  readonly street: { edge: number; t: number; x: number; y: number; side: 1 | -1 } | null;
 }
 
 declare global {
@@ -196,7 +196,7 @@ const tools = new Tools();
 const TOOL_HINTS: Readonly<Record<ToolName, string>> = {
   select: 'Click a line or stop to see it · V switches map and city',
   stop: 'Click a street to put a stop on it (300) · shift-click a stop to remove it',
-  line: 'Click stops in order · the last again or Enter to finish, the first to loop · Esc drops it',
+  line: 'Click stops in order · Enter or the last again to finish; buses come back round · Esc drops it',
   close: 'Click a street to close it to cars, shift-click to open it',
 };
 
@@ -239,7 +239,6 @@ window.neonTransit = {
       lines: (o?.transit.lines ?? []).map((l) => ({
         id: l.id,
         stops: [...l.stops],
-        loop: l.loop,
         buses: l.buses,
         fare: l.fare,
         headway: l.headway,
@@ -257,14 +256,7 @@ window.neonTransit = {
     useTool(px, py, shift);
   },
   clickWorld(x, y, shift = false) {
-    const near = streets?.nearest(x, y, SNAP_RADIUS);
-    sendCommands(
-      tools.click(
-        { x, y, street: near === undefined ? null : { x: near.x, y: near.y } },
-        shift,
-        pickRadius(),
-      ),
-    );
+    sendCommands(tools.click({ x, y, street: snap(x, y) }, shift, pickRadius()));
     showToolState();
   },
   key(key) {
@@ -386,7 +378,7 @@ function showToolState(): void {
     lineSwatch.style.background = colour;
     lineSwatch.style.color = colour;
     lineName.textContent = `Line ${String(line.id + 1)}`;
-    lineRoute.textContent = `${String(line.stops.length)} stops · ${line.loop ? 'loop' : 'there and back'}`;
+    lineRoute.textContent = `${String(line.stops.length)} stops · round trip`;
     lineBuses.textContent = String(line.buses);
     lineFare.textContent = money(line.fare);
     lineTiming.textContent = `Every ${minutes(line.headway)} · round trip ${minutes(line.roundTrip)}`;
@@ -533,10 +525,21 @@ function pick(px: number, py: number): CursorHit | undefined {
   if (point === undefined) {
     return undefined;
   }
-  const near = streets?.nearest(point.x, point.y, SNAP_RADIUS);
+  return { ...point, street: snap(point.x, point.y) };
+}
+
+/** The street point under (x, y), and which kerb (x, y) is on: where a stop placed there goes. */
+function snap(x: number, y: number): CursorHit['street'] {
+  const near = streets?.nearest(x, y, SNAP_RADIUS);
+  if (near === undefined || currentCity === undefined) {
+    return null;
+  }
   return {
-    ...point,
-    street: near === undefined ? null : { edge: near.edge, t: near.t, x: near.x, y: near.y },
+    edge: near.edge,
+    t: near.t,
+    x: near.x,
+    y: near.y,
+    side: stopSide(currentCity, near.edge, x, y),
   };
 }
 

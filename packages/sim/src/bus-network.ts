@@ -1,6 +1,11 @@
-import type { City } from '@neon-transit/core';
-import type { Hasher } from '@neon-transit/core';
-import { SECONDS_PER_TICK, TICKS_PER_HOUR, TICKS_PER_SECOND } from '@neon-transit/core';
+import type { City, Hasher, StreetKind } from '@neon-transit/core';
+import {
+  SECONDS_PER_TICK,
+  STREET_WIDTH,
+  stopDirected,
+  TICKS_PER_HOUR,
+  TICKS_PER_SECOND,
+} from '@neon-transit/core';
 import type { Citizens } from './citizens.ts';
 import { CitizenFlag, Phase } from './citizens.ts';
 import type { Command } from './commands.ts';
@@ -22,7 +27,6 @@ import {
   busFreeSpeed,
   climbShare,
   copyBuses,
-  isNearerPass,
   legSeconds,
   pathStarts,
   planLinePath,
@@ -88,6 +92,13 @@ export interface StopView {
   readonly z: number;
   readonly edge: number;
   readonly t: number;
+  /** The kerb: 1 right of the edge's from → to, -1 left (see stopSide). */
+  readonly side: 1 | -1;
+  /** The directed edge buses calling here drive: 2·edge on the right kerb, 2·edge+1 on the left. */
+  readonly dir: number;
+  /** Where the stop stands on the pavement, metres; x, y is on the centre line. */
+  readonly kerbX: number;
+  readonly kerbY: number;
 }
 
 /** A line as the views draw it. */
@@ -96,7 +107,6 @@ export interface LineView {
   /** 0xRRGGBB. */
   readonly colour: number;
   readonly stops: readonly number[];
-  readonly loop: boolean;
   readonly fare: number;
   readonly buses: number;
   /** Seconds between buses at the last route rebuild; Infinity with none. */
@@ -128,6 +138,8 @@ export interface Economy {
 const seconds = (s: number): number => Math.max(1, Math.round(s * TICKS_PER_SECOND));
 /** Stops on one street closer than this are refused. */
 const MIN_STOP_GAP = 25;
+/** Metres past the carriageway's edge a stop stands: the same pavement line people wait on. */
+const KERB_OFFSET = 1;
 
 /**
  * The player's stops, lines and buses, the passengers on them and the
@@ -185,6 +197,28 @@ export class BusNetwork {
         host.load[d] = (host.load[d] ?? 0) + BUS_CAR_EQUIVALENT;
       }
     }
+    // A line from a version 4 save went there and back past both kerbs: plan it as a round trip.
+    for (const line of [...this.lines]) {
+      if (!this.callsFromKerbs(line) && !this.reroute(line, line.stops)) {
+        this.removeLine(line.id);
+      }
+    }
+  }
+
+  /** Whether a line's path calls at each of its stops once, in order, driving past its kerb. */
+  private callsFromKerbs(line: LineState): boolean {
+    const { visitStop, visitSeg, edges } = line.path;
+    return (
+      visitStop.length === line.stops.length &&
+      line.stops.every((id, k) => {
+        const stop = this.stopById(id);
+        return (
+          stop !== undefined &&
+          visitStop[k] === id &&
+          edges[visitSeg[k] ?? 0] === stopDirected(stop.edge, stop.side)
+        );
+      })
+    );
   }
 
   get money(): number {
@@ -219,13 +253,13 @@ export class BusNetwork {
         this.replanAll();
         return true;
       case 'placeStop':
-        return this.placeStop(command.x, command.y);
+        return this.placeStop(command.x, command.y, command.side);
       case 'removeStop':
         return this.removeStop(command.stop);
       case 'createLine':
-        return this.createLine(command.stops, command.loop);
+        return this.createLine(command.stops);
       case 'editLine':
-        return this.editLine(command.line, command.stops, command.loop);
+        return this.editLine(command.line, command.stops);
       case 'removeLine':
         return this.removeLine(command.line);
       case 'setLineBuses':
@@ -235,7 +269,7 @@ export class BusNetwork {
     }
   }
 
-  private placeStop(x: number, y: number): boolean {
+  private placeStop(x: number, y: number, side: 1 | -1): boolean {
     const net = this.host.network;
     let best = -1;
     let bestD = Infinity;
@@ -267,14 +301,15 @@ export class BusNetwork {
     const margin = Math.min(0.4, 10 / length);
     const t = Math.min(Math.max(bestT, margin), 1 - margin);
     for (const s of this.stops) {
-      if (s.edge === best && Math.abs(s.t - t) * length < MIN_STOP_GAP) {
+      // The other kerb is free: a stop each way at the same spot is how a line comes back.
+      if (s.edge === best && s.side === side && Math.abs(s.t - t) * length < MIN_STOP_GAP) {
         return this.refuse('Too close to another stop');
       }
     }
     if (!this.spend(STOP_COST)) {
       return false;
     }
-    this.stops.push({ id: this.nextStopId++, edge: best, t });
+    this.stops.push({ id: this.nextStopId++, edge: best, t, side });
     this.changed();
     return true;
   }
@@ -289,7 +324,7 @@ export class BusNetwork {
         continue;
       }
       const rest = withoutRepeats(line.stops.filter((s) => s !== id));
-      if (rest.length < 2 || !this.reroute(line, rest, line.loop && rest.length > 2)) {
+      if (rest.length < 2 || !this.reroute(line, rest)) {
         this.removeLine(line.id);
       }
     }
@@ -298,8 +333,8 @@ export class BusNetwork {
     return true;
   }
 
-  private createLine(stopIds: readonly number[], loop: boolean): boolean {
-    const path = this.plan(stopIds, loop);
+  private createLine(stopIds: readonly number[]): boolean {
+    const path = this.plan(stopIds);
     if (path === undefined) {
       return false;
     }
@@ -309,7 +344,6 @@ export class BusNetwork {
       id,
       colour,
       stops: withoutRepeats(stopIds),
-      loop,
       fare: DEFAULT_FARE,
       path,
     };
@@ -319,12 +353,12 @@ export class BusNetwork {
     return true;
   }
 
-  private editLine(id: number, stopIds: readonly number[], loop: boolean): boolean {
+  private editLine(id: number, stopIds: readonly number[]): boolean {
     const line = this.lineById(id);
     if (line === undefined) {
       return this.refuse(`No line ${String(id)}`);
     }
-    if (!this.reroute(line, stopIds, loop)) {
+    if (!this.reroute(line, stopIds)) {
       return false;
     }
     this.revalidate();
@@ -333,14 +367,14 @@ export class BusNetwork {
   }
 
   /** New stops for a line: its buses start again spread along the new path. */
-  private reroute(line: LineState, stopIds: readonly number[], loop: boolean): boolean {
-    const path = this.plan(stopIds, loop);
+  private reroute(line: LineState, stopIds: readonly number[]): boolean {
+    const path = this.plan(stopIds);
     if (path === undefined) {
       return false;
     }
     const count = this.busesOn(line.id).length;
     this.dropBuses(line.id, count, false);
-    const updated: LineState = { ...line, stops: withoutRepeats(stopIds), loop, path };
+    const updated: LineState = { ...line, stops: withoutRepeats(stopIds), path };
     this.lines = this.lines.map((l) => (l.id === line.id ? updated : l));
     this.paths.set(line.id, { starts: pathStarts(this.host.network, path) });
     this.addBuses(updated, count, false);
@@ -393,7 +427,7 @@ export class BusNetwork {
   }
 
   /** Plans a path through stop ids, refusing with a notice when it can't. */
-  private plan(stopIds: readonly number[], loop: boolean): LinePath | undefined {
+  private plan(stopIds: readonly number[]): LinePath | undefined {
     const ids = withoutRepeats(stopIds);
     const stops: StopState[] = [];
     for (const id of ids) {
@@ -408,7 +442,7 @@ export class BusNetwork {
       this.refuse('A line needs 2 stops');
       return undefined;
     }
-    const path = planLinePath(this.host.network, this.host.closed, stops, loop && stops.length > 2);
+    const path = planLinePath(this.host.network, this.host.closed, stops);
     if (path === undefined) {
       this.refuse("Those stops can't be joined by road");
     }
@@ -421,9 +455,9 @@ export class BusNetwork {
       const stops = line.stops
         .map((id) => this.stops.find((s) => s.id === id))
         .filter((s): s is StopState => s !== undefined);
-      const path = planLinePath(this.host.network, this.host.closed, stops, line.loop);
+      const path = planLinePath(this.host.network, this.host.closed, stops);
       if (path !== undefined && !samePath(path, line.path)) {
-        this.reroute(line, line.stops, line.loop);
+        this.reroute(line, line.stops);
       }
     }
     this.changed();
@@ -663,11 +697,7 @@ export class BusNetwork {
     const queue = this.queues.get(stopId) ?? [];
     const left: number[] = [];
     for (const c of queue) {
-      if (
-        ctz.line[c] === line.id &&
-        staying.length < BUS_CAPACITY &&
-        this.rightWay(line, v, ctz.alight[c] ?? -1)
-      ) {
+      if (ctz.line[c] === line.id && staying.length < BUS_CAPACITY) {
         moved++;
         ctz.phase[c] = Phase.ride;
         ctz.bus[c] = busId;
@@ -728,11 +758,6 @@ export class BusNetwork {
     }
     const short = BUS_HOLD_SHARE * (total / count) - ahead;
     return short > 0 ? Math.min(short / (0.6 * BUS_TOP_SPEED), BUS_HOLD_MAX) : 0;
-  }
-
-  private rightWay(line: LineState, v: number, toStop: number): boolean {
-    const starts = this.paths.get(line.id)?.starts;
-    return starts === undefined || isNearerPass(line.path, starts, v, toStop);
   }
 
   /** Off the bus at a stop: change to another line if the route table says so, else walk on. */
@@ -994,7 +1019,25 @@ export class BusNetwork {
       const a = net.tail[2 * s.edge] ?? 0;
       const b = net.head[2 * s.edge] ?? 0;
       const za = z[a] ?? 0;
-      return { id: s.id, x, y, z: za + ((z[b] ?? 0) - za) * s.t, edge: s.edge, t: s.t };
+      const dx = net.x(b) - net.x(a);
+      const dy = net.y(b) - net.y(a);
+      const len = Math.hypot(dx, dy) || 1;
+      const out =
+        s.side *
+        (STREET_WIDTH[(this.host.city.edges.kind[s.edge] ?? 0) as StreetKind] / 2 + KERB_OFFSET);
+      return {
+        id: s.id,
+        x,
+        y,
+        z: za + ((z[b] ?? 0) - za) * s.t,
+        edge: s.edge,
+        t: s.t,
+        side: s.side,
+        dir: stopDirected(s.edge, s.side),
+        // Right of from → to is (dy, -dx) with y pointing north.
+        kerbX: x + (dy / len) * out,
+        kerbY: y - (dx / len) * out,
+      };
     });
     const lines = this.lines.map((l): LineView => {
       const edges = l.path.edges;
@@ -1011,7 +1054,6 @@ export class BusNetwork {
         id: l.id,
         colour: l.colour,
         stops: [...l.stops],
-        loop: l.loop,
         fare: l.fare,
         buses: this.busesOn(l.id).length,
         headway: timing?.headway ?? Infinity,
@@ -1086,15 +1128,11 @@ export class BusNetwork {
   hash(h: Hasher): void {
     h.number(this.stops.length);
     for (const s of this.stops) {
-      h.number(s.id).number(s.edge).number(s.t);
+      h.number(s.id).number(s.edge).number(s.t).number(s.side);
     }
     h.number(this.lines.length);
     for (const l of this.lines) {
-      h.number(l.id)
-        .number(l.colour)
-        .number(l.loop ? 1 : 0)
-        .number(l.fare)
-        .number(l.stops.length);
+      h.number(l.id).number(l.colour).number(l.fare).number(l.stops.length);
       for (const s of l.stops) {
         h.number(s);
       }
@@ -1148,7 +1186,7 @@ function insertSorted(
   list.splice(at, 0, value);
 }
 
-/** Drops a stop repeated straight after itself (and a loop's last stop equal to its first). */
+/** Drops a stop repeated straight after itself (and a last stop equal to the first: lines come back round anyway). */
 function withoutRepeats(stops: readonly number[]): number[] {
   const out: number[] = [];
   for (const s of stops) {

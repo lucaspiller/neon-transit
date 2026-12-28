@@ -85,7 +85,7 @@ runMain(async (args) => {
     ['clock', formatClock(sim.tick)],
     ...lines.map((l): [string, string] => [
       `line ${String(l.id + 1)}`,
-      `${String(l.stops.length)} stops ${l.loop ? 'loop' : 'there and back'}, ${String(l.buses)} buses, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min, round ${(l.roundTrip / 60).toFixed(1)} min`,
+      `${String(l.stops.length)} stops, ${String(l.buses)} buses, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min, round ${(l.roundTrip / 60).toFixed(1)} min`,
     ]),
     ['hash', sim.hash()],
     ['wall', `${String(Math.round(performance.now() - began))} ms`],

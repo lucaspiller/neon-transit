@@ -1,17 +1,18 @@
 import type { LineView, StopView, TransitView } from '@neon-transit/sim';
 import { describe, expect, test } from 'vitest';
+import type { ToolHit } from './tools.ts';
 import { Tools } from './tools.ts';
 
-function stop(id: number, x: number): StopView {
-  return { id, x, y: 0, z: 0, edge: id, t: 0.5 };
+/** A stop on the right kerb of an eastbound street: its pole 6 m south of the centre line. */
+function stop(id: number, x: number, side: 1 | -1 = 1): StopView {
+  return { id, x, y: 0, z: 0, edge: id, t: 0.5, side, dir: 2 * id, kerbX: x, kerbY: -6 * side };
 }
 
-function line(id: number, stops: number[], loop = false): LineView {
+function line(id: number, stops: number[]): LineView {
   return {
     id,
     colour: 0xff00ff,
     stops,
-    loop,
     fare: 2,
     buses: 0,
     headway: Infinity,
@@ -25,14 +26,15 @@ function network(stops: StopView[], lines: LineView[] = [], version = 1): Transi
   return { version, stops, lines, nextLineColour: 0x00ffff };
 }
 
-const at = (x: number, y = 0): { x: number; y: number; street: { x: number; y: number } } => ({
+/** A click at (x, y) by street `edge`: south of the street (y < 0) is its right kerb. */
+const at = (x: number, y = -6, edge = -1): ToolHit => ({
   x,
   y,
-  street: { x, y: 0 },
+  street: { edge, x, y: 0, side: y > 0 ? -1 : 1 },
 });
 
 describe('the line tool', () => {
-  test('clicks on stops in order, then the last again, make a there-and-back line', () => {
+  test('clicks on stops in order, then the last again, make a line', () => {
     const tools = new Tools();
     tools.update(network([stop(0, 0), stop(1, 200), stop(2, 400)]));
     tools.setTool('line');
@@ -40,24 +42,20 @@ describe('the line tool', () => {
     expect(tools.click(at(198), false, 10)).toEqual([]);
     expect(tools.click(at(401), false, 10)).toEqual([]);
     expect(tools.draft()?.points).toHaveLength(3);
-    expect(tools.click(at(400), false, 10)).toEqual([
-      { type: 'createLine', stops: [0, 1, 2], loop: false },
-    ]);
+    expect(tools.click(at(400), false, 10)).toEqual([{ type: 'createLine', stops: [0, 1, 2] }]);
     // Selected once the sim has made it.
     tools.update(network([stop(0, 0), stop(1, 200), stop(2, 400)], [line(5, [0, 1, 2])], 2));
     expect(tools.selection.line).toBe(5);
   });
 
-  test('clicking the first stop again closes a loop', () => {
+  test('clicking the first stop again finishes it too', () => {
     const tools = new Tools();
     tools.update(network([stop(0, 0), stop(1, 200), stop(2, 400)]));
     tools.setTool('line');
     for (const x of [0, 200, 400]) {
       tools.click(at(x), false, 10);
     }
-    expect(tools.click(at(0), false, 10)).toEqual([
-      { type: 'createLine', stops: [0, 1, 2], loop: true },
-    ]);
+    expect(tools.click(at(0), false, 10)).toEqual([{ type: 'createLine', stops: [0, 1, 2] }]);
   });
 
   test('a click on a bare street places a stop and uses it once it shows', () => {
@@ -65,9 +63,14 @@ describe('the line tool', () => {
     tools.update(network([stop(0, 0)]));
     tools.setTool('line');
     tools.click(at(0), false, 10);
-    expect(tools.click(at(300, 5), false, 10)).toEqual([{ type: 'placeStop', x: 300, y: 0 }]);
+    expect(tools.click(at(300, 5), false, 10)).toEqual([
+      { type: 'placeStop', x: 300, y: 0, side: -1 },
+    ]);
+    // A stop on the near kerb at the same spot isn't the one asked for.
     tools.update(network([stop(0, 0), stop(1, 301)], [], 2));
-    expect(tools.key('Enter')).toEqual([{ type: 'createLine', stops: [0, 1], loop: false }]);
+    expect(tools.key('Enter')).toEqual([]);
+    tools.update(network([stop(0, 0), stop(1, 301), stop(2, 301, -1)], [], 3));
+    expect(tools.key('Enter')).toEqual([{ type: 'createLine', stops: [0, 2] }]);
   });
 
   test('a stop the sim refused drops out of the draft', () => {
@@ -85,11 +88,18 @@ describe('the line tool', () => {
 });
 
 describe('the other tools', () => {
-  test('stops go on the street point, and shift-click takes them off', () => {
+  test('stops go on the street point, on the kerb clicked, and shift-click takes them off', () => {
     const tools = new Tools();
     tools.update(network([stop(0, 0)]));
     tools.setTool('stop');
-    expect(tools.click(at(250, 8), false, 10)).toEqual([{ type: 'placeStop', x: 250, y: 0 }]);
+    expect(tools.click(at(250, 8), false, 10)).toEqual([
+      { type: 'placeStop', x: 250, y: 0, side: -1 },
+    ]);
+    // Across the street from stop 0: a stop for the other way, however wide the pick radius.
+    expect(tools.click(at(0, 6, 0), false, 40)).toEqual([
+      { type: 'placeStop', x: 0, y: 0, side: -1 },
+    ]);
+    expect(tools.click(at(0, -4, 0), false, 40)).toEqual([]);
     expect(tools.click(at(3), true, 10)).toEqual([{ type: 'removeStop', stop: 0 }]);
     expect(tools.click(at(3), false, 10)).toEqual([]);
   });

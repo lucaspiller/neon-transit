@@ -1,14 +1,22 @@
 # Builds a bus line on the demo save the way a player would: line tool,
-# click streets in order (each places a stop), finish, buy buses, watch.
+# click streets in order (each places a stop on the kerb clicked), finish,
+# buy buses, watch.
 view 1500,1560,2400
 tool line
-click 1980 662
-click 1710 790
-click 1695 1209
-click 1695 1598
-click 1487 1933
-click 1358 2306
-click 1037 2470
+# Out on the kerb heading south-west, then back on the other kerb: the bus
+# calls at each in turn and comes round to the first (no U-turns).
+click 1977 667
+click 1715 790
+click 1699 1207
+click 1700 1598
+click 1491 1937
+click 1362 2308
+click 1042 2471
+click 1354 2303
+click 1483 1929
+click 1690 1598
+click 1690 1211
+click 1705 790
 shot drawn
 key Enter
 press #buses-up 6

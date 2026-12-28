@@ -38,6 +38,10 @@ const MIN_ANGLE = (32 * Math.PI) / 180;
 /** Streets never come closer than this to a street they don't meet. */
 const MIN_GAP = 16;
 const MARGIN = 4;
+/** Extra gap between streets where density is thinnest, metres. */
+const OUTER_GAP = 30;
+/** Density below which growth stops (plus a random 0 to 0.1). */
+const STOP = 0.06;
 
 export function growStreets(
   rng: RngState,
@@ -122,7 +126,7 @@ export function growStreets(
     const fy = g.y[tip.node] ?? 0;
     const dens = density(fx, fy);
     // Thin density stops growth, softly.
-    if (dens < 0.12 + nextFloat(rng) * 0.18) {
+    if (dens < STOP + nextFloat(rng) * 0.1) {
       continue;
     }
     const style = styleAt(fx, fy);
@@ -149,7 +153,9 @@ export function growStreets(
         continue;
       }
     }
-    if (tooClose(g, tip.node, fx, fy, tx, ty)) {
+    // Thin areas get wider gaps between streets: bigger blocks, room for
+    // tram and metro later.
+    if (tooClose(g, tip.node, fx, fy, tx, ty, MIN_GAP + (1 - dens) * OUTER_GAP)) {
       continue;
     }
     const kind = tip.depth > 6 && style.step[0] < 30 ? StreetKind.lane : tip.kind;
@@ -163,7 +169,7 @@ export function growStreets(
       nextFloat(rng) * 0.5,
     );
     for (const side of [1, -1]) {
-      if (nextFloat(rng) < style.branch) {
+      if (nextFloat(rng) < style.branch * (0.55 + 0.45 * dens)) {
         push(
           {
             node: step.node,
@@ -179,11 +185,19 @@ export function growStreets(
 }
 
 /** True when the segment's middle stretch runs too close beside another street. */
-function tooClose(g: Graph, from: number, ax: number, ay: number, bx: number, by: number): boolean {
+function tooClose(
+  g: Graph,
+  from: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  gap: number,
+): boolean {
   for (const t of [0.5, 0.8, 1]) {
     const x = ax + (bx - ax) * t;
     const y = ay + (by - ay) * t;
-    const near = g.nearestEdge(x, y, MIN_GAP, (e) => g.a[e] === from || g.b[e] === from);
+    const near = g.nearestEdge(x, y, gap, (e) => g.a[e] === from || g.b[e] === from);
     if (near !== undefined) {
       // Close to the end is fine when it's a T-junction (handled by snapping).
       if (t === 1) {

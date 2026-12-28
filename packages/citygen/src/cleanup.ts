@@ -19,6 +19,7 @@ export function cleanupGraph(
   f: Fields,
   keep: (e: number) => boolean = () => false,
 ): void {
+  mergeCoincident(g);
   for (let round = 0; round < 4; round++) {
     const merged = mergeShortEdges(g, f, keep);
     const dropped = dropSliverAngles(g, keep);
@@ -27,6 +28,42 @@ export function cleanupGraph(
     }
   }
   keepMainComponent(g);
+}
+
+/**
+ * Nodes on the same spot (two roads drawn to the same router cell, a bridge
+ * landing where a street already ends) become one, or their edges would
+ * touch without a junction.
+ */
+function mergeCoincident(g: Graph): void {
+  const at = new Map<number, number>();
+  for (let n = 0; n < g.nodeCount; n++) {
+    if (g.degree(n) === 0) {
+      continue;
+    }
+    // Centimetre cells; the map is 3 km, so x * 1e6 + y never collides.
+    const key = Math.round((g.x[n] ?? 0) * 100) * 1e6 + Math.round((g.y[n] ?? 0) * 100);
+    const keep = at.get(key);
+    if (keep === undefined) {
+      at.set(key, n);
+      continue;
+    }
+    for (const d of [...(g.adj[n] ?? [])]) {
+      const o = g.other(d, n);
+      const kind = g.kind[d] ?? 0;
+      const flags = g.flags[d] ?? 0;
+      g.removeEdge(d);
+      if (o === keep) {
+        continue;
+      }
+      const twin = g.edgeBetween(keep, o);
+      if (twin >= 0) {
+        g.kind[twin] = Math.max(g.kind[twin] ?? 0, kind);
+      } else {
+        g.addEdge(keep, o, kind, flags);
+      }
+    }
+  }
 }
 
 function mergeShortEdges(g: Graph, f: Fields, keepEdge: (e: number) => boolean): number {

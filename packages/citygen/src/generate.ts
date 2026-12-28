@@ -163,8 +163,8 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
         // Industrial estates: big, deep sheds.
         const estate = 1 + 1.2 * gauss(industryHubs, x, y);
         return {
-          frontage: (34 - d * 20) * scale * estate,
-          depth: (44 - d * 20) * Math.sqrt(scale) * Math.sqrt(estate),
+          frontage: (52 - d * 38) * scale * estate,
+          depth: (60 - d * 36) * Math.sqrt(scale) * Math.sqrt(estate),
         };
       },
     });

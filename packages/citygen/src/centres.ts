@@ -62,7 +62,7 @@ export function placeCentres(rng: RngState, f: Fields): Centre[] {
   core.radius = nextRange(rng, 750, 1000);
   const centres = [core];
 
-  const wanted = 2 + nextInt(rng, 4);
+  const wanted = 3 + nextInt(rng, 4);
   let spacing = 750;
   for (let attempt = 0; attempt < 600 && centres.length < wanted + 1; attempt++) {
     if (attempt === 300) {
@@ -70,7 +70,7 @@ export function placeCentres(rng: RngState, f: Fields): Centre[] {
     }
     const x = nextRange(rng, 280, size - 280);
     const y = nextRange(rng, 280, size - 280);
-    if (f.waterDistance(x, y) < 70 || meanSlope(x, y, 100) > 0.13) {
+    if (f.waterDistance(x, y) < 70 || meanSlope(x, y, 100) > 0.16) {
       continue;
     }
     const nearest = Math.min(...centres.map((c) => Math.hypot(c.x - x, c.y - y)));
@@ -97,6 +97,9 @@ export function placeCentres(rng: RngState, f: Fields): Centre[] {
  * How built-up the city wants to be at a point, 0 to 1: high in the centres,
  * fading out between them, zero on water and cliffs.
  */
+/** How fast density fades from a centre, per (distance / radius) squared. */
+const FALLOFF = 0.8;
+
 export function createDensity(
   centres: readonly Centre[],
   f: Fields,
@@ -109,7 +112,7 @@ export function createDensity(
     let d = 0;
     for (const c of centres) {
       const r = Math.hypot(x - c.x, y - c.y) / c.radius;
-      d = Math.max(d, c.weight * Math.exp(-r * r * 1.4));
+      d = Math.max(d, c.weight * Math.exp(-r * r * FALLOFF));
     }
     const wobble = fbm(noise, x / 600 + 13, y / 600 - 7, 3) * 0.18;
     const steep = Math.max(0, f.slope(x, y) - 0.12) * 4;

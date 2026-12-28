@@ -1,0 +1,5 @@
+hash       1cf851a5
+triangles  164
+size       3.9 x 1.7 x 1.5
+lights     0
+parts      glass glow paint rubber

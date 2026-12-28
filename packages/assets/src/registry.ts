@@ -1,6 +1,7 @@
 import type { AssetBuild } from './kit/build.ts';
 import { fittedGenerator } from './generators/building.ts';
 import { bus } from './generators/bus.ts';
+import { car } from './generators/car.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
 import { streetLamp } from './generators/lamp.ts';
@@ -65,6 +66,13 @@ export const GENERATORS: readonly AssetGenerator[] = [
     summary: 'Standard 12 m city bus',
     front: 50,
     generate: (seed) => bus({ seed }),
+  },
+  {
+    name: 'car',
+    kind: 'kit',
+    summary: 'Small city car: dark body, white headlights, red tail lights',
+    front: 50,
+    generate: car,
   },
   {
     name: 'stop',

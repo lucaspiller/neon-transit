@@ -31,13 +31,21 @@ const PIXEL_TOLERANCE = 0.005;
 type Entry =
   | { readonly kind: 'city'; readonly name: string; readonly recipe: Recipe }
   | { readonly kind: 'asset'; readonly name: string; readonly asset: string }
-  | { readonly kind: 'city3d'; readonly name: string; readonly view: string };
+  | {
+      readonly kind: 'city3d';
+      readonly name: string;
+      readonly view: string;
+      /** Made-up moving agents to draw. */
+      readonly traffic: number;
+    };
 
 /** Asset generators checked at seed 1. Asset images come from WebGPU, so they are this machine's GPU. */
-const ASSETS = ['tenement', 'midrise', 'tower', 'house', 'shed', 'bus', 'stop', 'lamp'];
+const ASSETS = ['tenement', 'midrise', 'tower', 'house', 'shed', 'bus', 'car', 'stop', 'lamp'];
 /** 3D city presets, of seed 1's fixture city so the city comes from Node, like the maps. */
 const CITY_3D_VIEWS = ['overview', 'district', 'street'];
 const CITY_3D_SEED = 1;
+/** The street preset again with made-up traffic: cars and walkers, seeded, caught mid-step. */
+const CITY_3D_TRAFFIC = 20_000;
 const CITY_3D_WIDTH = 1000;
 const CITY_3D_HEIGHT = 625;
 const ASSET_WIDTH = 800;
@@ -78,8 +86,9 @@ async function main(): Promise<void> {
     all.push({ kind: 'asset', name: `asset-${asset}`, asset });
   }
   for (const view of CITY_3D_VIEWS) {
-    all.push({ kind: 'city3d', name: `city3d-${view}`, view });
+    all.push({ kind: 'city3d', name: `city3d-${view}`, view, traffic: 0 });
   }
+  all.push({ kind: 'city3d', name: 'city3d-traffic', view: 'street', traffic: CITY_3D_TRAFFIC });
   const unknown = positionals.filter((name) => !all.some((entry) => entry.name === name));
   if (unknown.length > 0) {
     throw new Error(
@@ -111,7 +120,7 @@ async function main(): Promise<void> {
             rendered = await renderAsset(harness, entry.asset);
             break;
           case 'city3d':
-            rendered = await renderCity3d(harness, entry.view);
+            rendered = await renderCity3d(harness, entry.view, entry.traffic);
             break;
         }
         const found = await compareEntry(harness, entry.name, rendered, values.update);
@@ -233,7 +242,7 @@ async function compareEntry(
 let city3dSave: string | undefined;
 
 /** Renders seed 1's fixture city in 3D from one camera preset. */
-async function renderCity3d(harness: Harness, view: string): Promise<Rendered> {
+async function renderCity3d(harness: Harness, view: string, traffic: number): Promise<Rendered> {
   city3dSave ??= buildFixture({ seed: CITY_3D_SEED, hours: 0, commands: [] }).text;
   const page = await harness.browser.newPage({
     viewport: { width: CITY_3D_WIDTH, height: CITY_3D_HEIGHT },
@@ -246,7 +255,7 @@ async function renderCity3d(harness: Harness, view: string): Promise<Rendered> {
   });
   page.on('pageerror', (error) => errors.push(error.message));
   try {
-    const info = await openCityPage(page, harness.base, { saveText: city3dSave }, view);
+    const info = await openCityPage(page, harness.base, { saveText: city3dSave, traffic }, view);
     await page.evaluate(`cityPage.show(${JSON.stringify(view)})`);
     const png = await page.screenshot();
     const s = info.stats;
@@ -260,6 +269,12 @@ async function renderCity3d(harness: Harness, view: string): Promise<Rendered> {
       ['tiles', String(s.tiles)],
       ['lamps', String(s.lamps)],
       ['pools', String(s.pools)],
+      ...(traffic > 0
+        ? [
+            ['cars', String(info.agents.cars)] as [string, string],
+            ['walkers', String(info.agents.walkers)] as [string, string],
+          ]
+        : []),
     ];
     const width = Math.max(...rows.map(([label]) => label.length));
     const summary = `${rows.map(([label, value]) => `${label.padEnd(width)}  ${value}`).join('\n')}\n`;

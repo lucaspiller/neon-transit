@@ -1,0 +1,175 @@
+import { createMaterials } from '@neon-transit/assets';
+import type { City } from '@neon-transit/core';
+import { heightAt, SEA_LEVEL } from '@neon-transit/core';
+import type { CityScene, SkyGlow } from '@neon-transit/render-3d';
+import {
+  AgentLayer,
+  addSkyGlow,
+  createCityScene,
+  groundTop,
+  rayToGround,
+} from '@neon-transit/render-3d';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import {
+  ACESFilmicToneMapping,
+  DirectionalLight,
+  PerspectiveCamera,
+  Raycaster,
+  RenderPipeline,
+  Scene,
+  Vector2,
+  Vector3,
+  WebGPURenderer,
+} from 'three/webgpu';
+import { pass } from 'three/tsl';
+import { CityControls } from './controls.ts';
+
+export type CityPoint = readonly [number, number, number];
+
+export interface CityViewOptions {
+  /** Sky glow strength: 0 is a black sky, 1 the tuned look. */
+  readonly glow?: number;
+  /** Left drag turns the camera too. Off in the game, where left click is the tools'. */
+  readonly leftRotates?: boolean;
+}
+
+/**
+ * The city at night in 3D: renderer, sky, lights, bloom, the city builder
+ * camera, and once a city is set, its scene and a layer of moving agents.
+ * The city page and the game page both draw through one of these, so they
+ * look the same.
+ */
+export class CityView {
+  readonly renderer: WebGPURenderer;
+  readonly scene = new Scene();
+  readonly camera = new PerspectiveCamera(45, 1, 0.5, 12_000);
+  readonly pipeline: RenderPipeline;
+  readonly controls: CityControls;
+  readonly glow: SkyGlow;
+  private current: { city: City; built: CityScene; agents: AgentLayer; top: number } | undefined;
+  private readonly raycaster = new Raycaster();
+  private readonly pointer = new Vector2();
+
+  constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
+    const renderer = new WebGPURenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+    renderer.toneMapping = ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1;
+    this.renderer = renderer;
+
+    this.glow = addSkyGlow(this.scene, options.glow ?? 1);
+    // Night: sky glow fills from above, a cool moon rim picks out roof edges,
+    // and a low warm wash stands in for street light bouncing off everything.
+    const moon = new DirectionalLight(0x8090ff, 0.6);
+    moon.position.set(-1, 2, -1.5);
+    const bounce = new DirectionalLight(0xff9a3c, 0.35);
+    bounce.position.set(0.4, -0.6, 1);
+    this.scene.add(this.glow.fill, moon, bounce);
+
+    this.pipeline = new RenderPipeline(renderer);
+    const scenePass = pass(this.scene, this.camera);
+    const sceneColor = scenePass.getTextureNode();
+    // TSL's typings build nodes as intersections, which this rule can't follow.
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
+    this.pipeline.outputNode = sceneColor.add(bloom(sceneColor, 0.7, 0.45, 0.85));
+
+    this.controls = new CityControls(this.camera, canvas, {
+      leftRotates: options.leftRotates ?? true,
+    });
+  }
+
+  async init(): Promise<void> {
+    await this.renderer.init();
+  }
+
+  get backend(): string {
+    // The types don't list the flag on the base Backend class.
+    return 'isWebGPUBackend' in this.renderer.backend ? 'webgpu' : 'webgl';
+  }
+
+  get city(): City | undefined {
+    return this.current?.city;
+  }
+
+  get built(): CityScene | undefined {
+    return this.current?.built;
+  }
+
+  get agents(): AgentLayer | undefined {
+    return this.current?.agents;
+  }
+
+  /** Builds the city's scene, replacing any earlier one. */
+  setCity(city: City): CityScene {
+    this.current?.agents.dispose();
+    this.current?.built.dispose();
+    const materials = createMaterials();
+    const built = createCityScene(city, materials);
+    const agents = new AgentLayer(city, materials);
+    built.root.add(agents.root);
+    this.scene.add(built.root);
+    this.controls.floor = (x, z) => ground(city, x, -z);
+    this.current = { city, built, agents, top: groundTop(city) };
+    return built;
+  }
+
+  resize(width: number, height: number): void {
+    this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** Points the camera from `eye` at `target`, city space. */
+  look(eye: CityPoint, target: CityPoint): void {
+    this.controls.setPose(toThree(eye), toThree(target));
+  }
+
+  /** Where the camera is, city space. */
+  eye(): CityPoint {
+    const p = this.camera.position;
+    return [p.x, -p.z, p.y];
+  }
+
+  /**
+   * The ground or water under a point of the canvas (CSS pixels from its
+   * top left), city space; undefined over the sky. Buildings don't stop the
+   * ray: tools pick streets and ground, and a stop behind a tower is still
+   * where the cursor points on the map.
+   */
+  pick(px: number, py: number): CityPoint | undefined {
+    if (this.current === undefined) {
+      return undefined;
+    }
+    const canvas = this.renderer.domElement;
+    const rect = canvas.getBoundingClientRect();
+    this.pointer.set((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const { origin, direction } = this.raycaster.ray;
+    return rayToGround(
+      this.current.city,
+      [origin.x, -origin.z, origin.y],
+      [direction.x, -direction.z, direction.y],
+      this.current.top,
+    );
+  }
+
+  /** Moves the camera by held keys and the agents to `now`, then draws. */
+  frame(now: number, dt: number): void {
+    this.controls.update(dt);
+    this.current?.agents.update(now);
+    this.pipeline.render();
+  }
+
+  render(): void {
+    this.pipeline.render();
+  }
+}
+
+/** City space to three space: x stays, z becomes up, north becomes -z. */
+export function toThree([x, y, z]: CityPoint): Vector3 {
+  return new Vector3(x, z, -y);
+}
+
+export function ground(city: City, x: number, y: number): number {
+  return Math.max(heightAt(city, x, y), SEA_LEVEL);
+}

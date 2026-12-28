@@ -13,14 +13,16 @@ const KEY_ROTATE = 1.6;
 /**
  * City builder camera: it orbits a point on the ground. The wheel zooms
  * toward whatever is under the cursor, right drag grabs the ground and pans,
- * left or middle drag turns and tilts. WASD or the arrows pan, Q and E turn,
- * shift goes faster. Works in three space (y up).
+ * middle drag (and left, with `leftRotates`) turns and tilts. WASD or the
+ * arrows pan, Q and E turn, shift goes faster. Works in three space (y up).
  */
 export class CityControls {
   readonly camera: PerspectiveCamera;
   readonly element: HTMLElement;
   /** Ground height under a point (three space x, z). */
   floor: (x: number, z: number) => number = () => 0;
+  /** Off, it ignores the mouse and keys: the view is hidden. */
+  enabled = true;
 
   private readonly target = new Vector3();
   private distance = 1000;
@@ -33,13 +35,25 @@ export class CityControls {
   private readonly hit = new Vector3();
   private drag: { mode: 'pan' | 'rotate'; grab: Vector3; planeY: number } | undefined;
 
-  constructor(camera: PerspectiveCamera, element: HTMLElement) {
+  constructor(
+    camera: PerspectiveCamera,
+    element: HTMLElement,
+    options: { leftRotates?: boolean } = {},
+  ) {
+    const leftRotates = options.leftRotates ?? true;
     this.camera = camera;
     this.element = element;
     element.addEventListener('contextmenu', (event) => {
       event.preventDefault();
     });
     element.addEventListener('pointerdown', (event) => {
+      if (!this.enabled || (event.button === 0 && !leftRotates)) {
+        return;
+      }
+      if (event.button === 1) {
+        // Middle click would start the browser's autoscroll.
+        event.preventDefault();
+      }
       const mode = event.button === 2 ? 'pan' : 'rotate';
       const planeY = this.target.y;
       const grab = this.groundAt(event, planeY)?.clone() ?? this.target.clone();
@@ -77,6 +91,9 @@ export class CityControls {
       'wheel',
       (event) => {
         event.preventDefault();
+        if (!this.enabled) {
+          return;
+        }
         this.zoomAt(event, Math.pow(ZOOM_STEP, -event.deltaY / 100));
       },
       { passive: false },
@@ -110,7 +127,7 @@ export class CityControls {
     const right =
       Number(k.has('KeyD') || k.has('ArrowRight')) - Number(k.has('KeyA') || k.has('ArrowLeft'));
     const turn = Number(k.has('KeyQ')) - Number(k.has('KeyE'));
-    if (forward === 0 && right === 0 && turn === 0) {
+    if (!this.enabled || (forward === 0 && right === 0 && turn === 0)) {
       return;
     }
     const fast = k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1;

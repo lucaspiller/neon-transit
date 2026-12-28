@@ -5,3 +5,4 @@ export * from './hash.ts';
 export * from './rng.ts';
 export * from './time.ts';
 export * from './city-hash.ts';
+export * from './street-index.ts';

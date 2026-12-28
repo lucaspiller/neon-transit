@@ -2,26 +2,14 @@
 // lamps, at night, in the real renderer. `yarn shot city` drives it through
 // window.cityPage; people open /city.html?seed=1 and move round it
 // like a city builder (see controls.ts).
-import { createMaterials } from '@neon-transit/assets';
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
-import { heightAt, SEA_LEVEL, StreetKind } from '@neon-transit/core';
-import type { CitySceneStats } from '@neon-transit/render-3d';
-import { addSkyGlow, createCityScene } from '@neon-transit/render-3d';
+import { heightAt, StreetKind } from '@neon-transit/core';
+import type { AgentStats, CitySceneStats } from '@neon-transit/render-3d';
+import { FakeTraffic } from '@neon-transit/render-3d';
 import { decodeSave } from '@neon-transit/sim';
-import { bloom } from 'three/addons/tsl/display/BloomNode.js';
-import {
-  ACESFilmicToneMapping,
-  DirectionalLight,
-  GPUTimer,
-  PerspectiveCamera,
-  RenderPipeline,
-  Scene,
-  Vector3,
-  WebGPURenderer,
-} from 'three/webgpu';
-import { pass } from 'three/tsl';
-import { CityControls } from './controls.ts';
+import { GPUTimer } from 'three/webgpu';
+import { CityView, ground } from './view.ts';
 
 /** Named camera positions, so shots of different cities frame the same way. */
 const VIEWS = ['overview', 'district', 'street', 'river'] as const;
@@ -68,6 +56,8 @@ interface CityPageApi {
   measure(frames: number): Promise<FrameTiming>;
   /** Sky glow strength, live: 0 is a black sky, 1 the default. */
   setGlow(strength: number): void;
+  /** Made-up traffic drawn last frame (?traffic=N); zeros without it. */
+  readonly agents: AgentStats;
 }
 
 declare global {
@@ -90,52 +80,44 @@ const params = new URLSearchParams(window.location.search);
 const scripted = params.get('hud') === '0';
 info.hidden = scripted;
 
-const renderer = new WebGPURenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
-renderer.toneMapping = ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1;
-
-const scene = new Scene();
 const glowParam = Number(params.get('glow') ?? '1');
-const glow = addSkyGlow(scene, Number.isFinite(glowParam) ? glowParam : 1);
-const camera = new PerspectiveCamera(45, 1, 0.5, 12_000);
+const view3d = new CityView(canvas, { glow: Number.isFinite(glowParam) ? glowParam : 1 });
+const { renderer, camera, pipeline, controls } = view3d;
+const trafficParam = Number(params.get('traffic') ?? '0');
+if (!Number.isInteger(trafficParam) || trafficParam < 0) {
+  throw new Error(`traffic=${params.get('traffic') ?? ''} must be a whole number`);
+}
+let traffic: FakeTraffic | undefined;
+/** The sim posts output about this often; made-up traffic does the same. */
+const TRAFFIC_STEP_MS = 100;
+let trafficAt = 0;
 
-// Night: sky glow fills from above, a cool moon rim picks out roof edges,
-// and a low warm wash stands in for street light bouncing off everything.
-const moon = new DirectionalLight(0x8090ff, 0.6);
-moon.position.set(-1, 2, -1.5);
-const bounce = new DirectionalLight(0xff9a3c, 0.35);
-bounce.position.set(0.4, -0.6, 1);
-scene.add(glow.fill, moon, bounce);
+/** Moves made-up traffic on when a step is due, and the agents to `now`. */
+function moveTraffic(now: number): void {
+  const agents = view3d.agents;
+  if (traffic === undefined || agents === undefined) {
+    return;
+  }
+  if (now - trafficAt >= TRAFFIC_STEP_MS) {
+    agents.setFrame(traffic.step(TRAFFIC_STEP_MS / 1000), now);
+    trafficAt = now;
+  }
+  agents.update(now);
+}
 
-const pipeline = new RenderPipeline(renderer);
-const scenePass = pass(scene, camera);
-const sceneColor = scenePass.getTextureNode();
-// TSL's typings build nodes as intersections, which this rule can't follow.
-// eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
-pipeline.outputNode = sceneColor.add(bloom(sceneColor, 0.7, 0.45, 0.85));
-
-const controls = new CityControls(camera, canvas);
+/** For stills: agents exactly where the last frame put them, no glide. */
+function settleTraffic(): void {
+  view3d.agents?.update(Infinity);
+}
 
 function resize(): void {
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
+  view3d.resize(window.innerWidth, window.innerHeight);
 }
 
 async function nextFrame(): Promise<number> {
   return new Promise((resolve) => {
     requestAnimationFrame(resolve);
   });
-}
-
-/** City space to three space: x stays, z becomes up, north becomes -z. */
-function toThree([x, y, z]: readonly [number, number, number]): Vector3 {
-  return new Vector3(x, z, -y);
-}
-
-function ground(city: City, x: number, y: number): number {
-  return Math.max(heightAt(city, x, y), SEA_LEVEL);
 }
 
 /** The widest street near the old core: where the street view stands. */
@@ -225,12 +207,7 @@ let pose: CameraPose | undefined;
 
 function applyPose(next: CameraPose): void {
   pose = next;
-  controls.setPose(toThree(next.eye), toThree(next.target));
-}
-
-function backendName(): string {
-  // The types don't list the flag on the base Backend class.
-  return 'isWebGPUBackend' in renderer.backend ? 'webgpu' : 'webgl';
+  view3d.look(next.eye, next.target);
 }
 
 async function loadCity(): Promise<{ city: City; generateMs: number | null }> {
@@ -262,6 +239,7 @@ async function measure(frames: number): Promise<FrameTiming> {
     // Nudge the camera so nothing gets cached between frames.
     camera.rotation.y += i % 2 === 0 ? 1e-4 : -1e-4;
     const before = performance.now();
+    moveTraffic(before);
     timer.begin();
     pipeline.render();
     gpu.push(timer.end());
@@ -291,20 +269,24 @@ async function measure(frames: number): Promise<FrameTiming> {
 
 function hud(stats: CitySceneStats, view: string): void {
   info.textContent = [
-    `city ${view} · ${backendName()}`,
+    `city ${view} · ${view3d.backend}`,
     `${stats.buildings.buildings.toLocaleString('en')} buildings · ${stats.triangles.toLocaleString('en')} tris · ${String(stats.drawables)} draws · built in ${String(stats.buildMs)} ms`,
+    ...(traffic === undefined ? [] : [`${String(traffic.frame.count)} made-up agents`]),
     'wheel zoom · right drag pan · left drag turn and tilt · WASD pan · Q/E turn · 1-4 views',
   ].join('\n');
 }
 
 async function start(): Promise<void> {
-  await renderer.init();
+  await view3d.init();
   const loadStarted = performance.now();
   const { city, generateMs } = await loadCity();
-  const built = createCityScene(city, createMaterials());
-  scene.add(built.root);
+  const built = view3d.setCity(city);
   const loadMs = Math.round(performance.now() - loadStarted);
-  controls.floor = (x, z) => ground(city, x, -z);
+  if (trafficParam > 0) {
+    traffic = new FakeTraffic(city, trafficParam, city.seed);
+    view3d.agents?.setFrame(traffic.frame, 0);
+    settleTraffic();
+  }
 
   resize();
   const firstView = (params.get('view') ?? 'overview') as View;
@@ -312,7 +294,7 @@ async function start(): Promise<void> {
     throw new Error(`Unknown view "${firstView}" (known: ${VIEWS.join(', ')})`);
   }
   applyPose(poseFor(city, firstView));
-  await renderer.compileAsync(scene, camera);
+  await renderer.compileAsync(view3d.scene, camera);
 
   const show = async (view: View): Promise<ShowResult> => {
     if (!VIEWS.includes(view)) {
@@ -321,6 +303,7 @@ async function start(): Promise<void> {
     resize();
     applyPose(poseFor(city, view));
     hud(built.stats, view);
+    settleTraffic();
     pipeline.render();
     await nextFrame();
     pipeline.render();
@@ -331,7 +314,7 @@ async function start(): Promise<void> {
 
   window.cityPage = {
     get backend() {
-      return backendName();
+      return view3d.backend;
     },
     views: VIEWS,
     stats: built.stats,
@@ -339,15 +322,19 @@ async function start(): Promise<void> {
     show,
     look: async (eye, target) => {
       applyPose({ eye, target });
+      settleTraffic();
       pipeline.render();
       await nextFrame();
       pipeline.render();
       await nextFrame();
     },
-    eye: () => [camera.position.x, -camera.position.z, camera.position.y],
+    eye: () => view3d.eye(),
     measure,
     setGlow: (strength) => {
-      glow.setStrength(strength);
+      view3d.glow.setStrength(strength);
+    },
+    get agents() {
+      return view3d.agents?.stats ?? { cars: 0, walkers: 0, dropped: 0 };
     },
   };
   await show(firstView);
@@ -358,6 +345,7 @@ async function start(): Promise<void> {
     const loop = (now: number): void => {
       controls.update(Math.min(0.1, (now - last) / 1000));
       last = now;
+      moveTraffic(now);
       pipeline.render();
       requestAnimationFrame(loop);
     };

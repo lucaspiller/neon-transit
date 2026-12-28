@@ -215,7 +215,7 @@ Camera: pan, orbit and zoom from whole-city down to a few buildings. Target is 6
 
 ### How the 3D city is built
 
-`render-3d` turns city data into one Three.js group, and `packages/game/city.html` shows it with a city builder camera: the wheel zooms toward the cursor, right drag grabs the ground and pans, left or middle drag turns and tilts, WASD pans, Q and E turn, and 1 to 4 jump to the camera presets. Left drag goes to the tools in V3. Everything is built in city space with z up, then turned into Three's y-up once at the root, the same way the asset viewer does it.
+`render-3d` turns city data into one Three.js group, and `packages/game/city.html` shows it with a city builder camera: the wheel zooms toward the cursor, right drag grabs the ground and pans, left or middle drag turns and tilts, WASD pans, Q and E turn, and 1 to 4 jump to the camera presets. In the game page left click belongs to the tools, so there only middle drag turns (see below). Everything is built in city space with z up, then turned into Three's y-up once at the root, the same way the asset viewer does it.
 
 The parts, in the order they're built:
 
@@ -248,6 +248,29 @@ On this Mac (M3 Pro), seed 1 is about 4.1 million triangles in 730 draws, and ta
 **Known gap:** the browser and Node generate different cities from the same seed (seed 1 gives 5301 lots in the page and 5196 in Node). It's in `citygen` and predates V2; saves carry the city, so play and the goldens aren't affected. The 3D goldens load the Node-built fixture for that reason.
 
 Left for V4, as planned: reflections on the wet streets and the water, more variety, and quality settings for weaker devices. The water is flat for now. Walls, roofs and stonework get a 2.2 albedo lift in the shader (`WALL_ALBEDO` and `ROOF_ALBEDO` in `materials.ts`), so roofs read from above while walls stay dark masses. 3 reads even better from the district view, if 2.2 turns out too timid in play.
+
+### The 3D game view
+
+The game page (`packages/game/index.html`) shows the same simulation either as the map or as the 3D city. `V` or the Map and City buttons switch between them, and `?mode=city` starts in 3D. The city is built the first time you switch, which takes about 2 s for seed 1, and both views read the same worker output, so nothing in the sim knows which one you're looking at. The 3D setup (renderer, sky, lights, bloom, camera) lives in `CityView` in `packages/game/src/city/view.ts`, and `city.html` uses it too, so the two pages can't drift apart.
+
+Controls in the game's 3D view:
+
+- Left click is the tools'. Today that's dropping probes; stops and lines come with G3. A press that moves more than 4 px doesn't count as a click.
+- Middle drag turns and tilts, right drag pans, and the wheel zooms toward the cursor.
+- WASD pans and Q and E turn, as on `city.html`.
+
+**Picking.** `CityView.pick` turns a screen point into a city-space point on the ground or the water. It marches the cursor's ray down from the highest ground in 3 m steps, then bisects to the crossing (`rayToGround` in `render-3d/src/pick.ts`). Buildings don't stop the ray on purpose: a stop behind a tower goes where the cursor points on the map. `StreetIndex` in `core` then snaps the point to the nearest street within 15 m, using a 50 m grid of edges, and the map uses the same index, so both views snap to the same street. The HUD shows the street under the cursor, and `neonTransit.pick(px, py)` returns it to scripts.
+
+**Moving agents.** `AgentLayer` (`render-3d/src/agents.ts`) draws every car and walker as instanced meshes, about a dozen draws whatever the count. Cars come from a new `car` kit generator (about 160 triangles, a dark body with white headlights and red tail lights), in 6 variants, and each agent keeps its variant by id. Walkers are plain lit boxes for now. The sim posts output a few times a second at most, so the layer glides each agent from where it's drawn to its new position over the time between outputs. An agent that jumps more than 40 m snaps instead. Height comes from the street surface under the agent, and heading from its direction of travel, unless the sim sends its own.
+
+Until the sim has real traffic, probes are drawn as cars. For load testing, `city.html?traffic=N` adds N agents of made-up traffic (`FakeTraffic`). It's seeded: cars drive on the right, walkers keep to the pavements, and both turn at random at junctions.
+
+```
+yarn shot city --seed 1 --view district --traffic 20000   # frame cost with 20,000 agents
+yarn shot city --seed 1 --view street --traffic 20000 --frames 0
+```
+
+On the M3 Pro, 20,000 agents (14,021 cars and 5,979 walkers) add about 0.2 ms of CPU and 0.3 ms of GPU to a district-view frame, and it stays at 60 fps. `yarn golden` adds `asset-car` and `city3d-traffic`, which is the street preset with the same 20,000 agents, captured without the glide so it's stable.
 
 ## Code layout
 

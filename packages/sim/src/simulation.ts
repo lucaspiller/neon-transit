@@ -37,6 +37,8 @@ import {
   DEFAULT_POPULATION,
   DEMAND_HALF_LIFE_HOURS,
   GIVE_UP_WAIT,
+  CAR_LANE_OFFSET,
+  KERB_FILE_SHIFT,
   LANES,
   STUCK_PUSH,
   ZONE_SIZE,
@@ -147,8 +149,6 @@ export interface SimOptions {
 
 const DEMAND_DECAY_EVERY = 25;
 const DEMAND_DECAY = 0.5 ** (DEMAND_DECAY_EVERY / (DEMAND_HALF_LIFE_HOURS * TICKS_PER_HOUR));
-/** Cars drive this far right of the centre line, or half the half-width on narrow streets. */
-const CAR_LANE_OFFSET = 1.8;
 
 /** Drawn cars keep this far apart, nose to nose: a car and a gap... */
 const CAR_SPACING = 6.5;
@@ -156,11 +156,6 @@ const CAR_SPACING = 6.5;
 const MIN_CAR_SPACING = 5;
 /** Walkers take the pavement on their destination's side unless it is this nearly straight ahead. */
 const DEST_SIDE_SINE = 0.2;
-/**
- * On two-lane streets the second file of drawn cars is this much further
- * toward the kerb than the first: a car's width (1.85 m at most) plus a gap.
- */
-const KERB_FILE_SHIFT = 2.8;
 /** Drawn traffic stops this far short of the cross street's kerb. */
 const STOP_LINE_GAP = 1;
 /** Walkers walk this far outside the kerb, on the pavement the 3D streets draw. */
@@ -713,10 +708,11 @@ export class Simulation {
    * waits or appears in the middle of a cross street.
    */
   /**
-   * Where a vehicle `along` metres into directed edge d is drawn: in its
-   * lane, short of the junctions, on the street surface. Buses use it.
+   * Where a vehicle `along` metres into directed edge d is drawn: `offset`
+   * metres right of the centre line, short of the junctions, on the street
+   * surface. Buses use it.
    */
-  private placeVehicle(d: number, along: number): VehiclePlace {
+  private placeVehicle(d: number, along: number, offset: number): VehiclePlace {
     const net = this.network;
     const a = net.tail[d] ?? 0;
     const b = net.head[d] ?? 0;
@@ -729,8 +725,7 @@ export class Simulation {
     const share = Math.min(Math.max(along / net.lengthOf(d), 0), 1);
     const t = (span.start + share * (span.end - span.start)) / len;
     const street = d >> 1;
-    const half = STREET_WIDTH[(this.city.edges.kind[street] ?? 0) as StreetKind] / 2;
-    const side = -Math.min(CAR_LANE_OFFSET, half / 2);
+    const side = -offset;
     const x = ax + dx * t - (dy / len) * side;
     const y = ay + dy * t + (dx / len) * side;
     const bridge = ((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) !== 0;
@@ -969,7 +964,7 @@ export class Simulation {
         return sim.routes;
       },
       carSpeedOn: (d) => this.carSpeedOn(d),
-      place: (d, along) => this.placeVehicle(d, along),
+      place: (d, along, offset) => this.placeVehicle(d, along, offset),
       schedule: (c, tick) => {
         this.schedule(c, tick);
       },

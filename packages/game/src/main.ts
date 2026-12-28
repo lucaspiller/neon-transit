@@ -8,7 +8,7 @@ import {
   stopSide,
 } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
-import type { AgentStats, CityOverlayName, StopGhost } from '@neon-transit/render-3d';
+import type { AgentStats, CityOverlayName, StopGhost, TransitDraft } from '@neon-transit/render-3d';
 import { CITY_OVERLAYS } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
@@ -16,6 +16,7 @@ import type { CityPoint } from './city/view.ts';
 import { CityView, ground } from './city/view.ts';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
 import type { Command, LineView } from '@neon-transit/sim';
+import { DraftPlanner } from './draft-route.ts';
 import type { ToolName } from './tools.ts';
 import { TOOL_NAMES, Tools } from './tools.ts';
 
@@ -191,6 +192,10 @@ let citySummary: CitySummary | null = null;
 let dirty = false;
 /** Kept so a view made after the output arrived (on load) can show it. */
 let lastOutput: OutputMessage | undefined;
+/** Plans the line being drawn with the sim's planner; per city. */
+let planner: DraftPlanner | undefined;
+/** Where the pointer last was, for the draft's pending leg. */
+let lastHover: CursorHit | undefined;
 const tools = new Tools();
 
 const TOOL_HINTS: Readonly<Record<ToolName, string>> = {
@@ -366,10 +371,24 @@ function showTransit(output: OutputMessage): void {
   showToolState();
 }
 
+/** The line being drawn, with the route the buses would drive (to the stop under the cursor too). */
+function plannedDraft(): TransitDraft | undefined {
+  const draft = tools.draft();
+  const stops = tools.routeStops(lastHover, pickRadius());
+  if (draft === undefined || stops === undefined || planner === undefined) {
+    return draft;
+  }
+  if (lastOutput !== undefined) {
+    planner.setClosed(lastOutput.edgeLoad);
+  }
+  const route = planner.plan(stops.stops, stops.hover);
+  return route === undefined ? draft : { ...draft, ...route };
+}
+
 function showToolState(): void {
   view?.setDraft(tools.draft());
   view?.setSelection(tools.selection);
-  city3d?.setDraft(tools.draft());
+  city3d?.setDraft(plannedDraft());
   city3d?.setSelection(tools.selection);
   const line = tools.selectedLine();
   linePanel.hidden = line === undefined;
@@ -378,7 +397,7 @@ function showToolState(): void {
     lineSwatch.style.background = colour;
     lineSwatch.style.color = colour;
     lineName.textContent = `Line ${String(line.id + 1)}`;
-    lineRoute.textContent = `${String(line.stops.length)} stops · round trip`;
+    lineRoute.textContent = `${String(line.stops.length)} stops · loop`;
     lineBuses.textContent = String(line.buses);
     lineFare.textContent = money(line.fare);
     lineTiming.textContent = `Every ${minutes(line.headway)} · round trip ${minutes(line.roundTrip)}`;
@@ -594,6 +613,7 @@ function show(city: City, generateMs: number | null): void {
   };
   currentCity = city;
   streets = new StreetIndex(city);
+  planner = new DraftPlanner(city);
   view?.dispose();
   view = createMapView(canvas, city);
   view.setOverlay(overlay ?? 'landuse');
@@ -754,9 +774,13 @@ function clickAt(target: HTMLCanvasElement, event: MouseEvent): void {
 function hover(target: HTMLCanvasElement, event: MouseEvent): void {
   const rect = target.getBoundingClientRect();
   const hit = pick(event.clientX - rect.left, event.clientY - rect.top);
+  lastHover = hit;
   showCursor(hit);
   if (mode === 'city') {
     city3d?.setGhost(stopGhost(hit));
+    if (tools.tool === 'line') {
+      city3d?.setDraft(plannedDraft());
+    }
   }
 }
 

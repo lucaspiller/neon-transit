@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { City } from './city.ts';
-import { StreetIndex, stopDirected, stopSide } from './street-index.ts';
+import { LANE_CHANGE, laneAt, StreetIndex, stopDirected, stopSide } from './street-index.ts';
 
 /** A 3-edge city: a horizontal street, a vertical one and a long diagonal. */
 const city: Pick<City, 'size' | 'nodes' | 'edges'> = {
@@ -78,11 +78,22 @@ describe('stopSide', () => {
     edges: { from: new Int32Array([0]), to: new Int32Array([1]) },
   } as unknown as Pick<City, 'nodes' | 'edges'>;
 
-  it('south of an eastbound street is its right kerb, north its left, the line itself right', () => {
+  it('south of an eastbound street is its right kerb, north its left, the line itself left', () => {
     expect(stopSide(street, 0, 50, -5)).toBe(1);
     expect(stopSide(street, 0, 50, 5)).toBe(-1);
-    expect(stopSide(street, 0, 50, 0)).toBe(1);
+    expect(stopSide(street, 0, 50, 0)).toBe(-1);
     expect(stopDirected(0, 1)).toBe(0);
     expect(stopDirected(0, -1)).toBe(1);
+  });
+});
+
+describe('laneAt', () => {
+  it('keeps the entry lane, then moves to the exit lane over the last stretch', () => {
+    expect(laneAt(4.6, 1.8, 0, 200)).toBe(4.6);
+    expect(laneAt(4.6, 1.8, 200 - LANE_CHANGE, 200)).toBe(4.6);
+    expect(laneAt(4.6, 1.8, 200 - LANE_CHANGE / 2, 200)).toBeCloseTo(3.2, 5);
+    expect(laneAt(4.6, 1.8, 200, 200)).toBeCloseTo(1.8, 5);
+    // Shorter than the stretch: across the whole edge.
+    expect(laneAt(4, 2, 10, 20)).toBeCloseTo(3, 5);
   });
 });

@@ -1,4 +1,4 @@
-import type { Command, LineView, TransitView } from '@neon-transit/sim';
+import type { Command, LineView, RouteStop, TransitView } from '@neon-transit/sim';
 
 /**
  * The player's tools. Pure: clicks and keys in, sim commands and what to
@@ -21,15 +21,27 @@ export interface ToolHit {
   readonly y: number;
   readonly street: {
     readonly edge: number;
+    /** 0 at the street's from node, 1 at its to node. */
+    readonly t: number;
     readonly x: number;
     readonly y: number;
     readonly side: 1 | -1;
   } | null;
 }
 
+/** A stop for the route planner, with a key that's the same while it is (for caching legs). */
+export type KeyedStop = RouteStop & { readonly key: string };
+
 /** A stop of the line being drawn: placed, or asked for and not placed yet. */
 type DraftStop =
-  { readonly stop: number } | { readonly x: number; readonly y: number; readonly side: 1 | -1 };
+  | { readonly stop: number }
+  | {
+      readonly x: number;
+      readonly y: number;
+      readonly edge: number;
+      readonly t: number;
+      readonly side: 1 | -1;
+    };
 
 export interface Selection {
   readonly line?: number | undefined;
@@ -61,12 +73,7 @@ export class Tools {
   /** Clicks at `hit`; `radius` is how many metres count as on a stop or line at this zoom. */
   click(hit: ToolHit, shift: boolean, radius: number): Command[] {
     const near = this.stopNear(hit, radius);
-    // Building: the stop across the street is for the other way, not this click.
-    const across = this.view.stops.find((s) => s.id === near);
-    const nearKerb =
-      across !== undefined && across.edge === hit.street?.edge && across.side !== hit.street.side
-        ? undefined
-        : near;
+    const nearKerb = this.buildNear(hit, radius);
     switch (this.tool) {
       case 'select': {
         if (near !== undefined) {
@@ -167,6 +174,47 @@ export class Tools {
     return { points, colour: this.view.nextLineColour, loop: false };
   }
 
+  /**
+   * The line being drawn as stops for the planner: those so far, and the
+   * one a click at `hover` would add (an existing stop or a new one on the
+   * street), if any. Undefined outside the line tool or with no stops yet.
+   */
+  routeStops(
+    hover: ToolHit | undefined,
+    radius: number,
+  ): { stops: KeyedStop[]; hover: KeyedStop | undefined } | undefined {
+    if (this.tool !== 'line' || this.draftStops.length === 0) {
+      return undefined;
+    }
+    const keyed = (d: DraftStop): KeyedStop | undefined => {
+      if ('stop' in d) {
+        const s = this.view.stops.find((v) => v.id === d.stop);
+        return s === undefined
+          ? undefined
+          : { key: `s${String(s.id)}`, edge: s.edge, t: s.t, side: s.side };
+      }
+      return {
+        key: `p${String(d.edge)}:${d.t.toFixed(3)}:${String(d.side)}`,
+        edge: d.edge,
+        t: d.t,
+        side: d.side,
+      };
+    };
+    const stops = this.draftStops.flatMap((d) => keyed(d) ?? []);
+    let next: KeyedStop | undefined;
+    if (hover !== undefined) {
+      const near = this.buildNear(hover, radius);
+      if (near !== undefined) {
+        // Finishing on the last or first stop adds nothing.
+        const ids = this.draftStops.flatMap((d) => ('stop' in d ? [d.stop] : []));
+        next = near === ids.at(-1) || near === ids[0] ? undefined : keyed({ stop: near });
+      } else if (hover.street !== null) {
+        next = keyed(hover.street);
+      }
+    }
+    return { stops, hover: next };
+  }
+
   selectedLine(): LineView | undefined {
     return this.view.lines.find((l) => l.id === this.selection.line);
   }
@@ -183,7 +231,7 @@ export class Tools {
     if (hit.street === null) {
       return [];
     }
-    this.draftStops.push({ x: hit.street.x, y: hit.street.y, side: hit.street.side });
+    this.draftStops.push(hit.street);
     return [{ type: 'placeStop', x: hit.street.x, y: hit.street.y, side: hit.street.side }];
   }
 
@@ -196,6 +244,17 @@ export class Tools {
     this.madeLine = stops;
     this.tool = 'select';
     return [{ type: 'createLine', stops }];
+  }
+
+  /** The stop a building click at `hit` is on: not the one across the street, which is for the other way. */
+  private buildNear(hit: ToolHit, radius: number): number | undefined {
+    const near = this.stopNear(hit, radius);
+    const across = this.view.stops.find((s) => s.id === near);
+    return across !== undefined &&
+      across.edge === hit.street?.edge &&
+      across.side !== hit.street.side
+      ? undefined
+      : near;
   }
 
   /**

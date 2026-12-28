@@ -1,6 +1,6 @@
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
-import { stopDirected, TICKS_PER_HOUR } from '@neon-transit/core';
+import { StreetKind, stopDirected, TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import { modeShares } from './choice.ts';
 import type { Command } from './commands.ts';
@@ -9,7 +9,17 @@ import { decodeSave, encodeSave } from './save.ts';
 import { Simulation } from './simulation.ts';
 import type { TinyNode } from './test-city.ts';
 import { tinyCity } from './test-city.ts';
-import { climbShare, coverageGrid, planLinePath } from './transit.ts';
+import {
+  busLanes,
+  busTime,
+  climbShare,
+  draftRoute,
+  coverageGrid,
+  innerLane,
+  kerbLane,
+  planLinePath,
+  routeLeg,
+} from './transit.ts';
 import { BUS_COST, BUS_HOURLY_COST, BUS_RESALE, START_MONEY, STOP_COST } from './tuning.ts';
 
 /** A straight street east along y = 60, in 150 m blocks, with a home on each. */
@@ -142,6 +152,57 @@ describe('line paths', () => {
     const path = planLinePath(network, new Uint8Array(network.edgeCount), stops);
     expect(path?.visitSeg[1]).toBe(0);
     expect(uTurns(network, path?.edges ?? new Int32Array(0))).toEqual([]);
+  });
+
+  test('a draft plans the same loop as the line it becomes, split at the stop under the cursor', () => {
+    const city = ladder();
+    const network = new RoadNetwork(city);
+    const closed = new Uint8Array(network.edgeCount);
+    const [s0, s1, s2] = [
+      { id: 0, edge: 0, t: 0.4, side: 1 as const },
+      { id: 1, edge: 0, t: 0.6, side: -1 as const },
+      { id: 2, edge: 1, t: 0.5, side: 1 as const },
+    ];
+    const stops = [s0, s1, s2];
+    const line = planLinePath(network, closed, stops);
+    const time = busTime(network, closed);
+    const legs = [routeLeg(network, time, s0, s1), routeLeg(network, time, s1, s2)];
+    const closing = routeLeg(network, time, s2, s0);
+    const draft = draftRoute(network, city.edges.kind, stops, legs, closing, true);
+    if (line === undefined || draft === undefined) {
+      throw new Error('no path');
+    }
+    const joined = [
+      ...draft.route.edges,
+      ...(draft.pending?.edges ?? []),
+      ...(draft.closing?.edges ?? []),
+    ];
+    expect(joined).toEqual(Array.from(line.edges));
+    // The pending leg ends on the hovered stop's kerb.
+    expect(draft.pending?.edges.at(-1)).toBe(stopDirected(1, 1));
+    expect(draft.route.lanes.length).toBe(2 * draft.route.edges.length);
+  });
+
+  test('buses keep to the kerb lane, and take the inner lane before a left turn on 2-lane streets', () => {
+    const city = ladder();
+    const network = new RoadNetwork(city);
+    // Eastbound 0 → 1, then left (north) up 1 → 4, then round. All one-lane in tinyCity.
+    const path = {
+      edges: Int32Array.of(0, 10, 5, 9),
+      visitStop: Int32Array.of(0),
+      visitSeg: Int32Array.of(0),
+      visitAlong: Float64Array.of(10),
+    };
+    const narrow = busLanes(network, city.edges.kind, path);
+    expect(Array.from(narrow)).toEqual(Array.from({ length: 8 }, () => narrow[0]));
+    const wide = busLanes(network, new Uint8Array(7).fill(StreetKind.avenue), path);
+    const kerb = kerbLane(StreetKind.avenue);
+    const inner = innerLane(StreetKind.avenue);
+    expect(inner).toBeLessThan(kerb);
+    // 0 → 1 then up 1 → 4 is a left turn: inner lane leaving edge 0.
+    expect(wide[0]).toBeCloseTo(kerb, 5);
+    expect(wide[1]).toBeCloseTo(inner, 5);
+    expect(wide[2]).toBeCloseTo(kerb, 5);
   });
 
   test('stops that roads cannot join give no path', () => {

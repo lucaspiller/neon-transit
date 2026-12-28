@@ -2,6 +2,7 @@ import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
   SECONDS_PER_TICK,
   STREET_WIDTH,
+  laneAt,
   stopDirected,
   TICKS_PER_HOUR,
   TICKS_PER_SECOND,
@@ -28,6 +29,7 @@ import {
   climbShare,
   copyBuses,
   legSeconds,
+  busLanes,
   pathStarts,
   planLinePath,
   PLANNED_DWELL,
@@ -70,7 +72,8 @@ export interface TransitHost {
   /** Current car speed on a directed edge for its load, m/s. */
   carSpeedOn(d: number): number;
   /** Where a vehicle this far into a directed edge is drawn. */
-  place(d: number, along: number): VehiclePlace;
+  /** Where a vehicle is drawn `along` metres into d, `offset` metres right of the centre line. */
+  place(d: number, along: number, offset: number): VehiclePlace;
   /** Wake a citizen at a tick (they're also woken early only if rescheduled). */
   schedule(c: number, tick: number): void;
   /** Send a citizen walking from a street node to their destination. */
@@ -117,6 +120,12 @@ export interface LineView {
   readonly points: Float32Array;
   /** Directed edges in order (2e runs from → to); the last runs into the first. */
   readonly edges: Int32Array;
+  /**
+   * Per edge of `edges`, metres right of the centre line the buses drive
+   * entering and leaving it (core's laneAt for in between): the kerb lane,
+   * the inner one before a left turn on a 2-lane street.
+   */
+  readonly lanes: Float32Array;
 }
 
 /** The player's network as plain data; `version` changes whenever any of it does. */
@@ -161,7 +170,8 @@ export class BusNetwork {
   private readonly queues = new Map<number, number[]>();
   /** Riders per bus id, by citizen. Rebuilt from citizens on load. */
   private readonly riders = new Map<number, number[]>();
-  private readonly paths = new Map<number, { starts: Float64Array }>();
+  /** Per line: metres to the start of each path edge, and its lanes (busLanes). */
+  private readonly paths = new Map<number, { starts: Float64Array; lanes: Float32Array }>();
   private headways = new Map<number, { headway: number; roundTrip: number }>();
   private notices: string[] = [];
   private version = 1;
@@ -178,7 +188,7 @@ export class BusNetwork {
     this.moneyNow = snapshot.money;
     this.statsNow = { ...snapshot.stats };
     for (const line of this.lines) {
-      this.paths.set(line.id, { starts: pathStarts(host.network, line.path) });
+      this.paths.set(line.id, this.pathInfo(line.path));
     }
     const ctz = host.citizens;
     for (let c = 0; c < ctz.count; c++) {
@@ -219,6 +229,11 @@ export class BusNetwork {
         );
       })
     );
+  }
+
+  private pathInfo(path: LinePath): { starts: Float64Array; lanes: Float32Array } {
+    const net = this.host.network;
+    return { starts: pathStarts(net, path), lanes: busLanes(net, this.host.city.edges.kind, path) };
   }
 
   get money(): number {
@@ -348,7 +363,7 @@ export class BusNetwork {
       path,
     };
     this.lines.push(line);
-    this.paths.set(id, { starts: pathStarts(this.host.network, path) });
+    this.paths.set(id, this.pathInfo(path));
     this.changed();
     return true;
   }
@@ -376,7 +391,7 @@ export class BusNetwork {
     this.dropBuses(line.id, count, false);
     const updated: LineState = { ...line, stops: withoutRepeats(stopIds), path };
     this.lines = this.lines.map((l) => (l.id === line.id ? updated : l));
-    this.paths.set(line.id, { starts: pathStarts(this.host.network, path) });
+    this.paths.set(line.id, this.pathInfo(path));
     this.addBuses(updated, count, false);
     return true;
   }
@@ -1060,6 +1075,9 @@ export class BusNetwork {
         roundTrip: timing?.roundTrip ?? Infinity,
         points,
         edges: Int32Array.from(edges),
+        lanes: (
+          this.paths.get(l.id)?.lanes ?? busLanes(net, this.host.city.edges.kind, l.path)
+        ).slice(),
       };
     });
     this.view = {
@@ -1097,9 +1115,19 @@ export class BusNetwork {
       busDwelling: new Uint8Array(n),
     };
     for (let i = 0; i < n; i++) {
-      const path = this.lineById(b.line[i] ?? -1)?.path;
-      const d = path?.edges[b.seg[i] ?? 0] ?? 0;
-      const place = this.host.place(d, b.along[i] ?? 0);
+      const line = b.line[i] ?? -1;
+      const path = this.lineById(line)?.path;
+      const seg = b.seg[i] ?? 0;
+      const d = path?.edges[seg] ?? 0;
+      const along = b.along[i] ?? 0;
+      const lanes = this.paths.get(line)?.lanes;
+      const offset = laneAt(
+        lanes?.[2 * seg] ?? 0,
+        lanes?.[2 * seg + 1] ?? 0,
+        along,
+        this.host.network.lengthOf(d),
+      );
+      const place = this.host.place(d, along, offset);
       out.busX[i] = place.x;
       out.busY[i] = place.y;
       out.busZ[i] = place.z;

@@ -78,10 +78,10 @@ describe('stopSide', () => {
     edges: { from: new Int32Array([0]), to: new Int32Array([1]) },
   } as unknown as Pick<City, 'nodes' | 'edges'>;
 
-  it('south of an eastbound street is its right kerb, north its left, the line itself right', () => {
+  it('south of an eastbound street is its right kerb, north its left, the line itself left', () => {
     expect(stopSide(street, 0, 50, -5)).toBe(1);
     expect(stopSide(street, 0, 50, 5)).toBe(-1);
-    expect(stopSide(street, 0, 50, 0)).toBe(1);
+    expect(stopSide(street, 0, 50, 0)).toBe(-1);
     expect(stopDirected(0, 1)).toBe(0);
     expect(stopDirected(0, -1)).toBe(1);
   });

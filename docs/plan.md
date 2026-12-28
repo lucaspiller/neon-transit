@@ -304,8 +304,9 @@ A line calls at its stops in order, then drives from the last back to the first 
 
 **What the 3D city draws.** The same network, in `TransitLayer` (`render-3d/src/transit.ts`), which reads the worker's output like the map does and only rebuilds meshes when `transit.version` changes:
 
-- Each line is a glowing band down the middle of every street it drives, in its colour. Lines sharing a street sit side by side, and the others dim when one is selected.
-- Every stop gets a shelter (on both kerbs until the layer reads `StopView.side`) and a ring on the road that grows with the queue. The selected stop's ring is pink.
+- Each line is a band in its colour in the lane the buses drive, one per direction, with dark arrows sliding the way the buses go (Cities in Motion style). Lines sharing a lane split it, and the others dim when one is selected. The band stays under the bloom threshold so the arrows read.
+- Every stop gets a shelter on its kerb (`StopView.dir`, the directed edge it serves; both kerbs for a stop with none) and a ring on the road that grows with the queue. The selected stop's ring is pink.
+- With the Stop or Line tool over a street, a shelter follows the cursor on the kerb it's nearer, so you can see where the stop will go.
 - Buses are the `bus` asset in their line's livery, one instanced set per line, gliding between outputs like the cars do. A bus standing at a stop keeps the way it faced.
 - The line being drawn is dashed, straight between its stops, and shows through buildings, since it doesn't follow the streets until it's made.
 - People waiting are standing walkers (agent kind 4) in the agent layer.

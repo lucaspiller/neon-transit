@@ -6,6 +6,7 @@ import type {
   CityScene,
   OverlayState,
   SkyGlow,
+  StopGhost,
   TransitDraft,
   TransitFrame,
   TransitSelection,
@@ -162,6 +163,11 @@ export class CityView {
   setDraft(draft: TransitDraft | undefined): void {
     this.draft = draft;
     this.current?.transit.setDraft(draft);
+  }
+
+  /** The stop the Stop tool would place under the cursor, if any. */
+  setGhost(ghost: StopGhost | undefined): void {
+    this.current?.transit.setGhost(ghost);
   }
 
   setSelection(selection: TransitSelection): void {

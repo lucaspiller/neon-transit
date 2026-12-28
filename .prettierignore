@@ -4,3 +4,5 @@ coverage
 yarn.lock
 .worktrees
 docs/local
+saves/*.json
+docs/plan.md

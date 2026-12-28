@@ -7,7 +7,6 @@ export const SECONDS_PER_TICK = 1 / TICKS_PER_SECOND;
 export const REAL_SECONDS_PER_DAY = 600;
 export const TICKS_PER_DAY = REAL_SECONDS_PER_DAY * TICKS_PER_SECOND;
 export const TICKS_PER_HOUR = TICKS_PER_DAY / 24;
-const TICKS_PER_MINUTE = TICKS_PER_HOUR / 60;
 
 /** "Day 1 08:00" for a tick counted from midnight of day 1. */
 export function formatClock(tick: number): string {
@@ -17,7 +16,8 @@ export function formatClock(tick: number): string {
 
 /** "08:00" for a tick. */
 export function formatTimeOfDay(tick: number): string {
-  const minutes = Math.floor((tick % TICKS_PER_DAY) / TICKS_PER_MINUTE);
+  // Multiply before dividing: ticks per minute is 8.33..., and dividing by it first rounds 08:00 down to 07:59.
+  const minutes = Math.floor(((tick % TICKS_PER_DAY) * 60) / TICKS_PER_HOUR);
   const hh = String(Math.floor(minutes / 60)).padStart(2, '0');
   const mm = String(minutes % 60).padStart(2, '0');
   return `${hh}:${mm}`;
@@ -34,7 +34,8 @@ export function parseTimeOfDay(text: string): number | undefined {
   if (hours > 23 || minutes > 59) {
     return undefined;
   }
-  return Math.round((hours * 60 + minutes) * TICKS_PER_MINUTE);
+  // The first tick that falls in that minute.
+  return Math.ceil(((hours * 60 + minutes) * TICKS_PER_HOUR) / 60);
 }
 
 /** The first tick at or after `fromTick` that falls on the given time of day. */

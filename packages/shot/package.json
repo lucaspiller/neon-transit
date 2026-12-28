@@ -1,0 +1,19 @@
+{
+  "name": "@neon-transit/shot",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@neon-transit/core": "workspace:*",
+    "@neon-transit/sim": "workspace:*",
+    "playwright": "^1.66.1",
+    "vite": "^8.4.6"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "typescript7": "npm:typescript@7.1.2"
+  }
+}

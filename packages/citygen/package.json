@@ -1,0 +1,16 @@
+{
+  "name": "@neon-transit/citygen",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@neon-transit/core": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript7": "npm:typescript@7.1.2"
+  }
+}

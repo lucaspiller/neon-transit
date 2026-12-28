@@ -1,0 +1,17 @@
+{
+  "name": "@neon-transit/sim",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@neon-transit/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@neon-transit/citygen": "workspace:*",
+    "typescript7": "npm:typescript@7.1.2"
+  }
+}

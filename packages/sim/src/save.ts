@@ -75,7 +75,11 @@ export function decodeSave(text: string): Save {
 /** Adds what G3 added: the bus fields on citizens (nobody's on a bus) and an empty network. */
 function fromVersion3(sim: SimSnapshot): SimSnapshot {
   const count = sim.citizens.count;
-  const none = (): Int32Array => new Int32Array(count).fill(-1);
+  const none = (): Int32Array<ArrayBuffer> => {
+    const array = new Int32Array(count);
+    array.fill(-1);
+    return array;
+  };
   return {
     ...sim,
     citizens: { ...sim.citizens, stop: none(), line: none(), alight: none(), bus: none() },

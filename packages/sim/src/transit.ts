@@ -221,7 +221,8 @@ export function planLinePath(
     return found;
   };
   // Per visit and side (0: along the edge's from → to, 1: against it).
-  const edgeOf = (k: number, side: number): number => 2 * (byId.get(visits[k] ?? 0)?.edge ?? 0) + side;
+  const edgeOf = (k: number, side: number): number =>
+    2 * (byId.get(visits[k] ?? 0)?.edge ?? 0) + side;
   const alongOf = (k: number, side: number): number => {
     const stop = byId.get(visits[k] ?? 0);
     return stop === undefined ? 0 : stopAlong(network, stop, edgeOf(k, side));
@@ -419,6 +420,40 @@ export function legSeconds(
     legs[k] = total + part(ts, ta);
   }
   return legs;
+}
+
+/**
+ * Whether a bus at visit v is going the right way for a stop: no other
+ * visit to the same stop on the line gets there sooner. Only there-and-back
+ * lines visit a stop twice, once each way. `starts` is from pathStarts.
+ */
+export function isNearerPass(
+  path: LinePath,
+  starts: Float64Array,
+  v: number,
+  toStop: number,
+): boolean {
+  const K = path.visitStop.length;
+  const total = starts[path.edges.length] ?? 0;
+  const at = (k: number): number =>
+    (starts[path.visitSeg[k] ?? 0] ?? 0) + (path.visitAlong[k] ?? 0);
+  const metresTo = (from: number): number => {
+    for (let step = 1; step < K; step++) {
+      const k = (from + step) % K;
+      if (path.visitStop[k] === toStop) {
+        const d = at(k) - at(from);
+        return d > 0 ? d : d + total;
+      }
+    }
+    return Infinity;
+  };
+  const here = metresTo(v);
+  for (let k = 0; k < K; k++) {
+    if (k !== v && path.visitStop[k] === path.visitStop[v] && metresTo(k) < here) {
+      return false;
+    }
+  }
+  return here < Infinity;
 }
 
 // --- Routes ---

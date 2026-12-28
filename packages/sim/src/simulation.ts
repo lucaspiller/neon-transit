@@ -11,7 +11,7 @@ import {
   TICKS_PER_HOUR,
   TICKS_PER_SECOND,
 } from '@neon-transit/core';
-import type { BusOutput, Economy, TransitHost, TransitView } from './bus-network.ts';
+import type { BusOutput, Economy, TransitHost, TransitView, VehiclePlace } from './bus-network.ts';
 import { BusNetwork } from './bus-network.ts';
 import { directWalkSeconds, journeyCosts, modeShares, parkingPenalty } from './choice.ts';
 import type { Citizens } from './citizens.ts';
@@ -239,7 +239,10 @@ export class Simulation {
       };
       this.nextRouteTick = snapshot.nextRouteTick;
     }
-    this.transit = new BusNetwork(this.transitHost(), snapshot?.transit ?? emptyTransit(START_MONEY));
+    this.transit = new BusNetwork(
+      this.transitHost(),
+      snapshot?.transit ?? emptyTransit(START_MONEY),
+    );
     this.routes = this.build(this.routeInputs);
     this.planner = new Planner(this.citizens, this.zones, this.rng, () => this.routes);
     const ctz = this.citizens;
@@ -456,8 +459,7 @@ export class Simulation {
       let z: number;
       let heading = 0;
       if (phase === Phase.wait) {
-        [x, y] = this.transit.stopPosition(ctz.stop[c] ?? -1);
-        z = heightAt(this.city, x, y);
+        ({ x, y, z } = this.placeWaiting(c));
       } else if (phase === Phase.doorOut || phase === Phase.doorIn) {
         const lot = phase === Phase.doorOut ? (ctz.lot[c] ?? 0) : (ctz.dest[c] ?? 0);
         let ox: number;
@@ -507,10 +509,10 @@ export class Simulation {
         phase === Phase.wait
           ? AgentKind.waiting
           : phase !== Phase.drive
-          ? AgentKind.walker
-          : (ctz.wait[c] ?? 0) > 0
-            ? AgentKind.stuckCar
-            : AgentKind.car;
+            ? AgentKind.walker
+            : (ctz.wait[c] ?? 0) > 0
+              ? AgentKind.stuckCar
+              : AgentKind.car;
       n++;
     }
 
@@ -622,6 +624,59 @@ export class Simulation {
    * from the tail junction's stop line to the head junction's, so nothing
    * waits or appears in the middle of a cross street.
    */
+  /**
+   * Where a vehicle `along` metres into directed edge d is drawn: in its
+   * lane, short of the junctions, on the street surface. Buses use it.
+   */
+  private placeVehicle(d: number, along: number): VehiclePlace {
+    const net = this.network;
+    const a = net.tail[d] ?? 0;
+    const b = net.head[d] ?? 0;
+    const ax = net.x(a);
+    const ay = net.y(a);
+    const dx = net.x(b) - ax;
+    const dy = net.y(b) - ay;
+    const len = Math.hypot(dx, dy) || 1;
+    const span = this.drawSpan(d);
+    const share = Math.min(Math.max(along / net.lengthOf(d), 0), 1);
+    const t = (span.start + share * (span.end - span.start)) / len;
+    const street = d >> 1;
+    const half = STREET_WIDTH[(this.city.edges.kind[street] ?? 0) as StreetKind] / 2;
+    const side = -Math.min(CAR_LANE_OFFSET, half / 2);
+    const x = ax + dx * t - (dy / len) * side;
+    const y = ay + dy * t + (dx / len) * side;
+    const bridge = ((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) !== 0;
+    const nodeZ = this.city.nodes.z;
+    const az = nodeZ[a] ?? 0;
+    const z = bridge ? az + ((nodeZ[b] ?? 0) - az) * t : groundAt(this.city, x, y);
+    return { x, y, z, heading: Math.atan2(dy, dx) };
+  }
+
+  /** Someone waiting at a stop: on a pavement by it, spread along the kerb so a crowd reads as one. */
+  private placeWaiting(c: number): { x: number; y: number; z: number } {
+    const net = this.network;
+    const stop = this.transit.stopById(this.citizens.stop[c] ?? -1);
+    if (stop === undefined) {
+      return { x: 0, y: 0, z: 0 };
+    }
+    const d = 2 * stop.edge;
+    const a = net.tail[d] ?? 0;
+    const b = net.head[d] ?? 0;
+    const ax = net.x(a);
+    const ay = net.y(a);
+    const dx = net.x(b) - ax;
+    const dy = net.y(b) - ay;
+    const len = Math.hypot(dx, dy) || 1;
+    const half = STREET_WIDTH[(this.city.edges.kind[stop.edge] ?? 0) as StreetKind] / 2;
+    const side = (c & 1) === 1 ? half + PAVEMENT_OFFSET : -half - PAVEMENT_OFFSET;
+    // Up to 6 m either side of the stop, by citizen.
+    const spread = ((Math.imul(c, 0x9e3779b1) >>> 0) / 0x100000000 - 0.5) * 12;
+    const t = Math.min(Math.max(stop.t + spread / len, 0), 1);
+    const x = ax + dx * t - (dy / len) * side;
+    const y = ay + dy * t + (dx / len) * side;
+    return { x, y, z: groundAt(this.city, x, y) };
+  }
+
   private drawSpan(e: number): { start: number; end: number } {
     const net = this.network;
     const a = net.tail[e] ?? 0;
@@ -717,6 +772,7 @@ export class Simulation {
         return sim.routes;
       },
       carSpeedOn: (d) => this.carSpeedOn(d),
+      place: (d, along) => this.placeVehicle(d, along),
       schedule: (c, tick) => {
         this.schedule(c, tick);
       },
@@ -783,12 +839,7 @@ export class Simulation {
   }
 
   private build(inputs: RouteInputs): RouteTable {
-    return buildRouteTable(
-      this.network,
-      this.zones,
-      inputs,
-      this.transit.inputs(inputs.driveTime),
-    );
+    return buildRouteTable(this.network, this.zones, inputs, this.transit.inputs(inputs.driveTime));
   }
 
   /** The route table in use. */

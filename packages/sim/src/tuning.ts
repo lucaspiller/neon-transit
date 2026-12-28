@@ -163,8 +163,6 @@ export const BUS_CAR_EQUIVALENT = 2;
 export const DWELL_BASE = 4 / MOVEMENT_SPEED;
 /** ...plus this per passenger getting on or off. */
 export const DWELL_PER_PASSENGER = 1.2 / MOVEMENT_SPEED;
-/** Kerb offset of a moving bus, the same as a car's. */
-export const BUS_OFFSET = 2.5;
 /** A stop snaps to the nearest street within this many metres; further away the click is refused. */
 export const STOP_SNAP = 60;
 /** Lines take their colour from this list in turn. */

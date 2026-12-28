@@ -22,6 +22,7 @@ import {
   busFreeSpeed,
   climbShare,
   copyBuses,
+  isNearerPass,
   legSeconds,
   pathStarts,
   planLinePath,
@@ -33,7 +34,6 @@ import {
   BUS_CAR_EQUIVALENT,
   BUS_COST,
   BUS_HOURLY_COST,
-  BUS_OFFSET,
   BUS_RESALE,
   BUS_TOP_SPEED,
   CREDIT_LIMIT,
@@ -64,10 +64,19 @@ export interface TransitHost {
   readonly routes: RouteTable;
   /** Current car speed on a directed edge for its load, m/s. */
   carSpeedOn(d: number): number;
+  /** Where a vehicle this far into a directed edge is drawn. */
+  place(d: number, along: number): VehiclePlace;
   /** Wake a citizen at a tick (they're also woken early only if rescheduled). */
   schedule(c: number, tick: number): void;
   /** Send a citizen walking from a street node to their destination. */
   walkOn(c: number, node: number): void;
+}
+
+export interface VehiclePlace {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly heading: number;
 }
 
 /** A stop as the views draw it. */
@@ -293,7 +302,14 @@ export class BusNetwork {
     }
     const id = this.nextLineId++;
     const colour = LINE_COLOURS[id % LINE_COLOURS.length] ?? 0xffffff;
-    const line: LineState = { id, colour, stops: withoutRepeats(stopIds), loop, fare: DEFAULT_FARE, path };
+    const line: LineState = {
+      id,
+      colour,
+      stops: withoutRepeats(stopIds),
+      loop,
+      fare: DEFAULT_FARE,
+      path,
+    };
     this.lines.push(line);
     this.paths.set(id, { starts: pathStarts(this.host.network, path) });
     this.changed();
@@ -494,7 +510,9 @@ export class BusNetwork {
 
   /** Takes the line's newest buses off the road; their riders step off and walk on. */
   private dropBuses(line: number, count: number, sell: boolean): void {
-    const slots = this.busesOn(line).sort((a, b) => (this.buses.id[b] ?? 0) - (this.buses.id[a] ?? 0));
+    const slots = this.busesOn(line).sort(
+      (a, b) => (this.buses.id[b] ?? 0) - (this.buses.id[a] ?? 0),
+    );
     const gone = new Set(slots.slice(0, count));
     if (gone.size === 0) {
       return;
@@ -610,9 +628,8 @@ export class BusNetwork {
     }
     const nextSeg = (seg + 1) % P;
     const next = path.edges[nextSeg] ?? 0;
-    let waited = 0;
     if ((host.load[next] ?? 0) >= (net.capacity[next] ?? 0) && next !== d) {
-      waited = (b.wait[i] ?? 0) + 1;
+      const waited = (b.wait[i] ?? 0) + 1;
       b.wait[i] = waited;
       if (waited % seconds(STUCK_PUSH) !== 0) {
         return;
@@ -685,37 +702,9 @@ export class BusNetwork {
     b.flags[i] = sameSegAhead ? flags & ~BusFlag.served : flags | BusFlag.served;
   }
 
-  /**
-   * Whether a bus at visit v is going the right way for a stop: no other
-   * visit to the same stop on the line gets there sooner. Only there-and-back
-   * lines visit a stop twice, once each way.
-   */
   private rightWay(line: LineState, v: number, toStop: number): boolean {
-    const { path } = line;
     const starts = this.paths.get(line.id)?.starts;
-    if (starts === undefined) {
-      return true;
-    }
-    const K = path.visitStop.length;
-    const total = starts[path.edges.length] ?? 0;
-    const at = (k: number): number => (starts[path.visitSeg[k] ?? 0] ?? 0) + (path.visitAlong[k] ?? 0);
-    const metresTo = (from: number): number => {
-      for (let step = 1; step < K; step++) {
-        const k = (from + step) % K;
-        if (path.visitStop[k] === toStop) {
-          const d = at(k) - at(from);
-          return d > 0 ? d : d + total;
-        }
-      }
-      return Infinity;
-    };
-    const here = metresTo(v);
-    for (let k = 0; k < K; k++) {
-      if (k !== v && path.visitStop[k] === path.visitStop[v] && metresTo(k) < here) {
-        return false;
-      }
-    }
-    return here < Infinity;
+    return starts === undefined || isNearerPass(line.path, starts, v, toStop);
   }
 
   /** Off the bus at a stop: change to another line if the route table says so, else walk on. */
@@ -874,7 +863,11 @@ export class BusNetwork {
 
   private enqueue(c: number, stopId: number): void {
     const ctz = this.host.citizens;
-    insertSorted(this.listFor(this.queues, stopId), c, (a, z) => (ctz.legStart[a] ?? 0) - (ctz.legStart[z] ?? 0));
+    insertSorted(
+      this.listFor(this.queues, stopId),
+      c,
+      (a, z) => (ctz.legStart[a] ?? 0) - (ctz.legStart[z] ?? 0),
+    );
   }
 
   private listFor(map: Map<number, number[]>, key: number): number[] {
@@ -903,7 +896,11 @@ export class BusNetwork {
     return stop === undefined ? 0 : stopNode(this.host.network, stop);
   }
 
-  /** Where a waiting passenger stands. */
+  stopById(id: number): StopState | undefined {
+    return this.stops.find((s) => s.id === id);
+  }
+
+  /** Where a stop stands on its street's centre line. */
   stopPosition(stopId: number): [number, number] {
     const stop = this.stops.find((s) => s.id === stopId);
     if (stop === undefined) {
@@ -975,7 +972,8 @@ export class BusNetwork {
       const edges = l.path.edges;
       const points = new Float32Array((edges.length + 1) * 3);
       for (let i = 0; i <= edges.length; i++) {
-        const node = i < edges.length ? (net.tail[edges[i] ?? 0] ?? 0) : (net.tail[edges[0] ?? 0] ?? 0);
+        const node =
+          i < edges.length ? (net.tail[edges[i] ?? 0] ?? 0) : (net.tail[edges[0] ?? 0] ?? 0);
         points[3 * i] = net.x(node);
         points[3 * i + 1] = net.y(node);
         points[3 * i + 2] = z[node] ?? 0;
@@ -1000,7 +998,7 @@ export class BusNetwork {
 
   /** People waiting at each stop, in transitView().stops order. */
   waiting(out?: Uint16Array): Uint16Array {
-    const counts = out !== undefined && out.length === this.stops.length ? out : new Uint16Array(this.stops.length);
+    const counts = out?.length === this.stops.length ? out : new Uint16Array(this.stops.length);
     this.stops.forEach((s, i) => {
       counts[i] = Math.min(this.queues.get(s.id)?.length ?? 0, 0xffff);
     });
@@ -1010,8 +1008,6 @@ export class BusNetwork {
   /** Bus positions and loads for the views. */
   busOutput(): BusOutput {
     const b = this.buses;
-    const net = this.host.network;
-    const z = this.host.city.nodes.z;
     const n = b.count;
     const out: BusOutput = {
       busCount: n,
@@ -1028,19 +1024,11 @@ export class BusNetwork {
     for (let i = 0; i < n; i++) {
       const path = this.lineById(b.line[i] ?? -1)?.path;
       const d = path?.edges[b.seg[i] ?? 0] ?? 0;
-      const ta = net.tail[d] ?? 0;
-      const hb = net.head[d] ?? 0;
-      const ax = net.x(ta);
-      const ay = net.y(ta);
-      const dx = net.x(hb) - ax;
-      const dy = net.y(hb) - ay;
-      const t = Math.min((b.along[i] ?? 0) / net.lengthOf(d), 1);
-      const len = Math.hypot(dx, dy) || 1;
-      out.busX[i] = ax + dx * t + (dy / len) * BUS_OFFSET;
-      out.busY[i] = ay + dy * t - (dx / len) * BUS_OFFSET;
-      const za = z[ta] ?? 0;
-      out.busZ[i] = za + ((z[hb] ?? 0) - za) * t;
-      out.busHeading[i] = Math.atan2(dy, dx);
+      const place = this.host.place(d, b.along[i] ?? 0);
+      out.busX[i] = place.x;
+      out.busY[i] = place.y;
+      out.busZ[i] = place.z;
+      out.busHeading[i] = place.heading;
       out.busDwelling[i] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
     }
     return out;
@@ -1069,7 +1057,11 @@ export class BusNetwork {
     }
     h.number(this.lines.length);
     for (const l of this.lines) {
-      h.number(l.id).number(l.colour).number(l.loop ? 1 : 0).number(l.fare).number(l.stops.length);
+      h.number(l.id)
+        .number(l.colour)
+        .number(l.loop ? 1 : 0)
+        .number(l.fare)
+        .number(l.stops.length);
       for (const s of l.stops) {
         h.number(s);
       }
@@ -1106,7 +1098,11 @@ export interface BusOutput {
 }
 
 /** Keeps a list sorted by `compare`, then by value. */
-function insertSorted(list: number[], value: number, compare: (a: number, b: number) => number): void {
+function insertSorted(
+  list: number[],
+  value: number,
+  compare: (a: number, b: number) => number,
+): void {
   let at = list.length;
   while (at > 0) {
     const prev = list[at - 1] ?? 0;

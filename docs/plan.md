@@ -255,15 +255,15 @@ Each of these is one command with short, fixed-format output, so a check costs a
 
 | Command | What it does | Arrives |
 | --- | --- | --- |
-| `pnpm check` | Types, lint, unit tests. The thing to run before every commit | G0 |
-| `pnpm sim <save> --hours 6` | Runs the simulation in Node from a save and prints a metrics table: ridership, mode share, average journey time, income, stranded passengers | G0 |
-| `pnpm shot map <save>` | PNG of the 2D map, with optional overlays and a time of day | G0 |
-| `pnpm fixtures` | Rebuilds the fixture saves from their recipes | G1 |
-| `pnpm golden` | Re-runs the reference saves and sheets, reports only what changed | G1 |
-| `pnpm replay <recipe> --days 5` | Replays a recorded command script on its seed. Used for balance and for catching crashes in long runs | G3 |
-| `pnpm shot play <save> <script>` | Drives the real game page: loads a save, replays scripted clicks and keys, screenshots named moments. For UI and tool testing | G3 |
-| `pnpm shot asset <name> --sheet 20` | Contact sheet or turntable of a generator | V1 |
-| `pnpm shot city <save> --view overview` | PNG of the 3D city from a named camera | V2 |
+| `yarn check` | Types, lint, unit tests. The thing to run before every commit | G0 |
+| `yarn sim <save> --hours 6` | Runs the simulation in Node from a save and prints a metrics table: ridership, mode share, average journey time, income, stranded passengers | G0 |
+| `yarn shot map <save>` | PNG of the 2D map, with optional overlays and a time of day | G0 |
+| `yarn fixtures` | Rebuilds the fixture saves from their recipes | G1 |
+| `yarn golden` | Re-runs the reference saves and sheets, reports only what changed | G1 |
+| `yarn replay <recipe> --days 5` | Replays a recorded command script on its seed. Used for balance and for catching crashes in long runs | G3 |
+| `yarn shot play <save> <script>` | Drives the real game page: loads a save, replays scripted clicks and keys, screenshots named moments. For UI and tool testing | G3 |
+| `yarn shot asset <name> --sheet 20` | Contact sheet or turntable of a generator | V1 |
+| `yarn shot city <save> --view overview` | PNG of the 3D city from a named camera | V2 |
 
 There's no bot that designs networks. Planning a sensible network for an arbitrary city is a project of its own, and replaying recorded sessions covers balance and soak testing.
 

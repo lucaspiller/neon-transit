@@ -2,6 +2,7 @@ import type { RngState } from '@neon-transit/core';
 import { CentreStyle, nextFloat, nextRange, StreetFlag, StreetKind } from '@neon-transit/core';
 import type { Centre } from './centres.ts';
 import type { Fields } from './fields.ts';
+import { MAX_BUILD_SLOPE } from './fields.ts';
 import type { Graph } from './graph.ts';
 import { growStep } from './insert.ts';
 import { MinHeap } from './terrain.ts';
@@ -21,6 +22,8 @@ interface Tip {
   dir: number;
   kind: number;
   depth: number;
+  /** Started by refill: carries on wherever density is above STOP, at the narrowest gap. */
+  fill?: true;
 }
 
 interface Style {
@@ -42,6 +45,14 @@ const MARGIN = 4;
 const OUTER_GAP = 30;
 /** Density below which growth stops (plus a random 0 to 0.1). */
 const STOP = 0.06;
+/** Rounds of restarting growth towards land left far from any street. */
+const REFILL_ROUNDS = 3;
+/** Grid step of the search for such land, metres. */
+const REFILL_STEP = 50;
+/** Land this far from every street counts as left out, metres. */
+const REFILL_GAP = 120;
+/** How far away the street a new one starts from may be, metres. */
+const REFILL_REACH = 400;
 
 export function growStreets(
   rng: RngState,
@@ -117,71 +128,132 @@ export function growStreets(
   }
 
   let budget = 40000;
-  while (heap.size > 0 && budget-- > 0) {
-    const tip = tips[heap.pop()];
-    if (tip === undefined) {
-      continue;
+  for (let round = 0; round <= REFILL_ROUNDS; round++) {
+    if (round > 0 && !refill(g, f, density, push)) {
+      break;
     }
-    const fx = g.x[tip.node] ?? 0;
-    const fy = g.y[tip.node] ?? 0;
-    const dens = density(fx, fy);
-    // Thin density stops growth, softly.
-    if (dens < STOP + nextFloat(rng) * 0.1) {
-      continue;
-    }
-    const style = styleAt(fx, fy);
-    let dir = tip.dir + nextRange(rng, -style.wander, style.wander);
-    if (style.grid !== undefined) {
-      dir = snapToGrid(dir, style.grid, 0.6);
-    }
-    // On slopes, turn along the contour.
-    const slope = f.slope(fx, fy);
-    if (slope > 0.06) {
-      const gr = f.gradient(fx, fy);
-      const contour = Math.atan2(gr.gx, -gr.gy);
-      const along = closestHeading(dir, [contour, contour + Math.PI]);
-      const pull = Math.min((slope - 0.06) * 8, 0.85);
-      dir = blendAngle(dir, along, pull);
-    }
-    const len = nextRange(rng, style.step[0], style.step[1]);
-    let tx = fx + Math.cos(dir) * len;
-    let ty = fy + Math.sin(dir) * len;
-    if (tx < MARGIN || ty < MARGIN || tx > g.size - MARGIN || ty > g.size - MARGIN) {
-      tx = Math.min(Math.max(tx, MARGIN), g.size - MARGIN);
-      ty = Math.min(Math.max(ty, MARGIN), g.size - MARGIN);
-      if (Math.hypot(tx - fx, ty - fy) < 15) {
+    while (heap.size > 0 && budget-- > 0) {
+      const tip = tips[heap.pop()];
+      if (tip === undefined) {
         continue;
       }
-    }
-    // Thin areas get wider gaps between streets: bigger blocks, room for
-    // tram and metro later.
-    if (tooClose(g, tip.node, fx, fy, tx, ty, MIN_GAP + (1 - dens) * OUTER_GAP)) {
-      continue;
-    }
-    const kind = tip.depth > 6 && style.step[0] < 30 ? StreetKind.lane : tip.kind;
-    const step = growStep(g, f, tip.node, tx, ty, kind, len * 0.4, MIN_ANGLE);
-    if (step === undefined || step.joined) {
-      continue;
-    }
-    const heading = Math.atan2((g.y[step.node] ?? 0) - fy, (g.x[step.node] ?? 0) - fx);
-    push(
-      { node: step.node, dir: heading, kind: tip.kind, depth: tip.depth + 1 },
-      nextFloat(rng) * 0.5,
-    );
-    for (const side of [1, -1]) {
-      if (nextFloat(rng) < style.branch * (0.55 + 0.45 * dens)) {
-        push(
-          {
-            node: step.node,
-            dir: heading + side * (Math.PI / 2 + nextRange(rng, -0.25, 0.25)),
-            kind: tip.kind,
-            depth: tip.depth + 1,
-          },
-          0.5 + nextFloat(rng),
-        );
+      const fx = g.x[tip.node] ?? 0;
+      const fy = g.y[tip.node] ?? 0;
+      const dens = density(fx, fy);
+      // Thin density stops growth, softly.
+      if (dens < STOP + (tip.fill === true ? 0 : nextFloat(rng) * 0.1)) {
+        continue;
+      }
+      const style = styleAt(fx, fy);
+      let dir = tip.dir + nextRange(rng, -style.wander, style.wander);
+      if (style.grid !== undefined) {
+        dir = snapToGrid(dir, style.grid, 0.6);
+      }
+      // On slopes, turn along the contour.
+      const slope = f.slope(fx, fy);
+      if (slope > 0.06) {
+        const gr = f.gradient(fx, fy);
+        const contour = Math.atan2(gr.gx, -gr.gy);
+        const along = closestHeading(dir, [contour, contour + Math.PI]);
+        const pull = Math.min((slope - 0.06) * 8, 0.85);
+        dir = blendAngle(dir, along, pull);
+      }
+      const len = nextRange(rng, style.step[0], style.step[1]);
+      let tx = fx + Math.cos(dir) * len;
+      let ty = fy + Math.sin(dir) * len;
+      if (tx < MARGIN || ty < MARGIN || tx > g.size - MARGIN || ty > g.size - MARGIN) {
+        tx = Math.min(Math.max(tx, MARGIN), g.size - MARGIN);
+        ty = Math.min(Math.max(ty, MARGIN), g.size - MARGIN);
+        if (Math.hypot(tx - fx, ty - fy) < 15) {
+          continue;
+        }
+      }
+      // Thin areas get wider gaps between streets: bigger blocks, room for
+      // tram and metro later.
+      if (
+        tooClose(
+          g,
+          tip.node,
+          fx,
+          fy,
+          tx,
+          ty,
+          MIN_GAP + (tip.fill === true ? 0 : (1 - dens) * OUTER_GAP),
+        )
+      ) {
+        continue;
+      }
+      const kind = tip.depth > 6 && style.step[0] < 30 ? StreetKind.lane : tip.kind;
+      const step = growStep(g, f, tip.node, tx, ty, kind, len * 0.4, MIN_ANGLE);
+      if (step === undefined || step.joined) {
+        continue;
+      }
+      const heading = Math.atan2((g.y[step.node] ?? 0) - fy, (g.x[step.node] ?? 0) - fx);
+      push(
+        {
+          node: step.node,
+          dir: heading,
+          kind: tip.kind,
+          depth: tip.depth + 1,
+          ...(tip.fill === true ? { fill: true as const } : {}),
+        },
+        nextFloat(rng) * 0.5,
+      );
+      for (const side of [1, -1]) {
+        if (nextFloat(rng) < style.branch * (0.55 + 0.45 * dens)) {
+          push(
+            {
+              node: step.node,
+              dir: heading + side * (Math.PI / 2 + nextRange(rng, -0.25, 0.25)),
+              kind: tip.kind,
+              depth: tip.depth + 1,
+            },
+            0.5 + nextFloat(rng),
+          );
+        }
       }
     }
   }
+}
+
+/**
+ * Growth runs out of tips before it reaches every corner: most die because
+ * they'd run too close beside another street, and a wedge of hillside can
+ * end up with no street growing towards it. Buildable land far from any
+ * street gets a new street started from the nearest node, heading its way.
+ * Returns whether any were started.
+ */
+function refill(
+  g: Graph,
+  f: Fields,
+  density: (x: number, y: number) => number,
+  push: (tip: Tip, delay: number) => void,
+): boolean {
+  const targets: [number, number][] = [];
+  const used = new Set<number>();
+  for (let y = REFILL_STEP / 2; y < g.size; y += REFILL_STEP) {
+    for (let x = REFILL_STEP / 2; x < g.size; x += REFILL_STEP) {
+      if (
+        f.water(x, y) ||
+        f.reserved(x, y) ||
+        f.slope(x, y) > MAX_BUILD_SLOPE ||
+        density(x, y) < STOP ||
+        g.nearestEdge(x, y, REFILL_GAP) !== undefined ||
+        targets.some(([tx, ty]) => Math.hypot(tx - x, ty - y) < REFILL_GAP)
+      ) {
+        continue;
+      }
+      const from = g.nearestNode(x, y, REFILL_REACH, (n) => g.degree(n) === 0 || used.has(n));
+      if (from < 0) {
+        continue;
+      }
+      used.add(from);
+      targets.push([x, y]);
+      const dir = Math.atan2(y - (g.y[from] ?? 0), x - (g.x[from] ?? 0));
+      push({ node: from, dir, kind: StreetKind.street, depth: 0, fill: true }, 0);
+    }
+  }
+  return targets.length > 0;
 }
 
 /** True when the segment's middle stretch runs too close beside another street. */

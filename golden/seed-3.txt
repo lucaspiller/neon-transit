@@ -1,16 +1,16 @@
 seed       3
 generator  1
-city       261df76b
-nodes      3342
-edges      4161
-blocks     812
-lots       5491
+city       c801f4e1
+nodes      3437
+edges      4270
+blocks     826
+lots       5096
 districts  10
-homes      186661
-office     8669
-industry   25381
-school     7108
-retail     49474
-leisure    3239
+homes      201135
+office     5331
+industry   16135
+school     9326
+retail     54276
+leisure    5058
 clock      Day 1 00:00
 sim        20402bc8

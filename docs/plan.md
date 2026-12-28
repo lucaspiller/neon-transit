@@ -84,7 +84,7 @@ The city is built in layers, each one reading the output of the one before. The 
 
 Target size for v1: roughly 3 by 3 km, 4,000 to 6,000 lots, 15,000 to 25,000 simulated citizens. That's a thin population for the area, and it's a budget for the simulation, so the fiction doesn't lean on the number.
 
-Generated cities are checked by a test over 200 seeds as well as by eye: the street graph is connected, every lot touches a street, no lots overlap, no sliver edges, every bridge lands at both ends and leads on into the streets, the main roads form one network that joins neighbouring districts without an absurd detour, and every city has exactly 1 airport, at least 1 park and some industry.
+Generated cities are checked by a test over 200 seeds as well as by eye: the street graph is connected, every lot touches a street, no lots overlap, no sliver edges, every bridge lands at both ends and leads on into the streets, the main roads form one network that joins neighbouring districts without an absurd detour, at most 8% of buildable land is more than 150 m from a street, and every city has exactly 1 airport, at least 1 park and some industry.
 
 I'd build stages 1 to 6 with a 2D map renderer first (PNG out). It's the fastest way to judge whether cities feel organic, and a contact sheet of 20 seeds tells you more than flying around one.
 

@@ -1,0 +1,5 @@
+hash       814e4063
+triangles  1270
+size       27.7 x 17.6 x 25.2
+lights     0
+parts      clear facade glow metal paint roof rubber sign stone

@@ -271,6 +271,21 @@ describe('validateCity', () => {
     ]);
   });
 
+  test('coverage: a street through the middle passes; one along the edge leaves land out', () => {
+    const across = (y: number): Spec => ({
+      nodes: [
+        [0, y],
+        [200, y],
+      ],
+      edges: [[0, 1]],
+    });
+    expect(checks(across(100), 'coverage')).toEqual([]);
+    // Land above y = 160 is over 150 m away: a fifth of the map.
+    expect(checks(across(5), 'coverage')).toEqual([
+      'coverage: 20.0% of buildable land is over 150 m from a street',
+    ]);
+  });
+
   test('sliver-edge: a clean square passes; short, loop, duplicate and tight-angle edges fail', () => {
     expect(checks(SQUARE, 'sliver-edge')).toEqual([]);
     const short: Spec = {

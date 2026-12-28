@@ -201,6 +201,17 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@neon-transit/assets@workspace:*, @neon-transit/assets@workspace:packages/assets":
+  version: 0.0.0-use.local
+  resolution: "@neon-transit/assets@workspace:packages/assets"
+  dependencies:
+    "@neon-transit/core": "workspace:*"
+    "@types/three": "npm:^0.188.0"
+    three: "npm:^0.188.0"
+    typescript7: "npm:typescript@7.1.2"
+  languageName: unknown
+  linkType: soft
+
 "@neon-transit/citygen@workspace:*, @neon-transit/citygen@workspace:packages/citygen":
   version: 0.0.0-use.local
   resolution: "@neon-transit/citygen@workspace:packages/citygen"
@@ -234,12 +245,29 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@neon-transit/game@workspace:packages/game"
   dependencies:
+    "@neon-transit/assets": "workspace:*"
     "@neon-transit/citygen": "workspace:*"
     "@neon-transit/core": "workspace:*"
+    "@neon-transit/render-3d": "workspace:*"
     "@neon-transit/render-map": "workspace:*"
     "@neon-transit/sim": "workspace:*"
+    "@types/three": "npm:^0.188.0"
+    three: "npm:^0.188.0"
     typescript7: "npm:typescript@7.1.2"
     vite: "npm:^8.4.6"
+  languageName: unknown
+  linkType: soft
+
+"@neon-transit/render-3d@workspace:*, @neon-transit/render-3d@workspace:packages/render-3d":
+  version: 0.0.0-use.local
+  resolution: "@neon-transit/render-3d@workspace:packages/render-3d"
+  dependencies:
+    "@neon-transit/assets": "workspace:*"
+    "@neon-transit/citygen": "workspace:*"
+    "@neon-transit/core": "workspace:*"
+    "@types/three": "npm:^0.188.0"
+    three: "npm:^0.188.0"
+    typescript7: "npm:typescript@7.1.2"
   languageName: unknown
   linkType: soft
 

@@ -1,0 +1,110 @@
+import { chimney, dish } from '../components.ts';
+import type { AssetBuild } from '../kit/build.ts';
+import { edgeFrame } from '../kit/build.ts';
+import type { Paint } from '../kit/mesh.ts';
+import { centroid, edgeLength, inset } from '../kit/polygon.ts';
+import { box, cap, loft, walls } from '../kit/shapes.ts';
+import { HEX, light, scale, srgb } from '../palette.ts';
+import { Random } from '../random.ts';
+import type { BuildingInput } from './building.ts';
+import { AssetBuilder, facadePaint, place, safeInset, sampleLot, scatter } from './building.ts';
+
+/** Render and brick colours of the outskirts, darker than the old core. */
+const WALL = [0x3a332c, 0x2f2a28, 0x3b3026, 0x2c2e30, 0x3a3430, 0x30282a];
+/** Roof tiles: dark slate, brown and a dull red. */
+const TILE = [0x1c1e24, 0x2a1d18, 0x34201a, 0x22201e];
+
+/**
+ * A house or small block of the outskirts: 1 to 3 floors, a hipped roof, a
+ * lit door and a chimney. The low, dark filler that the taller blocks stand
+ * out from.
+ */
+export function house(input: BuildingInput): AssetBuild {
+  const random = new Random(input.seed);
+  const b = new AssetBuilder();
+  const lot = input.footprint;
+  const front = input.front;
+
+  const floors = Math.max(1, Math.min(3, 1 + Math.round(input.density * 5) + random.int(0, 1)));
+  const floorH = random.range(2.8, 3.1);
+  const wallTop = floors * floorH;
+  const wall = scale(srgb(random.pick(WALL)), random.range(0.8, 1.15));
+  const paint = facadePaint(
+    wall,
+    {
+      bay: random.range(2.6, 3.4),
+      floor: floorH,
+      ground: 0,
+      winW: random.range(0.35, 0.45),
+      winH: random.range(0.45, 0.55),
+      lit: random.range(0.18, 0.38),
+    },
+    input,
+    random.seed(),
+  );
+  // Ground 0: the ground floor gets windows too.
+  b.add('facade', walls(lot, 0, wallTop, paint));
+
+  // Hipped roof: eaves overhang, then a slope up to a ridge ring.
+  const tile: Paint = { color: scale(srgb(random.pick(TILE)), random.range(0.8, 1.2)) };
+  const eaves = inset(lot, -0.35);
+  const d = safeInset(lot, random.range(2.5, 4), 0.6);
+  const ridge = inset(lot, d);
+  const rise = Math.min(4, d * random.range(0.6, 0.9));
+  b.add(
+    'roof',
+    loft(
+      [
+        { polygon: eaves, z: wallTop - 0.1 },
+        { polygon: ridge, z: wallTop + rise },
+      ],
+      tile,
+      { bottom: true, top: true },
+    ),
+  );
+
+  // Front door with a porch lamp, the brightest thing about the place.
+  const width = edgeLength(lot, front);
+  const t = random.pick([0.25, 0.5, 0.75]);
+  if (width > 3) {
+    b.add('metal', box(1, 0.08, 2.1, { color: srgb(0x1a1412) }), edgeFrame(lot, front, t, 0, 0));
+    if (random.chance(0.7)) {
+      b.add(
+        'glow',
+        box(0.2, 0.15, 0.25, { color: light(HEX.sodium, random.range(2, 3.5)) }),
+        edgeFrame(lot, front, t, 2.35, 0.1),
+      );
+    }
+  }
+
+  // A chimney through the roof, a dish on some.
+  const [cx, cy] = centroid(ridge);
+  const spots = scatter(random, inset(lot, 0.8), [0.6, 0.5], 0.2);
+  for (const [i, [x, y]] of spots.entries()) {
+    if (i === 0) {
+      b.include(
+        chimney(random, rise + random.range(0.6, 1.4)),
+        place(x, y, wallTop, random.range(0, Math.PI)),
+      );
+    } else if (random.chance(0.3)) {
+      b.include(dish(random), place(x, y, wallTop + rise * 0.3, Math.atan2(y - cy, x - cx)));
+    }
+  }
+  if (spots.length === 0) {
+    b.add('roof', cap(ridge, wallTop + rise, tile));
+  }
+  return b.build();
+}
+
+/** An outskirts lot for contact sheets. */
+export function sampleHouse(random: Random, seed: number): BuildingInput {
+  return {
+    footprint: sampleLot(random, random.range(8, 14), random.range(8, 12)),
+    front: 0,
+    density: random.range(0, 0.4),
+    use: 'homes',
+    secondUse: 'homes',
+    retail: false,
+    seed,
+  };
+}

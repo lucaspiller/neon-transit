@@ -87,7 +87,7 @@ The city is built in layers, each one reading the output of the one before. The 
 
 Target size for v1: roughly 3 by 3 km, 4,000 to 6,000 lots, 15,000 to 25,000 simulated citizens. That's a thin population for the area, and it's a budget for the simulation, so the fiction doesn't lean on the number.
 
-Generated cities are checked by a test over 200 seeds as well as by eye: the street graph is connected, every lot touches a street, no lots overlap, no sliver edges, every bridge lands at both ends and leads on into the streets, the main roads form one network that joins neighbouring districts without an absurd detour, and every city has exactly 1 airport, at least 1 park and some industry.
+Generated cities are checked by a test over 200 seeds as well as by eye: the street graph is connected, every lot touches a street, no lots overlap, no sliver edges, every bridge lands at both ends and leads on into the streets, the main roads form one network that joins neighbouring districts without an absurd detour, at most 8% of buildable land is more than 150 m from a street, and every city has exactly 1 airport, at least 1 park and some industry.
 
 I'd build stages 1 to 6 with a 2D map renderer first (PNG out). It's the fastest way to judge whether cities feel organic, and a contact sheet of 20 seeds tells you more than flying around one.
 
@@ -157,8 +157,8 @@ This is the idea doc, scoped to one game. Every asset is TypeScript source that 
 
 | Layer | What it holds |
 | --- | --- |
-| Geometry kit | Starts with primitives, bevels, extrusion of 2D shapes and polygon inset. Revolve, sweep, loft and noise deformation are added when the first asset needs them |
-| Materials | Written directly in Three.js shader nodes: noise, Voronoi, warping, ramps, tiling patterns, grime and edge-wear masks. No kit of our own on top |
+| Geometry kit | Primitives, bevelled extrusion of 2D shapes, polygon inset, walls with metre-scale UVs, revolve, loft, tube sweeps and Bézier curves. Noise deformation is added when the first asset needs it |
+| Materials | Written directly in Three.js shader nodes: noise, Voronoi, warping, ramps, tiling patterns, grime and edge-wear masks. No kit of our own on top. Per-vertex attributes carry the facade grid and window parameters, so every part with the same material merges into one mesh |
 | Components | Windows, doors, shopfronts, signs, AC units, vents, pipes, antennas, awnings, wheels, light fittings |
 | Generators | Buildings by archetype, buses, cars, bus stops, street furniture, billboards, bridges |
 
@@ -188,6 +188,10 @@ The loop for a new asset: write a brief, write the generator, render a contact s
 
 `shot` checks which graphics backend the page got and stops with an error if it isn't WebGPU. Otherwise Three.js would quietly fall back, and the agent would be judging a different renderer from the one you play on.
 
+Getting a real GPU in a headless browser took some care. Playwright's default headless shell has no WebGPU adapter at all, and `--enable-unsafe-webgpu` on its own gets SwiftShader, which is a software fallback. So the asset pages launch full Chromium in new headless mode (`channel: 'chromium'`), which gets the Mac's Metal adapter. The map pages stay on the headless shell so their reference images don't move.
+
+The asset viewer is `packages/game/asset.html`. `yarn shot asset <name>` renders one seed, a contact sheet (`--sheet 20`), a turntable (`--turntable 8`) or every debug view (`--views`). `yarn golden` keeps a reference for each generator at seed 1: a text summary with a geometry hash, triangle count, size and light count, plus the WebGPU render. The geometry hash is also pinned in a unit test, so a change to a shared component fails `yarn check` before anyone renders anything.
+
 The style bible lives at `docs/art/style.md`: palette, emissive budgets, silhouette rules, what "too clean" and "too noisy" look like. It's the thing the agent critiques against, so it gets written before the first generator.
 
 ## The renderer
@@ -198,9 +202,9 @@ The setting does a lot of the work in 3D. Night, fog and glowing signs hide simp
 
 - Three.js on its WebGPU renderer, with clustered lighting for hundreds of small neon lights. It ships the PBR, instancing and post-processing we'd otherwise write.
 - Debug outputs (normals, depth, albedo, emissive) as switchable views for the agent.
-- Instancing for vehicles and props, merged tiles for buildings, culling by tile. Level-of-detail waits until the frame timing shows a need.
+- Instancing for vehicles and props, merged tiles for buildings, culling by tile. One level of detail for city buildings (see below); more waits until the frame timing shows a need.
 - Emissive materials and a wide HDR bloom. This is 60% of the look.
-- Instanced unshadowed point lights for signs and street lamps. Sky glow is an unshadowed ambient term.
+- Street lamps baked into a light map (see below). Instanced unshadowed point lights wait for signs and vehicles. Sky glow is an unshadowed ambient term.
 - Windows as a facade shader: per-window random on or off, colour by land use, lit share driven by time of day and occupancy.
 - Height and distance fog with a colour gradient.
 - Wet streets with screen-space reflections.
@@ -211,6 +215,42 @@ The setting does a lot of the work in 3D. Night, fog and glowing signs hide simp
 Left for later: rain, volumetric light shafts, holograms, flying traffic, a full day and night cycle.
 
 Camera: pan, orbit and zoom from whole-city down to a few buildings. Target is 60 fps at 1440p in Chrome on the M3 Pro and the RTX 3060.
+
+### How the 3D city is built
+
+`render-3d` turns city data into one Three.js group, and `packages/game/city.html` shows it with a city builder camera: the wheel zooms toward the cursor, right drag grabs the ground and pans, left or middle drag turns and tilts, WASD pans, Q and E turn, and 1 to 4 jump to the camera presets. Left drag goes to the tools in V3. Everything is built in city space with z up, then turned into Three's y-up once at the root, the same way the asset viewer does it.
+
+The parts, in the order they're built:
+
+1. **Terrain** is one indexed grid with a vertex per height sample. Water is a big flat plane at sea level that runs well past the city edge, so the overview doesn't end in a cliff.
+2. **Streets** are a ribbon per edge, cut every 8 m so they follow the ground, with a disc at each junction. A street attribute carries half width, kind and a bridge flag, and the street shader draws kerbs, gutters, dashed centre lines and wet patches from it. Bridges keep their deck height and get a slab, parapets with a lit strip, and piers every 30 m. Seed 1 happens to have no bridges, so that path has only been checked in tests.
+3. **Buildings** come from `fit.ts`. Each lot gets an archetype from its main use, density and plot shape (industry gets a shed, dense office a tower, low density a house, narrow dense plots a tenement, wide ones a midrise). A lot bigger than its archetype builds keeps its street front and the building shrinks back from it, leaving a yard. Each building stands at the highest ground under its corners, on a stone plinth down to the lowest, so slopes step down without the building sinking in.
+4. **Tiles.** Buildings are grouped by 300 m tile and merged into one mesh per material per tile, which comes to about 730 draw calls for the whole city.
+5. **Lamps** go along every street by kind: lanterns in the old core, single arms elsewhere, doubles down boulevards. Sodium in and around the core, cold LED further out. There's one instanced mesh per style, colour and material.
+
+City buildings are built at low detail (`withLowDetail` in `assets`). Round things get a third of the sides, bevels go, hidden bottoms are skipped and roller shutters become one slab. That took seed 1 from 4.4 to 2.8 million building triangles. Randomness isn't touched, so a seed gives the same building at either detail, and the V1 contact sheets don't change.
+
+Lots are cleaned before anything is built on them. Citygen's outlines carry corners under a metre apart, near-straight corners and the odd needle where the outline doubles back. Each gives an edge normal that points anywhere, and every inset off it (eaves, cornices, ridges, the yard round a shed) shot a roof out past its walls. `polygon.simplify` drops those corners, once on the raw lot and again after it's shrunk, and slivers under 20 m² stay empty. On seed 1 that took roofs and cornices more than 1.5 m outside their walls from about 500 buildings to 44, and those 44 are tenement cornices mitred round a sharp corner (2.5 m at worst) plus 2 odd triangular houses. Shop signs and balconies also cross that mark, and they're meant to.
+
+The sky is never black (see the style bible). `atmosphere.ts` gives the scene a sky that runs from dark grey-blue overhead to a lighter cool grey at the horizon, fog that takes the colour of the sky behind each fragment, and a hemisphere fill in the same grey. The fog is exponential height fog, integrated along the view ray: thick at street level, thin up high, so streets fade into haze a few hundred metres out while the overview stays clear. One strength drives all 3, and `?glow=` or `cityPage.setGlow()` changes it live.
+
+Lamp light is baked. Every lamp's pool, and every building's own lights (shed door lamps, mostly), go into one 2048 square texture over the city: RGB is light, A is the ground height there. The ground and street shaders read it at each fragment, so pools follow the terrain exactly and stop at the water's edge. Building materials read it too and fade it out over the first 7 m of a wall, so ground floors catch the street light and rooflines stay dark. I tried instanced additive discs first; on hills they float in mid-air, and 5000 point lights was never an option.
+
+### Checking the 3D city
+
+`yarn shot city` is the loop for this, the same way `yarn shot asset` is for generators. It refuses anything but WebGPU, prints the scene budget and times frames on the GPU with Three's `GPUTimer`, since the frame interval is capped by vsync and hides the headroom.
+
+```
+yarn shot city --seed 1 --view all                 # overview, district, street and river on one sheet
+yarn shot city saves/demo.json --view street
+yarn shot city --seed 1 --view all --size 2880x1800 --scale 2   # Retina cost
+```
+
+On this Mac (M3 Pro), seed 1 is about 4.1 million triangles in 730 draws, and takes 1.9 s to build in the page. GPU time is 5 to 8 ms per frame at 1600x1000, and 7 to 10 ms at 2880x1800 with a pixel ratio of 2, so 60 fps holds with room to spare. `yarn golden` keeps 3 presets of seed 1's fixture city (overview, district, street). Like the asset references, they're tied to this Mac's GPU.
+
+**Known gap:** the browser and Node generate different cities from the same seed (seed 1 gives 5301 lots in the page and 5196 in Node). It's in `citygen` and predates V2; saves carry the city, so play and the goldens aren't affected. The 3D goldens load the Node-built fixture for that reason.
+
+Left for V4, as planned: reflections on the wet streets and the water, more variety, and quality settings for weaker devices. The water is flat for now. Walls, roofs and stonework get a 2.2 albedo lift in the shader (`WALL_ALBEDO` and `ROOF_ALBEDO` in `materials.ts`), so roofs read from above while walls stay dark masses. 3 reads even better from the district view, if 2.2 turns out too timid in play.
 
 ## Code layout
 
@@ -272,7 +312,7 @@ Each of these is one command with short, fixed-format output, so a check costs a
 | `yarn golden` | Re-runs the reference saves and sheets, reports only what changed | G1 |
 | `yarn replay <recipe> --days 5` | Replays a recorded command script on its seed. Used for balance and for catching crashes in long runs | G3 |
 | `yarn shot play <save> <script>` | Drives the real game page: loads a save, replays scripted clicks and keys, screenshots named moments. For UI and tool testing | G3 |
-| `yarn shot asset <name> --sheet 20` | Contact sheet or turntable of a generator | V1 |
+| `yarn shot asset <name> --sheet 20` | Contact sheet, turntable or debug views of a generator, on WebGPU | V1 |
 | `yarn shot city <save> --view overview` | PNG of the 3D city from a named camera | V2 |
 
 There's no bot that designs networks. Planning a sensible network for an arbitrary city is a project of its own, and replaying recorded sessions covers balance and soak testing.

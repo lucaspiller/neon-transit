@@ -1,0 +1,5 @@
+hash       36ccb595
+triangles  128
+size       15.6 x 10.2 x 6.9
+lights     0
+parts      facade metal roof stone

@@ -1,0 +1,5 @@
+hash       be6a4ea3
+triangles  402
+size       51.9 x 28 x 25.3
+lights     6
+parts      facade glow metal roof stone

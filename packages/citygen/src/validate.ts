@@ -1,4 +1,5 @@
 import type { City, Polygons } from '@neon-transit/core';
+import { createFields, MAX_BUILD_SLOPE } from './fields.ts';
 import {
   adjacency,
   isMajor,
@@ -39,6 +40,7 @@ export const CITY_CHECKS = [
   'scale',
   'zones',
   'network',
+  'coverage',
 ] as const;
 export type CityCheck = (typeof CITY_CHECKS)[number];
 
@@ -120,6 +122,9 @@ export function validateCity(city: City, options: ValidateOptions = {}): CityPro
   }
   if (run('network')) {
     checkNetwork(city, report);
+  }
+  if (run('coverage')) {
+    checkCoverage(city, report);
   }
   return report.problems();
 }
@@ -659,6 +664,15 @@ function checkLotsTouchStreets(city: City, streets: EdgeGrid, report: Report): v
       }
       const [ax, ay, bx, by] = streets.segment(e);
       const limit = halfWidth(edges.kind[e] ?? 0) - KERB_SLACK;
+      // Boxes further apart than the limit: the shapes are too.
+      if (
+        Math.min(ax, bx) >= maxX + limit ||
+        Math.max(ax, bx) <= minX - limit ||
+        Math.min(ay, by) >= maxY + limit ||
+        Math.max(ay, by) <= minY - limit
+      ) {
+        return;
+      }
       const d = polygonSegmentDistance(ring, ax, ay, bx, by);
       if (d < limit) {
         intruded = true;
@@ -761,6 +775,97 @@ function checkDistricts(city: City, report: Report): void {
       report.add('districts', `district name "${label}" is used twice`, ...at);
     }
     names.add(label);
+  }
+}
+
+// coverage
+
+/** Grid cell for the coverage check, metres. */
+const COVER_CELL = 10;
+/** Land further than this from every street, by grid steps, is left out. */
+const COVER_REACH = 150;
+/** Share of buildable land that may be left out. The worst of 200 seeds is 0.04. */
+const MAX_LEFT_OUT = 0.08;
+
+/**
+ * Buildable land (dry, not too steep, not the airport) is near a street:
+ * growth that stalls leaves holes in the city nobody could live in or serve.
+ */
+function checkCoverage(city: City, report: Report): void {
+  const n = Math.ceil(city.size / COVER_CELL);
+  const dist = new Float32Array(n * n).fill(Infinity);
+  const queue: number[] = [];
+  const { from, to } = city.edges;
+  for (let e = 0; e < from.length; e++) {
+    const [ax, ay] = nodeAt(city, from[e] ?? 0);
+    const [bx, by] = nodeAt(city, to[e] ?? 0);
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / (COVER_CELL / 2)));
+    for (let s = 0; s <= steps; s++) {
+      const i = Math.floor((ax + ((bx - ax) * s) / steps) / COVER_CELL);
+      const j = Math.floor((ay + ((by - ay) * s) / steps) / COVER_CELL);
+      if (i >= 0 && j >= 0 && i < n && j < n && dist[j * n + i] !== 0) {
+        dist[j * n + i] = 0;
+        queue.push(j * n + i);
+      }
+    }
+  }
+  // Breadth first: every cell gets its grid distance to the nearest street.
+  // for-of sees the cells pushed while it runs.
+  for (const c of queue) {
+    const i = c % n;
+    const j = Math.floor(c / n);
+    const d = (dist[c] ?? 0) + COVER_CELL;
+    for (const [a, b] of [
+      [i + 1, j],
+      [i - 1, j],
+      [i, j + 1],
+      [i, j - 1],
+    ] as const) {
+      if (a >= 0 && b >= 0 && a < n && b < n && (dist[b * n + a] ?? 0) > d) {
+        dist[b * n + a] = d;
+        queue.push(b * n + a);
+      }
+    }
+  }
+  const fields = createFields(city.terrain.heights, city.terrain.samples, city.size);
+  const airports: { ring: number[]; box: [number, number, number, number] }[] = [];
+  city.blocks.kind.forEach((k, b) => {
+    if (k === BlockKind.airport) {
+      const ring = ringOf(city.blocks.polygons, b);
+      airports.push({ ring, box: ringBounds(ring) });
+    }
+  });
+  let land = 0;
+  let out = 0;
+  let worst: [number, number] | undefined;
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const x = (i + 0.5) * COVER_CELL;
+      const y = (j + 0.5) * COVER_CELL;
+      if (
+        fields.water(x, y) ||
+        fields.slope(x, y) > MAX_BUILD_SLOPE ||
+        airports.some(
+          ({ ring, box: [x0, y0, x1, y1] }) =>
+            x >= x0 && x <= x1 && y >= y0 && y <= y1 && pointInRing(ring, x, y),
+        )
+      ) {
+        continue;
+      }
+      land++;
+      if ((dist[j * n + i] ?? 0) > COVER_REACH) {
+        out++;
+        worst ??= [x, y];
+      }
+    }
+  }
+  if (land > 0 && out / land > MAX_LEFT_OUT) {
+    report.add(
+      'coverage',
+      `${((out / land) * 100).toFixed(1)}% of buildable land is over ${String(COVER_REACH)} m from a street`,
+      worst?.[0],
+      worst?.[1],
+    );
   }
 }
 

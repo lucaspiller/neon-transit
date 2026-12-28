@@ -1,0 +1,14 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`generator output is pinned, so an accidental change shows up 1`] = `
+{
+  "bus": "169807d2",
+  "house": "36ccb595",
+  "lamp": "1ce8afa8",
+  "midrise": "814e4063",
+  "shed": "be6a4ea3",
+  "stop": "ee0382df",
+  "tenement": "f9a009eb",
+  "tower": "2098175b",
+}
+`;

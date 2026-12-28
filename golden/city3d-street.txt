@@ -1,0 +1,13 @@
+seed       1
+view       street
+buildings  5337
+house      796
+tenement   1729
+midrise    2456
+tower      11
+shed       345
+triangles  4160227
+draws      727
+tiles      83
+lamps      4881
+pools      6225

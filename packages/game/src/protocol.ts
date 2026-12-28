@@ -1,0 +1,42 @@
+import type { City } from '@neon-transit/core';
+import type { Command } from '@neon-transit/sim';
+
+/**
+ * Messages between the page and the simulation worker. Calls carry an id and
+ * get exactly one reply; the rest are fire-and-forget.
+ */
+export interface Calls {
+  /** Replaces the simulation with the save's; it starts paused. */
+  load: { args: { text: string }; result: { city: City; tick: number } };
+  /** Steps synchronously up to a tick (never backwards); posts output first. */
+  advanceTo: { args: { tick: number }; result: number };
+  /** The current state as save file text. */
+  save: { args: object; result: string };
+  hash: { args: object; result: string };
+}
+
+export type CallName = keyof Calls;
+
+export type CallMessage = {
+  [K in CallName]: { type: K; id: number } & Calls[K]['args'];
+}[CallName];
+
+export type ToWorker =
+  | CallMessage
+  /** The worker stamps it with its next tick. */
+  | { type: 'command'; command: Command }
+  /** 0 pauses. */
+  | { type: 'setSpeed'; speed: number };
+
+export interface OutputMessage {
+  type: 'output';
+  tick: number;
+  probeCount: number;
+  probeX: Float32Array;
+  probeY: Float32Array;
+}
+
+export type FromWorker =
+  | OutputMessage
+  | { type: 'result'; id: number; value: unknown }
+  | { type: 'failed'; id: number; message: string };

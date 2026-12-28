@@ -3,16 +3,24 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
-    "dev": "vite",
-    "build": "tsc && vite build",
-    "preview": "vite preview",
-    "typecheck": "tsc",
+    "dev": "yarn workspace @neon-transit/game dev",
+    "build": "yarn workspace @neon-transit/game build",
+    "preview": "yarn workspace @neon-transit/game preview",
+    "typecheck": "yarn workspaces foreach --all --exclude neon-transit2 --parallel run typecheck",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "check": "yarn typecheck && yarn lint && yarn format:check"
+    "check": "yarn typecheck && yarn lint && yarn test && yarn format:check",
+    "test": "vitest run",
+    "sim": "node packages/cli/src/sim.ts",
+    "new-save": "node packages/cli/src/new-save.ts",
+    "shot": "node packages/shot/src/shot.ts",
+    "determinism": "node packages/shot/src/determinism.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -24,7 +32,8 @@
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "^8.77.0",
     "typescript7": "npm:typescript@7.1.2",
-    "vite": "^8.4.6"
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   },
   "packageManager": "yarn@4.19.0"
 }

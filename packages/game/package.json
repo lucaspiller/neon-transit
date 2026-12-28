@@ -1,0 +1,21 @@
+{
+  "name": "@neon-transit/game",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -b"
+  },
+  "dependencies": {
+    "@neon-transit/core": "workspace:*",
+    "@neon-transit/render-map": "workspace:*",
+    "@neon-transit/sim": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript7": "npm:typescript@7.1.2",
+    "vite": "^8.4.6"
+  }
+}

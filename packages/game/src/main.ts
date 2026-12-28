@@ -1,0 +1,271 @@
+import './style.css';
+import { formatClock, nextTickAtTimeOfDay, parseTimeOfDay } from '@neon-transit/core';
+import type { MapView } from '@neon-transit/render-map';
+import { createMapView } from '@neon-transit/render-map';
+import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
+
+/** What scripts (and people in the console) can read off the page. */
+interface NeonTransitApi {
+  readonly tick: number;
+  readonly clock: string;
+  readonly probes: number;
+  readonly backend: string;
+  hash(): Promise<string>;
+}
+
+declare global {
+  interface Window {
+    neonTransit: NeonTransitApi;
+  }
+}
+
+const SPEEDS = [0, 1, 2, 4];
+const PROBES_PER_CLICK = 20;
+
+function element<T extends Element>(selector: string, type: new () => T): T {
+  const found = document.querySelector(selector);
+  if (!(found instanceof type)) {
+    throw new Error(`Expected ${type.name} at ${selector}`);
+  }
+  return found;
+}
+
+const canvas = element('#map', HTMLCanvasElement);
+const hud = element('#hud', HTMLDivElement);
+const clockText = element('#clock', HTMLDivElement);
+const probesText = element('#probes', HTMLDivElement);
+const errorBox = element('#error', HTMLDivElement);
+const saveButton = element('#save', HTMLButtonElement);
+const loadButton = element('#load', HTMLButtonElement);
+const loadFile = element('#load-file', HTMLInputElement);
+const speedButtons = [...document.querySelectorAll<HTMLButtonElement>('#speeds button')];
+
+// --- Worker calls ---
+
+const worker = new Worker(new URL('./sim.worker.ts', import.meta.url), { type: 'module' });
+const waiting = new Map<
+  number,
+  { resolve: (value: unknown) => void; reject: (e: Error) => void }
+>();
+let nextId = 1;
+
+async function call<K extends CallName>(
+  type: K,
+  args: Calls[K]['args'],
+): Promise<Calls[K]['result']> {
+  const id = nextId++;
+  const message = { ...args, type, id } as ToWorker;
+  return new Promise((resolve, reject) => {
+    // The worker replies with the result type for this call name.
+    waiting.set(id, { resolve: resolve as (value: unknown) => void, reject });
+    worker.postMessage(message);
+  });
+}
+
+function send(message: ToWorker): void {
+  worker.postMessage(message);
+}
+
+// --- State and drawing ---
+
+let view: MapView | undefined;
+let tick = 0;
+let probes = 0;
+let speed = 1;
+let dirty = false;
+/** Kept so a view made after the output arrived (on load) can show it. */
+let lastOutput: OutputMessage | undefined;
+
+window.neonTransit = {
+  get tick() {
+    return tick;
+  },
+  get clock() {
+    return formatClock(tick);
+  },
+  get probes() {
+    return probes;
+  },
+  get backend() {
+    return view?.backend ?? 'none';
+  },
+  hash: async () => call('hash', {}),
+};
+
+worker.onmessage = (event: MessageEvent<FromWorker>) => {
+  const message = event.data;
+  switch (message.type) {
+    case 'output':
+      lastOutput = message;
+      tick = message.tick;
+      probes = message.probeCount;
+      view?.setProbes(message.probeX, message.probeY, message.probeCount);
+      clockText.textContent = formatClock(tick);
+      probesText.textContent = `${String(probes)} probes`;
+      dirty = true;
+      return;
+    case 'result':
+      waiting.get(message.id)?.resolve(message.value);
+      waiting.delete(message.id);
+      return;
+    case 'failed':
+      waiting.get(message.id)?.reject(new Error(message.message));
+      waiting.delete(message.id);
+      return;
+  }
+};
+
+worker.onerror = (event) => {
+  showError(`Simulation worker failed: ${event.message}`);
+};
+
+function frame(): void {
+  if (dirty && view !== undefined) {
+    view.render();
+    dirty = false;
+  }
+  requestAnimationFrame(frame);
+}
+
+async function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      resolve();
+    });
+  });
+}
+
+function resize(): void {
+  view?.resize(window.innerWidth, window.innerHeight);
+  dirty = true;
+}
+
+function setSpeed(value: number): void {
+  speed = value;
+  send({ type: 'setSpeed', speed });
+  for (const button of speedButtons) {
+    button.classList.toggle('active', Number(button.dataset['speed']) === speed);
+  }
+}
+
+function showError(message: string): void {
+  document.documentElement.dataset['error'] = message;
+  errorBox.textContent = message;
+  errorBox.hidden = false;
+}
+
+/** Loads save text into the worker and builds a map view for its city. */
+async function load(text: string): Promise<number> {
+  const loaded = await call('load', { text });
+  view?.dispose();
+  view = createMapView(canvas, loaded.city);
+  if (lastOutput !== undefined) {
+    view.setProbes(lastOutput.probeX, lastOutput.probeY, lastOutput.probeCount);
+  }
+  resize();
+  return loaded.tick;
+}
+
+// --- Start-up from the URL ---
+
+function urlOptions(): { save: string; target: (saveTick: number) => number; speed: number } {
+  const params = new URLSearchParams(window.location.search);
+  const tickParam = params.get('tick');
+  const timeParam = params.get('time');
+  const speedParam = params.get('speed') ?? '1';
+  const speedValue = Number(speedParam);
+  if (!SPEEDS.includes(speedValue)) {
+    throw new Error(`speed=${speedParam} must be one of ${SPEEDS.join(', ')}`);
+  }
+  let target = (saveTick: number): number => saveTick;
+  if (tickParam !== null) {
+    const absolute = Number(tickParam);
+    if (!Number.isInteger(absolute) || absolute < 0) {
+      throw new Error(`tick=${tickParam} must be a whole number`);
+    }
+    target = () => absolute;
+  } else if (timeParam !== null) {
+    const timeOfDay = parseTimeOfDay(timeParam);
+    if (timeOfDay === undefined) {
+      throw new Error(`time=${timeParam} must be HH:MM`);
+    }
+    target = (saveTick) => nextTickAtTimeOfDay(saveTick, timeOfDay);
+  }
+  return { save: params.get('save') ?? 'demo.json', target, speed: speedValue };
+}
+
+async function start(): Promise<void> {
+  hud.hidden = new URLSearchParams(window.location.search).get('hud') === '0';
+  const options = urlOptions();
+  const response = await fetch(`/saves/${encodeURIComponent(options.save)}`);
+  if (!response.ok) {
+    throw new Error(`Couldn't load save ${options.save}: HTTP ${String(response.status)}`);
+  }
+  const saveTick = await load(await response.text());
+  const target = options.target(saveTick);
+  if (target < saveTick) {
+    throw new Error(`tick=${String(target)} is before the save's tick ${String(saveTick)}`);
+  }
+  await call('advanceTo', { tick: target });
+  // The output for `target` arrived before the reply; draw it, then let it reach the screen.
+  view?.render();
+  dirty = false;
+  await nextFrame();
+  document.documentElement.dataset['ready'] = 'true';
+  setSpeed(options.speed);
+}
+
+// --- Input ---
+
+canvas.addEventListener('click', (event) => {
+  if (view === undefined) {
+    return;
+  }
+  const rect = canvas.getBoundingClientRect();
+  const { x, y } = view.screenToWorld(event.clientX - rect.left, event.clientY - rect.top);
+  send({ type: 'command', command: { type: 'spawnProbes', x, y, count: PROBES_PER_CLICK } });
+});
+
+for (const button of speedButtons) {
+  button.addEventListener('click', () => {
+    setSpeed(Number(button.dataset['speed']));
+  });
+}
+
+saveButton.addEventListener('click', () => {
+  void call('save', {}).then((text) => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    link.download = `neon-transit-tick-${String(tick)}.json`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }, reportError);
+});
+
+loadButton.addEventListener('click', () => {
+  loadFile.click();
+});
+
+loadFile.addEventListener('change', () => {
+  const file = loadFile.files?.[0];
+  loadFile.value = '';
+  if (file === undefined) {
+    return;
+  }
+  void file
+    .text()
+    .then(load)
+    .then(() => {
+      errorBox.hidden = true;
+      delete document.documentElement.dataset['error'];
+      setSpeed(speed);
+    }, reportError);
+});
+
+function reportError(error: unknown): void {
+  showError(error instanceof Error ? error.message : String(error));
+}
+
+window.addEventListener('resize', resize);
+requestAnimationFrame(frame);
+start().catch(reportError);

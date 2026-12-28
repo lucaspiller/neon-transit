@@ -4,7 +4,7 @@ Neon Transit is a bus network game set in a procedurally generated cyberpunk cit
 
 Two ideas drive the design. Everything visual is code that an agent can read, render, look at and improve (the pipeline from `docs/local/asset-pipeline-idea.md`, cut down to what one game needs). And the simulation runs without a window, so the same agent loop that tunes a building generator can also tune game balance.
 
-Worth knowing up front: the repo is empty. The stack at the bottom is a proposal waiting on your yes.
+Worth knowing up front: the repo is empty. The game comes first on a 2D map, and the 3D city is built alongside it once there's something to play.
 
 ## What v1 is
 
@@ -156,7 +156,9 @@ The style bible lives at `docs/art/style.md`: palette, emissive budgets, silhoue
 
 ## The renderer
 
-The setting does a lot of the work. Night, fog and glowing signs hide simple geometry, so the budget goes on lighting and post-processing.
+There are 2 views of the same city. The 2D map comes first: glowing streets, land-use colours, contours, lines and vehicles on a dark ground, drawn with Three.js from straight above. It's the planning view and it stays. The 3D city is the showpiece, and the rest of this section is about that.
+
+The setting does a lot of the work in 3D. Night, fog and glowing signs hide simple geometry, so the budget goes on lighting and post-processing.
 
 - Three.js on its WebGPU renderer, with clustered lighting for hundreds of small neon lights. It ships the PBR, instancing and post-processing we'd otherwise write.
 - Debug outputs (normals, depth, albedo, emissive) as switchable views for the agent.
@@ -177,70 +179,85 @@ Camera: pan, orbit and zoom from whole-city down to a few buildings. Target is 6
 
 ## Code layout
 
-Rust for everything that has to be fast and deterministic, TypeScript for everything you see. The Rust core compiles to WebAssembly for the game and natively for tests and headless runs.
+Everything is TypeScript, with Three.js for drawing. No Rust. The parts are separate packages with narrow interfaces, so the simulation or the renderer can be rewritten in something faster later without touching the rest.
 
-| Part | Language | Job |
+| Package | Job | May depend on |
 | --- | --- | --- |
-| `crates/citygen` | Rust | Land, streets, lots, land use |
-| `crates/sim` | Rust | Citizens, journeys, traffic, buses, economy. Fixed tick, deterministic |
-| `crates/wasm` | Rust | The thin boundary the browser talks to |
-| `crates/cli` | Rust | Native runs: 2D maps, bot-played days, metrics |
-| `web/geom`, `web/mat` | TypeScript | Geometry and material kits |
-| `web/assets` | TypeScript | Components and generators |
-| `web/render` | TypeScript | Three.js scene, lighting, post-processing |
-| `web/game` | TypeScript | Input, UI in HTML and CSS, audio |
-| `tools/shot` | TypeScript | Headless renders through Playwright |
+| `core` | Maths, seeded RNG, ids, shared data types | Nothing |
+| `citygen` | Land, streets, lots, land use. Seed in, city data out | `core` |
+| `sim` | Citizens, journeys, traffic, buses, economy. Fixed tick, deterministic | `core` |
+| `geom`, `mat` | Geometry and material kits | `core` |
+| `assets` | Components and generators | `geom`, `mat` |
+| `render-map` | The 2D neon map view | `core`, Three.js |
+| `render-3d` | The 3D city view | `core`, `assets`, Three.js |
+| `game` | Input, tools, UI in HTML and CSS, audio | Everything above |
+| `shot` | Headless renders and bot-played days | Everything above |
 
-The boundary carries flat buffers, never objects. The core writes positions for every bus, car and pedestrian into its own memory each tick, and the renderer reads that memory directly as typed arrays and uploads it to the GPU. Player actions go the other way as small commands. The core runs in a worker so a slow tick never stalls a frame.
+3 rules keep the boundaries real, and a lint check enforces them:
 
-`sim` being headless and deterministic buys 2 things: replays and saves are small (seed plus player actions), and a bot can play 5 days with a scripted network and print metrics. That's the balance-tuning version of the contact sheet.
+- **`citygen` and `sim` never import Three.js or touch the browser.** They run the same in a worker, in Node and in a test.
+- **The simulation talks through 2 channels.** Commands go in (place stop, add bus). State comes out as flat typed arrays: positions, headings, loads, one array per field. A Rust or WebAssembly simulation later would fill the same arrays.
+- **The 2 views read the same state and nothing else.** Neither holds game logic, so the map and the 3D view can coexist, and either can be replaced.
+
+The simulation keeps its own data in typed arrays too (one array per field, indexed by citizen), which is what keeps 25,000 citizens affordable in JavaScript and makes a later port mechanical.
+
+### Height is in the data from day one
+
+The 2D map draws a flat picture, but the city underneath has full elevation. Every street node has a height, every street segment a gradient, and bridges sit on their own level above what they cross. Walking cost and bus speed use the gradient from the first playable build. The map shows hills with contour lines and shading. When the 3D view arrives it reads data that was always there.
 
 ### Rebuild and test times
 
 | Change | What happens | Wait |
 | --- | --- | --- |
-| Generator, shader, renderer, UI | Hot reload in the page | About 1 second |
-| Simulation or city generation | Rebuild the WebAssembly, reload | 5 to 15 seconds, my estimate |
-| Simulation logic under test | `cargo test`, native, no browser | Seconds |
+| Anything in the game | Hot reload in the page | About 1 second |
+| Simulation or city logic under test | `vitest`, in Node, no browser | Seconds |
+| A bot plays 5 days | `shot` runs the simulation in Node and prints metrics | Seconds to a minute, unmeasured |
 | Visual regression | `shot` re-renders the reference sheets and diffs them | Under a minute |
 
 ## Milestones
 
-Each one ends with something you can look at or play.
+The game track gets to something playable as fast as possible, drawn on a 2D neon map. The 3D track starts once the city generator is producing good cities, and runs in parallel from there. Each milestone ends with something you can look at or play.
+
+### Game track
 
 | # | Milestone | Done when |
 | --- | --- | --- |
-| 0 | **Foundations.** Rust core to WebAssembly, page with HDR, bloom and instancing, buffers crossing the boundary, `shot` rendering a test scene | The agent can render a PNG and read it back |
-| 1 | **Pipeline v0.** Geometry and material kits, compiler cache, turntable and contact sheet, style bible. First assets: 3 building archetypes, a bus, a stop, a street lamp | You approve the first contact sheets |
-| 2 | **City.** Generation stages 1 to 6 on the 2D map, then the 3D city with fitted buildings | 20 seeds look like 20 different cities, and one flies at 60 fps |
-| 3 | **People.** Citizens, trip chains, walking, shared cars and kerb parking, the multi-mode router, daily rhythm, demand overlays, headless metrics | Districts show rush-hour flows on the overlay without a single bus |
-| 4 | **Buses.** Stops, line tool, vehicles, boarding, fares and costs | The loop is playable: build a line, watch it fill, make money |
-| 5 | **Game.** Nightly report, upgrades, licences, Flow, patience, reputation, surges, abilities, sound | An hour of play keeps handing you new problems and new toys |
-| 6 | **Polish.** Wet streets, fog pass, more building and prop variety, onboarding, save and load, bot-driven balance | Someone who isn't you can play 30 minutes unaided |
+| G0 | **Foundations.** Workspace, packages and their boundary lint, simulation in a worker, a map page, `shot` saving a PNG, tests running | The agent can render a PNG and read it back |
+| G1 | **City on the map.** Terrain with hills and water, streets, blocks, lots, land use, district names | A contact sheet of 20 seeds looks like 20 different European cities |
+| G2 | **People.** Citizens, trip chains, the multi-mode router, walking, shared cars and kerb parking, daily rhythm, demand overlays | You can watch the commute build and the roads clog with no buses at all |
+| G3 | **Buses.** Stops, line tool, vehicles, boarding, fares and costs | The loop is playable: build a line, watch it fill, make money |
+| G4 | **Arcade layer.** Nightly report, upgrades, licences, Flow, patience, reputation, surges, abilities, sound | An hour of play keeps handing you new problems and new toys |
+| G5 | **Finish.** Onboarding, save and load, bot-driven balance | Someone who isn't you can play 30 minutes unaided |
 
-The asset library keeps growing through milestones 2 to 6. Milestone 1 only has to prove the loop.
+The 2D map stays in the finished game as the planning view, so none of it is throwaway.
+
+### 3D track
+
+Starts after G1, when there are real cities to build on.
+
+| # | Milestone | Done when |
+| --- | --- | --- |
+| V1 | **Pipeline v0.** Geometry and material kits, turntable and contact sheet in `shot`, style bible. First assets: 3 building archetypes, a bus, a stop, a street lamp | You approve the first contact sheets |
+| V2 | **3D city.** Terrain mesh, draped streets, fitted buildings, bridges, night lighting, bloom, fog | A generated city flies at 60 fps and looks like the place |
+| V3 | **3D game view.** Buses, cars and people moving, line ribbons, stop and line tools working in 3D, switch between map and city | You can play the whole game in either view |
+| V4 | **Look.** Wet streets, more building and prop variety, district signage, weaker-device settings | Screenshots you'd want to show someone |
 
 ## Risks
 
-- **Fun shows up late.** Nothing is playable until milestone 4. If that worries you, milestones 3 and 4 can run on the 2D map straight after milestone 0, with the 3D work following. I'd keep the order above because the pipeline is the newest and least certain part.
-- **The browser is the platform.** The game needs WebGPU: Chrome and Edge today, Safari from version 26, Firefox partly. A desktop build is a wrapper around the same page. Headless Chrome with a real GPU has been fiddly in the past, so milestone 0 proves `shot` works before anything depends on it.
-- **The boundary can rot.** If per-object calls start crossing between TypeScript and WebAssembly, performance goes. Buffers only, enforced from milestone 0.
-- **Organic streets are the hard part of generation.** Growth-based street generation gives good results but messy graphs (slivers, near-duplicate junctions, acute corners). Budget real time for cleanup in milestone 2.
+- **JavaScript speed.** 25,000 citizens in typed arrays should be fine, and I haven't measured it. G2 includes a benchmark at full population. If it falls short, the first lever is fewer simulated citizens each standing for several people, and the second is porting `sim` behind its existing interface.
+- **Three.js on weaker devices.** The 3D view gets quality settings (resolution scale, light count, post-processing off) in V4, and the 2D map is always available as the cheap view. Three.js falls back to WebGL where WebGPU is missing, with fewer effects.
+- **Boundaries erode.** One convenient import of Three.js into `sim` and the port option is gone. The lint check from G0 is what stops that.
+- **Organic streets are the hard part of generation.** Growth-based street generation gives good results but messy graphs (slivers, near-duplicate junctions, acute corners). Budget real time for cleanup in G1.
 - **Hills touch everything.** Street gradients, building bases, bridges, bus speed, walking cost and the camera all have to handle slope. Generation stays 2.5D (no tunnels, no overpasses besides bridges) to keep this contained.
 - **Agent count.** 25,000 citizens with pathfinding is fine if journeys are routed once at departure and cached between zones. Multi-mode routing makes each search dearer, so the cache matters more. Per-tick routing would sink it.
 - **Agent taste.** A model judging its own screenshots drifts toward "fine". The style bible and your approval on contact sheets are the check.
 
 ## Decisions
 
-Settled: open-ended campaign with arcade mechanics and no fail state, permanent night, real elevation, shared cars, journeys that mix walking, driving and buses, European street patterns.
+Settled: open-ended campaign with arcade mechanics and no fail state, permanent night, real elevation, TypeScript and Three.js, 2D first, shared cars, journeys that mix walking, driving and buses, European street patterns.
 
-Proposed, waiting on your yes:
+**Stack.** TypeScript throughout, Three.js for rendering, running in the browser. Simulation, city generation and each view are separate packages behind narrow interfaces, so any one of them can be ported to something faster later.
 
-**Stack.** Rust core compiled to WebAssembly, with rendering, assets and UI in TypeScript on Three.js and WebGPU, in the browser.
+Considered and dropped: a Rust core compiled to WebAssembly (a second language before we know we need it), Rust with our own renderer on wgpu, Godot with C# or a Rust core, Bevy.
 
-- It's the fastest loop on offer for the part we'll iterate most. Visual changes reload in about a second, against a rebuild and restart for a native Rust renderer.
-- The simulation keeps near-native speed, and tests natively without a browser.
-- It runs anywhere with a WebGPU browser, and wraps into a desktop app later.
-- UI in HTML and CSS beats any Rust UI toolkit for a management game full of panels.
-
-Considered and dropped: Rust with our own renderer on wgpu (slow visual loop, we'd write the renderer and UI ourselves), Godot with a Rust simulation (rendering needs a real window, settings live in editor files, weak browser export), Bevy (weak UI, API churn), TypeScript alone (too slow for 25,000 citizens).
+**Order.** Playable game on a 2D map first, 3D city built in parallel after the city generator works.

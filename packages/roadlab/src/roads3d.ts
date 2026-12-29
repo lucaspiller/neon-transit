@@ -426,14 +426,44 @@ export function solidGeometry({ positions, shades }: Solid): THREE.BufferGeometr
   return geometry;
 }
 
+// Whether the triangles cover exactly the polygon's area. Earcut bridges straight across a hole
+// that touches the outline (asphalt running up to where a chunk cuts the pavement off), which
+// covers more.
+function covers(
+  points: Point[],
+  faces: readonly number[][],
+  contour: PathD,
+  holes: PathD[],
+): boolean {
+  const at = (i: number | undefined): Point => points[i ?? 0] ?? { x: 0, y: 0 };
+  const got = faces.reduce((sum, [a, b, c]) => sum + Math.abs(orient(at(a), at(b), at(c))) / 2, 0);
+  const want = holes.reduce((sum, hole) => sum - Math.abs(area(hole)), Math.abs(area(contour)));
+  return Math.abs(got - want) <= 1e-4 * want + 1e-3;
+}
+
+// Shrunk by a millimetre and grown back: a strip of no width between a hole and the outline goes,
+// so the hole opens onto the outside.
+const opened = (paths: PathsD): PathsD =>
+  inflatePathsD(
+    inflatePathsD(paths, -1e-3, JoinType.Miter, EndType.Polygon, 4, precision),
+    1e-3,
+    JoinType.Miter,
+    EndType.Polygon,
+    4,
+    precision,
+  );
+
 // The region's triangles as corners and three indices into them per triangle, refined inside
 // `zone`: see refine.
 function roof(region: PathsD, zone?: Zone): { points: Point[]; index: number[] } {
-  const tree = new PolyTreeD();
-  booleanOpDWithPolyTree(ClipType.Union, region, null, tree, FillRule.NonZero, precision);
   const all: Point[] = [];
   const index: number[] = [];
-  const visit = (node: PolyPathD): void => {
+  const add = (paths: PathsD, retry: boolean): void => {
+    const tree = new PolyTreeD();
+    booleanOpDWithPolyTree(ClipType.Union, paths, null, tree, FillRule.NonZero, precision);
+    visit(tree, retry);
+  };
+  const visit = (node: PolyPathD, retry: boolean): void => {
     for (let i = 0; i < node.count; i++) {
       const outer = node.child(i);
       const contour = outer.poly ?? [];
@@ -441,11 +471,15 @@ function roof(region: PathsD, zone?: Zone): { points: Point[]; index: number[] }
       for (let j = 0; j < outer.count; j++) {
         const hole = outer.child(j);
         holes.push(hole.poly ?? []);
-        visit(hole); // Islands inside holes.
+        visit(hole, retry); // Islands inside holes.
       }
       const points = [...contour, ...holes.flat()];
       const v = (path: PathD): THREE.Vector2[] => path.map((p) => new THREE.Vector2(p.x, p.y));
       const faces = THREE.ShapeUtils.triangulateShape(v(contour), holes.map(v));
+      if (retry && holes.length > 0 && !covers(points, faces, contour, holes)) {
+        add(opened([contour, ...holes]), false);
+        continue;
+      }
       const offset = all.length;
       if (zone !== undefined) {
         for (const k of refine(points, faces, zone)) index.push(offset + k);
@@ -457,7 +491,7 @@ function roof(region: PathsD, zone?: Zone): { points: Point[]; index: number[] }
       for (const p of points) all.push(p);
     }
   };
-  visit(tree);
+  add(region, true);
   return { points: all, index };
 }
 

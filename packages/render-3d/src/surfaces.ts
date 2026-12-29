@@ -89,17 +89,29 @@ const CAR_WALL_REACH = 3.5;
 const VEHICLE_GAIN = 6;
 
 /** Bare ground between lots: dark earth and paving, damp. */
-export function groundMaterial(lit: StreetLight): MeshStandardNodeMaterial {
+export function groundMaterial(
+  lit: StreetLight,
+  tint?: { readonly color: readonly [number, number, number]; readonly on: UniformNode<'float'> },
+): MeshStandardNodeMaterial {
   const material = new MeshStandardNodeMaterial();
   const patch = groundNoise(0.02, 1.7).mul(0.5).add(0.5);
   const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
   const base: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
-  material.colorNode = mix(base, vec3(...srgb(0x6f7a5c)), lit.day).mul(grit);
-  material.emissiveNode = base
+  const color = mix(base, vec3(...srgb(0x6f7a5c)), lit.day).mul(grit);
+  const emissive = base
     .mul(grit)
     .mul(GROUND_GAIN)
     .add(GROUND_FLOOR * 0.7)
     .mul(lit.light);
+  if (tint === undefined) {
+    material.colorNode = color;
+    material.emissiveNode = emissive;
+  } else {
+    // Debug: the level's colour, lit up so it shows by night too.
+    const paint = vec3(...tint.color).mul(grit);
+    material.colorNode = mix(color, paint, tint.on);
+    material.emissiveNode = mix(emissive, paint.mul(0.35), tint.on);
+  }
   material.roughnessNode = float(0.75).add(patch.mul(0.2));
   material.metalnessNode = float(0);
   material.polygonOffset = true;

@@ -34,14 +34,9 @@ import { buildLightMap } from './lightmap.ts';
 import type { RoadPiece } from './roads.ts';
 import { ROAD_CHUNK, roadNormals } from './roads.ts';
 import { buildPartsInWorkers } from './parts.ts';
+import { TerrainLayer } from './terrain-lod.ts';
 import type { MeshStandardNodeMaterial } from 'three/webgpu';
-import {
-  groundMaterial,
-  lightBuildings,
-  roadMaterial,
-  streetLight,
-  waterMaterial,
-} from './surfaces.ts';
+import { lightBuildings, roadMaterial, streetLight, waterMaterial } from './surfaces.ts';
 
 /**
  * The whole city as a Three.js group: terrain, water, Road Lab's roads
@@ -69,6 +64,10 @@ export interface CityScene {
   setDay(on: boolean): void;
   /** See-through buildings, to look at the roads behind them. */
   setSeeThrough(on: boolean): void;
+  /** Picks each terrain chunk's level of detail for the camera at `eye`, city space (z up). */
+  update(eye: readonly [number, number, number]): void;
+  /** Debug: paint each terrain chunk its detail level's colour. */
+  setDetailTint(on: boolean): void;
   dispose(): void;
 }
 
@@ -173,18 +172,11 @@ export async function createCityScene(
   };
 
   // Ground and water.
-  const { terrain } = parts;
-  const terrainGeometry = new BufferGeometry();
-  terrainGeometry.setAttribute('position', new BufferAttribute(terrain.positions, 3));
-  terrainGeometry.setAttribute('normal', new BufferAttribute(terrain.normals, 3));
-  terrainGeometry.setAttribute('uv', new BufferAttribute(terrain.uvs, 2));
-  terrainGeometry.setIndex(new BufferAttribute(terrain.index, 1));
-  terrainGeometry.computeBoundingSphere();
-  const ground = groundMaterial(lit);
-  owned.push(ground);
-  const terrainMesh = new Mesh(terrainGeometry, ground);
-  terrainMesh.name = 'terrain';
-  add(terrainMesh, countTriangles(terrainGeometry));
+  const terrain = new TerrainLayer(parts.terrain, lit);
+  root.add(terrain.root);
+  owned.push(terrain);
+  triangles += terrain.triangles;
+  drawables += parts.terrain.length;
 
   const water = waterMaterial();
   owned.push(water);
@@ -333,6 +325,12 @@ export async function createCityScene(
     stats,
     setDay(on) {
       lit.day.value = on ? 1 : 0;
+    },
+    update(eye) {
+      terrain.update(eye);
+    },
+    setDetailTint(on) {
+      terrain.detailTint = on;
     },
     setSeeThrough(on) {
       for (const name of MATERIALS) {

@@ -40,6 +40,8 @@ export interface FrameTiming {
   readonly gpuP95Ms: number | null;
   /** Of gpuMs, the car light map's pass. */
   readonly carLightGpuMs: number;
+  /** Triangles in the visible meshes at the end, levels of detail picked, before culling. */
+  readonly shownTriangles: number;
 }
 
 interface CityPageApi {
@@ -255,6 +257,7 @@ async function measure(frames: number): Promise<FrameTiming> {
     camera.rotation.y += i % 2 === 0 ? 1e-4 : -1e-4;
     const before = performance.now();
     moveTraffic(before);
+    view3d.updateDetail();
     // Timed apart: one timer runs from its first pass's start to its last's
     // end, so across both it would count the CPU gap between them as GPU time.
     lightTimer.begin();
@@ -283,6 +286,7 @@ async function measure(frames: number): Promise<FrameTiming> {
     gpuMs: gpuMean === null ? null : round(gpuMean),
     gpuP95Ms: gpuMean === null ? null : round(gpuTimes[Math.floor(gpuTimes.length * 0.95)] ?? 0),
     carLightGpuMs: round(carLightGpu),
+    shownTriangles: view3d.sceneTriangles(),
     frames,
     meanMs: round(mean),
     p95Ms: round(gaps[Math.floor(gaps.length * 0.95)] ?? mean),

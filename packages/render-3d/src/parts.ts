@@ -3,8 +3,8 @@ import type { BuildingStats, BuildingTile, TileDone } from './buildings.ts';
 import { tileJobs, tileStats } from './buildings.ts';
 import type { RoadPiece } from './roads.ts';
 import { roadJobs } from './roads.ts';
-import type { TerrainMesh } from './terrain.ts';
-import { joinTerrain, terrainJobs } from './terrain.ts';
+import type { TerrainChunk } from './terrain.ts';
+import { terrainJobs } from './terrain.ts';
 
 /**
  * The slow parts of a city scene as plain data: the ground, the buildings and
@@ -12,7 +12,8 @@ import { joinTerrain, terrainJobs } from './terrain.ts';
  * they come out the same.
  */
 export interface SceneParts {
-  readonly terrain: TerrainMesh;
+  /** In the order `buildTerrain` gives. */
+  readonly terrain: readonly TerrainChunk[];
   /** Tiles with buildings, in tile order. */
   readonly tiles: readonly BuildingTile[];
   readonly buildings: BuildingStats;
@@ -21,7 +22,7 @@ export interface SceneParts {
 }
 
 /**
- * The jobs, numbered: each band of the terrain, then each building tile, then
+ * The jobs, numbered: each row of terrain chunks, then each building tile, then
  * each road chunk.
  */
 export interface PartJobs {
@@ -30,7 +31,7 @@ export interface PartJobs {
 }
 
 export type PartDone =
-  | { readonly kind: 'terrain'; readonly band: TerrainMesh }
+  | { readonly kind: 'terrain'; readonly chunks: readonly TerrainChunk[] }
   | { readonly kind: 'tile'; readonly done: TileDone }
   | { readonly kind: 'roads'; readonly pieces: readonly RoadPiece[] };
 
@@ -40,7 +41,7 @@ export function partJobs(city: City): PartJobs & { readonly buildings: number } 
   const roads = roadJobs(city);
   const build = (job: number): PartDone => {
     if (job < terrain.count) {
-      return { kind: 'terrain', band: terrain.build(job) };
+      return { kind: 'terrain', chunks: terrain.build(job) };
     }
     if (job < terrain.count + tiles.count) {
       return { kind: 'tile', done: tiles.build(job - terrain.count) };
@@ -56,12 +57,12 @@ export function partJobs(city: City): PartJobs & { readonly buildings: number } 
 
 /** Puts finished jobs, in job order, together into the scene's parts. */
 function assemble(buildings: number, done: readonly PartDone[]): SceneParts {
-  const bands: TerrainMesh[] = [];
+  const terrain: TerrainChunk[] = [];
   const tiles: TileDone[] = [];
   const roads: RoadPiece[] = [];
   for (const part of done) {
     if (part.kind === 'terrain') {
-      bands.push(part.band);
+      terrain.push(...part.chunks);
     } else if (part.kind === 'tile') {
       tiles.push(part.done);
     } else {
@@ -69,7 +70,7 @@ function assemble(buildings: number, done: readonly PartDone[]): SceneParts {
     }
   }
   return {
-    terrain: joinTerrain(bands),
+    terrain,
     tiles: tiles.flatMap(({ tile }) => (tile === undefined ? [] : [tile])),
     buildings: tileStats(buildings, tiles),
     roads,

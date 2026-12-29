@@ -24,6 +24,7 @@ import { attribute, float, fract, mix, step, uniform } from 'three/tsl';
 import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
+import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { carLit } from './surfaces.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
@@ -115,6 +116,14 @@ const MIN_BEND = 0.1;
 const SURFACE_REFRESH = 8;
 /** How far an agent can be from a street's centre line and still be on it. */
 const ON_STREET = 7;
+/** Blob shadows by day (see shadows.ts), metres: a car's body and how far its blob reaches past it. */
+const CAR_BODY_LENGTH = 4.6;
+const CAR_BODY_WIDTH = 1.9;
+const CAR_SHADOW_SPREAD = 0.6;
+/** A walker's footprint across, its blob's reach past it, and its lift. */
+const WALKER_FOOT = 0.45;
+const WALKER_SHADOW_SPREAD = 0.35;
+const WALKER_SHADOW_LIFT = 0.04;
 
 /** One car model at one detail level: its meshes and the per-car buffers they share. */
 interface CarBatch {
@@ -148,6 +157,11 @@ export class AgentLayer {
   /** 1 paints every car its detail level's colour (DETAIL_TINT), lit up. */
   private readonly tint = uniform(0);
   private readonly walkerMesh: InstancedMesh;
+  /** Every car's blob shadow, by day; its own matrices, as cars are spread over many batches. */
+  private readonly carShadows: InstancedMesh;
+  /** Every walker's, sharing the walkers' matrices. */
+  private readonly walkerShadows: InstancedMesh;
+  private dayOn = false;
   private readonly perVariant: number;
   private readonly walkerCapacity: number;
   private readonly owned: { dispose(): void }[] = [];
@@ -219,6 +233,30 @@ export class AgentLayer {
     this.walkerMesh.name = 'walkers';
     this.root.add(this.walkerMesh);
     carLights?.add(this.lights);
+
+    const carBlob = blob(CAR_BODY_LENGTH, CAR_BODY_WIDTH, CAR_SHADOW_SPREAD, VEHICLE_SHADOW_LIFT);
+    const walkerBlob = blob(WALKER_FOOT, WALKER_FOOT, WALKER_SHADOW_SPREAD, WALKER_SHADOW_LIFT);
+    for (const shape of [carBlob, walkerBlob]) {
+      this.owned.push(shape.geometry, shape.material);
+    }
+    this.carShadows = shadowMesh(carBlob, undefined, capacity);
+    this.carShadows.name = 'car-shadows';
+    this.walkerShadows = shadowMesh(walkerBlob, this.walkerMesh.instanceMatrix, capacity);
+    this.walkerShadows.name = 'walker-shadows';
+    for (const mesh of [this.carShadows, this.walkerShadows]) {
+      this.root.add(mesh);
+    }
+  }
+
+  /** Day: blob shadows under cars and walkers. Night has none. */
+  get day(): boolean {
+    return this.dayOn;
+  }
+
+  set day(on: boolean) {
+    this.dayOn = on;
+    this.carShadows.visible = on && this.carShadows.count > 0;
+    this.walkerShadows.visible = on && this.walkerShadows.count > 0;
   }
 
   /** Debug: paint every car its detail level's colour, to see where levels switch. */
@@ -372,6 +410,9 @@ export class AgentLayer {
     const levels = CAR_DETAILS.length;
     const carCounts = new Array<number>(this.carBatches.length * levels).fill(0);
     const walkerArray = this.walkerMesh.instanceMatrix.array;
+    const shadowArray = this.carShadows.instanceMatrix.array;
+    const shadowRoom = this.carShadows.instanceMatrix.count;
+    let shadows = 0;
     let walkers = 0;
     let dropped = 0;
     for (let k = 0; k < this.activeCount; k++) {
@@ -389,6 +430,9 @@ export class AgentLayer {
           continue;
         }
         writeMatrix(batch.matrices.array, n, x, y, z, Math.cos(h), Math.sin(h));
+        if (this.dayOn && shadows < shadowRoom) {
+          writeMatrix(shadowArray, shadows++, x, y, z, Math.cos(h), Math.sin(h));
+        }
         this.writeLooks(batch, v, level, n, id);
         carCounts[slot] = n + 1;
       } else {
@@ -421,6 +465,13 @@ export class AgentLayer {
       });
     });
     this.walkerMesh.count = walkers;
+    this.carShadows.count = shadows;
+    this.carShadows.visible = shadows > 0;
+    this.walkerShadows.count = walkers;
+    this.walkerShadows.visible = this.dayOn && walkers > 0;
+    if (shadows > 0) {
+      upload(this.carShadows.instanceMatrix, shadows * 16);
+    }
     if (walkers > 0) {
       const matrices = this.walkerMesh.instanceMatrix;
       matrices.clearUpdateRanges();

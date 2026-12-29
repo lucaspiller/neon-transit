@@ -2,9 +2,9 @@ import type { City } from '@neon-transit/core';
 import type { BuildingStats, BuildingTile, TileDone } from './buildings.ts';
 import { tileJobs, tileStats } from './buildings.ts';
 import type { RoadPiece } from './roads.ts';
-import { roadJobs } from './roads.ts';
+import { ROAD_DETAIL, roadJobs } from './roads.ts';
 import type { TerrainChunk } from './terrain.ts';
-import { terrainJobs } from './terrain.ts';
+import { TERRAIN_STEPS, terrainJobs } from './terrain.ts';
 
 /**
  * The slow parts of a city scene as plain data: the ground, the buildings and
@@ -12,12 +12,12 @@ import { terrainJobs } from './terrain.ts';
  * they come out the same.
  */
 export interface SceneParts {
-  /** In the order `buildTerrain` gives. */
+  /** At the coarsest level, in the order `buildTerrain` gives. */
   readonly terrain: readonly TerrainChunk[];
   /** Tiles with buildings, in tile order. */
   readonly tiles: readonly BuildingTile[];
   readonly buildings: BuildingStats;
-  /** In the order `buildRoads` gives. */
+  /** At the coarsest level only, in the order `buildRoads` gives. */
   readonly roads: readonly RoadPiece[];
 }
 
@@ -38,10 +38,11 @@ export type PartDone =
 export function partJobs(city: City): PartJobs & { readonly buildings: number } {
   const terrain = terrainJobs(city);
   const tiles = tileJobs(city);
-  const roads = roadJobs(city);
+  // Only the coarsest levels: the finer ones are built near the camera (LodWorkers).
+  const roads = roadJobs(city, ROAD_DETAIL.slice(-1));
   const build = (job: number): PartDone => {
     if (job < terrain.count) {
-      return { kind: 'terrain', chunks: terrain.build(job) };
+      return { kind: 'terrain', chunks: terrain.build(job, TERRAIN_STEPS.length - 1) };
     }
     if (job < terrain.count + tiles.count) {
       return { kind: 'tile', done: tiles.build(job - terrain.count) };

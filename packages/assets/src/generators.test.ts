@@ -23,6 +23,12 @@ const BUDGET: Record<string, number> = {
   'car-high': 1500,
   'car-low': 60,
   'car-lowest': 40,
+  // The city's far buildings: the main masses only.
+  'tenement-lowest': 100,
+  'midrise-lowest': 150,
+  'tower-lowest': 250,
+  'house-lowest': 60,
+  'shed-lowest': 150,
   stop: 1000,
   lamp: 1500,
 };
@@ -87,6 +93,22 @@ test('detail levels take over further and further away', () => {
     const from = g.detailFrom ?? [];
     expect(from).toHaveLength(g.details?.length ?? 0);
     expect(from.every((d, i) => i === 0 || d > (from[i - 1] ?? 0))).toBe(true);
+  }
+});
+
+test('each level has fewer triangles than the one nearer, on average', () => {
+  for (const g of GENERATORS.filter((generator) => generator.details !== undefined)) {
+    const means = detailsOf(g).map(
+      (detail) =>
+        SEEDS.reduce(
+          (sum, seed) =>
+            sum + triangleCount(g.generate(seed, detail === undefined ? {} : { detail })),
+          0,
+        ) / SEEDS.length,
+    );
+    for (let i = 1; i < means.length; i++) {
+      expect(means[i], `${g.name} level ${String(i)}`).toBeLessThan(means[i - 1] ?? 0);
+    }
   }
 });
 

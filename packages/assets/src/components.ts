@@ -7,7 +7,7 @@ import type { AssetBuild } from './kit/build.ts';
 import { AssetBuilder, place } from './kit/build.ts';
 import type { Paint, Vec3 } from './kit/mesh.ts';
 import { box, cylinder, extrude, lathe, tube } from './kit/shapes.ts';
-import { isLowDetail } from './kit/detail.ts';
+import { LOW_CONTRAST, shows, showsGlow, showsLine } from './kit/detail.ts';
 import { circle } from './kit/polygon.ts';
 import { HEX, light, scale, srgb } from './palette.ts';
 import type { Random } from './random.ts';
@@ -15,9 +15,13 @@ import type { Random } from './random.ts';
 const METAL: Paint = { color: srgb(HEX.metal) };
 const RUBBER: Paint = { color: srgb(HEX.rubber) };
 
-/** A single paint for a sign face, with a seeded glyph pattern. */
+/**
+ * A single paint for a sign face, with a seeded glyph pattern; an even glow
+ * once the glyphs are too small to read (half a glyph, about 2 strokes, under
+ * the smallest part shown).
+ */
 export function signPaint(color: Vec3, glyph: number, seed: number): Paint {
-  return { color, facade: [glyph, 0, 0, seed] };
+  return { color, facade: [shows(glyph / 2) ? glyph : -1, 0, 0, seed] };
 }
 
 /**
@@ -34,10 +38,17 @@ export function shopfront(
   const open = random.chance(0.75);
   const fasciaH = Math.min(0.7, height * 0.18);
   const openingH = height - fasciaH - 0.5;
+  // The glass stands 0.3 m in front of the room: past where that depth shows,
+  // the lit room is all there is.
+  const glazed = shows(0.3);
   // Frame and stall riser.
-  b.add('metal', box(width, 0.25, 0.5, METAL), place(0, 0.12, 0));
-  b.add('metal', box(0.18, 0.3, height - fasciaH, METAL), place(-width / 2 + 0.09, 0.15, 0));
-  b.add('metal', box(0.18, 0.3, height - fasciaH, METAL), place(width / 2 - 0.09, 0.15, 0));
+  if (shows(0.5)) {
+    b.add('metal', box(width, 0.25, 0.5, METAL), place(0, 0.12, 0));
+  }
+  if (showsLine(0.18)) {
+    b.add('metal', box(0.18, 0.3, height - fasciaH, METAL), place(-width / 2 + 0.09, 0.15, 0));
+    b.add('metal', box(0.18, 0.3, height - fasciaH, METAL), place(width / 2 - 0.09, 0.15, 0));
+  }
   if (open) {
     // Lit interior seen through clear glass: a warm room tinted by the sign,
     // with dark shelves and counters in front of the light.
@@ -48,31 +59,36 @@ export function shopfront(
       warm[1] * (1 - tint) + signColor[1] * tint * 0.3,
       warm[2] * (1 - tint) + signColor[2] * tint * 0.3,
     ];
-    b.add('glow', box(width - 0.4, 0.02, openingH, { color: fill }), place(0, -0.25, 0.5));
+    // Without the glass in front, a touch dimmer so it reads the same from afar.
+    const room = glazed ? fill : scale(fill, 0.8);
+    // Once its 25 cm inset doesn't show, the room is painted on the wall's face.
+    const back = shows(0.25) ? -0.25 : 0.03;
+    b.add('glow', box(width - 0.4, 0.02, openingH, { color: room }), place(0, back, 0.5));
     const shelves = 1 + random.int(0, 2);
     for (let i = 0; i < shelves; i++) {
       const w = random.range(0.6, 1.4);
       const x = random.range(-width / 2 + 0.3 + w / 2, width / 2 - 0.3 - w / 2);
+      const h = random.range(0.6, openingH * 0.7);
+      if (shows(w)) {
+        b.add('rubber', box(w, 0.05, h, { color: srgb(0x050508) }), place(x, -0.15, 0.5));
+      }
+    }
+    if (glazed) {
       b.add(
-        'rubber',
-        box(w, 0.05, random.range(0.6, openingH * 0.7), { color: srgb(0x050508) }),
-        place(x, -0.15, 0.5),
+        'clear',
+        box(width - 0.36, 0.04, openingH, { color: srgb(0x223344) }),
+        place(0, 0.05, 0.5),
       );
     }
-    b.add(
-      'clear',
-      box(width - 0.36, 0.04, openingH, { color: srgb(0x223344) }),
-      place(0, 0.05, 0.5),
-    );
     // Mullions.
-    const panes = Math.max(1, Math.round(width / 1.8));
+    const panes = showsLine(0.08) ? Math.max(1, Math.round(width / 1.8)) : 1;
     for (let i = 1; i < panes; i++) {
       const x = -width / 2 + (i * width) / panes;
       b.add('metal', box(0.08, 0.1, openingH, METAL), place(x, 0.08, 0.5));
     }
   } else {
-    // Roller shutter: dark ribbed metal, one slab at low detail.
-    const step = isLowDetail() ? openingH : 0.25;
+    // Roller shutter: dark ribbed metal, one slab once the 5 cm gaps don't show.
+    const step = showsLine(0.05) ? 0.25 : openingH;
     for (let z = 0.5; z < 0.5 + openingH - 0.01; z += step) {
       b.add(
         'metal',
@@ -83,23 +99,30 @@ export function shopfront(
   }
   // Fascia: a sign board with a lit glyph face.
   const fasciaZ = height - fasciaH;
-  b.add('stone', box(width, 0.3, fasciaH, METAL), place(0, 0.15, fasciaZ));
-  b.add(
-    'sign',
-    box(
-      width * random.range(0.55, 0.9),
-      0.04,
-      fasciaH * 0.7,
-      signPaint(scale(signColor, random.range(3.5, 6)), fasciaH * 0.55, random.seed()),
-    ),
-    place(0, 0.32, fasciaZ + fasciaH * 0.15),
+  if (shows(fasciaH)) {
+    b.add('stone', box(width, 0.3, fasciaH, METAL), place(0, 0.15, fasciaZ));
+  }
+  const signW = width * random.range(0.55, 0.9);
+  const signPaintFace = signPaint(
+    scale(signColor, random.range(3.5, 6)),
+    fasciaH * 0.55,
+    random.seed(),
   );
+  if (showsGlow(signW, fasciaH * 0.7)) {
+    b.add(
+      'sign',
+      box(signW, 0.04, fasciaH * 0.7, signPaintFace),
+      place(0, 0.32, fasciaZ + fasciaH * 0.15),
+    );
+  }
   if (random.chance(0.35)) {
     const depth = random.range(0.9, 1.4);
     const awning: Paint = { color: scale(signColor, 0.08) };
     // Hinged under the fascia, sloping down toward the street.
     const tilt = place(0, 0.3, fasciaZ - 0.1).multiply(rotateX(-0.35));
-    b.add('paint', box(width, depth, 0.06, awning), tilt.multiply(place(0, depth / 2, 0)));
+    if (shows(depth)) {
+      b.add('paint', box(width, depth, 0.06, awning), tilt.multiply(place(0, depth / 2, 0)));
+    }
   }
   return b.build();
 }
@@ -109,17 +132,23 @@ export function bladeSign(random: Random, height: number, color: Vec3): AssetBui
   const b = new AssetBuilder();
   const width = random.range(0.6, 1.1);
   const out = 0.4;
-  b.add('metal', box(0.08, out, 0.08, METAL), place(0, out / 2, height * 0.9));
-  b.add('metal', box(0.08, out, 0.08, METAL), place(0, out / 2, height * 0.1));
+  if (showsLine(0.08)) {
+    b.add('metal', box(0.08, out, 0.08, METAL), place(0, out / 2, height * 0.9));
+    b.add('metal', box(0.08, out, 0.08, METAL), place(0, out / 2, height * 0.1));
+  }
   // The sign's face is in the x = 0 plane, so the glyph faces point along the wall.
   const face = signPaint(scale(color, random.range(4, 7)), width * 0.55, random.seed());
-  const body = box(0.16, width, height, face);
-  b.add('sign', body, place(0, out + width / 2, 0, 0));
-  b.add(
-    'glow',
-    box(0.2, 0.05, height, { color: scale(color, 6) }),
-    place(0, out + width + 0.02, 0),
-  );
+  if (!showsGlow(width, height)) {
+    return b.build();
+  }
+  b.add('sign', box(0.16, width, height, face), place(0, out + width / 2, 0, 0));
+  if (showsGlow(0.2, height)) {
+    b.add(
+      'glow',
+      box(0.2, 0.05, height, { color: scale(color, 6) }),
+      place(0, out + width + 0.02, 0),
+    );
+  }
   return b.build();
 }
 
@@ -130,8 +159,15 @@ export function acUnit(random: Random): AssetBuild {
   const d = random.range(0.5, 0.8);
   const h = random.range(0.5, 0.9);
   const tone = scale(srgb(HEX.concreteLight), random.range(0.6, 1.1));
+  // Grey on a grey roof or wall: it needs more pixels than its size says.
+  if (!shows(Math.min(w, d, h) * LOW_CONTRAST)) {
+    return b.build();
+  }
   b.add('metal', box(w, d, h, { color: tone }, 0.03));
-  b.add('rubber', cylinder(Math.min(w, d) * 0.3, 0.03, RUBBER, 12), place(0, 0, h));
+  const fan = Math.min(w, d) * 0.3;
+  if (shows(fan * 2 * LOW_CONTRAST)) {
+    b.add('rubber', cylinder(fan, 0.03, RUBBER, 12), place(0, 0, h));
+  }
   return b.build();
 }
 
@@ -140,33 +176,53 @@ export function waterTank(random: Random): AssetBuild {
   const b = new AssetBuilder();
   const r = random.range(0.9, 1.6);
   const h = random.range(1.6, 2.6);
-  const legs = 1.2;
-  for (const [x, y] of circle(r * 0.75, 4)) {
-    b.add('metal', box(0.12, 0.12, legs, METAL), place(x, y, 0));
+  // On the roof once the gap under it doesn't show.
+  const legs = shows(1.2) ? 1.2 : 0;
+  if (showsLine(0.12)) {
+    for (const [x, y] of circle(r * 0.75, 4)) {
+      b.add('metal', box(0.12, 0.12, legs, METAL), place(x, y, 0));
+    }
+  } else if (legs > 0) {
+    // One post for the 4 legs.
+    b.add('metal', box(r * 0.6, r * 0.6, legs, METAL));
   }
   b.add('stone', cylinder(r, h, { color: srgb(0x3a3430) }, 14), place(0, 0, legs));
-  b.add(
-    'stone',
-    cylinder(r * 1.05, r * 0.5, { color: srgb(0x2c2622) }, 14, 0.05),
-    place(0, 0, legs + h),
-  );
+  if (shows(r * 0.5)) {
+    b.add(
+      'stone',
+      cylinder(r * 1.05, r * 0.5, { color: srgb(0x2c2622) }, 14, 0.05),
+      place(0, 0, legs + h),
+    );
+  }
   return b.build();
 }
 
 /** A thin antenna mast, optionally with a red aircraft light on top. */
 export function antenna(random: Random, height: number, beacon: boolean): AssetBuild {
   const b = new AssetBuilder();
-  b.add('metal', cylinder(0.06, height, METAL, 6, 0.025));
+  if (showsLine(0.12)) {
+    b.add('metal', cylinder(0.06, height, METAL, 6, 0.025));
+  }
   const bars = random.int(1, 3);
   for (let i = 0; i < bars; i++) {
     const z = height * random.range(0.5, 0.92);
     const length = random.range(0.6, 1.4);
-    b.add('metal', box(length, 0.04, 0.04, METAL), place(0, 0, z, random.range(0, Math.PI)));
+    const turn = random.range(0, Math.PI);
+    if (showsLine(0.04)) {
+      b.add('metal', box(length, 0.04, 0.04, METAL), place(0, 0, z, turn));
+    }
   }
   if (beacon) {
-    // Big enough to stay a dot from 600 m.
+    // The skyline's red dots: kept at every level, mast or not. Big enough
+    // to stay a dot from 600 m.
     const r = Math.max(0.12, height * 0.03);
-    b.add('glow', cylinder(r, r * 1.6, { color: light(HEX.aircraft, 12) }, 8), place(0, 0, height));
+    const red = { color: light(HEX.aircraft, 12) };
+    // Once it is no more than a dot, a box makes the same dot.
+    b.add(
+      'glow',
+      shows(r * 2) ? cylinder(r, r * 1.6, red, 8) : box(r * 2, r * 2, r * 1.6, red),
+      place(0, 0, height),
+    );
     b.light({
       position: [0, 0, height + 0.1],
       color: light(HEX.aircraft, 1),
@@ -181,7 +237,13 @@ export function antenna(random: Random, height: number, beacon: boolean): AssetB
 export function dish(random: Random): AssetBuild {
   const b = new AssetBuilder();
   const r = random.range(0.35, 0.7);
-  b.add('metal', cylinder(0.04, 0.6, METAL, 6));
+  // Grey on a grey roof: it needs more pixels than its size says.
+  if (!shows(r * 2 * LOW_CONTRAST)) {
+    return b.build();
+  }
+  if (showsLine(0.08)) {
+    b.add('metal', cylinder(0.04, 0.6, METAL, 6));
+  }
   const bowl = lathe(
     [
       [0, 0],
@@ -201,10 +263,16 @@ export function chimney(random: Random, height: number): AssetBuild {
   const w = random.range(0.5, 0.9);
   const d = random.range(0.5, 1.4);
   const stone: Paint = { color: scale(srgb(0x3a2a24), random.range(0.7, 1.1)) };
-  b.add('stone', box(w, d, height, stone));
-  b.add('stone', box(w + 0.12, d + 0.12, 0.15, stone), place(0, 0, height));
   const pots = random.int(1, 3);
-  for (let i = 0; i < pots; i++) {
+  if (!shows(Math.min(w, d))) {
+    return b.build();
+  }
+  b.add('stone', box(w, d, height, stone));
+  // The cap stands 6 cm proud.
+  if (shows(0.06)) {
+    b.add('stone', box(w + 0.12, d + 0.12, 0.15, stone), place(0, 0, height));
+  }
+  for (let i = 0; i < (shows(0.2) ? pots : 0); i++) {
     const y = -d / 2 + ((i + 0.5) * d) / pots;
     b.add('stone', cylinder(0.1, 0.35, { color: srgb(0x4a3020) }, 6), place(0, y, height + 0.15));
   }
@@ -214,15 +282,22 @@ export function chimney(random: Random, height: number): AssetBuild {
 /** A small box on a roof: a stair hut or a lift motor room. */
 export function roofHut(random: Random, w: number, d: number, h: number, paint: Paint): AssetBuild {
   const b = new AssetBuilder();
+  const lamp = light(HEX.led, random.range(2, 4));
+  if (!shows(Math.min(w, d, h))) {
+    return b.build();
+  }
   b.add('stone', box(w, d, h, paint));
-  b.add('roof', box(w + 0.2, d + 0.2, 0.15, { color: srgb(0x1c1d21) }), place(0, 0, h));
+  // The roof slab overhangs by 10 cm.
+  if (shows(0.1)) {
+    b.add('roof', box(w + 0.2, d + 0.2, 0.15, { color: srgb(0x1c1d21) }), place(0, 0, h));
+  }
   // A door with a small lamp above it, the only light up here.
-  b.add('metal', box(0.9, 0.05, 2, METAL), place(0, -d / 2 - 0.02, 0));
-  b.add(
-    'glow',
-    box(0.25, 0.08, 0.1, { color: light(HEX.led, random.range(2, 4)) }),
-    place(0, -d / 2 - 0.05, 2.15),
-  );
+  if (shows(0.9)) {
+    b.add('metal', box(0.9, 0.05, 2, METAL), place(0, -d / 2 - 0.02, 0));
+  }
+  if (showsGlow(0.25, 0.1)) {
+    b.add('glow', box(0.25, 0.08, 0.1, { color: lamp }), place(0, -d / 2 - 0.05, 2.15));
+  }
   return b.build();
 }
 
@@ -231,7 +306,12 @@ export function billboard(random: Random, width: number, height: number, color: 
   const b = new AssetBuilder();
   const legs = random.range(1.2, 2.5);
   for (const x of [-width * 0.35, width * 0.35]) {
-    b.add('metal', box(0.2, 0.2, legs + height, METAL), place(x, -0.3, 0));
+    if (showsLine(0.2)) {
+      b.add('metal', box(0.2, 0.2, legs + height, METAL), place(x, -0.3, 0));
+    }
+    if (!showsLine(0.12)) {
+      continue;
+    }
     b.add(
       'metal',
       tube(

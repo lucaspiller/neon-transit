@@ -8,6 +8,20 @@ import touching from './roads3d.touching.json' with { type: 'json' };
 const total = (paths: ReturnType<typeof coatRegion>): number =>
   paths.reduce((sum, path) => sum + Math.abs(areaD(path)), 0);
 
+// The area the triangles of a region's top cover; more than the region's own when any lie across
+// a hole or a gap.
+function covered(region: Point[][]): number {
+  const triangles = triangulate(region);
+  let sum = 0;
+  for (let i = 0; i + 2 < triangles.length; i += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => triangles[i + k] ?? point(0, 0));
+    if (a !== undefined && b !== undefined && c !== undefined) {
+      sum += Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+    }
+  }
+  return sum;
+}
+
 describe('road meshes', () => {
   it('dashes along the line and carries a dash around a corner', () => {
     const straight = dashes([point(0, 0), point(12, 0)], 2, 4, 0);
@@ -35,25 +49,25 @@ describe('road meshes', () => {
     ).toBeCloseTo(4, 3);
   });
 
+  // Real outlines from seed 42's demo save, cut off at their road chunks, where earcut used to
+  // lay pavement over the asphalt.
+  const ring = (flat: number[]): Point[] =>
+    Array.from({ length: flat.length / 2 }, (_, i) =>
+      point(flat[i * 2] ?? 0, flat[i * 2 + 1] ?? 0),
+    );
+
   it('keeps the top off a hole that touches the outline', () => {
-    // Seed 42's street 1403 cut off at its chunk: the asphalt hole runs up to the pavement's ends,
-    // and earcut used to lay pavement right across it.
-    const ring = (flat: number[]): Point[] =>
-      Array.from({ length: flat.length / 2 }, (_, i) =>
-        point(flat[i * 2] ?? 0, flat[i * 2 + 1] ?? 0),
-      );
-    const region = [ring(touching.outline), ring(touching.hole)];
-    const triangles = triangulate(region);
-    let covered = 0;
-    for (let i = 0; i + 2 < triangles.length; i += 3) {
-      const [a, b, c] = [triangles[i], triangles[i + 1], triangles[i + 2]].map(
-        (p) => p ?? point(0, 0),
-      );
-      if (a !== undefined && b !== undefined && c !== undefined) {
-        covered += Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
-      }
-    }
-    const [outline = [], hole = []] = region;
-    expect(covered).toBeCloseTo(Math.abs(Math.abs(areaD(outline)) - Math.abs(areaD(hole))), 1);
+    // Street 1403: the asphalt hole runs up to the pavement's ends.
+    const outline = ring(touching.outline);
+    const hole = ring(touching.hole);
+    expect(covered([outline, hole])).toBeCloseTo(
+      Math.abs(areaD(outline)) - Math.abs(areaD(hole)),
+      1,
+    );
+  });
+
+  it('keeps the top inside an outline that touches itself', () => {
+    const outline = ring(touching.self);
+    expect(covered([outline])).toBeCloseTo(Math.abs(areaD(outline)), 1);
   });
 });

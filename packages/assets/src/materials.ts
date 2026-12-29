@@ -195,8 +195,9 @@ function glow(): AssetMaterial {
 
 /**
  * Light shaped into rows of blocky glyphs, so a sign reads as lettering from
- * a distance. facade.x is the glyph height in metres (0.35 when unset),
- * facade.w a seed.
+ * a distance. facade.x is the glyph height in metres (0.35 when unset;
+ * below 0 for no glyphs, an even glow as bright on average, for signs too
+ * far off to read), facade.w a seed.
  */
 function sign(): AssetMaterial {
   const f = facadeParams();
@@ -213,7 +214,10 @@ function sign(): AssetMaterial {
   const stroke = step(hash3(cell.x.mul(3).add(sub.x), cell.y.mul(4).add(sub.y), f.w), 0.55);
   const present = step(hash3(cell.x, cell.y.add(31), f.w), 0.85);
   const on = inGlyph.mul(stroke).mul(present);
-  const emissive = vertexColor().mul(on.mul(0.85).add(0.12));
+  // About a quarter of a sign's face is lit stroke (0.12 + 0.85 x 0.28 = 0.36); less, as bloom
+  // spreads an even band more than broken strokes.
+  const plain = step(f.x, -0.5);
+  const emissive = vertexColor().mul(mix(on.mul(0.85).add(0.12), float(0.3), plain));
   return standard({ color: vec3(0, 0, 0), emissive, roughness: float(0.3), metalness: float(0) });
 }
 

@@ -1,5 +1,5 @@
 import type { City, StreetKind } from '@neon-transit/core';
-import { cityRoads, PAVEMENT_CENTRE, StreetFlag } from '@neon-transit/core';
+import { cityRoads, PAVEMENT_CENTRE, surfaceAt } from '@neon-transit/core';
 import { end as zebraEnd, zebras } from '@neon-transit/roadlab/zebras.ts';
 import type { StreetLanes } from './lanes.ts';
 import { NO_ZEBRA_TIME, ZEBRA_TIME } from './tuning.ts';
@@ -23,11 +23,11 @@ import { NO_ZEBRA_TIME, ZEBRA_TIME } from './tuning.ts';
  */
 
 /**
- * A walker's drawn path: points in city space, the deck height where on a
- * bridge (NaN on the ground), and per point what is crossed on the way to it
- * from the point before: -1 for nothing (along a pavement or round a
- * corner), else 2 * arm, + 1 when starting on its side +1 (the kerb by the
- * lanes leaving the node along it, so over those first).
+ * A walker's drawn path: points in city space, the street surface under each
+ * (NaN off the streets), and per point what is crossed on the way to it from
+ * the point before: -1 for nothing (along a pavement or round a corner), else
+ * 2 * arm, + 1 when starting on its side +1 (the kerb by the lanes leaving
+ * the node along it, so over those first).
  */
 export interface WalkPath {
   readonly x: number[];
@@ -296,13 +296,7 @@ export class Walkways {
     const place = this.lanes.atS(e, s, right);
     out.x.push(place.x);
     out.y.push(place.y);
-    if (((this.city.edges.flags[e] ?? 0) & StreetFlag.bridge) !== 0) {
-      const z = this.city.nodes.z;
-      const za = z[this.city.edges.from[e] ?? 0] ?? 0;
-      out.z.push(za + ((z[this.city.edges.to[e] ?? 0] ?? 0) - za) * place.t);
-    } else {
-      out.z.push(Number.NaN);
-    }
+    out.z.push(surfaceAt(this.city, e, place.t, place.x, place.y));
     out.cross.push(-1);
   }
 

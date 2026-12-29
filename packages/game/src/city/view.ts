@@ -199,6 +199,7 @@ export class CityView {
     const agents = new AgentLayer(city, moving, undefined, carLights);
     const overlay = new CityOverlay(city);
     tintBuildings(materials, overlay.nodes);
+    built.paintDetail(materials);
     // Depots stand where a building was.
     const cleared = new HiddenLots(materials);
     overlay.set(this.overlayName);
@@ -229,6 +230,10 @@ export class CityView {
     }
     this.glow.setDay(on);
     this.current?.built.setDay(on);
+    if (this.current !== undefined) {
+      this.current.agents.day = on;
+      this.current.transit.day = on;
+    }
   }
 
   get seeThrough(): boolean {

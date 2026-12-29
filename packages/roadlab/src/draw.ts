@@ -10,9 +10,13 @@ import {
 } from './elevation.ts';
 import { sweep, sweepStrip } from './geometry.ts';
 import { dot, group, label, line } from './marks.ts';
+import type { Area } from './marks.ts';
 import type { Mark } from './marks.ts';
 import type { Layout, Street, Transition } from './geometry.ts';
 import { straightLaneRanks } from './lanes.ts';
+import { giveWays } from './giveway.ts';
+import { priorities } from './priority.ts';
+import type { JunctionPriority } from './priority.ts';
 import type { LaneLinks, LanePort } from './lanes.ts';
 import { required, add, atDistance, frame, length, mul, offset, sub } from './math.ts';
 import type { Curve, Point, Station } from './math.ts';
@@ -24,6 +28,7 @@ import {
   nodeLevel,
   reservationHalf,
   types,
+  verge,
 } from './network.ts';
 import type { Network, RoadType, TrackPoint } from './network.ts';
 import { linkTrack, reverseTrack, trackConnection, tramApron, visibleLaneTrack } from './tram.ts';
@@ -100,8 +105,15 @@ const level = {
 };
 
 // The rows of a street split into runs that leave out the spans `gaps` (metres along it).
-function runsOutside(rows: Station[], gaps: { from: number; to: number }[]): Station[][] {
-  if (gaps.length === 0) return [rows];
+function runsOutside(rows: Station[], spans: { from: number; to: number }[]): Station[][] {
+  if (spans.length === 0) return [rows];
+  // Overlapping spans (a give way line inside its crossing's) merged, so every edge is real.
+  const gaps: { from: number; to: number }[] = [];
+  for (const span of [...spans].sort((a, b) => a.from - b.from)) {
+    const last = gaps.at(-1);
+    if (last !== undefined && span.from <= last.to) last.to = Math.max(last.to, span.to);
+    else gaps.push({ ...span });
+  }
   const inGap = (s: number): boolean => gaps.some((gap) => s > gap.from && s < gap.to);
   const at = (a: Station, b: Station, s: number): Station => {
     const t = b.s === a.s ? 0 : (s - a.s) / (b.s - a.s);
@@ -144,15 +156,21 @@ function markings(
   roadType: RoadType,
   source?: { curve: Curve; samples: Station[] },
   gaps: { from: number; to: number }[] = [],
+  sideGaps: { from: number; to: number }[] = [],
 ): Stroke[] {
   const { rows, reverse } = street;
   const start = required(rows[0]).s;
   const end = required(rows.at(-1)).s;
   const type = types[roadType];
-  // Lines stop short of pedestrian crossings.
-  const runs = runsOutside(rows, gaps);
+  // Lines stop short of pedestrian crossings, and all but a two-way road's centre line stop short
+  // of give way lines: the centre line runs on beside the teeth.
+  const allRuns = runsOutside(rows, gaps);
+  const sideRuns = sideGaps.length === 0 ? allRuns : runsOutside(rows, [...gaps, ...sideGaps]);
+  // The centre line: one M1 at 0, or the two strands of an M8 just either side.
+  const runsAt = (width: number): Station[][] =>
+    Math.abs(width) < 0.5 && !type.oneWay ? allRuns : sideRuns;
   const sides = (width: number): Point[][] =>
-    runs.map((run) => run.map(({ p, dir }) => offset(p, dir, width)));
+    runsAt(width).map((run) => run.map(({ p, dir }) => offset(p, dir, width)));
   const broken = (
     width: number,
     weight: number,
@@ -161,7 +179,7 @@ function markings(
     marking: 'M1',
   ): Stroke[] =>
     sides(width).map((points, i): Stroke => {
-      const run = required(runs[i]);
+      const run = required(runsAt(width)[i]);
       // Keep the dashes where they'd be without the gaps.
       const skipped = reverse ? end - required(run.at(-1)).s : required(run[0]).s - start;
       return {
@@ -392,6 +410,7 @@ export function drawGraph(
       }),
     );
   }
+  if (mode === 'overlay') marks.push(...drawPriorities(graph, result, zoom, keep));
   if (mode !== 'roads') {
     marks.push(
       ...result.crossings.flatMap(({ p, road }) =>
@@ -433,6 +452,156 @@ export function drawGraph(
     );
   }
   return marks;
+}
+
+// How far back from the junction mouth the signs stand, and how big they are, in metres.
+const signSetback = 3;
+const signSize = 3.6;
+
+// One colour per signal phase: the approaches that would get green together.
+const phaseColors = ['#3ee07a', '#4fc3ff', '#ff7ad9', '#ffb347', '#c39bff'];
+
+/**
+ * A junction that should get traffic lights: a light head lying at the node, along the priority
+ * road, with its cycle time, and a stop bar across each approach's incoming lanes in the colour
+ * of its phase, labelled with that phase's green time.
+ */
+function drawSignals(
+  graph: Network,
+  result: Layout,
+  junction: JunctionPriority,
+  zoom: number,
+): Mark[] {
+  const node = required(graph.nodes[junction.node]);
+  const lift = nodeField(graph, result, junction.node).at;
+  const data = { signals: junction.signals ?? '', node: String(junction.node) };
+  const axis = (junction.arms.find((arm) => arm.major) ?? required(junction.arms[0])).heading;
+  const side = offset({ x: 0, y: 0 }, axis, 1);
+  const box = (a: number, b: number): Point => add(node, add(mul(axis, a), mul(side, b)));
+  const marks: Mark[] = [
+    {
+      kind: 'area',
+      polygon: [box(-3.3, -1.4), box(3.3, -1.4), box(3.3, 1.4), box(-3.3, 1.4)],
+      fill: '#11161a',
+      stroke: '#f0f0f0',
+      width: 0.3,
+      lift,
+      data,
+    },
+    ...(['#ff3b30', '#ffcc00', '#34c759'] as const).map((color, i) =>
+      dot(box((i - 1) * 2.1, 0), 0.85, color, { lift, data }),
+    ),
+  ];
+  const timing = junction.timing;
+  if (timing !== undefined) {
+    marks.push({ ...label(box(3.3, 0), `${String(timing.cycle)} s cycle`, zoom), lift, data });
+  }
+  const stops = giveWays(graph, result).filter(
+    (l) => l.kind === 'stop' && l.node === junction.node,
+  );
+  for (const { road, start, phase } of junction.arms) {
+    const r = required(graph.roads[road]);
+    if (types[r.type].oneWay && start) continue;
+    const rows = required(result.streets[road]).rows;
+    // On the painted stop line before the crossing; else at the mouth.
+    const stop = stops.find((l) => l.road === road && l.way === (start ? -1 : 1));
+    const s =
+      stop !== undefined
+        ? (stop.from + stop.to) / 2
+        : start
+          ? required(rows[0]).s + 0.6
+          : required(rows.at(-1)).s - 0.6;
+    const station = atDistance(r.curve, required(result.samples[road]), s);
+    const travel = mul(station.dir, start ? -1 : 1);
+    // The incoming lanes: on the driver's right of the centre (past any tram reservation), or
+    // all of a one-way. Traffic keeps right, and `offset` puts the right on the positive side.
+    const half = carriageHalf(r.type);
+    const inner = types[r.type].oneWay ? -half : reservationHalf(r.type);
+    const color = phaseColors[phase % phaseColors.length] ?? '#ffffff';
+    const green = timing?.greens[phase];
+    if (green !== undefined) {
+      marks.push({
+        ...label(offset(station.p, travel, half), `${String(green)} s`, zoom),
+        color,
+        lift: roadField(graph, result, road).at,
+        data: { ...data, phase: String(phase), green: String(green) },
+      });
+    }
+    marks.push(
+      line([offset(station.p, travel, inner), offset(station.p, travel, half)], color, 0.9, {
+        lift: roadField(graph, result, road).at,
+        data: { ...data, phase: String(phase), road: String(road) },
+      }),
+    );
+  }
+  return marks;
+}
+
+/**
+ * Junction priority as road signs laid flat on the kerb, seen from above: a yellow diamond on the
+ * approaches of the priority road and a give way triangle, point toward the driver, by the give
+ * way line (see giveway.ts) on the rest. A junction with no priority road (right-hand rule) gets
+ * a ring at its node.
+ */
+export function drawPriorities(
+  graph: Network,
+  result: Layout,
+  zoom: number,
+  keep: (key: string) => boolean = () => true,
+): Mark[] {
+  return priorities(graph, result).flatMap((junction) => {
+    if (!keep(nodeKey(junction.node))) return [];
+    const node = required(graph.nodes[junction.node]);
+    const lift = nodeField(graph, result, junction.node).at;
+    if (junction.signals !== undefined) return drawSignals(graph, result, junction, zoom);
+    if (junction.rule === 'equal') {
+      return [
+        dot(node, 2.2, undefined, {
+          stroke: '#ffffff',
+          width: 0.5,
+          lift,
+          data: { priority: 'equal', node: String(junction.node) },
+        }),
+      ];
+    }
+    return junction.arms.flatMap(({ road, start, major }): Mark[] => {
+      const r = required(graph.roads[road]);
+      // A one-way road leaving the junction has no traffic to sign.
+      if (types[r.type].oneWay && start) return [];
+      const rows = required(result.streets[road]).rows;
+      const [first, last] = [required(rows[0]).s, required(rows.at(-1)).s];
+      const inward = start ? 1 : -1;
+      // Near the mouth: on a yielding approach, just behind the give way line.
+      const s = start
+        ? Math.min(first + signSetback, (first + last) / 2)
+        : Math.max(last - signSetback, (first + last) / 2);
+      const station = atDistance(r.curve, required(result.samples[road]), s);
+      // Travel toward the node, and the kerb on the driver's right: traffic keeps right.
+      const travel = mul(station.dir, -inward);
+      const at = offset(station.p, travel, types[r.type].half + verge(r.type) / 2 + 0.6);
+      const side = offset({ x: 0, y: 0 }, travel, 1);
+      const h = signSize / 2;
+      const along = (a: number, b: number): Point => add(at, add(mul(travel, a), mul(side, b)));
+      const sign = (polygon: Point[], fill: string, stroke: string, width: number): Area => ({
+        kind: 'area',
+        polygon,
+        fill,
+        stroke,
+        width,
+        lift: roadField(graph, result, road).at,
+        data: { priority: major ? 'major' : 'yield', road: String(road) },
+      });
+      if (major) {
+        const r = h * 0.82;
+        // One slab with its border as a stroke: a yellow slab over a white one z-fights from afar.
+        const diamond = [along(r, 0), along(0, r), along(-r, 0), along(0, -r)];
+        return [sign(diamond, '#f5c400', '#ffffff', h * 0.36)];
+      }
+      // The point faces back down the approach, toward the driver who gives way.
+      const triangle = [along(-h, 0), along(h * 0.5, h * 0.866), along(h * 0.5, -h * 0.866)];
+      return [sign(triangle, '#ffffff', '#d8262f', 0.45)];
+    });
+  });
 }
 
 function cubic(a: Point, b: Point, c: Point, d: Point, steps = 24): Point[] {
@@ -786,6 +955,38 @@ export function draw(
     (zebrasOf(graph, result).get(road) ?? []).filter((zebra) => zebra.road === road),
   );
   const zebraBands = zebrasHere.map(zebraBand);
+  // Give way lines on the roads drawn, by road.
+  const giveWaysHere = new Map<number, ReturnType<typeof giveWays>>();
+  if (roadIds.length > 0) {
+    const drawn = new Set(roadIds);
+    for (const line of giveWays(graph, result)) {
+      if (!drawn.has(line.road)) continue;
+      giveWaysHere.set(line.road, [...(giveWaysHere.get(line.road) ?? []), line]);
+    }
+  }
+  const teeth = [...giveWaysHere.values()].flat().flatMap((line) => line.paint);
+  // Between a junction and its crossing a two-lane road's centre line runs solid, so the
+  // approach isn't bare. Wider roads keep their double centre line there anyway.
+  const approachLines = roadIds.flatMap((i): Stroke[] => {
+    const r = required(graph.roads[i]);
+    if (r.type === 'rail' || types[r.type].oneWay || types[r.type].lanes !== 2) return [];
+    const rows = required(result.streets[i]).rows;
+    const samples = required(result.samples[i]);
+    return (zebrasOf(graph, result).get(i) ?? []).flatMap((zebra): Stroke[] => {
+      if (!zebra.junction) return [];
+      const [lo, hi] =
+        zebra.node === r.a
+          ? [required(rows[0]).s, zebra.s - zebraDepth / 2 - 0.5]
+          : [zebra.s + zebraDepth / 2 + 0.5, required(rows.at(-1)).s];
+      if (hi - lo < 1) return [];
+      const points = [
+        atDistance(r.curve, samples, lo).p,
+        ...rows.filter((row) => row.s > lo && row.s < hi).map((row) => row.p),
+        atDistance(r.curve, samples, hi).p,
+      ];
+      return [{ points, width: 0.14, marking: 'M1' }];
+    });
+  });
   const detailCuts = crossingsHere.length > 0 ? [...ballast, ...exitBeds] : exitBeds;
   const crossingBeds = crossingsHere.length > 0 ? ballast : [];
   const marks: Stroke[] = [
@@ -797,15 +998,29 @@ export function draw(
             required(result.streets[i]),
             road.type,
             { curve: road.curve, samples: required(result.samples[i]) },
-            // No paint across a crossing, nor between a junction's crossing and the junction.
+            // No paint across a crossing.
             (zebrasOf(graph, result).get(i) ?? []).map((zebra) => ({
-              from:
-                zebra.junction && zebra.node === road.a
-                  ? -Infinity
-                  : zebra.s - zebraDepth / 2 - 0.5,
-              to:
-                zebra.junction && zebra.node === road.b ? Infinity : zebra.s + zebraDepth / 2 + 0.5,
+              from: zebra.s - zebraDepth / 2 - 0.5,
+              to: zebra.s + zebraDepth / 2 + 0.5,
             })),
+            // Only the centre line runs on between a junction's crossing and the junction, and
+            // beside give way teeth.
+            (zebrasOf(graph, result).get(i) ?? [])
+              .flatMap((zebra) =>
+                !zebra.junction
+                  ? []
+                  : zebra.node === road.a
+                    ? [{ from: -Infinity, to: zebra.s }]
+                    : zebra.node === road.b
+                      ? [{ from: zebra.s, to: Infinity }]
+                      : [],
+              )
+              .concat(
+                (giveWaysHere.get(i) ?? []).map(({ from, to }) => ({
+                  from: from - 0.6,
+                  to: to + 0.6,
+                })),
+              ),
           );
     }),
     ...roadBends.flatMap((bend, i) =>
@@ -817,6 +1032,7 @@ export function draw(
         group: `transition:${String(transition.node)}`,
       })),
     ),
+    ...approachLines,
     // Swedish M10: 0.5 m stripes 0.5 m apart, as long as the crossing is deep.
     ...zebrasHere.map((zebra): Stroke => ({
       points: zebraLine(zebra),
@@ -990,7 +1206,7 @@ export function draw(
     coat(
       'markings',
       '#e6edf0',
-      [],
+      teeth,
       marks,
       undefined,
       [...detailCuts, ...grooves],

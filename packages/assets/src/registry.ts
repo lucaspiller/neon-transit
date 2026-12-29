@@ -5,7 +5,7 @@ import { bus } from './generators/bus.ts';
 import { car, CAR_DETAILS, CAR_TYPES } from './generators/car.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
-import { LAMP_STYLES, streetLamp } from './generators/lamp.ts';
+import { LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
 import { busStop } from './generators/stop.ts';
 import { tram } from './generators/tram.ts';
@@ -145,12 +145,17 @@ export const GENERATORS: readonly AssetGenerator[] = [
     summary: 'Street lamp: lantern, single or double arm',
     front: 70,
     variants: LAMP_STYLES,
-    ...CITY_LOW,
+    details: LAMP_DETAILS,
+    detail: 'low',
+    // Where the city switches: twice the cars' distances, as lamps stand tall and
+    // their changes show further off. Picked by eye in the city.
+    detailFrom: [0, 80, 240],
     generate: (seed, options) =>
       atDetail(options?.detail, () =>
         streetLamp(
           seed,
           LAMP_STYLES.find((style) => style === options?.variant),
+          options?.detail === 'far',
         ),
       ),
   },

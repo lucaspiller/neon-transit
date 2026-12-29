@@ -10,6 +10,7 @@ exports[`generator output is pinned, so an accidental change shows up 1`] = `
   "house": "cf498cc4",
   "house-full": "36ccb595",
   "lamp": "0c1a255a",
+  "lamp-far": "144e47cf",
   "lamp-full": "1ce8afa8",
   "midrise": "06302358",
   "midrise-full": "814e4063",

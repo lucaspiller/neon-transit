@@ -1,12 +1,5 @@
-import type { AssetBuild, AssetMaterial, LampStyle, MaterialName } from '@neon-transit/assets';
-import {
-  createMaterials,
-  HEX,
-  light,
-  MATERIALS,
-  streetLamp,
-  withLowDetail,
-} from '@neon-transit/assets';
+import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
+import { MATERIALS } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import type { Node } from 'three/webgpu';
 import { WATER_SURFACE } from '@neon-transit/core';
@@ -17,23 +10,20 @@ import {
   DataUtils,
   Group,
   HalfFloatType,
-  InstancedMesh,
   LinearFilter,
-  Matrix4,
   Mesh,
   PlaneGeometry,
-  Quaternion,
   RGBAFormat,
-  Vector3,
 } from 'three/webgpu';
 import type { BuildingStats } from './buildings.ts';
-import type { Lamp, Pool } from './lamps.ts';
+import type { Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
 import { buildLightMap } from './lightmap.ts';
 import type { RoadPiece } from './roads.ts';
 import { ROAD_CHUNK, roadNormals } from './roads.ts';
 import { buildPartsInWorkers } from './parts.ts';
+import { LampLayer } from './lamp-layer.ts';
 import { TerrainLayer } from './terrain-lod.ts';
 import type { MeshStandardNodeMaterial } from 'three/webgpu';
 import { lightBuildings, roadMaterial, streetLight, waterMaterial } from './surfaces.ts';
@@ -64,9 +54,9 @@ export interface CityScene {
   setDay(on: boolean): void;
   /** See-through buildings, to look at the roads behind them. */
   setSeeThrough(on: boolean): void;
-  /** Picks each terrain chunk's level of detail for the camera at `eye`, city space (z up). */
+  /** Picks each terrain chunk's and lamp's level of detail for the camera at `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void;
-  /** Debug: paint each terrain chunk its detail level's colour. */
+  /** Debug: paint each terrain chunk and lamp its detail level's colour. */
   setDetailTint(on: boolean): void;
   dispose(): void;
 }
@@ -101,27 +91,6 @@ function countTriangles(geometry: BufferGeometry, instances = 1): number {
   const index = geometry.getIndex();
   const vertices = index === null ? geometry.getAttribute('position').count : index.count;
   return (vertices / 3) * instances;
-}
-
-/** A lamp of one style and colour, its glass recoloured so one model serves every seed. */
-function lampModel(style: LampStyle, sodium: boolean): AssetBuild {
-  const build = withLowDetail(() => streetLamp(style === 'lantern' ? 3 : 7, style));
-  const glow = build.parts.get('glow');
-  if (glow !== undefined) {
-    const target = light(sodium ? HEX.sodium : HEX.led, 1);
-    const colors = glow.colors;
-    for (let i = 0; i < colors.length; i += 3) {
-      // Capped: a city has thousands, and full-strength heads turn the overview to glitter.
-      const k = Math.min(
-        sodium ? 2.2 : 1.5,
-        Math.max(colors[i] ?? 0, colors[i + 1] ?? 0, colors[i + 2] ?? 0),
-      );
-      colors[i] = target[0] * k;
-      colors[i + 1] = target[1] * k;
-      colors[i + 2] = target[2] * k;
-    }
-  }
-  return build;
 }
 
 function packMesh(build: AssetBuild, material: MaterialName): PackedMesh | undefined {
@@ -247,49 +216,16 @@ export async function createCityScene(
     pools.push(...lightPools(tile.lights));
   }
 
-  // Street lamps: one instanced mesh per style, colour and material. Their
-  // own materials, so they stay solid when the buildings go see-through.
-  const lampMaterials = createMaterials();
-  lightBuildings(lampMaterials, lit);
+  // Street lamps: each drawn at the level of detail for its distance.
   const lamps = placeLamps(city);
-  const groups = new Map<string, Lamp[]>();
-  for (const lamp of lamps) {
-    const key = `${lamp.style}:${lamp.sodium ? 'sodium' : 'led'}`;
-    let list = groups.get(key);
-    if (list === undefined) {
-      list = [];
-      groups.set(key, list);
-    }
-    list.push(lamp);
-  }
-  const matrix = new Matrix4();
-  const turn = new Quaternion();
-  const zAxis = new Vector3(0, 0, 1);
-  const one = new Vector3(1, 1, 1);
-  const at = new Vector3();
-  for (const [key, list] of groups) {
-    const first = list[0];
-    if (first === undefined) {
-      continue;
-    }
-    const model = lampModel(first.style, first.sodium);
-    for (const name of model.parts.keys()) {
-      const packed = packMesh(model, name);
-      if (packed === undefined) {
-        continue;
-      }
-      const geometry = geometryOf(packed);
-      const mesh = new InstancedMesh(geometry, lampMaterials[name].material, list.length);
-      mesh.name = `lamp-${key}-${name}`;
-      list.forEach((lamp, i) => {
-        turn.setFromAxisAngle(zAxis, lamp.rotation);
-        matrix.compose(at.set(lamp.x, lamp.y, lamp.z), turn, one);
-        mesh.setMatrixAt(i, matrix);
-      });
-      mesh.computeBoundingSphere();
-      add(mesh, countTriangles(geometry, list.length));
-    }
-  }
+  const lampLayer = new LampLayer(lamps, lit, (build, name) => {
+    const packed = packMesh(build, name);
+    return packed === undefined ? undefined : geometryOf(packed);
+  });
+  root.add(lampLayer.root);
+  owned.push(lampLayer);
+  triangles += lampLayer.triangles;
+  drawables += lampLayer.draws;
 
   // Light pools, baked into the light map.
   pools.push(...lampPools(lamps));
@@ -328,9 +264,11 @@ export async function createCityScene(
     },
     update(eye) {
       terrain.update(eye);
+      lampLayer.update(eye);
     },
     setDetailTint(on) {
       terrain.detailTint = on;
+      lampLayer.detailTint = on;
     },
     setSeeThrough(on) {
       for (const name of MATERIALS) {
@@ -346,9 +284,6 @@ export async function createCityScene(
       }
     },
     dispose() {
-      for (const name of MATERIALS) {
-        lampMaterials[name].material.dispose();
-      }
       for (const item of owned) {
         item.dispose();
       }

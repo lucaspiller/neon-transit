@@ -26,9 +26,9 @@ export function withLowDetail<T>(build: () => T): T {
  */
 export const KIT_DETAILS = ['full', 'low'] as const;
 
-/** Builds at the named level: low inside `withLowDetail`, anything else as modelled. */
+/** Builds at the named level: `full` (or none) as modelled, any coarser level inside `withLowDetail`. */
 export function atDetail<T>(detail: string | undefined, build: () => T): T {
-  return detail === 'low' ? withLowDetail(build) : build();
+  return detail === undefined || detail === 'full' ? build() : withLowDetail(build);
 }
 
 /** Sides for a round shape: a third of them at low detail, never under 4. */

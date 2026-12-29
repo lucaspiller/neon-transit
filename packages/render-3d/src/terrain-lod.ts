@@ -20,7 +20,7 @@ export const TERRAIN_DETAIL_FROM: readonly number[] = [0, 450, 1000, 2000];
 const DETAIL_SLACK = 0.06;
 
 /** Debug paint per level, as the cars': green, cyan, yellow, magenta, nearest first. */
-const DETAIL_TINT: readonly (readonly [number, number, number])[] = [
+export const DETAIL_TINT: readonly (readonly [number, number, number])[] = [
   [0.1, 1, 0.1],
   [0.1, 0.8, 1],
   [1, 0.9, 0.1],

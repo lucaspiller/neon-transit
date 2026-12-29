@@ -1,7 +1,7 @@
 import type { AssetBuild } from '../kit/build.ts';
 import { AssetBuilder, place } from '../kit/build.ts';
-import type { Paint, Vec3 } from '../kit/mesh.ts';
-import { roundRect } from '../kit/polygon.ts';
+import type { MeshData, Paint, Vec3 } from '../kit/mesh.ts';
+import { rect, roundRect } from '../kit/polygon.ts';
 import { bezier, box, cylinder, extrude, lathe, tube } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -10,16 +10,77 @@ import { Random } from '../random.ts';
 export const LAMP_STYLES = ['lantern', 'arm', 'double'] as const;
 export type LampStyle = (typeof LAMP_STYLES)[number];
 
+/** Detail levels, nearest first: as modelled, the kit's low detail, and boxes for far away. */
+export const LAMP_DETAILS = ['full', 'low', 'far'] as const;
+
 /**
  * A street lamp standing at the origin, its arm reaching toward +y (the
  * road). Old-core lanterns are sodium amber, modern arms mostly cold LED.
  */
-export function streetLamp(seed: number, only?: LampStyle): AssetBuild {
+export function streetLamp(seed: number, only?: LampStyle, far = false): AssetBuild {
   const random = new Random(seed);
   // Picked even when forced, so a seed gives the same lamp either way.
   const picked = random.pick(LAMP_STYLES);
   const style = only ?? picked;
+  if (far) {
+    return style === 'lantern' ? farLantern(random) : farArmLamp(random, style === 'double');
+  }
   return style === 'lantern' ? lantern(random) : armLamp(random, style === 'double');
+}
+
+/** A plain box that keeps its underside, for lit faces seen from below. */
+function slab(w: number, d: number, h: number, paint: Paint): MeshData {
+  return extrude(rect(w, d), h, paint, { bottom: true });
+}
+
+/**
+ * The lantern as seen from 100 m and more: a square post, a glowing box and
+ * its hat, about 30 triangles. Draws the same randomness as `lantern`, so a
+ * seed's far lamp has the near one's height and colour.
+ */
+function farLantern(random: Random): AssetBuild {
+  const b = new AssetBuilder();
+  const iron: Paint = { color: scale(srgb(0x15181c), random.range(0.8, 1.3)) };
+  const height = random.range(3.8, 4.8);
+  const lampColor = random.chance(0.75) ? HEX.sodium : HEX.led;
+  const glass = light(lampColor, random.range(3, 5));
+  const bodyH = random.range(0.6, 0.8);
+  b.add('metal', box(0.16, 0.16, height, iron));
+  b.add('glow', box(0.36, 0.36, bodyH, { color: glass }), place(0, 0, height));
+  b.add('metal', box(0.6, 0.6, 0.2, iron), place(0, 0, height + bodyH));
+  return b.build();
+}
+
+/**
+ * The arm lamp as seen from 100 m and more: a square pole, a straight arm
+ * and a box head with a lit underside, about 40 triangles an arm. Draws the
+ * same randomness as `armLamp`, so the far lamp matches the near one.
+ */
+function farArmLamp(random: Random, double: boolean): AssetBuild {
+  const b = new AssetBuilder();
+  const steel: Paint = { color: scale(srgb(0x22262b), random.range(0.8, 1.4)) };
+  const height = random.range(7, 10);
+  const reach = random.range(1.6, 2.8);
+  const led = random.chance(0.7);
+  const lampColor = led ? HEX.led : HEX.sodium;
+  // Arms run level out to their heads instead of curving up; the pole goes up to the higher.
+  let top = height;
+  const out = reach + 0.35;
+  for (const dir of double ? [1, -1] : [1]) {
+    const z = height + random.range(0.2, 0.6) - 0.05;
+    top = Math.max(top, z + 0.08);
+    b.add('metal', box(0.08, out, 0.08, steel), place(0, (dir * out) / 2, z));
+    const head = place(0, dir * out, z, dir > 0 ? 0 : Math.PI);
+    b.add('metal', box(0.36, 0.8, 0.12, steel), head);
+    const glow = light(lampColor, random.range(6, 10));
+    b.add(
+      'glow',
+      slab(0.3, 0.66, 0.06, { color: glow }),
+      head.clone().multiply(place(0, 0, -0.06)),
+    );
+  }
+  b.add('metal', box(0.18, 0.18, top, steel));
+  return b.build();
 }
 
 function lantern(random: Random): AssetBuild {

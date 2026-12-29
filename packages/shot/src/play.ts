@@ -15,9 +15,12 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
  *   # comment               a # then a space; #id stays a selector
  *   tool line                 select | stop | line | close | depot
  *   click 1980 662 [shift]    a click with the tool at a map point, metres
+ *   click bus 0               a click on the first bus out on its line, wherever it is by now
  *   tap 800 600 [shift]       a real mouse click at a screen point, CSS pixels
  *   key Enter                 Enter, Escape, Backspace, or 1-4 for the tools
  *   press #depot-buy [3]      clicks a page button, optionally several times
+ *   hover #line-remove        rests the mouse on it until its tooltip shows
+ *   drag #panel>header 300 -200   drags it by its middle, CSS pixels
  *   wait 2h | 30m | 90s       runs the sim on by game time
  *   until 17:30               runs on to the next time of day
  *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
@@ -28,9 +31,17 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
 export type PlayStep =
   | { readonly kind: 'tool'; readonly tool: string }
   | { readonly kind: 'click'; readonly x: number; readonly y: number; readonly shift: boolean }
+  | { readonly kind: 'clickBus'; readonly bus: number }
   | { readonly kind: 'tap'; readonly x: number; readonly y: number; readonly shift: boolean }
   | { readonly kind: 'key'; readonly key: string }
   | { readonly kind: 'press'; readonly selector: string; readonly times: number }
+  | { readonly kind: 'hover'; readonly selector: string }
+  | {
+      readonly kind: 'drag';
+      readonly selector: string;
+      readonly dx: number;
+      readonly dy: number;
+    }
   | { readonly kind: 'wait'; readonly ticks: number }
   | { readonly kind: 'until'; readonly time: string }
   | {
@@ -85,6 +96,10 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
       }
       case 'click':
       case 'tap':
+        if (word === 'click' && args[0] === 'bus') {
+          steps.push({ kind: 'clickBus', bus: number(args[1] ?? '0', 'bus') });
+          return;
+        }
         steps.push({
           kind: word,
           x: number(args[0], 'x'),
@@ -100,6 +115,17 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         steps.push({ kind: 'press', selector: args[0] ?? fail('press needs a selector'), times });
         return;
       }
+      case 'hover':
+        steps.push({ kind: 'hover', selector: args[0] ?? fail('hover needs a selector') });
+        return;
+      case 'drag':
+        steps.push({
+          kind: 'drag',
+          selector: args[0] ?? fail('drag needs a selector'),
+          dx: number(args[1], 'dx'),
+          dy: number(args[2], 'dy'),
+        });
+        return;
       case 'wait': {
         const match = DURATION.exec(args[0] ?? '');
         if (match === null) {
@@ -156,7 +182,7 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         return;
       default:
         fail(
-          `"${word}" isn't a step (known: tool, click, tap, key, press, wait, until, view, mode, look, shot)`,
+          `"${word}" isn't a step (known: tool, click, tap, key, press, hover, drag, wait, until, view, mode, look, shot)`,
         );
     }
   });
@@ -232,6 +258,18 @@ export async function play(args: string[]): Promise<void> {
               `neonTransit.clickWorld(${String(step.x)}, ${String(step.y)}, ${String(step.shift)})`,
             );
             break;
+          case 'clickBus': {
+            const buses: { x: number; y: number; mode: number }[] =
+              await page.evaluate('neonTransit.buses');
+            const bus = buses.filter((b) => b.mode === 2)[step.bus];
+            if (bus === undefined) {
+              throw new Error(`click bus ${String(step.bus)}: no such bus out on a line`);
+            }
+            await page.evaluate(
+              `neonTransit.clickWorld(${String(bus.x)}, ${String(bus.y)}, false)`,
+            );
+            break;
+          }
           case 'tap':
             if (step.shift) {
               await page.keyboard.down('Shift');
@@ -250,6 +288,24 @@ export async function play(args: string[]): Promise<void> {
               await settle();
             }
             break;
+          case 'hover':
+            await page.hover(step.selector);
+            // Past the tooltip's delay.
+            await page.waitForTimeout(500);
+            break;
+          case 'drag': {
+            const box = await page.locator(step.selector).first().boundingBox();
+            if (box === null) {
+              throw new Error(`drag: nothing shows for ${step.selector}`);
+            }
+            const x = box.x + box.width / 2;
+            const y = box.y + box.height / 2;
+            await page.mouse.move(x, y);
+            await page.mouse.down();
+            await page.mouse.move(x + step.dx, y + step.dy, { steps: 8 });
+            await page.mouse.up();
+            break;
+          }
           case 'wait':
             await page.evaluate(`neonTransit.advance(${String(step.ticks)})`);
             break;

@@ -1,4 +1,4 @@
-import type { DepotView, LineDay, StopView } from '@neon-transit/sim';
+import type { Command, DepotView, LineDay, StopView } from '@neon-transit/sim';
 import { BusMode, SERVICE_PERIOD_NAMES, tuning } from '@neon-transit/sim';
 import { TICKS_PER_SECOND } from '@neon-transit/core';
 import type { Fleet, PanelLine, Rider } from './fleet.ts';
@@ -23,6 +23,8 @@ export interface Act {
   readonly id?: string | undefined;
   readonly disabled?: boolean | undefined;
   readonly active?: boolean | undefined;
+  /** What it does, or why it can't, shown on hover. */
+  readonly tip?: string | undefined;
 }
 
 export interface Action extends Act {
@@ -47,13 +49,21 @@ export interface ListRow {
   readonly open?: Act | undefined;
   readonly swatch?: string | undefined;
   readonly dot?: Dot | undefined;
+  readonly dotTip?: string | undefined;
   readonly title: string;
   /** A second, dimmer line under the title. */
   readonly sub?: string | undefined;
   readonly subTone?: Tone | undefined;
   /** Short figures on the right. */
-  readonly figures?: readonly { readonly text: string; readonly tone?: Tone | undefined }[];
+  readonly figures?: readonly Figure[];
   readonly button?: (Act & { readonly icon: IconName; readonly tip: string }) | undefined;
+}
+
+/** A short figure, and what it means. */
+export interface Figure {
+  readonly text: string;
+  readonly tone?: Tone | undefined;
+  readonly tip?: string | undefined;
 }
 
 export type Block =
@@ -62,6 +72,7 @@ export type Block =
       readonly kind: 'facts';
       readonly rows: readonly {
         readonly label: string;
+        readonly tip: string;
         readonly value: string;
         readonly tone?: Tone | undefined;
         readonly open?: Act | undefined;
@@ -69,15 +80,17 @@ export type Block =
     }
   | {
       readonly kind: 'table';
-      readonly head: readonly string[];
+      readonly head: readonly { readonly text: string; readonly tip?: string | undefined }[];
       readonly rows: readonly {
         readonly label: string;
+        readonly tip: string;
         readonly cells: readonly { readonly text: string; readonly tone?: Tone | undefined }[];
       }[];
     }
   | {
       readonly kind: 'stepper';
       readonly label: string;
+      readonly tip: string;
       readonly value: string;
       readonly down: Act;
       readonly up: Act;
@@ -87,6 +100,7 @@ export type Block =
   | {
       readonly kind: 'toggle';
       readonly label: string;
+      readonly tip: string;
       readonly options: readonly (Act & { readonly text: string })[];
     }
   | { readonly kind: 'list'; readonly rows: readonly ListRow[]; readonly empty: string }
@@ -101,8 +115,10 @@ export interface PanelModel {
   readonly swatch?: string | undefined;
   readonly status: string;
   readonly dot: Dot;
+  /** Why the dot is the colour it is. */
+  readonly dotTip: string;
   readonly actions: readonly Action[];
-  readonly tabs: readonly { readonly id: string; readonly label: string }[];
+  readonly tabs: readonly { readonly id: string; readonly label: string; readonly tip: string }[];
   readonly tab: string;
   readonly body: readonly Block[];
   /** A menu under the actions (the line's depot picker), when open. */
@@ -127,17 +143,17 @@ export interface PanelContext {
 }
 
 export const LINE_TABS = [
-  { id: 'info', label: 'Info' },
-  { id: 'stops', label: 'Stops' },
-  { id: 'buses', label: 'Buses' },
+  { id: 'info', label: 'Info', tip: 'Money, route and service' },
+  { id: 'stops', label: 'Stops', tip: 'Its stops in order, and who’s waiting' },
+  { id: 'buses', label: 'Buses', tip: 'The buses on this line' },
 ] as const;
 export const DEPOT_TABS = [
-  { id: 'info', label: 'Info' },
-  { id: 'buses', label: 'Buses' },
+  { id: 'info', label: 'Info', tip: 'Its buses, their value and the lines it serves' },
+  { id: 'buses', label: 'Buses', tip: 'Every bus this depot owns' },
 ] as const;
 export const BUS_TABS = [
-  { id: 'info', label: 'Info' },
-  { id: 'riders', label: 'Riders' },
+  { id: 'info', label: 'Info', tip: 'What it’s doing and where it belongs' },
+  { id: 'riders', label: 'Riders', tip: 'Who’s on board and where they’re going' },
 ] as const;
 
 const BUS_VALUE = tuning.BUS_COST * tuning.BUS_RESALE;
@@ -182,6 +198,20 @@ export function lineDot(line: PanelLine): Dot {
   return line.buses < line.needs || (line.ledger?.gaveUp ?? 0) > 0 ? 'warn' : 'ok';
 }
 
+/** Why a line's dot is the colour it is. */
+export function lineDotTip(line: PanelLine): string {
+  const gaveUp = line.ledger?.gaveUp ?? 0;
+  if (line.depot < 0) {
+    return 'No depot, so no buses can run';
+  }
+  if (line.buses < line.needs) {
+    return `Short of buses: ${String(line.buses)} running, ${String(line.needs)} needed`;
+  }
+  return gaveUp > 0
+    ? `${String(gaveUp)} ${gaveUp === 1 ? 'person' : 'people'} gave up waiting today`
+    : 'Running as planned';
+}
+
 /** What a bus is doing, in a few words. */
 export function busStatus(fleet: Fleet, i: number): { text: string; tone?: Tone } {
   const mode = fleet.mode[i] ?? BusMode.depot;
@@ -219,6 +249,17 @@ function busDot(fleet: Fleet, i: number): Dot {
   return condition < WORN || (flags & FleetFlag.servicing) !== 0 ? 'warn' : 'ok';
 }
 
+function busDotTip(fleet: Fleet, i: number): string {
+  const flags = fleet.flags[i] ?? 0;
+  if ((flags & FleetFlag.urgent) !== 0) {
+    return 'Worn out: it needs the depot now';
+  }
+  if ((flags & FleetFlag.servicing) !== 0) {
+    return 'In for service';
+  }
+  return (fleet.condition[i] ?? 1) < WORN ? 'Worn: due a service soon' : 'In good shape';
+}
+
 function conditionTone(condition: number): Tone | undefined {
   return condition < 0.25 ? 'bad' : condition < WORN ? 'warn' : undefined;
 }
@@ -242,8 +283,9 @@ function busRow(ctx: PanelContext, i: number, withLine: boolean, sell: boolean):
   const line = ctx.lines.find((l) => l.id === fleet.line[i]);
   const parked = (fleet.mode[i] ?? 0) === BusMode.depot;
   return {
-    open: { act: 'openBus', arg: id },
+    open: { act: 'openBus', arg: id, tip: 'Open the bus' },
     dot: busDot(fleet, i),
+    dotTip: busDotTip(fleet, i),
     title: busName(id),
     sub:
       withLine && line !== undefined && !parked
@@ -251,8 +293,15 @@ function busRow(ctx: PanelContext, i: number, withLine: boolean, sell: boolean):
         : status.text,
     subTone: status.tone,
     figures: [
-      ...(parked ? [] : [{ text: `${String(fleet.load[i] ?? 0)}/${String(tuning.BUS_CAPACITY)}` }]),
-      { text: percent(condition), tone: conditionTone(condition) },
+      ...(parked
+        ? []
+        : [
+            {
+              text: `${String(fleet.load[i] ?? 0)}/${String(tuning.BUS_CAPACITY)}`,
+              tip: 'On board, of the seats',
+            },
+          ]),
+      { text: percent(condition), tone: conditionTone(condition), tip: 'Condition' },
     ],
     button: sell
       ? { act: 'sellBus', arg: id, icon: 'sell', tip: `Sell for ${money(BUS_VALUE)}` }
@@ -278,16 +327,26 @@ function tallyRows(today?: Readonly<LineDay>, yesterday?: Readonly<LineDay>): Bl
         };
   return {
     kind: 'table',
-    head: ['', 'Today', 'Yesterday'],
+    head: [
+      { text: '' },
+      { text: 'Today', tip: 'Since midnight' },
+      { text: 'Yesterday', tip: 'The whole of yesterday' },
+    ],
     rows: [
-      { label: 'Income', cells: [cell(today, (t) => t.fares), cell(yesterday, (t) => t.fares)] },
+      {
+        label: 'Income',
+        tip: 'Fares taken',
+        cells: [cell(today, (t) => t.fares), cell(yesterday, (t) => t.fares)],
+      },
       {
         label: 'Costs',
+        tip: 'What its buses cost to run',
         cells: [cell(today, (t) => t.costs, -1), cell(yesterday, (t) => t.costs, -1)],
       },
-      { label: 'Net', cells: [net(today), net(yesterday)] },
+      { label: 'Net', tip: 'Income less costs', cells: [net(today), net(yesterday)] },
       {
         label: 'Boardings',
+        tip: 'People who got on',
         cells: [today, yesterday].map((t) =>
           t === undefined
             ? { text: '--', tone: 'dim' as const }
@@ -323,7 +382,8 @@ export function linePanel(
       act: 'openDepot',
       arg: line.depot,
       icon: 'depot',
-      tip: 'Go to its depot',
+      tip:
+        depot === undefined ? 'No depot yet: place one with the Depot tool (5)' : 'Open its depot',
       id: 'line-go-depot',
       disabled: depot === undefined,
     },
@@ -349,6 +409,7 @@ export function linePanel(
     swatch: colourHex(line.colour),
     status,
     dot: lineDot(line),
+    dotTip: lineDotTip(line),
     actions,
     tabs: LINE_TABS,
     tab,
@@ -359,6 +420,7 @@ export function linePanel(
 
 function lineInfo(ctx: PanelContext, line: PanelLine, depot: DepotView | undefined): Block[] {
   const own = line.periods !== null;
+  const ownTip = 'Set for each time of day below, or switch to City profile';
   const period = SERVICE_PERIOD_NAMES[ctx.period] ?? 'day';
   const blocks: Block[] = [
     { kind: 'section', title: 'Money' },
@@ -368,6 +430,7 @@ function lineInfo(ctx: PanelContext, line: PanelLine, depot: DepotView | undefin
       rows: [
         {
           label: 'Since opened',
+          tip: 'Every ride, and the money made, since the line opened',
           value:
             line.ledger === undefined
               ? '--'
@@ -381,30 +444,60 @@ function lineInfo(ctx: PanelContext, line: PanelLine, depot: DepotView | undefin
       rows: [
         {
           label: 'Length',
+          tip: 'How long the route is, all the way round',
           value: `${(line.length / 1000).toFixed(1)} km`,
         },
         {
           label: 'Round trip',
+          tip: 'How long a bus takes to go all the way round',
           value: Number.isFinite(line.roundTrip) ? clock(line.roundTrip) : '--',
         },
-        { label: 'Stops', value: String(line.stops.length) },
+        { label: 'Stops', tip: 'How many stops it calls at', value: String(line.stops.length) },
       ],
     },
     { kind: 'section', title: 'Service' },
     {
       kind: 'stepper',
       label: 'Every',
+      tip: 'The wait between buses; the city profile scales it through the day',
       value: formatHeadway(line.baseHeadway),
-      down: { act: 'headway', arg: -1, id: 'headway-down', disabled: own },
-      up: { act: 'headway', arg: 1, id: 'headway-up', disabled: own },
+      down: {
+        act: 'headway',
+        arg: -1,
+        id: 'headway-down',
+        disabled: own,
+        tip: own ? ownTip : 'Buses more often',
+      },
+      up: {
+        act: 'headway',
+        arg: 1,
+        id: 'headway-up',
+        disabled: own,
+        tip: own ? ownTip : 'Buses less often',
+      },
       note: `${period} ${formatHeadway(line.targetHeadway)}`,
     },
     {
       kind: 'toggle',
       label: 'Periods',
+      tip: 'How the wait changes through the day',
       options: [
-        { act: 'ownPeriods', arg: 0, text: 'City profile', active: !own, id: 'line-profile' },
-        { act: 'ownPeriods', arg: 1, text: 'Own', active: own, id: 'line-own' },
+        {
+          act: 'ownPeriods',
+          arg: 0,
+          text: 'City profile',
+          active: !own,
+          id: 'line-profile',
+          tip: 'Follow the city’s profile (Service)',
+        },
+        {
+          act: 'ownPeriods',
+          arg: 1,
+          text: 'Own',
+          active: own,
+          id: 'line-own',
+          tip: 'Set the wait for each time of day',
+        },
       ],
     },
   ];
@@ -413,9 +506,10 @@ function lineInfo(ctx: PanelContext, line: PanelLine, depot: DepotView | undefin
       blocks.push({
         kind: 'stepper',
         label: name,
+        tip: `The wait between buses in the ${name}`,
         value: formatHeadway(line.periods?.[p] ?? 0),
-        down: { act: 'periodDown', arg: p },
-        up: { act: 'periodUp', arg: p },
+        down: { act: 'periodDown', arg: p, tip: 'Buses more often' },
+        up: { act: 'periodUp', arg: p, tip: 'Buses less often' },
         note: p === ctx.period ? 'now' : undefined,
         indent: true,
       });
@@ -428,21 +522,28 @@ function lineInfo(ctx: PanelContext, line: PanelLine, depot: DepotView | undefin
       rows: [
         {
           label: 'Needs',
+          tip: 'Buses needed for this wait, now and at the busiest time',
           value: `${String(line.needs)} now · ${String(line.peakNeeds)} at peak`,
           tone: short ? 'warn' : undefined,
         },
         {
           label: 'Running',
+          tip: 'The wait between buses as they run now',
           value: Number.isFinite(line.headway) ? `every ${clock(line.headway)}` : 'no buses',
         },
         {
           label: 'Depot',
+          tip: 'Where its buses come from and go for service',
           value: depot === undefined ? 'None: place one (5)' : ctx.depotName(depot),
           tone: depot === undefined ? 'bad' : undefined,
-          open: depot === undefined ? undefined : { act: 'openDepot', arg: depot.id },
+          open:
+            depot === undefined
+              ? undefined
+              : { act: 'openDepot', arg: depot.id, tip: 'Open the depot' },
         },
         {
           label: 'Condition',
+          tip: 'Its buses’ average wear: 100% is new',
           value: percent(line.condition),
           tone: conditionTone(line.condition),
         },
@@ -451,9 +552,10 @@ function lineInfo(ctx: PanelContext, line: PanelLine, depot: DepotView | undefin
     {
       kind: 'stepper',
       label: 'Fare',
+      tip: 'What each rider pays',
       value: money(line.fare),
-      down: { act: 'fare', arg: -1, id: 'fare-down' },
-      up: { act: 'fare', arg: 1, id: 'fare-up' },
+      down: { act: 'fare', arg: -1, id: 'fare-down', tip: 'Lower the fare by §0.50' },
+      up: { act: 'fare', arg: 1, id: 'fare-up', tip: 'Raise the fare by §0.50' },
     },
   );
   return blocks;
@@ -464,13 +566,23 @@ function lineStops(ctx: PanelContext, line: PanelLine, depot: DepotView | undefi
   const { visits } = line;
   const rows: ListRow[] = [
     depot === undefined
-      ? { title: 'No depot', sub: 'Place one with the Depot tool (5)', subTone: 'bad', dot: 'bad' }
+      ? {
+          title: 'No depot',
+          sub: 'Place one with the Depot tool (5)',
+          subTone: 'bad',
+          dot: 'bad',
+          dotTip: 'No depot, so no buses can run',
+        }
       : {
-          open: { act: 'openDepot', arg: depot.id },
+          open: { act: 'openDepot', arg: depot.id, tip: 'Open the depot' },
           title: ctx.depotName(depot),
           sub: `${String(depot.spares)} of ${String(depot.buses)} available`,
           subTone: depot.spares === 0 ? 'warn' : 'dim',
           dot: depot.spares === 0 && line.buses < line.needs ? 'warn' : 'ok',
+          dotTip:
+            depot.spares === 0 && line.buses < line.needs
+              ? 'No spare buses, and the line is short'
+              : 'Buses come from here',
         },
   ];
   const removable = line.stops.length > 2;
@@ -479,13 +591,17 @@ function lineStops(ctx: PanelContext, line: PanelLine, depot: DepotView | undefi
     const waiting = at === undefined ? 0 : (ctx.waiting[at] ?? 0);
     const gaveUp = at === undefined ? 0 : (ctx.gaveUp[at] ?? 0);
     rows.push({
-      open: { act: 'showStop', arg: visit.stop },
+      open: { act: 'showStop', arg: visit.stop, tip: 'Mark the stop on the map' },
       title: stopName(visit.stop),
       sub: gaveUp > 0 ? `${String(gaveUp)} gave up today` : undefined,
       subTone: gaveUp > 0 ? 'warn' : undefined,
       figures: [
-        { text: `+${clock(visit.offset)}`, tone: 'dim' },
-        { text: `${String(waiting)} waiting`, tone: waiting > 0 ? undefined : 'dim' },
+        { text: `+${clock(visit.offset)}`, tone: 'dim', tip: 'Time from the first stop' },
+        {
+          text: `${String(waiting)} waiting`,
+          tone: waiting > 0 ? undefined : 'dim',
+          tip: 'People waiting here now',
+        },
       ],
       button: {
         act: 'removeVisit',
@@ -507,14 +623,23 @@ function depotPicker(ctx: PanelContext, line: PanelLine): Block[] {
       ? `${String(Math.max(1, Math.round(seconds / 60)))} min away`
       : 'no way there';
     return {
-      open: { act: 'setDepot', arg: d.id, active: d.id === line.depot },
+      open: {
+        act: 'setDepot',
+        arg: d.id,
+        active: d.id === line.depot,
+        tip: d.id === line.depot ? 'Its depot now' : 'Take its buses from here',
+      },
       dot: d.id === line.depot ? 'ok' : undefined,
+      dotTip: d.id === line.depot ? 'Its depot now' : undefined,
       title: ctx.depotName(d),
       sub: `${String(d.spares)} spare · ${away}`,
       subTone: d.spares === 0 ? 'warn' : 'dim',
     };
   });
-  rows.push({ open: { act: 'pickDepot', id: 'line-pick-depot' }, title: 'Pick on map…' });
+  rows.push({
+    open: { act: 'pickDepot', id: 'line-pick-depot', tip: 'Click a depot on the map' },
+    title: 'Pick on map…',
+  });
   return [{ kind: 'list', rows, empty: '' }];
 }
 
@@ -532,9 +657,12 @@ export function depotPanel(ctx: PanelContext, depot: DepotView, tab: string): Pa
       act: 'sellSpare',
       arg: depot.id,
       icon: 'sell',
-      tip: `Sell a spare for ${money(BUS_VALUE)}`,
+      tip:
+        depot.inDepot === 0
+          ? 'No buses parked here to sell'
+          : `Sell a parked bus for ${money(BUS_VALUE)}`,
       id: 'depot-sell',
-      disabled: depot.spares === 0,
+      disabled: depot.inDepot === 0,
     },
     { act: 'centre', icon: 'centre', tip: 'Centre the camera on it', id: 'depot-centre' },
     {
@@ -557,25 +685,39 @@ export function depotPanel(ctx: PanelContext, depot: DepotView, tab: string): Pa
       {
         kind: 'facts',
         rows: [
-          { label: 'Buses', value: `${String(depot.buses)} of ${String(depot.spaces)} spaces` },
-          { label: 'In depot', value: `${String(depot.inDepot)} · ${String(depot.spares)} ready` },
-          { label: 'Value', value: money(depot.buses * BUS_VALUE) },
+          {
+            label: 'Buses',
+            tip: 'Buses it owns, of the spaces it has',
+            value: `${String(depot.buses)} of ${String(depot.spaces)} spaces`,
+          },
+          {
+            label: 'In depot',
+            tip: 'Parked here now, and how many of those are ready to go out',
+            value: `${String(depot.inDepot)} · ${String(depot.spares)} ready`,
+          },
+          {
+            label: 'Value',
+            tip: 'What its buses would sell for',
+            value: money(depot.buses * BUS_VALUE),
+          },
         ],
       },
       { kind: 'section', title: 'Lines' },
       {
         kind: 'list',
         rows: served.map((l) => ({
-          open: { act: 'openLine', arg: l.id },
+          open: { act: 'openLine', arg: l.id, tip: 'Open the line' },
           swatch: colourHex(l.colour),
           title: lineName(l.id),
           figures: [
             {
               text: `${String(l.buses)} of ${String(l.needs)}`,
               tone: l.buses < l.needs ? 'warn' : undefined,
+              tip: 'Buses running, of those needed',
             },
           ],
           dot: lineDot(l),
+          dotTip: lineDotTip(l),
         })),
         empty: 'Serves no lines yet',
       },
@@ -588,6 +730,12 @@ export function depotPanel(ctx: PanelContext, depot: DepotView, tab: string): Pa
     title: ctx.depotName(depot),
     status: `${String(depot.spares)} of ${String(depot.buses)} available`,
     dot: depot.buses === 0 ? 'bad' : short && depot.spares === 0 ? 'warn' : 'ok',
+    dotTip:
+      depot.buses === 0
+        ? 'No buses: buy some'
+        : short && depot.spares === 0
+          ? 'Its lines are short and it has no spares'
+          : 'Has the buses its lines need',
     actions,
     tabs: DEPOT_TABS,
     tab,
@@ -629,7 +777,11 @@ export function busPanel(
       act: 'sendHome',
       arg: bus,
       icon: 'home',
-      tip: 'Send it to its depot',
+      tip: parked
+        ? 'Already in the depot'
+        : goingIn
+          ? 'Already heading to the depot'
+          : 'Send it to its depot',
       id: 'bus-home',
       disabled: goingIn,
     },
@@ -650,6 +802,7 @@ export function busPanel(
               {
                 text: `on ${clock((now - r.boardedTick) / TICKS_PER_SECOND)}`,
                 tone: 'dim' as const,
+                tip: 'Time on board',
               },
             ],
           })),
@@ -661,21 +814,35 @@ export function busPanel(
       {
         kind: 'facts',
         rows: [
-          { label: 'Status', value: status.text, tone: status.tone },
-          { label: 'Condition', value: percent(condition), tone: conditionTone(condition) },
-          { label: 'Value', value: money(BUS_VALUE) },
+          { label: 'Status', tip: 'What it’s doing now', value: status.text, tone: status.tone },
+          {
+            label: 'Condition',
+            tip: '100% is new; it goes in for service when worn',
+            value: percent(condition),
+            tone: conditionTone(condition),
+          },
+          { label: 'Value', tip: 'What it sells for', value: money(BUS_VALUE) },
           {
             label: 'Line',
+            tip: 'The line it runs on',
             value: line === undefined ? 'None' : lineName(line.id),
-            open: line === undefined ? undefined : { act: 'openLine', arg: line.id },
+            open:
+              line === undefined
+                ? undefined
+                : { act: 'openLine', arg: line.id, tip: 'Open the line' },
           },
           {
             label: 'Depot',
+            tip: 'Where it parks and is serviced',
             value: depot === undefined ? 'None' : ctx.depotName(depot),
-            open: depot === undefined ? undefined : { act: 'openDepot', arg: depot.id },
+            open:
+              depot === undefined
+                ? undefined
+                : { act: 'openDepot', arg: depot.id, tip: 'Open the depot' },
           },
           {
             label: 'Boarded',
+            tip: 'People who got on, today and since it was bought',
             value: `${String(fleet.boardedToday[i] ?? 0)} today · ${String(fleet.boarded[i] ?? 0)} total`,
           },
         ],
@@ -691,6 +858,7 @@ export function busPanel(
       ? status.text
       : `${String(fleet.load[i] ?? 0)} / ${String(tuning.BUS_CAPACITY)} on board`,
     dot: busDot(fleet, i),
+    dotTip: busDotTip(fleet, i),
     actions,
     tabs: BUS_TABS,
     tab,
@@ -735,4 +903,113 @@ export function insertAt(
     }
   }
   return best;
+}
+
+/** "A", "A and B", "A, B and C". */
+export function listed(items: readonly string[]): string {
+  return items.length < 2
+    ? (items[0] ?? '')
+    : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1] ?? ''}`;
+}
+
+/** What a confirm popover asks, and its button. */
+export interface Confirm {
+  readonly text: string;
+  readonly ok: string;
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${String(n)} ${n === 1 ? one : many}`;
+}
+
+/**
+ * The question to ask before `commands` go to the sim, when they take
+ * something away (a stop, a line, a depot, a bus); undefined when they
+ * don't, and they can go straight away.
+ */
+export function confirmFor(ctx: PanelContext, commands: readonly Command[]): Confirm | undefined {
+  for (const c of commands) {
+    switch (c.type) {
+      case 'removeStop': {
+        const on = ctx.lines.filter((l) => l.stops.includes(c.stop));
+        const gone = on.filter((l) => new Set(l.stops.filter((s) => s !== c.stop)).size < 2);
+        const kept = on.filter((l) => !gone.includes(l));
+        const parts = [
+          kept.length === 0
+            ? ''
+            : ` ${listed(kept.map((l) => lineName(l.id)))} no longer ${kept.length === 1 ? 'calls' : 'call'} there.`,
+          gone.length === 0
+            ? ''
+            : ` ${listed(gone.map((l) => lineName(l.id)))} ${gone.length === 1 ? 'is' : 'are'} left with one stop and removed.`,
+        ];
+        return { text: `Remove ${stopName(c.stop)}?${parts.join('')}`, ok: 'Remove' };
+      }
+      case 'editLine': {
+        const line = ctx.lines.find((l) => l.id === c.line);
+        if (line === undefined || c.stops.length >= line.stops.length) {
+          break;
+        }
+        const dropped = [...new Set(line.stops.filter((s) => !c.stops.includes(s)))];
+        return {
+          text: `Take ${listed(dropped.map(stopName))} off ${lineName(line.id)}? The stop stays for other lines.`,
+          ok: 'Take off',
+        };
+      }
+      case 'removeLine': {
+        const line = ctx.lines.find((l) => l.id === c.line);
+        const out = line?.buses ?? 0;
+        return {
+          text: `Remove ${lineName(c.line)}?${out === 0 ? '' : ` Its ${plural(out, 'bus', 'buses')} ${out === 1 ? 'drives' : 'drive'} back to the depot, riders get off.`} Its stops stay.`,
+          ok: 'Remove',
+        };
+      }
+      case 'removeDepot': {
+        const depot = ctx.depots.find((d) => d.id === c.depot);
+        if (depot === undefined) {
+          break;
+        }
+        const lines = ctx.lines.filter((l) => l.depot === depot.id);
+        const others = ctx.depots.length > 1;
+        const sold =
+          depot.buses === 0
+            ? ''
+            : ` Its ${plural(depot.buses, 'bus', 'buses')} ${depot.buses === 1 ? 'is' : 'are'} sold for ${money(depot.buses * BUS_VALUE)}.`;
+        const moved =
+          lines.length === 0
+            ? ''
+            : ` ${listed(lines.map((l) => lineName(l.id)))} ${others ? `${lines.length === 1 ? 'moves' : 'move'} to the nearest other depot, with no buses yet` : `${lines.length === 1 ? 'loses its depot and stops' : 'lose their depot and stop'} running`}.`;
+        return { text: `Close ${ctx.depotName(depot)}?${sold}${moved}`, ok: 'Close depot' };
+      }
+      case 'sellBus': {
+        const i = fleetIndex(ctx.fleet, c.bus);
+        const load = i < 0 ? 0 : (ctx.fleet.load[i] ?? 0);
+        const line = i < 0 ? undefined : ctx.lines.find((l) => l.id === ctx.fleet.line[i]);
+        return {
+          text: `Sell ${busName(c.bus)} for ${money(BUS_VALUE)}?${load === 0 ? '' : ` Its ${plural(load, 'rider')} get off where it is.`}${line === undefined ? '' : ` ${lineName(line.id)} runs one bus short until a spare takes over.`}`,
+          ok: 'Sell',
+        };
+      }
+      case 'sellBuses': {
+        const depot = ctx.depots.find((d) => d.id === c.depot);
+        const n = Math.min(c.count, depot?.inDepot ?? c.count);
+        return {
+          text: `Sell ${n === 1 ? 'a bus' : plural(n, 'bus', 'buses')} parked in ${depot === undefined ? 'the depot' : ctx.depotName(depot)} for ${money(n * BUS_VALUE)}? The most worn ${n === 1 ? 'goes' : 'go'} first.`,
+          ok: 'Sell',
+        };
+      }
+      // These add or change, and take nothing away.
+      case 'buyBuses':
+      case 'closeStreet':
+      case 'createLine':
+      case 'placeDepot':
+      case 'placeStop':
+      case 'sendBusToDepot':
+      case 'setLineDepot':
+      case 'setLineFare':
+      case 'setLineHeadway':
+      case 'setServiceProfile':
+        break;
+    }
+  }
+  return undefined;
 }

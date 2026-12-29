@@ -1,15 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { DepotView, StopView } from '@neon-transit/sim';
-import { BusFlag, BusMode } from '@neon-transit/sim';
+import { BusFlag, BusMode, tuning } from '@neon-transit/sim';
 import type { Fleet, PanelLine } from './fleet.ts';
 import type { Block, PanelContext } from './panels.ts';
 import {
   busPanel,
   busStatus,
   clock,
+  confirmFor,
   depotPanel,
   insertAt,
   lineDot,
+  lineDotTip,
+  listed,
   linePanel,
   money,
   withoutVisit,
@@ -188,5 +191,94 @@ describe('panels', () => {
       ][id];
     expect(insertAt([0, 1, 2], { x: 50, y: 5 }, at)).toBe(1);
     expect(insertAt([0, 1, 2], { x: 110, y: 50 }, at)).toBe(2);
+  });
+});
+
+describe('tooltips', () => {
+  it('says why a line’s dot is its colour', () => {
+    expect(lineDotTip(line())).toBe('Running as planned');
+    expect(lineDotTip(line({ buses: 1 }))).toBe('Short of buses: 1 running, 3 needed');
+    expect(lineDotTip(line({ depot: -1 }))).toBe('No depot, so no buses can run');
+  });
+
+  it('says why an action is off', () => {
+    const parked = busPanel(ctx(), 0, 'info', false, []);
+    const home = parked?.actions.find((a) => a.id === 'bus-home');
+    expect(home).toMatchObject({ disabled: true, tip: 'Already in the depot' });
+    const held = ctx({ fleet: fleet([[2, BusMode.line, BusFlag.held, 1, 0]]) });
+    expect(
+      busPanel(held, 2, 'info', false, [])?.actions.find((a) => a.id === 'bus-home'),
+    ).toMatchObject({ disabled: true, tip: 'Already heading to the depot' });
+    const empty = depotPanel(ctx(), depot(1, 0), 'info');
+    expect(empty.actions.find((a) => a.id === 'depot-sell')).toMatchObject({
+      disabled: true,
+      tip: 'No buses parked here to sell',
+    });
+  });
+
+  it('gives every tab and fact label a tip', () => {
+    for (const tab of ['info', 'stops', 'buses']) {
+      const model = linePanel(ctx(), line(), tab, true);
+      expect(model.tabs.every((t) => t.tip !== '')).toBe(true);
+      for (const block of [...model.body, ...(model.popover ?? [])]) {
+        if (block.kind === 'facts') {
+          expect(block.rows.every((r) => r.tip !== '')).toBe(true);
+        }
+        if (block.kind === 'list') {
+          expect(block.rows.every((r) => r.open === undefined || r.open.tip !== undefined)).toBe(
+            true,
+          );
+        }
+      }
+    }
+  });
+});
+
+describe('confirming', () => {
+  const value = money(tuning.BUS_COST * tuning.BUS_RESALE);
+
+  it('lists things in plain English', () => {
+    expect(listed(['A'])).toBe('A');
+    expect(listed(['A', 'B'])).toBe('A and B');
+    expect(listed(['A', 'B', 'C'])).toBe('A, B and C');
+  });
+
+  it('lets harmless commands straight through', () => {
+    expect(confirmFor(ctx(), [{ type: 'buyBuses', depot: 0, count: 1 }])).toBeUndefined();
+    // Adding a stop is an edit too, but takes nothing away.
+    expect(confirmFor(ctx(), [{ type: 'editLine', line: 0, stops: [0, 1, 2, 3] }])).toBeUndefined();
+  });
+
+  it('says what closing a depot sells and which lines move', () => {
+    expect(confirmFor(ctx(), [{ type: 'removeDepot', depot: 0 }])).toEqual({
+      text: `Close Depot 1? Its 5 buses are sold for ${money(5 * tuning.BUS_COST * tuning.BUS_RESALE)}. Line 1 moves to the nearest other depot, with no buses yet.`,
+      ok: 'Close depot',
+    });
+    const alone = ctx({ depots: [depot(0)] });
+    expect(confirmFor(alone, [{ type: 'removeDepot', depot: 0 }])?.text).toContain(
+      'Line 1 loses its depot and stops running',
+    );
+  });
+
+  it('says which lines lose a stop, and which go with it', () => {
+    const lines = [line(), line({ id: 1, stops: [1, 2] })];
+    expect(confirmFor(ctx({ lines }), [{ type: 'removeStop', stop: 2 }])?.text).toBe(
+      'Remove Stop 3? Line 1 no longer calls there. Line 2 is left with one stop and removed.',
+    );
+    expect(confirmFor(ctx(), [{ type: 'editLine', line: 0, stops: [0, 2] }])?.text).toBe(
+      'Take Stop 2 off Line 1? The stop stays for other lines.',
+    );
+  });
+
+  it('asks before removing a line or selling buses', () => {
+    expect(confirmFor(ctx(), [{ type: 'removeLine', line: 0 }])?.text).toBe(
+      'Remove Line 1? Its 3 buses drive back to the depot, riders get off. Its stops stay.',
+    );
+    expect(confirmFor(ctx(), [{ type: 'sellBus', bus: 2 }])?.text).toBe(
+      `Sell Bus 3 for ${value}? Its 12 riders get off where it is. Line 1 runs one bus short until a spare takes over.`,
+    );
+    expect(confirmFor(ctx(), [{ type: 'sellBuses', depot: 0, count: 1 }])?.text).toBe(
+      `Sell a bus parked in Depot 1 for ${value}? The most worn goes first.`,
+    );
   });
 });

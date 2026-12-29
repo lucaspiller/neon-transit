@@ -36,8 +36,23 @@ shot panel-line-depots
 press #line-depot
 wait 1h
 shot an-hour-on
-# Each panel and tab: the line's stops and buses, then a bus from the list.
 view 1700,1300,700
+# A bus clicked on the map: its panel opens beside it, not over it.
+click bus 2
+shot panel-by-bus
+# Tooltips: what a tab holds, and why Send home is off once it's going in.
+hover #bus-tab-riders
+shot tooltip-tab
+press #bus-home
+hover #bus-home
+shot tooltip-disabled
+# Dragged aside, the panel stays put for the next bus clicked.
+drag #panel>header -560 220
+shot panel-dragged
+click bus 1
+shot panel-dragged-next-bus
+# Back to the line (the bus panel's Esc), then each tab, then a bus from the list.
+key Escape
 press #line-tab-stops
 shot panel-line-stops
 press #line-tab-buses
@@ -66,9 +81,23 @@ press #line-go-depot
 shot panel-depot-info
 press #depot-tab-buses
 shot panel-depot-buses
+# Selling or closing asks first: Escape lets it go, the button goes ahead.
+press #depot-remove
+shot confirm-depot
+key Escape
+press [data-act=sellBus]
+shot confirm-sell-bus
+press #confirm-ok
 # And back to the line from the depot's list of lines it serves.
 press #depot-tab-info
 press [data-act=openLine]
+# A shift-click removal with the Stop tool asks too.
+view 1700,1300,900
+tool stop
+click 1699 1207 shift
+shot confirm-stop
+key Escape
+tool select
 until 17:30
 view 1700,1300,900
 shot evening-rush

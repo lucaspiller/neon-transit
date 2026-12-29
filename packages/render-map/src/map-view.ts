@@ -144,6 +144,8 @@ export interface MapView {
   render(): void;
   /** CSS pixels relative to the canvas to world metres. */
   screenToWorld(px: number, py: number): { x: number; y: number };
+  /** Where a map point is on the canvas, CSS pixels. */
+  worldToScreen(x: number, y: number): { x: number; y: number };
   /** Metres one CSS pixel covers at the current zoom, for pick radii. */
   readonly metresPerPixel: number;
   /** Shows a line being drawn, or none. */
@@ -369,6 +371,9 @@ export function createMapView(
     },
     screenToWorld(px, py) {
       return { x: camera.left + px * metresPerPixel, y: camera.top - py * metresPerPixel };
+    },
+    worldToScreen(x, y) {
+      return { x: (x - camera.left) / metresPerPixel, y: (camera.top - y) / metresPerPixel };
     },
     get metresPerPixel() {
       return metresPerPixel;

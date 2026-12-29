@@ -192,7 +192,7 @@ body {
   top: auto;
   bottom: 12px;
   width: 320px;
-  max-height: calc(100vh - 220px);
+  max-height: calc(100vh - 24px);
   padding: 0;
   gap: 0;
   overflow: hidden;
@@ -206,6 +206,31 @@ body {
   align-items: center;
   gap: 10px;
   padding: 12px 10px 10px 14px;
+}
+
+/* Dragged by its header. */
+.card header {
+  cursor: grab;
+  touch-action: none;
+}
+
+.card header button {
+  cursor: pointer;
+}
+
+.card.dragging,
+.card.dragging header {
+  cursor: grabbing;
+  box-shadow: 0 0 24px rgb(25 230 255 / 30%);
+}
+
+/* Things with a tooltip say so, quietly. */
+.card dt[data-tip],
+.card th[data-tip],
+.card .label[data-tip] {
+  cursor: help;
+  text-decoration: underline dotted rgb(184 251 255 / 25%);
+  text-underline-offset: 3px;
 }
 
 .card .heading {
@@ -558,4 +583,82 @@ body {
 
 .card .tone-dim {
   color: var(--dim);
+}
+
+/* Tooltips (tooltip.ts): one box, quick, in the panels' look. */
+.tip {
+  position: fixed;
+  z-index: 20;
+  max-width: 240px;
+  padding: 5px 8px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #e8fdff;
+  background: rgb(6 8 20 / 96%);
+  border: 1px solid rgb(25 230 255 / 55%);
+  border-radius: 5px;
+  box-shadow:
+    0 0 10px rgb(25 230 255 / 25%),
+    0 4px 12px rgb(0 0 0 / 50%);
+  pointer-events: none;
+  animation: tip-in 0.08s ease-out;
+}
+
+.tip[hidden],
+.confirm[hidden] {
+  display: none;
+}
+
+@keyframes tip-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+
+/* The confirm popover (confirm-box.ts), by the button that asked. */
+.confirm {
+  position: fixed;
+  z-index: 15;
+  width: 260px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #e8fdff;
+  background: linear-gradient(180deg, rgb(28 8 24 / 96%), rgb(8 4 12 / 96%));
+  border: 1px solid rgb(255 51 80 / 70%);
+  border-radius: 8px;
+  box-shadow: 0 0 18px rgb(255 51 80 / 30%);
+}
+
+.confirm p {
+  margin: 0 0 10px;
+}
+
+.confirm-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.confirm button {
+  padding: 4px 10px;
+  font: inherit;
+  color: #b8fbff;
+  background: transparent;
+  border: 1px solid rgb(184 251 255 / 30%);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.confirm button.danger {
+  color: #fff;
+  background: rgb(255 51 80 / 80%);
+  border-color: #ff3350;
+  box-shadow: 0 0 10px rgb(255 51 80 / 50%);
+}
+
+.confirm button:focus-visible {
+  outline: 1px solid #fff;
+  outline-offset: 1px;
 }

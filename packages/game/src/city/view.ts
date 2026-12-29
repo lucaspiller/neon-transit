@@ -258,6 +258,13 @@ export class CityView {
     );
   }
 
+  /** Where a city point (z up) is on the canvas, CSS pixels. */
+  toScreen(x: number, y: number, z: number): { x: number; y: number } {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const p = new Vector3(x, z, -y).project(this.camera);
+    return { x: ((p.x + 1) / 2) * rect.width, y: ((1 - p.y) / 2) * rect.height };
+  }
+
   /** Moves the camera by held keys and the agents to `now`, then draws. */
   frame(now: number, dt: number): void {
     this.controls.update(dt);

@@ -20,12 +20,16 @@ import { depotSite, SERVICE_PERIOD_NAMES } from '@neon-transit/sim';
 import { DraftPlanner } from './draft-route.ts';
 import type { Rider } from './fleet.ts';
 import { fleetIndex, fleetOf, linesOf } from './fleet.ts';
+import { ConfirmBox } from './confirm-box.ts';
 import { Panel } from './panel.ts';
 import type { PanelContext, PanelModel } from './panels.ts';
-import { busPanel, depotPanel, linePanel, withoutVisit } from './panels.ts';
+import { busPanel, confirmFor, depotPanel, linePanel, withoutVisit } from './panels.ts';
+import type { Point, Rect } from './place.ts';
+import { rectOf } from './place.ts';
+import { installTooltips } from './tooltip.ts';
 import type { Periods } from './service.ts';
 import { stepBaseHeadway, stepPeriodHeadway, stepProfile, toggleOwnPeriods } from './service.ts';
-import type { ToolName } from './tools.ts';
+import type { ToolHit, ToolName } from './tools.ts';
 import { TOOL_NAMES, Tools } from './tools.ts';
 
 /** The map from above, or the city in 3D. Both draw the same simulation. */
@@ -319,8 +323,12 @@ window.neonTransit = {
     useTool(px, py, shift);
   },
   clickWorld(x, y, shift = false) {
-    sendCommands(tools.click({ x, y, street: snap(x, y) }, shift, pickRadius()));
-    showToolState();
+    // Where it is on screen, so a panel opens beside it and a confirm points at it.
+    const at =
+      mode === 'city' && city3d !== undefined && currentCity !== undefined
+        ? city3d.toScreen(x, y, ground(currentCity, x, y))
+        : (view?.worldToScreen(x, y) ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 });
+    clickTool({ x, y, street: snap(x, y) }, shift, at);
   },
   key(key) {
     sendCommands(tools.key(key));
@@ -480,6 +488,8 @@ function depotLabel(depot: DepotView | undefined): string {
 // --- The line, depot and bus panel ---
 
 const panel = new Panel(element('#panel', HTMLElement), panelAct, showToolState);
+const confirmBox = new ConfirmBox();
+installTooltips();
 /** The bus the camera follows, by id. */
 let following: number | undefined;
 /** CityControls' pan count when following began: a pan since lets go. */
@@ -549,7 +559,7 @@ function showPanel(): void {
 }
 
 /** A panel button: a command for the sim, or something on the page. */
-function panelAct(act: string, arg: number | undefined): void {
+function panelAct(act: string, arg: number | undefined, from: HTMLElement): void {
   const output = lastOutput;
   if (output === undefined) {
     return;
@@ -657,7 +667,7 @@ function panelAct(act: string, arg: number | undefined): void {
       commands.push({ type: 'sellBus', bus: n });
       break;
   }
-  sendCommands(commands);
+  sendOrAsk(commands, rectOf(from.getBoundingClientRect()));
   showToolState();
 }
 
@@ -788,9 +798,28 @@ function pickRadius(): number {
 function useTool(px: number, py: number, shift: boolean): void {
   const hit = pick(px, py);
   if (hit !== undefined) {
-    sendCommands(tools.click(hit, shift, pickRadius()));
-    showToolState();
+    clickTool(hit, shift, { x: px, y: py });
   }
+}
+
+/** A tool click at `hit`, `at` on screen: what it opens goes beside it, and a removal asks first. */
+function clickTool(hit: ToolHit, shift: boolean, at: Point): void {
+  panel.anchor = at;
+  sendOrAsk(tools.click(hit, shift, pickRadius()), { ...at, w: 0, h: 0 });
+  showToolState();
+}
+
+/** Sends `commands`, first asking (by `anchor`, on screen) when they take something away. */
+function sendOrAsk(commands: readonly Command[], anchor: Rect): void {
+  const ask = lastOutput === undefined ? undefined : confirmFor(panelContext(lastOutput), commands);
+  if (ask === undefined) {
+    sendCommands(commands);
+    return;
+  }
+  confirmBox.ask(ask, anchor, () => {
+    sendCommands(commands);
+    showToolState();
+  });
 }
 
 /** Hands the sim's moving things to the 3D view. */

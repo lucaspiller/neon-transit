@@ -345,6 +345,7 @@ export function settleKinds(
   size: number,
 ): Set<number> {
   const reverted = new Set<number>();
+  const nearby = new Set<number>();
   const ground = roadTerrain(terrain, size);
   const ends = Array.from(nodes.x, (): number[] => []);
   for (let e = 0; e < edges.from.length; e++) {
@@ -354,10 +355,19 @@ export function settleKinds(
   for (let round = 0; round < 8; round++) {
     const problems: Problem[] = [];
     layout(streetNetwork(nodes, edges, ground), { problems });
-    // The upgrade that broke a rule may be on a neighbour: a wider street next door takes a
-    // transition or junction out of this one. Revert upgrades round each problem.
+    // The upgrade that broke a rule is on a street the problem names, or else on a neighbour: a
+    // wider street next door takes a transition or junction out of this one.
     let changed = 0;
     for (const problem of problems) {
+      const own = problem.roads.filter((e) => (edges.kind[e] ?? 0) > (before[e] ?? 0));
+      if (own.length > 0) {
+        for (const e of own) {
+          edges.kind[e] = before[e] ?? 0;
+          reverted.add(e);
+          changed++;
+        }
+        continue;
+      }
       const nodesNear = new Set(problem.nodes);
       for (const e of problem.roads) {
         nodesNear.add(edges.from[e] ?? 0);
@@ -372,15 +382,16 @@ export function settleKinds(
       for (const e of near) {
         if ((edges.kind[e] ?? 0) > (before[e] ?? 0)) {
           edges.kind[e] = before[e] ?? 0;
-          reverted.add(e);
+          nearby.add(e);
           changed++;
         }
       }
     }
     if (changed === 0) {
-      return reverted;
+      break;
     }
     matchBendKinds(nodes, edges, before);
   }
-  return reverted;
+  // A neighbour stepped down may have been innocent: name those only when nothing else was.
+  return reverted.size > 0 ? reverted : nearby;
 }

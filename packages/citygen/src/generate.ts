@@ -147,7 +147,7 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   // back down is avoided on the next try.
   const kindsBefore = Uint8Array.from(edges.kind);
   const banned = new Uint8Array(edges.kind.length);
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     edges.kind.set(kindsBefore);
     linkDistricts(
       { nodes, edges },

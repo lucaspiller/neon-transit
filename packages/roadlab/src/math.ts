@@ -116,23 +116,32 @@ export function nearest(rows: Station[], p: Point): { t: number; distance: numbe
 }
 
 const epsilon = 1e-5;
-function crosses(a: Point, b: Point, c: Point, d: Point): boolean {
-  const ab = sub(b, a);
-  const cd = sub(d, c);
-  const opposite = (u: number, v: number): boolean =>
-    (u > epsilon && v < -epsilon) || (v > epsilon && u < -epsilon);
+// Strictly either side of zero, by more than the tolerance.
+const opposite = (u: number, v: number): boolean =>
+  (u > epsilon && v < -epsilon) || (v > epsilon && u < -epsilon);
+
+// Segments ab and cd cross at a point inside both.
+function crosses(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number,
+): boolean {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const cdx = dx - cx;
+  const cdy = dy - cy;
   return (
-    opposite(cross(ab, sub(c, a)), cross(ab, sub(d, a))) &&
-    opposite(cross(cd, sub(a, c)), cross(cd, sub(b, c)))
+    opposite(abx * (cy - ay) - aby * (cx - ax), abx * (dy - ay) - aby * (dx - ax)) &&
+    opposite(cdx * (ay - cy) - cdy * (ax - cx), cdx * (by - cy) - cdy * (bx - cx))
   );
 }
 
 type Bounds = readonly [number, number, number, number];
-const edgeBounds = (poly: Point[]): Bounds[] =>
-  poly.map((a, i) => {
-    const b = required(poly[(i + 1) % poly.length]);
-    return [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)];
-  });
 const meets = (a: Bounds, b: Bounds): boolean =>
   a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
 const boundsOf = (poly: Point[]): Bounds => {
@@ -149,30 +158,57 @@ const boundsOf = (poly: Point[]): Bounds => {
   return [l, t, r, bottom];
 };
 
-// Sweeps the edges left to right, so only edges whose boxes overlap get compared.
+// The box round each edge of a polygon, from vertex i to the next, as [left, top, right, bottom]
+// in four entries from 4i.
+function edgeBounds(poly: Point[]): Float64Array {
+  const n = poly.length;
+  const boxes = new Float64Array(4 * n);
+  for (let i = 0; i < n; i++) {
+    const a = required(poly[i]);
+    const b = required(poly[(i + 1) % n]);
+    boxes[4 * i] = Math.min(a.x, b.x);
+    boxes[4 * i + 1] = Math.min(a.y, b.y);
+    boxes[4 * i + 2] = Math.max(a.x, b.x);
+    boxes[4 * i + 3] = Math.max(a.y, b.y);
+  }
+  return boxes;
+}
+
+// Sweeps the edges along the polygon's longer side, so only edges whose boxes overlap get
+// compared: a long street running north to south has every edge at much the same x.
 export function simple(poly: Point[]): boolean {
   const n = poly.length;
   const boxes = edgeBounds(poly);
-  const order = boxes
-    .map((_, i) => i)
-    .sort((i, j) => required(boxes[i])[0] - required(boxes[j])[0]);
+  const [l, t, r, bottom] = boundsOf(poly);
+  const o = r - l >= bottom - t ? 0 : 1;
+  const order = Int32Array.from({ length: n }, (_, i) => i).sort(
+    (i, j) => (boxes[4 * i + o] ?? 0) - (boxes[4 * j + o] ?? 0),
+  );
   for (let k = 0; k < n; k++) {
-    const i = required(order[k]);
-    const box = required(boxes[i]);
+    const i = order[k] ?? 0;
+    const end = boxes[4 * i + o + 2] ?? 0;
     for (let m = k + 1; m < n; m++) {
-      const j = required(order[m]);
-      const other = required(boxes[j]);
-      if (other[0] > box[2]) break;
-      const [lo, hi] = i < j ? [i, j] : [j, i];
-      if (hi - lo < 2 || (lo === 0 && hi === n - 1) || !meets(box, other)) continue;
+      const j = order[m] ?? 0;
+      if ((boxes[4 * j + o] ?? 0) > end) break;
+      const lo = i < j ? i : j;
+      const hi = i < j ? j : i;
       if (
-        crosses(
-          required(poly[lo]),
-          required(poly[(lo + 1) % n]),
-          required(poly[hi]),
-          required(poly[(hi + 1) % n]),
+        hi - lo < 2 ||
+        (lo === 0 && hi === n - 1) ||
+        !(
+          (boxes[4 * i] ?? 0) <= (boxes[4 * j + 2] ?? 0) &&
+          (boxes[4 * j] ?? 0) <= (boxes[4 * i + 2] ?? 0) &&
+          (boxes[4 * i + 1] ?? 0) <= (boxes[4 * j + 3] ?? 0) &&
+          (boxes[4 * j + 1] ?? 0) <= (boxes[4 * i + 3] ?? 0)
         )
       ) {
+        continue;
+      }
+      const a = required(poly[lo]);
+      const b = required(poly[(lo + 1) % n]);
+      const c = required(poly[hi]);
+      const d = required(poly[(hi + 1) % n]);
+      if (crosses(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y)) {
         return false;
       }
     }
@@ -180,55 +216,78 @@ export function simple(poly: Point[]): boolean {
   return true;
 }
 
-export function inside(p: Point, poly: Point[]): boolean {
+function insideAt(px: number, py: number, poly: Point[]): boolean {
   let hit = false;
-  for (let i = 0; i < poly.length; i++) {
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
     const u = required(poly[i]);
-    const v = required(poly[(i + 1) % poly.length]);
-    const uv = sub(v, u);
-    if (Math.abs(cross(uv, sub(p, u))) < epsilon && dot(sub(p, u), sub(p, v)) <= epsilon) {
+    const v = required(poly[(i + 1) % n]);
+    const ux = px - u.x;
+    const uy = py - u.y;
+    if (
+      Math.abs((v.x - u.x) * uy - (v.y - u.y) * ux) < epsilon &&
+      ux * (px - v.x) + uy * (py - v.y) <= epsilon
+    ) {
       return false;
     }
-    if (u.y > p.y !== v.y > p.y && p.x < u.x + ((v.x - u.x) * (p.y - u.y)) / (v.y - u.y)) {
+    if (u.y > py !== v.y > py && px < u.x + ((v.x - u.x) * (py - u.y)) / (v.y - u.y)) {
       hit = !hit;
     }
   }
   return hit;
 }
 
+export function inside(p: Point, poly: Point[]): boolean {
+  return insideAt(p.x, p.y, poly);
+}
+
 export function overlaps(a: Point[], b: Point[]): boolean {
   const boxA = boundsOf(a);
   const boxB = boundsOf(b);
   if (!meets(boxA, boxB)) return false;
-  const near = (p: Point, box: Bounds): boolean =>
-    p.x >= box[0] && p.x <= box[2] && p.y >= box[1] && p.y <= box[3];
+  const [bl, bt, br, bb] = boxB;
+  const nearB = (x: number, y: number): boolean => x >= bl && x <= br && y >= bt && y <= bb;
   const edgesB = edgeBounds(b);
-  return (
-    a.some((p, i) => {
-      const q = required(a[(i + 1) % a.length]);
-      const mid = mix(p, q, 0.5);
-      const edge: Bounds = [
-        Math.min(p.x, q.x),
-        Math.min(p.y, q.y),
-        Math.max(p.x, q.x),
-        Math.max(p.y, q.y),
-      ];
-      if (!meets(edge, boxB)) return false;
-      return (
-        (near(p, boxB) && inside(p, b)) ||
-        (near(mid, boxB) && inside(mid, b)) ||
-        b.some(
-          (u, j) =>
-            meets(edge, required(edgesB[j])) && crosses(p, q, u, required(b[(j + 1) % b.length])),
-        )
-      );
-    }) ||
-    b.some((p, i) => {
-      if (!near(p, boxA)) return false;
-      const mid = mix(p, required(b[(i + 1) % b.length]), 0.5);
-      return inside(p, a) || (near(mid, boxA) && inside(mid, a));
-    })
-  );
+  const na = a.length;
+  const nb = b.length;
+  for (let i = 0; i < na; i++) {
+    const p = required(a[i]);
+    const q = required(a[(i + 1) % na]);
+    const l = Math.min(p.x, q.x);
+    const t = Math.min(p.y, q.y);
+    const r = Math.max(p.x, q.x);
+    const bottom = Math.max(p.y, q.y);
+    if (!(l <= br && bl <= r && t <= bb && bt <= bottom)) continue;
+    const mx = p.x + (q.x - p.x) * 0.5;
+    const my = p.y + (q.y - p.y) * 0.5;
+    if ((nearB(p.x, p.y) && insideAt(p.x, p.y, b)) || (nearB(mx, my) && insideAt(mx, my, b))) {
+      return true;
+    }
+    for (let j = 0; j < nb; j++) {
+      if (!(
+        l <= (edgesB[4 * j + 2] ?? 0) &&
+        (edgesB[4 * j] ?? 0) <= r &&
+        t <= (edgesB[4 * j + 3] ?? 0) &&
+        (edgesB[4 * j + 1] ?? 0) <= bottom
+      )) {
+        continue;
+      }
+      const u = required(b[j]);
+      const v = required(b[(j + 1) % nb]);
+      if (crosses(p.x, p.y, q.x, q.y, u.x, u.y, v.x, v.y)) return true;
+    }
+  }
+  const [al, at, ar, ab] = boxA;
+  const nearA = (x: number, y: number): boolean => x >= al && x <= ar && y >= at && y <= ab;
+  for (let i = 0; i < nb; i++) {
+    const p = required(b[i]);
+    if (!nearA(p.x, p.y)) continue;
+    const q = required(b[(i + 1) % nb]);
+    const mx = p.x + (q.x - p.x) * 0.5;
+    const my = p.y + (q.y - p.y) * 0.5;
+    if (insideAt(p.x, p.y, a) || (nearA(mx, my) && insideAt(mx, my, a))) return true;
+  }
+  return false;
 }
 
 export function required<T>(value: T | null | undefined): T {

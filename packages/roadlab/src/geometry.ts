@@ -20,6 +20,7 @@ import {
 import type { Curve, Point, Station } from './math.ts';
 import { sameNetwork, types, verge } from './network.ts';
 import type { Network, RoadType, TramLink } from './network.ts';
+import type { LayoutMemo } from './memo.ts';
 
 import { railDirections } from './rail.ts';
 import { trackConnection } from './tram.ts';
@@ -103,6 +104,8 @@ export interface Problem {
 export interface LayoutOptions {
   // When given, rule breaks are collected here and layout carries on with its best guess.
   problems?: Problem[];
+  // Results kept from earlier layouts of much the same network, to skip work that repeats.
+  memo?: LayoutMemo;
 }
 type Fail = (
   message: string,
@@ -241,7 +244,10 @@ function crossing(road: Street, rail: Street, roadHalf: number): Point[] {
 
 export function layout(graph: Network, options: LayoutOptions = {}): Layout {
   const fail = failer(options.problems);
-  const samples = graph.roads.map((road) => stations(road.curve, road.type === 'rail' ? 0.5 : 2));
+  const { memo } = options;
+  const samples = graph.roads.map((road) =>
+    (memo?.stations ?? stations)(road.curve, road.type === 'rail' ? 0.5 : 2),
+  );
   const lengths = samples.map((rows) => required(rows[rows.length - 1]).s);
   const seam = (arm: Arm): Seam => ({
     road: arm.id,
@@ -578,8 +584,16 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       }
     }
   };
+  // With a memo, each shape stands as a number and its tests are looked up.
+  const ids = memo === undefined ? [] : surfaces.map(({ pavement }) => memo.id(pavement));
+  const isSimple = (poly: Point[]): boolean =>
+    memo === undefined ? simple(poly) : memo.simple(memo.id(poly));
+  const overlap = (i: number, j: number): boolean =>
+    memo === undefined
+      ? overlaps(required(surfaces[i]).pavement, required(surfaces[j]).pavement)
+      : memo.overlaps(required(ids[i]), required(ids[j]));
   surfaces.forEach(({ pavement, asphalt }, i) => {
-    if (!simple(pavement) || !simple(asphalt)) {
+    if (!isSimple(pavement) || !isSimple(asphalt)) {
       fail('The junction or bend folds over itself. Try more space or a gentler angle.', where(i));
     }
     const box = required(boxes[i]);
@@ -601,13 +615,7 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
     });
     for (const j of near) {
       const [x, y, right, bottom] = required(boxes[j]);
-      if (
-        l <= right &&
-        x <= r &&
-        t <= bottom &&
-        y <= b &&
-        overlaps(pavement, required(surfaces[j]).pavement)
-      ) {
+      if (l <= right && x <= r && t <= bottom && y <= b && overlap(i, j)) {
         // One passing over the other: a bridge, not a crossing, once there is headroom.
         if (lifted.length > 0) {
           const gap = separation(required(lifted[i]), required(lifted[j]));

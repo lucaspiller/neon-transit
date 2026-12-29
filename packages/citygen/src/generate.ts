@@ -1,6 +1,7 @@
 import type { City, Polygons } from '@neon-transit/core';
 import { BlockKind, createRng, nextFloat, roadTerrain, streetNetwork } from '@neon-transit/core';
 import { layout } from '@neon-transit/roadlab/geometry.ts';
+import { layoutMemo } from '@neon-transit/roadlab/memo.ts';
 import { findFaces, withoutSpikes } from './blocks.ts';
 import { makeDistricts } from './districts.ts';
 import type { Ring } from './geometry.ts';
@@ -147,6 +148,7 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   // back down is avoided on the next try.
   const kindsBefore = Uint8Array.from(edges.kind);
   const banned = new Uint8Array(edges.kind.length);
+  const memo = layoutMemo();
   for (let attempt = 0; attempt < 8; attempt++) {
     edges.kind.set(kindsBefore);
     linkDistricts(
@@ -157,7 +159,7 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
       banned,
     );
     matchBendKinds(nodes, edges);
-    const reverted = settleKinds(nodes, edges, kindsBefore, terrain, CITY_SIZE);
+    const reverted = settleKinds(nodes, edges, kindsBefore, terrain, CITY_SIZE, memo);
     let fresh = 0;
     for (const e of reverted) {
       fresh += 1 - (banned[e] ?? 0);
@@ -184,7 +186,7 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   // Lots keep off Road Lab's pavements. Frontage scales so every city lands
   // in the target lot count.
   const pavements = pavementPieces(
-    layout(streetNetwork(nodes, edges, roadTerrain(terrain, CITY_SIZE)), { problems: [] }),
+    layout(streetNetwork(nodes, edges, roadTerrain(terrain, CITY_SIZE)), { problems: [], memo }),
   );
   const cut = (scale: number): LotDraft[] =>
     cutLots(rng, { nodes, edges, size: CITY_SIZE }, pavements, faces, built, fields, {

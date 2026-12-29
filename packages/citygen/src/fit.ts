@@ -2,6 +2,8 @@ import type { City } from '@neon-transit/core';
 import { roadTerrain, StreetFlag, streetNetwork } from '@neon-transit/core';
 import { layout } from '@neon-transit/roadlab/geometry.ts';
 import type { Problem } from '@neon-transit/roadlab/geometry.ts';
+import { layoutMemo } from '@neon-transit/roadlab/memo.ts';
+import type { LayoutMemo } from '@neon-transit/roadlab/memo.ts';
 import { dropDeadBridges, foldEdge, keepMainComponent } from './cleanup.ts';
 import type { Fields } from './fields.ts';
 import type { Graph } from './graph.ts';
@@ -23,6 +25,7 @@ export function fitRoadLab(
   rounds = 24,
 ): Problem[] {
   const ground = roadTerrain(terrain, size);
+  const memo = layoutMemo();
   let problems: Problem[] = [];
   let last = '';
   for (let round = 0; round < rounds; round++) {
@@ -42,7 +45,7 @@ export function fitRoadLab(
       ground,
     );
     problems = [];
-    layout(network, { problems });
+    layout(network, { problems, memo });
     if (problems.length === 0) {
       break;
     }
@@ -376,6 +379,7 @@ export function settleKinds(
   before: Uint8Array,
   terrain: City['terrain'],
   size: number,
+  memo: LayoutMemo = layoutMemo(),
 ): Set<number> {
   const reverted = new Set<number>();
   const nearby = new Set<number>();
@@ -387,7 +391,7 @@ export function settleKinds(
   }
   for (let round = 0; round < 8; round++) {
     const problems: Problem[] = [];
-    layout(streetNetwork(nodes, edges, ground), { problems });
+    layout(streetNetwork(nodes, edges, ground), { problems, memo });
     // The upgrade that broke a rule is on a street the problem names, or else on a neighbour: a
     // wider street next door takes a transition or junction out of this one.
     let changed = 0;

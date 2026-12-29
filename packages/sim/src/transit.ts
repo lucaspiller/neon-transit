@@ -1,5 +1,4 @@
-import type { StreetKind } from '@neon-transit/core';
-import { LANE_CHANGE, STREET_WIDTH, stopDirected } from '@neon-transit/core';
+import { LANE_CHANGE, stopDirected } from '@neon-transit/core';
 import { MinHeap } from './heap.ts';
 import type { RoadNetwork } from './network.ts';
 import {
@@ -7,9 +6,6 @@ import {
   BUS_CLIMB_SLOWDOWN,
   BUS_MIN_CLIMB_SHARE,
   BUS_TOP_SPEED,
-  CAR_LANE_OFFSET,
-  KERB_FILE_SHIFT,
-  LANES,
   DWELL_BASE,
   COVERAGE_GOOD_HEADWAY,
   MAX_STOP_WALK,
@@ -174,10 +170,9 @@ export function climbShare(network: RoadNetwork, d: number): number {
   return slope <= 0 ? 1 : Math.max(BUS_MIN_CLIMB_SHARE, 1 - BUS_CLIMB_SLOWDOWN * slope);
 }
 
-/** Metres along a directed edge where a stop stands. */
-export function stopAlong(network: RoadNetwork, stop: StopState, directed: number): number {
-  const length = network.lengthOf(directed);
-  return (directed & 1) === 0 ? stop.t * length : (1 - stop.t) * length;
+/** Metres into a directed edge's lane (see lanes.ts) where a stop stands. */
+export function stopAlong(network: RoadNetwork, stop: RouteStop, directed: number): number {
+  return network.lanes.alongOf(directed, stop.t);
 }
 
 /** Street node a stop's passengers walk to and from: the nearer end of its edge. */
@@ -363,9 +358,7 @@ export function routeLeg(
   if (time(dA) === Infinity || time(dB) === Infinity) {
     return undefined;
   }
-  const along = (stop: RouteStop, d: number): number =>
-    (d & 1) === 0 ? stop.t * network.lengthOf(d) : (1 - stop.t) * network.lengthOf(d);
-  if (dA === dB && along(b, dB) > along(a, dA) + 0.5) {
+  if (dA === dB && stopAlong(network, b, dB) > stopAlong(network, a, dA) + 0.5) {
     return new Int32Array(0);
   }
   const between = edgesBetween(network, dA, dB, time);
@@ -385,11 +378,12 @@ export function busTime(network: RoadNetwork, closed: Uint8Array): (d: number) =
  * cache: `legs[k]` runs from stop k to k + 1 of `stops`, which ends with
  * the stop under the cursor when `hovering`. Lanes come from busLanes over
  * the whole loop, so a turn between pieces gets its lane. Undefined while
- * any leg has no way.
+ * any leg has no way. `_kinds` is unused: the lanes come from the
+ * network's Road Lab layout.
  */
 export function draftRoute(
   network: RoadNetwork,
-  kinds: ArrayLike<number>,
+  _kinds: ArrayLike<number>,
   stops: readonly RouteStop[],
   legs: readonly (Int32Array | undefined)[],
   closingLeg: Int32Array | undefined,
@@ -407,20 +401,14 @@ export function draftRoute(
     const stop = stops[k + 1];
     const d = edges[edges.length - 1] ?? 0;
     visitSeg.push(edges.length - 1);
-    visitAlong.push(
-      stop === undefined
-        ? 0
-        : (d & 1) === 0
-          ? stop.t * network.lengthOf(d)
-          : (1 - stop.t) * network.lengthOf(d),
-    );
+    visitAlong.push(stop === undefined ? 0 : stopAlong(network, stop, d));
   }
   const openEnd = edges.length;
   const routeEnd = hovering ? (visitSeg[visitSeg.length - 2] ?? 0) + 1 : openEnd;
   // The closing leg ends on the first stop's street, already edges[0].
   const closing = closingLeg === undefined ? [] : Array.from(closingLeg.subarray(0, -1));
   edges.push(...closing);
-  const lanes = busLanes(network, kinds, {
+  const lanes = busLanes(network, {
     edges: Int32Array.from(edges),
     visitStop: Int32Array.from(visitSeg, (_, k) => k),
     visitSeg: Int32Array.from(visitSeg),
@@ -437,37 +425,24 @@ export function draftRoute(
   };
 }
 
-/** Metres right of the centre line a bus drives in the kerb lane of a street kind. */
-export function kerbLane(kind: StreetKind): number {
-  const outer = Math.min(CAR_LANE_OFFSET, STREET_WIDTH[kind] / 4);
-  return LANES[kind] > 1 ? outer + KERB_FILE_SHIFT : outer;
-}
-
-/** Metres right of the centre line of the lane next to the middle: the kerb lane on one-lane streets. */
-export function innerLane(kind: StreetKind): number {
-  return Math.min(CAR_LANE_OFFSET, STREET_WIDTH[kind] / 4);
-}
-
 /**
  * Where a line's buses drive across each street, 2 values per path edge:
  * metres right of the centre line entering it and leaving it (see core's
- * laneAt for in between). Buses keep to the kerb lane, where the stops are;
- * on a street with 2 lanes each way they move to the inner lane before a
- * left turn (or a dead-end turn), unless they call at a stop in that last
- * stretch, and are back at the kerb on the next street.
+ * laneAt for in between), on Road Lab's lanes. Buses keep to the kerb lane,
+ * where the stops are, and leave a street by the lane link nearest the
+ * kerb onto the next (the inside lane before a left turn on a street with
+ * more lanes), unless they call at a stop in that last stretch; they are
+ * back at the kerb on the next street.
  */
-export function busLanes(
-  network: RoadNetwork,
-  kinds: ArrayLike<number>,
-  path: LinePath,
-): Float32Array {
+export function busLanes(network: RoadNetwork, path: LinePath): Float32Array {
+  const lanes = network.lanes;
   const P = path.edges.length;
-  const lanes = new Float32Array(2 * P);
+  const out = new Float32Array(2 * P);
   // Path edges with a stop call in their lane-change stretch.
   const callsLate = new Uint8Array(P);
   for (let k = 0; k < path.visitSeg.length; k++) {
     const seg = path.visitSeg[k] ?? 0;
-    const length = network.lengthOf(path.edges[seg] ?? 0);
+    const length = lanes.laneLength(path.edges[seg] ?? 0);
     if ((path.visitAlong[k] ?? 0) > length - LANE_CHANGE) {
       callsLate[seg] = 1;
     }
@@ -475,36 +450,50 @@ export function busLanes(
   for (let i = 0; i < P; i++) {
     const d = path.edges[i] ?? 0;
     const next = path.edges[(i + 1) % P] ?? 0;
-    const kind = (kinds[d >> 1] ?? 0) as StreetKind;
-    const kerb = kerbLane(kind);
-    lanes[2 * i] = kerb;
-    lanes[2 * i + 1] =
-      LANES[kind] > 1 && callsLate[i] === 0 && turnsLeft(network, d, next) ? innerLane(kind) : kerb;
+    const kerb = lanes.kerb(d);
+    out[2 * i] = kerb;
+    out[2 * i + 1] = kerb;
+    if (callsLate[i] === 1) {
+      continue;
+    }
+    const links = lanes.links(d, next);
+    let rank = -1;
+    for (let k = 0; k < links.length; k += 2) {
+      rank = Math.max(rank, links[k] ?? 0);
+    }
+    if (rank < 0 && next === (d ^ 1)) {
+      // Straight back at a dead end: from the inside lane.
+      rank = 0;
+    }
+    if (rank >= 0) {
+      out[2 * i + 1] = lanes.right(d, rank);
+    }
   }
-  return lanes;
+  return out;
 }
 
-/** Whether going from directed edge d onto `next` is a left turn of more than 30°, or straight back. */
-function turnsLeft(network: RoadNetwork, d: number, next: number): boolean {
-  if (next === (d ^ 1)) {
-    return true;
-  }
-  const vector = (e: number): [number, number] => {
-    const a = network.tail[e] ?? 0;
-    const b = network.head[e] ?? 0;
-    return [network.x(b) - network.x(a), network.y(b) - network.y(a)];
-  };
-  const [ax, ay] = vector(d);
-  const [bx, by] = vector(next);
-  // y points north, so a positive cross product turns left.
-  return Math.atan2(ax * by - ay * bx, ax * bx + ay * by) > Math.PI / 6;
-}
-
-/** Metres from the start of the path to the start of each edge, and the whole length at the end. */
-export function pathStarts(network: RoadNetwork, path: LinePath): Float64Array {
-  const starts = new Float64Array(path.edges.length + 1);
-  for (let i = 0; i < path.edges.length; i++) {
-    starts[i + 1] = (starts[i] ?? 0) + network.lengthOf(path.edges[i] ?? 0);
+/**
+ * Metres along a line's path from the start of its first lane to the start
+ * of each edge's lane, connectors through the junctions included, and the
+ * whole loop at the end. A bus is `starts[seg] + along` in.
+ */
+export function pathStarts(
+  network: RoadNetwork,
+  path: LinePath,
+  lanes: ArrayLike<number> = busLanes(network, path),
+): Float64Array {
+  const P = path.edges.length;
+  const starts = new Float64Array(P + 1);
+  for (let i = 0; i < P; i++) {
+    const d = path.edges[i] ?? 0;
+    const j = (i + 1) % P;
+    const connector = network.lanes.connector(
+      d,
+      lanes[2 * i + 1] ?? 0,
+      path.edges[j] ?? 0,
+      lanes[2 * j] ?? 0,
+    );
+    starts[i + 1] = (starts[i] ?? 0) + network.lanes.laneLength(d) + connector.length;
   }
   return starts;
 }
@@ -527,15 +516,17 @@ export function legSeconds(
     const fa = path.visitAlong[k] ?? 0;
     const ts = path.visitSeg[k2] ?? 0;
     const ta = path.visitAlong[k2] ?? 0;
+    // The share of an edge's time for metres of its lane.
     const part = (seg: number, metres: number): number => {
       const d = path.edges[seg] ?? 0;
-      return (time(d) * metres) / network.lengthOf(d);
+      const lane = network.lanes.laneLength(d);
+      return lane > 0 ? (time(d) * metres) / lane : 0;
     };
     if (fs === ts && ta > fa) {
       legs[k] = part(fs, ta - fa);
       continue;
     }
-    let total = part(fs, network.lengthOf(path.edges[fs] ?? 0) - fa);
+    let total = part(fs, network.lanes.laneLength(path.edges[fs] ?? 0) - fa);
     for (let s = (fs + 1) % P; s !== ts; s = (s + 1) % P) {
       total += time(path.edges[s] ?? 0);
     }

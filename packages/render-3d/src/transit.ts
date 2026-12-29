@@ -1,7 +1,8 @@
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { bus, busStop, srgb, toGeometry } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import { heightAt, LANE_CHANGE, laneAt, SEA_LEVEL } from '@neon-transit/core';
+import { heightAt, SEA_LEVEL } from '@neon-transit/core';
+import { routeLine, streetLanes } from '@neon-transit/sim';
 import {
   BufferAttribute,
   BufferGeometry,
@@ -110,8 +111,6 @@ const STOP_MARKED = 0xff40d8;
 const RING_RADIUS = 4.5;
 /** Route band: width of one lane's band and how brightly it glows. */
 const ROUTE_WIDTH = 2.4;
-/** Buses drive this far right of the centre line, at most half the half-width (the sim's CAR_LANE_OFFSET). */
-const LANE_OFFSET = 1.8;
 /** Metres between arrows, and how fast they slide, metres a second. */
 const ARROW_SPACING = 7;
 const ARROW_SPEED = 5;
@@ -124,9 +123,6 @@ const ROUTE_STEP = 8;
 /** Above the street, metres: over the traffic overlay's ribbon. */
 const ROUTE_LIFT = 0.16;
 const DRAFT_DASH = 5;
-/** Each street's band stops this far short of a junction for the corner, metres. */
-const JUNCTION_TRIM = 7;
-const CORNER_STEPS = 8;
 /** Further than this between outputs is a jump, not a drive. */
 const SNAP_DISTANCE = 60;
 /** Bus length, metres: the model and its light splats. */
@@ -397,89 +393,19 @@ export class TransitLayer {
   ): { points: PathPoint[]; half: number } {
     const { city } = this;
     const lift = STREET_LIFT + ROUTE_LIFT;
-    const legs: Leg[] = [];
-    edges.forEach((d, k) => {
-      const e = d >> 1;
-      const reverse = (d & 1) === 1;
-      const a = (reverse ? city.edges.to : city.edges.from)[e] ?? 0;
-      const b = (reverse ? city.edges.from : city.edges.to)[e] ?? 0;
-      const ax = city.nodes.x[a] ?? 0;
-      const ay = city.nodes.y[a] ?? 0;
-      const length = Math.hypot((city.nodes.x[b] ?? 0) - ax, (city.nodes.y[b] ?? 0) - ay);
-      if (length < 0.01) {
-        return;
-      }
-      const sharing = perLane?.get(d) ?? [id];
-      const half = halfWidth(city, e);
-      const width = Math.min(ROUTE_WIDTH, half * 0.9) / sharing.length;
-      const slot = (sharing.indexOf(id) - (sharing.length - 1) / 2) * width;
-      const lane = Math.min(LANE_OFFSET, half / 2);
-      legs.push({
-        e,
-        reverse,
-        ax,
-        ay,
-        ux: ((city.nodes.x[b] ?? 0) - ax) / length,
-        uy: ((city.nodes.y[b] ?? 0) - ay) / length,
-        length,
-        trim: Math.min(JUNCTION_TRIM, length * 0.35),
-        enter: (lanes?.[2 * k] ?? lane) - slot,
-        leave: (lanes?.[2 * k + 1] ?? lane) - slot,
-        half: width / 2,
-      });
-    });
-    const points: PathPoint[] = [];
-    legs.forEach((leg, k) => {
-      const run = leg.length - 2 * leg.trim;
-      const steps = Math.max(1, Math.ceil(run / ROUTE_STEP));
-      const alongs: number[] = [];
-      for (let s = 0; s <= steps; s++) {
-        alongs.push(leg.trim + (run * s) / steps);
-      }
-      // A sample where the lane change starts, so the band bends where the bus does.
-      const turn = leg.length - Math.min(LANE_CHANGE, leg.length);
-      if (leg.enter !== leg.leave && turn > leg.trim && turn < leg.length - leg.trim) {
-        alongs.push(turn);
-        alongs.sort((a, b) => a - b);
-      }
-      for (const along of alongs) {
-        const right = laneAt(leg.enter, leg.leave, along, leg.length);
-        const x = leg.ax + leg.ux * along + leg.uy * right;
-        const y = leg.ay + leg.uy * along - leg.ux * right;
-        const t = along / leg.length;
-        points.push({ x, y, z: surfaceAt(city, leg.e, leg.reverse ? 1 - t : t, x, y) + lift });
-      }
-      // Round the corner into the next leg; the last leg runs into the first.
-      const next = legs[(k + 1) % legs.length];
-      const last = points.at(-1);
-      if (
-        next === undefined ||
-        last === undefined ||
-        legs.length < 2 ||
-        (!closed && k === legs.length - 1)
-      ) {
-        return;
-      }
-      const qx = next.ax + next.ux * next.trim + next.uy * next.enter;
-      const qy = next.ay + next.uy * next.trim - next.ux * next.enter;
-      const tq = next.trim / next.length;
-      const qz = surfaceAt(city, next.e, next.reverse ? 1 - tq : tq, qx, qy) + lift;
-      const corner = cornerPoint(last.x, last.y, leg.ux, leg.uy, qx, qy, next.ux, next.uy);
-      for (let s = 1; s < CORNER_STEPS; s++) {
-        const f = s / CORNER_STEPS;
-        const g = 1 - f;
-        points.push({
-          x: g * g * last.x + 2 * g * f * corner.x + f * f * qx,
-          y: g * g * last.y + 2 * g * f * corner.y + f * f * qy,
-          z: last.z + (qz - last.z) * f,
-        });
-      }
-    });
-    const first = points[0];
-    if (closed && first !== undefined) {
-      points.push(first);
-    }
-    return { points, half: legs[0]?.half ?? ROUTE_WIDTH / 2 };
+    // Lines sharing a lane split it: this line's slot, metres left of the lane's middle.
+    const width = (k: number): number => ROUTE_WIDTH / (perLane?.get(edges[k] ?? 0)?.length ?? 1);
+    const slot = (k: number): number => {
+      const sharing = perLane?.get(edges[k] ?? 0) ?? [id];
+      return (sharing.indexOf(id) - (sharing.length - 1) / 2) * width(k);
+    };
+    const line = routeLine(streetLanes(city), edges, lanes, slot, closed, ROUTE_STEP);
+    const points = line.map((p): PathPoint => ({
+      x: p.x,
+      y: p.y,
+      z: surfaceAt(city, p.edge, p.t, p.x, p.y) + lift,
+    }));
+    return { points, half: width(0) / 2 };
   }
 
   // --- Stops ---
@@ -763,50 +689,6 @@ interface PathPoint {
   readonly x: number;
   readonly y: number;
   readonly z: number;
-}
-
-/** One street of a line's route, as the band draws it. */
-interface Leg {
-  readonly e: number;
-  readonly reverse: boolean;
-  readonly ax: number;
-  readonly ay: number;
-  /** Unit direction of travel. */
-  readonly ux: number;
-  readonly uy: number;
-  readonly length: number;
-  /** Metres cut off each end for the corner. */
-  readonly trim: number;
-  /** Metres right of the centre line at the start and the end. */
-  readonly enter: number;
-  readonly leave: number;
-  readonly half: number;
-}
-
-/**
- * The control point for a corner from p heading u to q heading w: where the
- * two lanes would cross. Straight on, or turning back at a dead end, it
- * bulges forward from the middle instead.
- */
-function cornerPoint(
-  px: number,
-  py: number,
-  ux: number,
-  uy: number,
-  qx: number,
-  qy: number,
-  wx: number,
-  wy: number,
-): { x: number; y: number } {
-  const cross = ux * wy - uy * wx;
-  if (Math.abs(cross) > 0.05) {
-    const s = ((qx - px) * wy - (qy - py) * wx) / cross;
-    if (s > 0 && s < 2 * JUNCTION_TRIM + 20) {
-      return { x: px + ux * s, y: py + uy * s };
-    }
-  }
-  const bulge = ux * wx + uy * wy < 0 ? JUNCTION_TRIM : 0;
-  return { x: (px + qx) / 2 + ux * bulge, y: (py + qy) / 2 + uy * bulge };
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   WALK_WEIGHT,
 } from './tuning.ts';
 import type { Zones } from './zones.ts';
+import { exp } from './exp.ts';
 
 /** Generalised cost of each journey shape in seconds; Infinity when the shape isn't possible. */
 export interface JourneyCosts {
@@ -61,7 +62,7 @@ export function modeShares(costs: JourneyCosts): [walk: number, drive: number, b
   if (least === Infinity) {
     return [1, 0, 0];
   }
-  const weights = all.map((c) => (c === Infinity ? 0 : Math.exp((least - c) / CHOICE_SPREAD)));
+  const weights = all.map((c) => (c === Infinity ? 0 : exp((least - c) / CHOICE_SPREAD)));
   const sum = weights.reduce((a, b) => a + b, 0);
   return [(weights[0] ?? 0) / sum, (weights[1] ?? 0) / sum, (weights[2] ?? 0) / sum];
 }

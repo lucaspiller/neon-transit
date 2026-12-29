@@ -15,8 +15,6 @@ import {
   climbShare,
   draftRoute,
   coverageGrid,
-  innerLane,
-  kerbLane,
   planLinePath,
   routeLeg,
 } from './transit.ts';
@@ -70,8 +68,8 @@ function uTurns(network: RoadNetwork, edges: Int32Array): number[] {
  *   0 - 1 - 2
  * Edges 0: 0-1, 1: 1-2, 2: 3-4, 3: 4-5, 4: 0-3, 5: 1-4, 6: 2-5.
  */
-function ladder(): City {
-  return tinyCity(
+function ladder(kind: StreetKind = StreetKind.street): City {
+  const city = tinyCity(
     [
       [0, 0],
       [100, 0],
@@ -91,6 +89,8 @@ function ladder(): City {
     ],
     [],
   );
+  city.edges.kind.fill(kind);
+  return city;
 }
 
 describe('line paths', () => {
@@ -117,7 +117,10 @@ describe('line paths', () => {
       expect(path.edges[path.visitSeg[k] ?? 0]).toBe(
         stopDirected(stop?.edge ?? 0, stop?.side ?? 1),
       );
-      expect(path.visitAlong[k]).toBeCloseTo(75, 0);
+      // Half way along the street, in metres into its lane (which starts short of the node).
+      const d = stopDirected(stop?.edge ?? 0, stop?.side ?? 1);
+      expect(path.visitAlong[k]).toBeCloseTo(75 - (network.lanes.laneStart[d >> 1] ?? 0), 5);
+      expect(network.lanes.laneStart[d >> 1]).toBeGreaterThan(0);
     }
     // The street's ends are dead ends: the only places it turns.
     expect(uTurns(network, path.edges)).toEqual([]);
@@ -184,20 +187,22 @@ describe('line paths', () => {
   });
 
   test('buses keep to the kerb lane, and take the inner lane before a left turn on 2-lane streets', () => {
-    const city = ladder();
-    const network = new RoadNetwork(city);
-    // Eastbound 0 → 1, then left (north) up 1 → 4, then round. All one-lane in tinyCity.
+    // Eastbound 0 → 1, then left (north) up 1 → 4, then round.
     const path = {
       edges: Int32Array.of(0, 10, 5, 9),
       visitStop: Int32Array.of(0),
       visitSeg: Int32Array.of(0),
       visitAlong: Float64Array.of(10),
     };
-    const narrow = busLanes(network, city.edges.kind, path);
+    const narrowNet = new RoadNetwork(ladder());
+    const narrow = busLanes(narrowNet, path);
+    expect(narrowNet.lanes.lanes(0)).toBe(1);
     expect(Array.from(narrow)).toEqual(Array.from({ length: 8 }, () => narrow[0]));
-    const wide = busLanes(network, new Uint8Array(7).fill(StreetKind.avenue), path);
-    const kerb = kerbLane(StreetKind.avenue);
-    const inner = innerLane(StreetKind.avenue);
+    const network = new RoadNetwork(ladder(StreetKind.avenue));
+    const wide = busLanes(network, path);
+    expect(network.lanes.lanes(0)).toBe(2);
+    const kerb = network.lanes.kerb(0);
+    const inner = network.lanes.right(0, 0);
     expect(inner).toBeLessThan(kerb);
     // 0 → 1 then up 1 → 4 is a left turn: inner lane leaving edge 0.
     expect(wide[0]).toBeCloseTo(kerb, 5);

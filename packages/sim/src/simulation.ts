@@ -27,6 +27,7 @@ import {
 import type { Command, StampedCommand } from './commands.ts';
 import { commandNumbers } from './commands.ts';
 import { MinHeap } from './heap.ts';
+import type { Connector, LanePlace } from './lanes.ts';
 import { RoadNetwork } from './network.ts';
 import { Planner } from './planner.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
@@ -37,9 +38,6 @@ import {
   DEFAULT_POPULATION,
   DEMAND_HALF_LIFE_HOURS,
   GIVE_UP_WAIT,
-  CAR_LANE_OFFSET,
-  KERB_FILE_SHIFT,
-  LANES,
   STUCK_PUSH,
   ZONE_SIZE,
   INITIAL_PARKED_SHARE,
@@ -168,7 +166,7 @@ function groundAt(city: City, x: number, y: number): number {
   return Math.max(heightAt(city, x, y), SEA_LEVEL);
 }
 
-/** Where an agent on a segment is drawn: see Simulation.drawPath. */
+/** Where a walker on a segment is drawn: see Simulation.drawPath. */
 interface DrawPath {
   /** The lane or pavement's start (at the tail stop line) and direction. */
   readonly x0: number;
@@ -184,8 +182,6 @@ interface DrawPath {
   readonly length: number;
   readonly qx: number;
   readonly qy: number;
-  /** A car that will wait at the head: drawn no further than the stop line. */
-  readonly held: boolean;
   readonly bridge: boolean;
   readonly nextBridge: boolean;
   /** Tail and head node heights, for bridge decks. */
@@ -533,7 +529,10 @@ export class Simulation {
           // Placed below, once cars on the same segment are spaced out.
           onEdge.push(n);
           drawEdge[n] = e;
-          drawAlong[n] = Math.min((ctz.along[c] ?? 0) / net.lengthOf(e), 1);
+          drawAlong[n] =
+            phase === Phase.drive
+              ? (ctz.along[c] ?? 0)
+              : Math.min((ctz.along[c] ?? 0) / net.lengthOf(e), 1);
           x = 0;
           y = 0;
           z = 0;
@@ -555,33 +554,27 @@ export class Simulation {
       n++;
     }
 
-    // Each agent on a segment is drawn on a path: along its lane or pavement
-    // from the tail junction's stop line to the head's, then across the
-    // junction to where the next segment of its route starts (or the corner
-    // its door leg leaves from). The model's share of the segment maps onto
-    // that path, so traffic drives through junctions at its own speed.
+    // Cars drive Road Lab's lanes: metres into the lane from the sim, each
+    // in the lane it leaves the street by (its file), through junctions on
+    // the connector from the lane it came in on.
     const cars = onEdge.filter((i) => agentKind[i] !== AgentKind.walker);
-    // One file per lane, by citizen, so a car keeps its file while the
-    // queue ahead of it moves up.
+    const lanes = net.lanes;
     const drawFile = new Uint8Array(agentX.length);
+    const enterOf = new Float64Array(agentX.length);
+    const exitOf = new Float64Array(agentX.length);
     for (const i of cars) {
-      const lanes = LANES[(this.city.edges.kind[(drawEdge[i] ?? 0) >> 1] ?? 0) as StreetKind];
-      drawFile[i] = (agentId[i] ?? 0) % lanes;
-    }
-    const paths: DrawPath[] = [];
-    for (const i of onEdge) {
-      const path = this.drawPath(agentId[i] ?? 0, drawEdge[i] ?? 0, drawFile[i] ?? 0);
-      paths[i] = path;
-      let u = (drawAlong[i] ?? 0) * path.length;
-      // A car that will wait at the end of the segment waits at the stop line.
-      if (path.held) {
-        u = Math.min(u, path.lane);
-      }
-      drawAlong[i] = u;
+      const c = agentId[i] ?? 0;
+      const e = drawEdge[i] ?? 0;
+      const from = ctz.from[c] ?? -1;
+      const next = this.nextDrive(c, e);
+      const leave = next < 0 ? lanes.lanes(e) - 1 : lanes.turn(e, next, c).leave;
+      drawFile[i] = leave;
+      exitOf[i] = lanes.right(e, leave);
+      enterOf[i] = from >= 0 && from !== e ? this.carTurn(c, from, e).enter : lanes.kerb(e);
     }
     // Cars queue nose to tail instead of sharing a spot, each file on its
-    // own; a file too long for the lane squeezes, then runs back past the
-    // tail stop line. Drawing only: the model counts cars, not places.
+    // own; a file too long for the lane squeezes, then runs back through
+    // the junction behind. Drawing only: the model counts cars, not places.
     cars.sort(
       (p, q) =>
         (drawEdge[p] ?? 0) - (drawEdge[q] ?? 0) ||
@@ -599,30 +592,40 @@ export class Simulation {
       ) {
         last++;
       }
-      // Room from the front car back to the stop line, or at a squeeze back
-      // to the tail node itself, never further (that would leave the road).
       const front = drawAlong[head] ?? 0;
       const behind = last - first - 1;
-      const toStop = behind > 0 ? front / behind : CAR_SPACING;
-      const toNode = behind > 0 ? (front + (paths[head]?.s0 ?? 0)) / behind : CAR_SPACING;
-      const gap = Math.min(CAR_SPACING, Math.max(MIN_CAR_SPACING, toStop), toNode);
+      const gap = behind > 0 ? Math.min(CAR_SPACING, Math.max(MIN_CAR_SPACING, front / behind)) : 0;
       for (let k = first + 1; k < last; k++) {
         const i = cars[k] ?? 0;
         drawAlong[i] = Math.min(drawAlong[i] ?? 0, (drawAlong[cars[k - 1] ?? 0] ?? 0) - gap);
       }
       first = last;
     }
+    for (const i of cars) {
+      const c = agentId[i] ?? 0;
+      const e = drawEdge[i] ?? 0;
+      const from = ctz.from[c] ?? -1;
+      const leave = from >= 0 && from !== e ? this.carTurn(c, from, e).leave : 0;
+      const place = lanes.place(from, leave, e, enterOf[i] ?? 0, exitOf[i] ?? 0, drawAlong[i] ?? 0);
+      agentX[i] = place.x;
+      agentY[i] = place.y;
+      agentZ[i] = this.laneZ(place);
+      agentHeading[i] = place.heading;
+    }
+
+    // Walkers go along a pavement from the tail junction's stop line to the
+    // head's, then across the junction to where the next segment of their
+    // route starts (or the corner their door leg leaves from).
     for (const i of onEdge) {
-      const path = paths[i];
-      if (path === undefined) {
+      if (agentKind[i] !== AgentKind.walker) {
         continue;
       }
-      const u = drawAlong[i] ?? 0;
+      const path = this.drawPath(agentId[i] ?? 0, drawEdge[i] ?? 0);
+      const u = (drawAlong[i] ?? 0) * path.length;
       let x: number;
       let y: number;
       let z: number;
       if (u <= path.lane || path.cross <= 0) {
-        // On the lane; behind its start only when a queue overflows.
         x = path.x0 + path.ux * u;
         y = path.y0 + path.uy * u;
         agentHeading[i] = Math.atan2(path.uy, path.ux);
@@ -703,36 +706,40 @@ export class Simulation {
   }
 
   /**
-   * Where along a directed segment things are drawn, in metres from its tail:
-   * from the tail junction's stop line to the head junction's, so nothing
-   * waits or appears in the middle of a cross street.
+   * Where a vehicle `along` metres into directed edge d's lane is drawn (see
+   * StreetLanes.place), on the street surface. Buses use it.
    */
-  /**
-   * Where a vehicle `along` metres into directed edge d is drawn: `offset`
-   * metres right of the centre line, short of the junctions, on the street
-   * surface. Buses use it.
-   */
-  private placeVehicle(d: number, along: number, offset: number): VehiclePlace {
-    const net = this.network;
-    const a = net.tail[d] ?? 0;
-    const b = net.head[d] ?? 0;
-    const ax = net.x(a);
-    const ay = net.y(a);
-    const dx = net.x(b) - ax;
-    const dy = net.y(b) - ay;
-    const len = Math.hypot(dx, dy) || 1;
-    const span = this.drawSpan(d);
-    const share = Math.min(Math.max(along / net.lengthOf(d), 0), 1);
-    const t = (span.start + share * (span.end - span.start)) / len;
-    const street = d >> 1;
-    const side = -offset;
-    const x = ax + dx * t - (dy / len) * side;
-    const y = ay + dy * t + (dx / len) * side;
-    const bridge = ((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) !== 0;
+  private placeVehicle(
+    from: number,
+    leave: number,
+    d: number,
+    enter: number,
+    exit: number,
+    along: number,
+  ): VehiclePlace {
+    const place = this.network.lanes.place(from, leave, d, enter, exit, along);
+    return { x: place.x, y: place.y, z: this.laneZ(place), heading: place.heading };
+  }
+
+  /** Height of the street under a spot on a lane: the deck on a bridge, else the ground. */
+  private laneZ(place: LanePlace): number {
+    const street = place.edge;
+    if (((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) === 0) {
+      return groundAt(this.city, place.x, place.y);
+    }
     const nodeZ = this.city.nodes.z;
-    const az = nodeZ[a] ?? 0;
-    const z = bridge ? az + ((nodeZ[b] ?? 0) - az) * t : groundAt(this.city, x, y);
-    return { x, y, z, heading: Math.atan2(dy, dx) };
+    const az = nodeZ[this.city.edges.from[street] ?? 0] ?? 0;
+    return az + ((nodeZ[this.city.edges.to[street] ?? 0] ?? 0) - az) * place.t;
+  }
+
+  /** The directed edge citizen c drives on after d, or -1 at their destination's node. */
+  private nextDrive(c: number, d: number): number {
+    const net = this.network;
+    const b = net.head[d] ?? 0;
+    const dz = this.zones.lotZone[this.citizens.dest[c] ?? 0] ?? 0;
+    return this.zones.nodeZone[b] === dz
+      ? -1
+      : (this.routes.nextDrive[dz * net.nodeCount + b] ?? -1);
   }
 
   /** Someone waiting at a stop: on a pavement by it, spread along the kerb so a crowd reads as one. */
@@ -775,15 +782,14 @@ export class Simulation {
   }
 
   /**
-   * The path citizen c is drawn on while on directed segment e: its lane
-   * (file 0 or 1) or pavement between the stop lines, then the crossing to
-   * the next segment of its route. Stateless: the next segment comes from
-   * the route table, so two outputs agree wherever they are taken.
+   * The path walker c is drawn on while on directed segment e: its pavement
+   * between the stop lines, then the crossing to the next segment of its
+   * route. Stateless: the next segment comes from the route table, so two
+   * outputs agree wherever they are taken.
    */
-  private drawPath(c: number, e: number, file: number): DrawPath {
+  private drawPath(c: number, e: number): DrawPath {
     const net = this.network;
     const ctz = this.citizens;
-    const car = ctz.phase[c] === Phase.drive;
     const a = net.tail[e] ?? 0;
     const b = net.head[e] ?? 0;
     const ax = net.x(a);
@@ -792,7 +798,7 @@ export class Simulation {
     const ux = (net.x(b) - ax) / street;
     const uy = (net.y(b) - ay) / street;
     const span = this.drawSpan(e);
-    const off = this.drawOffset(c, e, car, file);
+    const off = this.drawOffset(c, e);
     const x0 = ax + ux * span.start - uy * off;
     const y0 = ay + uy * span.start + ux * off;
     const lane = Math.max(span.end - span.start, 0);
@@ -801,9 +807,7 @@ export class Simulation {
     const dest = ctz.dest[c] ?? 0;
     const dz = this.zones.lotZone[dest] ?? 0;
     const there = this.zones.nodeZone[b] === dz;
-    const next = there
-      ? -1
-      : ((car ? this.routes.nextDrive : this.routes.nextWalk)[dz * net.nodeCount + b] ?? -1);
+    const next = there ? -1 : (this.routes.nextWalk[dz * net.nodeCount + b] ?? -1);
     let qx: number;
     let qy: number;
     if (next < 0) {
@@ -814,17 +818,11 @@ export class Simulation {
       const nux = (net.x(nb) - net.x(b)) / nl;
       const nuy = (net.y(nb) - net.y(b)) / nl;
       const start = this.drawSpan(next).start;
-      const noff = this.drawOffset(c, next, car, 0);
+      const noff = this.drawOffset(c, next);
       qx = net.x(b) + nux * start - nuy * noff;
       qy = net.y(b) + nuy * start + nux * noff;
     }
     const cross = Math.hypot(qx - x1, qy - y1);
-    const held =
-      car &&
-      ((ctz.wait[c] ?? 0) > 0 ||
-        (ctz.hold[c] ?? 0) > 0 ||
-        (next >= 0 && (this.load[next] ?? 0) >= (net.capacity[next] ?? 0)) ||
-        (!there && net.signal[b] === 1 && ((ctz.flags[c] ?? 0) & CitizenFlag.signalServed) === 0));
     const flags = this.city.edges.flags;
     const nodeZ = this.city.nodes.z;
     return {
@@ -839,7 +837,6 @@ export class Simulation {
       length: lane + cross,
       qx,
       qy,
-      held,
       bridge: ((flags[e >> 1] ?? 0) & StreetFlag.bridge) !== 0,
       nextBridge: next >= 0 && ((flags[next >> 1] ?? 0) & StreetFlag.bridge) !== 0,
       z0: nodeZ[a] ?? 0,
@@ -848,19 +845,14 @@ export class Simulation {
   }
 
   /**
-   * Sideways from segment e's centre line, + to the left of travel. Cars keep
-   * right (file 1 a car's width further toward the kerb). Walkers take the
-   * pavement on the side their destination is on, or, when it is about
-   * straight ahead, their own side (by citizen), so they cross a road only
-   * when the way on needs the other pavement.
+   * Sideways from segment e's centre line, + to the left of travel. Walkers
+   * take the pavement on the side their destination is on, or, when it is
+   * about straight ahead, their own side (by citizen), so they cross a road
+   * only when the way on needs the other pavement.
    */
-  private drawOffset(c: number, e: number, car: boolean, file: number): number {
+  private drawOffset(c: number, e: number): number {
     const street = e >> 1;
     const half = STREET_WIDTH[(this.city.edges.kind[street] ?? 0) as StreetKind] / 2;
-    if (car) {
-      const outer = Math.min(CAR_LANE_OFFSET, half / 2);
-      return file === 0 ? -outer : -(outer + KERB_FILE_SHIFT);
-    }
     const net = this.network;
     const bridge = ((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) !== 0;
     const pavement = bridge ? half - BRIDGE_PAVEMENT_INSET : half + PAVEMENT_OFFSET;
@@ -964,7 +956,8 @@ export class Simulation {
         return sim.routes;
       },
       carSpeedOn: (d) => this.carSpeedOn(d),
-      place: (d, along, offset) => this.placeVehicle(d, along, offset),
+      place: (from, leave, d, enter, exit, along) =>
+        this.placeVehicle(from, leave, d, enter, exit, along),
       schedule: (c, tick) => {
         this.schedule(c, tick);
       },
@@ -1269,7 +1262,8 @@ export class Simulation {
     const e = ctz.edge[c] ?? -1;
     let at: number;
     if (e >= 0) {
-      const length = net.lengthOf(e);
+      // To the stop line at the end of the lane; signals and full streets hold cars there.
+      const length = net.lanes.laneLength(e);
       let along = ctz.along[c] ?? 0;
       if (along < length) {
         along += this.carSpeedOn(e) * SECONDS_PER_TICK;
@@ -1321,9 +1315,24 @@ export class Simulation {
     this.leaveEdge(e);
     this.load[next] = (this.load[next] ?? 0) + 1;
     ctz.edge[c] = next;
-    ctz.along[c] = 0;
+    ctz.from[c] = e;
+    // Through the junction first: the connector's metres count down to the new lane's start.
+    ctz.along[c] = e >= 0 ? -this.carConnector(c, e, next).length : 0;
     ctz.wait[c] = waited;
     ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.signalServed;
+  }
+
+  /** The lanes citizen c drives from directed edge d onto n, metres right of travel (lanes.ts). */
+  private carTurn(c: number, d: number, n: number): { leave: number; enter: number } {
+    const lanes = this.network.lanes;
+    const turn = lanes.turn(d, n, c);
+    return { leave: lanes.right(d, turn.leave), enter: lanes.right(n, turn.enter) };
+  }
+
+  /** The path citizen c's car takes through the node from directed edge d onto n. */
+  private carConnector(c: number, d: number, n: number): Connector {
+    const turn = this.carTurn(c, d, n);
+    return this.network.lanes.connector(d, turn.leave, n, turn.enter);
   }
 
   private leaveEdge(e: number): void {

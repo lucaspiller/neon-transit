@@ -9,7 +9,7 @@ import { START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 5;
+export const SAVE_VERSION = 6;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -69,7 +69,10 @@ export function decodeSave(text: string): Save {
   // shortcut: shape is trusted past the version check; add validation when
   // saves come from outside this repo.
   const sim = record['sim'] as SimSnapshot;
-  const upgraded = version === 3 ? fromVersion3(sim) : version === 4 ? fromVersion4(sim) : sim;
+  const upgraded = fromVersion5(
+    version === 3 ? fromVersion3(sim) : version === 4 ? fromVersion4(sim) : sim,
+    version,
+  );
   return { city: record['city'] as City, sim: upgraded };
 }
 
@@ -106,6 +109,19 @@ function fromVersion4(sim: SimSnapshot): SimSnapshot {
       }),
     },
   };
+}
+
+/**
+ * Version 6 drives on Road Lab's lanes and keeps the edge a car came off, to
+ * draw it through the junction: older saves have none (-1, from the kerb).
+ */
+function fromVersion5(sim: SimSnapshot, version: number): SimSnapshot {
+  if (version >= 6) {
+    return sim;
+  }
+  const from = new Int32Array(sim.citizens.count);
+  from.fill(-1);
+  return { ...sim, citizens: { ...sim.citizens, from } };
 }
 
 function isEncodedArray(value: unknown): value is EncodedArray {

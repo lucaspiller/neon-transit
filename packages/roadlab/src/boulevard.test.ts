@@ -103,7 +103,7 @@ describe('six-lane roads and boulevards', () => {
     );
     expect(nose).toContain('0.000,0.000');
     expect(nose.filter((xy) => xy.startsWith('6.000,'))).toHaveLength(0);
-    const tee = addRoad(graph, { ...p(0, 0), node: 1 }, p(0, -60), 'street');
+    const tee = addRoad(graph, { ...p(0, 0), node: 1 }, p(0, -60), 'lane');
     const teeMarks = coat(draw(tee, layout(tee)), 'markings')?.strokes ?? [];
     expect(teeMarks.filter(({ group }) => group?.startsWith('transition:') === true)).toHaveLength(
       0,

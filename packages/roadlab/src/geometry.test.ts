@@ -8,7 +8,7 @@ import { addRoad, moveNode, outgoingRoads, removeRoad } from './network.ts';
 import type { Curve } from './math.ts';
 
 const p = (x: number, y: number) => ({ p: point(x, y) });
-const base = () => addRoad(empty, p(-100, 0), p(100, 0), 'street');
+const base = () => addRoad(empty, p(-100, 0), p(100, 0), 'lane');
 
 describe('road geometry', () => {
   it('splits a curve without changing its shape', () => {
@@ -87,9 +87,9 @@ describe('road geometry', () => {
   });
 
   it('rounds two consecutive joins without creating junctions or interrupting the paint', () => {
-    const first = addRoad(empty, p(0, 30), p(0, 0), 'street');
-    const second = addRoad(first, { ...p(0, 0), node: 1 }, p(20, -25), 'street');
-    const graph = addRoad(second, { ...p(20, -25), node: 2 }, p(60, -25), 'street');
+    const first = addRoad(empty, p(0, 30), p(0, 0), 'lane');
+    const second = addRoad(first, { ...p(0, 0), node: 1 }, p(20, -25), 'lane');
+    const graph = addRoad(second, { ...p(20, -25), node: 2 }, p(60, -25), 'lane');
     const result = layout(graph);
     expect(result.junctions).toHaveLength(0);
     expect(result.bends).toHaveLength(2);
@@ -120,7 +120,7 @@ describe('road geometry', () => {
   });
 
   it('keeps a width transition out of the junction count and honours one-way travel', () => {
-    const first = addRoad(empty, p(-50, 0), p(0, 0), 'street');
+    const first = addRoad(empty, p(-50, 0), p(0, 0), 'lane');
     const join = { ...p(0, 0), node: 1 };
     const graph = addRoad(first, join, p(50, 0), 'oneWay');
     const result = layout(graph);
@@ -137,7 +137,7 @@ describe('road geometry', () => {
     const track = addRoad(empty, p(0, -50), p(0, 50), 'rail');
     const graphs = [
       addRoad(base(), p(0, -50), p(0, 50), 'rail'),
-      addRoad(track, p(-100, 0), p(100, 0), 'street'),
+      addRoad(track, p(-100, 0), p(100, 0), 'lane'),
     ];
     for (const graph of graphs) {
       const result = layout(graph);
@@ -162,9 +162,9 @@ describe('road geometry', () => {
   });
 
   it('refuses unsnapped crossings, acute angles and short approaches', () => {
-    expect(() => layout(addRoad(base(), p(0, -50), p(0, 50), 'street'))).toThrow(/overlap/);
+    expect(() => layout(addRoad(base(), p(0, -50), p(0, 50), 'lane'))).toThrow(/overlap/);
     const mid = { ...p(0, 0), edge: { road: 0, t: 0.5 } };
-    expect(() => layout(addRoad(base(), mid, p(90, 5), 'street'))).toThrow(/15°/);
-    expect(() => layout(addRoad(base(), mid, p(0, 6), 'street'))).toThrow(/between junctions/);
+    expect(() => layout(addRoad(base(), mid, p(90, 5), 'lane'))).toThrow(/15°/);
+    expect(() => layout(addRoad(base(), mid, p(0, 6), 'lane'))).toThrow(/between junctions/);
   });
 });

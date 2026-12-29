@@ -3,24 +3,34 @@ import type { Terrain } from './terrain.ts';
 import { required, add, dot, frame, length, mix, mul, split, sub, unit } from './math.ts';
 import type { Curve, Point } from './math.ts';
 
+// half: from the centreline to the kerb, parking included. lane: each traffic lane's width.
+// parking: a strip for parked cars along each kerb, outside the traffic lanes.
 export const types = {
-  street: { label: '2 lane', lanes: 2, half: 3.5, oneWay: false },
-  avenue: { label: '4 lane', lanes: 4, half: 7, oneWay: false },
-  sixLane: { label: '6 lane', lanes: 6, half: 10.5, oneWay: false },
-  boulevard: { label: 'Boulevard', lanes: 6, half: 10.5, oneWay: false },
-  oneWay: { label: 'One way', lanes: 2, half: 3.5, oneWay: true },
-  slip: { label: 'Slip road', lanes: 1, half: 1.75, oneWay: true },
-  rail: { label: 'Railway', lanes: 0, half: 1.4, oneWay: false },
+  lane: { label: 'Lane', lanes: 2, half: 3.5, lane: 3.5, parking: 0, oneWay: false },
+  street: { label: 'Street', lanes: 2, half: 6, lane: 3.5, parking: 2.5, oneWay: false },
+  avenue: { label: '4 lane', lanes: 4, half: 7, lane: 3.5, parking: 0, oneWay: false },
+  sixLane: { label: '6 lane', lanes: 6, half: 10.5, lane: 3.5, parking: 0, oneWay: false },
+  boulevard: { label: 'Boulevard', lanes: 6, half: 10.5, lane: 3.5, parking: 0, oneWay: false },
+  oneWay: { label: 'One way', lanes: 2, half: 3.5, lane: 3.5, parking: 0, oneWay: true },
+  slip: { label: 'Slip road', lanes: 1, half: 1.75, lane: 3.5, parking: 0, oneWay: true },
+  rail: { label: 'Railway', lanes: 0, half: 1.4, lane: 3.5, parking: 0, oneWay: false },
 } as const;
 export type RoadType = keyof typeof types;
 export const verge = (type: RoadType): number => (type === 'rail' ? 0.35 : 1.8);
 export const sameNetwork = (a: RoadType, b: RoadType): boolean => (a === 'rail') === (b === 'rail');
+// The width of a tram slot and of most traffic lanes.
 export const laneWidth = 3.5;
-export const laneOffset = (half: number, lane: number): number => (lane + 0.5) * laneWidth - half;
+// From the centreline to the edge of the traffic lanes, inside any parking.
+export const carriageHalf = (type: RoadType): number => types[type].half - types[type].parking;
+// Lane indices count traffic lanes and tram slots from the right-hand kerb going forward.
+export const laneOffset = (type: RoadType, lane: number): number =>
+  (lane + 0.5) * types[type].lane - carriageHalf(type);
+// How far in from the kerb the edge line runs: just inside the traffic lanes.
+export const edgeInset = (type: RoadType): number => types[type].parking + 0.32;
 // Lane indices measure physical slots, including the two tram slots in a boulevard.
 export const reservationHalf = (type: RoadType): number => (type === 'boulevard' ? laneWidth : 0);
 export const isReservationLane = (type: RoadType, lane: number): boolean =>
-  Math.abs(laneOffset(types[type].half, lane)) < reservationHalf(type);
+  Math.abs(laneOffset(type, lane)) < reservationHalf(type);
 export function travelDirection(type: RoadType, lane: number | null): 1 | -1 {
   return lane === null || types[type].oneWay || lane >= types[type].lanes / 2 ? 1 : -1;
 }

@@ -8,7 +8,7 @@ import { placeRoad, snapRoadTarget } from './placement.ts';
 const p = (x: number, y: number) => ({ p: point(x, y) });
 
 function tee(wide = false) {
-  const base = addRoad(empty, p(-80, 0), p(80, 0), wide ? 'avenue' : 'street');
+  const base = addRoad(empty, p(-80, 0), p(80, 0), wide ? 'avenue' : 'lane');
   return addRoad(
     base,
     { ...p(0, 0), edge: { road: 0, t: 0.5 } },
@@ -35,21 +35,19 @@ describe('road placement near junctions', () => {
   it('previews and builds the same nearby fallback only when the split does not fit', () => {
     const graph = tee();
     const result = layout(graph);
-    const close = snapRoadTarget(graph, result, point(12, 0), 'street', 6);
+    const close = snapRoadTarget(graph, result, point(12, 0), 'lane', 6);
     expect(close.edge?.road).toBe(1);
-    const preview = placeRoad(graph, p(12, 35), close, 'street', undefined, true);
+    const preview = placeRoad(graph, p(12, 35), close, 'lane', undefined, true);
     expect(preview.end.node).toBe(2);
-    expect(placeRoad(graph, p(12, 35), close, 'street').graph).toEqual(preview.graph);
-    const atStart = placeRoad(graph, close, p(12, 35), 'street');
+    expect(placeRoad(graph, p(12, 35), close, 'lane').graph).toEqual(preview.graph);
+    const atStart = placeRoad(graph, close, p(12, 35), 'lane');
     expect(atStart.start.node).toBe(2);
-    const farther = snapRoadTarget(graph, result, point(30, 0), 'street', 6);
-    const separate = placeRoad(graph, p(30, 35), farther, 'street');
+    const farther = snapRoadTarget(graph, result, point(30, 0), 'lane', 6);
+    const separate = placeRoad(graph, p(30, 35), farther, 'lane');
     expect(separate.end).toBe(farther);
     expect(separate.layout?.junctions).toHaveLength(2);
-    const beyondSnap = snapRoadTarget(graph, result, point(16, 0), 'street', 6);
-    expect(() => placeRoad(graph, p(16, 35), beyondSnap, 'street')).toThrow(
-      /Tap the existing node/,
-    );
+    const beyondSnap = snapRoadTarget(graph, result, point(16, 0), 'lane', 6);
+    expect(() => placeRoad(graph, p(16, 35), beyondSnap, 'lane')).toThrow(/Tap the existing node/);
     expect(snapRoadTarget(graph, result, point(0, 0), 'rail', 6).node).toBeUndefined();
   });
 });

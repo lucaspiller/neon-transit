@@ -19,7 +19,7 @@ import {
   unit,
 } from './math.ts';
 import type { Curve, Point, Station } from './math.ts';
-import { laneOffset, laneWidth, travelDirection, types } from './network.ts';
+import { carriageHalf, laneOffset, travelDirection, types } from './network.ts';
 import type { Network, TrackPoint, TramLane, TramLink } from './network.ts';
 
 import { elevation } from './elevation.ts';
@@ -52,7 +52,10 @@ export function pickTrack(
     const lateral = dot(sub(p, center.p), normal(center.dir));
     const lane = rail
       ? null
-      : Math.max(0, Math.min(type.lanes - 1, Math.floor((lateral + type.half) / laneWidth)));
+      : Math.max(
+          0,
+          Math.min(type.lanes - 1, Math.floor((lateral + carriageHalf(road.type)) / type.lane)),
+        );
     const t =
       rail && length(sub(center.p, road.curve[0])) < 1.5
         ? 0
@@ -77,8 +80,8 @@ function laneBase(graph: Network, layout: Layout, road: number): Station[] {
 }
 
 function laneStation(graph: Network, lane: TramLane, row: Station): Station {
-  const half = types[required(graph.roads[lane.road]).type].half;
-  return { ...row, p: offset(row.p, row.dir, laneOffset(half, lane.lane)) };
+  const type = required(graph.roads[lane.road]).type;
+  return { ...row, p: offset(row.p, row.dir, laneOffset(type, lane.lane)) };
 }
 
 export function laneTrack(

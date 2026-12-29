@@ -20,12 +20,7 @@ import {
 
 const p = (x: number, y: number) => ({ p: point(x, y) });
 const connectedRoads = () =>
-  addRoad(
-    addRoad(empty, p(-60, 0), p(0, 0), 'street'),
-    { ...p(0, 0), node: 1 },
-    p(60, 0),
-    'street',
-  );
+  addRoad(addRoad(empty, p(-60, 0), p(0, 0), 'lane'), { ...p(0, 0), node: 1 }, p(60, 0), 'lane');
 const first = { road: 0, lane: 1, t: 0.5 };
 const second = { road: 1, lane: 1, t: 0.5 };
 
@@ -183,12 +178,7 @@ describe('tram track', () => {
   it('preserves a laid track when a later road edit splits its segment', () => {
     const graph = connectedRoads();
     const joined = joinTram(graph, planTramLink(graph, layout(graph), first, second));
-    const split = addRoad(
-      joined,
-      { ...p(-30, 0), edge: { road: 0, t: 0.5 } },
-      p(-30, 30),
-      'street',
-    );
+    const split = addRoad(joined, { ...p(-30, 0), edge: { road: 0, t: 0.5 } }, p(-30, 30), 'lane');
     expect(split.tramLanes.map(({ road }) => road)).toEqual([0, 1, 2]);
     expect(split.tramLinks.map(({ a, b }) => [a.road, b.road])).toEqual([
       [1, 2],

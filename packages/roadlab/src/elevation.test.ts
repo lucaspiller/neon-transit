@@ -10,7 +10,7 @@ import { coatLevel, coatRegion, elevated, slab } from './roads3d.ts';
 
 describe('elevation', () => {
   it('runs a smooth height line between node heights', () => {
-    const graph = addRoad(empty, { p: point(0, 0) }, { p: point(100, 0), h: 6 }, 'street');
+    const graph = addRoad(empty, { p: point(0, 0) }, { p: point(100, 0), h: 6 }, 'lane');
     const lift = elevation(graph, layout(graph));
     expect(lift.at(point(0, 0))).toBeCloseTo(0);
     expect(lift.at(point(50, 0))).toBeCloseTo(3);
@@ -18,8 +18,8 @@ describe('elevation', () => {
   });
 
   it('keeps a climb smooth through a node with two roads', () => {
-    const a = addRoad(empty, { p: point(0, 0) }, { p: point(60, 0), h: 3 }, 'street');
-    const graph = addRoad(a, { p: point(60, 0), node: 1 }, { p: point(120, 0), h: 6 }, 'street');
+    const a = addRoad(empty, { p: point(0, 0) }, { p: point(60, 0), h: 3 }, 'lane');
+    const graph = addRoad(a, { p: point(60, 0), node: 1 }, { p: point(120, 0), h: 6 }, 'lane');
     const lift = elevation(graph, layout(graph));
     const slope = (x: number): number =>
       (lift.at(point(x + 0.5, 0)) - lift.at(point(x - 0.5, 0))) / 1;
@@ -45,24 +45,24 @@ describe('elevation', () => {
   });
 
   it("keeps a junction flat at its node's height", () => {
-    const a = addRoad(empty, { p: point(0, 0) }, { p: point(240, 0), h: 6 }, 'street');
-    const graph = addRoad(a, { p: point(240, 0), node: 1 }, { p: point(240, 150), h: 6 }, 'street');
-    const three = addRoad(graph, { p: point(240, 0), node: 1 }, { p: point(380, 0) }, 'street');
+    const a = addRoad(empty, { p: point(0, 0) }, { p: point(240, 0), h: 6 }, 'lane');
+    const graph = addRoad(a, { p: point(240, 0), node: 1 }, { p: point(240, 150), h: 6 }, 'lane');
+    const three = addRoad(graph, { p: point(240, 0), node: 1 }, { p: point(380, 0) }, 'lane');
     const lift = elevation(three, layout(three));
     expect(lift.at(point(240, 0))).toBeCloseTo(6);
     expect(lift.at(point(236, 2))).toBeCloseTo(6);
   });
 
   it('keeps a deck level between two ramps', () => {
-    let graph = addRoad(empty, { p: point(0, 0) }, { p: point(80, 0), h: 6 }, 'street');
-    graph = addRoad(graph, { p: point(80, 0), node: 1 }, { p: point(180, 0), h: 6 }, 'street');
-    graph = addRoad(graph, { p: point(180, 0), node: 2 }, { p: point(260, 0) }, 'street');
+    let graph = addRoad(empty, { p: point(0, 0) }, { p: point(80, 0), h: 6 }, 'lane');
+    graph = addRoad(graph, { p: point(80, 0), node: 1 }, { p: point(180, 0), h: 6 }, 'lane');
+    graph = addRoad(graph, { p: point(180, 0), node: 2 }, { p: point(260, 0) }, 'lane');
     const lift = elevation(graph, layout(graph));
     for (const x of [90, 130, 170]) expect(lift.at(point(x, 0))).toBeCloseTo(6, 2);
   });
 
   it('rejects roads steeper than the grade limit', () => {
-    const graph = addRoad(empty, { p: point(0, 0) }, { p: point(30, 0), h: 9 }, 'street');
+    const graph = addRoad(empty, { p: point(0, 0) }, { p: point(30, 0), h: 9 }, 'lane');
     expect(() => layout(graph)).toThrow(/Too steep/);
   });
 
@@ -104,7 +104,7 @@ describe('elevation', () => {
   });
 
   it('builds a deck and piers under a raised road', () => {
-    const graph = addRoad(empty, { p: point(0, 0), h: 9 }, { p: point(100, 0), h: 9 }, 'street');
+    const graph = addRoad(empty, { p: point(0, 0), h: 9 }, { p: point(100, 0), h: 9 }, 'lane');
     const coats = draw(graph, layout(graph));
     expect(coats.find((c) => c.id === 'deck')?.fills.length).toBeGreaterThan(0);
     expect(coats.find((c) => c.id === 'piers')?.fills.length).toBeGreaterThan(0);
@@ -112,20 +112,20 @@ describe('elevation', () => {
 
   it('passes a raised road over another in its own layer', () => {
     const below = addRoad(empty, { p: point(-100, 0) }, { p: point(100, 0) }, 'avenue');
-    const graph = addRoad(below, { p: point(0, -150), h: 6 }, { p: point(0, 150), h: 6 }, 'street');
+    const graph = addRoad(below, { p: point(0, -150), h: 6 }, { p: point(0, 150), h: 6 }, 'lane');
     const built = layout(graph);
     expect([...built.layers]).toEqual([['road:1', 1]]);
     expect(built.junctions).toHaveLength(0);
     expect(elevation(graph, built).at(point(0, 0))).toBeCloseTo(6);
     expect(elevation(graph, built, 0).at(point(0, 0))).toBeCloseTo(0);
     expect(elevation(graph, built, 1).at(point(0, 0))).toBeCloseTo(6);
-    const low = addRoad(below, { p: point(0, -150), h: 3 }, { p: point(0, 150), h: 3 }, 'street');
+    const low = addRoad(below, { p: point(0, -150), h: 3 }, { p: point(0, 150), h: 3 }, 'lane');
     expect(() => layout(low)).toThrow(/Too low/);
   });
 
   it('keeps piers off the road below', () => {
     const below = addRoad(empty, { p: point(-100, 0) }, { p: point(100, 0) }, 'avenue');
-    const graph = addRoad(below, { p: point(0, -150), h: 6 }, { p: point(0, 150), h: 6 }, 'street');
+    const graph = addRoad(below, { p: point(0, -150), h: 6 }, { p: point(0, 150), h: 6 }, 'lane');
     const built = layout(graph);
     const footprints = piers(graph, built, () => true);
     expect(footprints.length).toBeGreaterThan(4);
@@ -134,7 +134,7 @@ describe('elevation', () => {
 
   it('raises a node and keeps it when moved', () => {
     const graph = setNodeHeight(
-      addRoad(empty, { p: point(0, 0) }, { p: point(200, 0) }, 'street'),
+      addRoad(empty, { p: point(0, 0) }, { p: point(200, 0) }, 'lane'),
       1,
       9,
     );

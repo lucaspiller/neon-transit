@@ -80,7 +80,7 @@ export function laneLinks(graph: Network, layout: Layout): LaneLinks {
             road: id,
             lane,
             rank,
-            p: offset(station.p, station.dir, laneOffset(type.half, lane)),
+            p: offset(station.p, station.dir, laneOffset(road.type, lane)),
             dir: mul(station.dir, direction),
           }));
       };

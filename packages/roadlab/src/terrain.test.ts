@@ -16,7 +16,7 @@ describe('terrain', () => {
       { ...empty, terrain },
       { p: point(-300, -300) },
       { p: point(-100, -300) },
-      'street',
+      'lane',
     );
     const result = layout(graph);
     const lift = elevation(graph, result);
@@ -31,7 +31,7 @@ describe('terrain', () => {
       { ...empty, terrain },
       { p: point(0, -150) },
       { p: point(280, 100) },
-      'street',
+      'lane',
     );
     expect(piers(graph, layout(graph), () => true).length).toBeGreaterThan(0);
   });
@@ -41,7 +41,7 @@ describe('terrain', () => {
       { ...empty, terrain },
       { p: point(110, 142) },
       { p: point(250, 58) },
-      'street',
+      'lane',
     );
     const result = layout(graph);
     const lift = elevation(graph, result);
@@ -73,7 +73,7 @@ describe('terrain', () => {
       { ...empty, terrain },
       { p: point(0, -150) },
       { p: point(280, 100) },
-      'street',
+      'lane',
     );
     const result = layout(graph);
     const lift = elevation(graph, result);

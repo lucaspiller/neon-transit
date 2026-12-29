@@ -31,7 +31,7 @@ describe('track links', () => {
   });
 
   it('propagates tram direction through a neutral switch and segments drawn end-to-end', () => {
-    const road = addRoad(empty, p(-60, 0), p(60, 0), 'street');
+    const road = addRoad(empty, p(-60, 0), p(60, 0), 'lane');
     const first = addRoad(road, p(10, 40), p(10, 14), 'rail');
     const extended = addRoad(first, p(10, 65), { ...p(10, 40), node: 2 }, 'rail');
     const graph = addRoad(extended, { ...p(10, 65), node: 4 }, p(10, 90), 'rail');
@@ -56,12 +56,12 @@ describe('track links', () => {
   });
 
   it('preserves left-side tram travel when a road is split', () => {
-    const graph = layTram(addRoad(empty, p(-60, 0), p(60, 0), 'street'), {
+    const graph = layTram(addRoad(empty, p(-60, 0), p(60, 0), 'lane'), {
       road: 0,
       lane: 0,
       t: 0.5,
     });
-    const cut = addRoad(graph, { ...p(0, 0), edge: { road: 0, t: 0.5 } }, p(0, -50), 'street');
+    const cut = addRoad(graph, { ...p(0, 0), edge: { road: 0, t: 0.5 } }, p(0, -50), 'lane');
     const plan = trackLinks(cut, layout(cut));
     const source = required(plan.incoming[0]);
     expect(source).toMatchObject({ road: 1, lane: 0, dir: { x: -1 } });

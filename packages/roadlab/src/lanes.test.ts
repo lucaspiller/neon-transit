@@ -5,7 +5,7 @@ import type { Mark } from './marks.ts';
 import { layout } from './geometry.ts';
 import { laneLinks } from './lanes.ts';
 import { point, required } from './math.ts';
-import { addRoad } from './network.ts';
+import { addRoad, edgeInset, laneOffset, types } from './network.ts';
 
 const p = (x: number, y: number) => ({ p: point(x, y) });
 
@@ -16,7 +16,7 @@ function boulevard() {
 
 describe('lane links', () => {
   it('lets the inner lane turn left or go straight, while the outer lane only goes straight', () => {
-    const graph = addRoad(boulevard(), { ...p(0, 0), node: 1 }, p(0, -50), 'street');
+    const graph = addRoad(boulevard(), { ...p(0, 0), node: 1 }, p(0, -50), 'lane');
     const plan = laneLinks(graph, layout(graph));
     const inner = required(plan.incoming.find((p) => p.node === 1 && p.road === 0 && p.rank === 0));
     const outer = required(plan.incoming.find((p) => p.node === 1 && p.road === 0 && p.rank === 1));
@@ -40,7 +40,7 @@ describe('lane links', () => {
   });
 
   it('shows every valid path in the colour of its source lane until a lane is selected', () => {
-    const graph = addRoad(boulevard(), { ...p(0, 0), node: 1 }, p(0, -50), 'street');
+    const graph = addRoad(boulevard(), { ...p(0, 0), node: 1 }, p(0, -50), 'lane');
     const plan = laneLinks(graph, layout(graph));
     const inner = required(plan.incoming.find((p) => p.road === 0 && p.rank === 0));
     const outer = required(plan.incoming.find((p) => p.road === 0 && p.rank === 1));
@@ -64,7 +64,7 @@ describe('lane links', () => {
   });
 
   it('mirrors lane positions in the opposite direction and reserves right turns for the outer lane', () => {
-    const graph = addRoad(boulevard(), { ...p(0, 0), node: 1 }, p(0, -50), 'street');
+    const graph = addRoad(boulevard(), { ...p(0, 0), node: 1 }, p(0, -50), 'lane');
     const plan = laneLinks(graph, layout(graph));
     const inner = required(plan.incoming.find((p) => p.road === 1 && p.rank === 0));
     const outer = required(plan.incoming.find((p) => p.road === 1 && p.rank === 1));
@@ -120,5 +120,16 @@ describe('lane links', () => {
     // Only the junction end has ports: one lane out of the junction, none back into it.
     expect(onSlip(links.outgoing)).toEqual([0]);
     expect(onSlip(links.incoming)).toEqual([]);
+  });
+});
+
+describe('street with parking', () => {
+  it('keeps the traffic lanes and edge lines inside the parking strips', () => {
+    expect(types.street.half).toBe(6);
+    expect(laneOffset('street', 0)).toBeCloseTo(-1.75);
+    expect(laneOffset('street', 1)).toBeCloseTo(1.75);
+    expect(edgeInset('street')).toBeCloseTo(2.82);
+    expect(laneOffset('lane', 0)).toBeCloseTo(-1.75);
+    expect(edgeInset('lane')).toBeCloseTo(0.32);
   });
 });

@@ -16,6 +16,8 @@ import type { LaneLinks, LanePort } from './lanes.ts';
 import { required, add, atDistance, frame, length, mul, offset, sub } from './math.ts';
 import type { Curve, Point, Station } from './math.ts';
 import {
+  carriageHalf,
+  edgeInset,
   isReservationLane,
   laneOffset,
   laneWidth,
@@ -124,11 +126,11 @@ function markings(
   };
   // Swedish M1 lane lines, M2 edge lines, and double white M8 on wide undivided roads.
   const lines = [
-    broken(-type.half + 0.32, 0.12, 2, 4, 'M2'),
-    broken(type.half - 0.32, 0.12, 2, 4, 'M2'),
+    broken(-type.half + edgeInset(roadType), 0.12, 2, 4, 'M2'),
+    broken(type.half - edgeInset(roadType), 0.12, 2, 4, 'M2'),
   ];
   for (let lane = 1; lane < type.lanes; lane++) {
-    const width = lane * laneWidth - type.half;
+    const width = lane * type.lane - carriageHalf(roadType);
     const median = reservationHalf(roadType);
     if (median > 0 && Math.abs(width) <= median) {
       if (width !== 0) {
@@ -147,7 +149,7 @@ function markings(
     for (let s = start + Math.min((end - start) / 2, 13); s <= end - 3; s += 27) {
       const { p, dir } = atDistance(source.curve, source.samples, s);
       for (let lane = 0; lane < type.lanes; lane++) {
-        const center = offset(p, dir, laneOffset(type.half, lane));
+        const center = offset(p, dir, laneOffset(roadType, lane));
         const tip = add(center, mul(dir, 1.3));
         lines.push(
           { points: [add(center, mul(dir, -1.5)), tip], width: 0.2 },
@@ -238,6 +240,10 @@ function transitionMarkings(transition: Transition): Stroke[] {
   const lanePaint = (backwards: boolean): Stroke[] => {
     const [inside, outside] = backwards ? [countB, countA] : [countA, countB];
     const [fromHalf, toHalf] = backwards ? [halfB, halfA] : [halfA, halfB];
+    const [fromLane, toLane] = (backwards ? [b, a] : [a, b]).map((t) => types[t].lane) as [
+      number,
+      number,
+    ];
     const ranks = (rank: number): number[] => straightLaneRanks(rank, inside, outside);
     const matched = new Set<number>();
     const marks: Stroke[] = [];
@@ -248,12 +254,12 @@ function transitionMarkings(transition: Transition): Stroke[] {
     for (let rank = 1; rank < inside; rank++) {
       const left = required(ranks(rank - 1).at(-1));
       const right = required(ranks(rank)[0]);
-      const from = fromHalf + rank * laneWidth;
+      const from = fromHalf + rank * fromLane;
       if (left < right) {
         matched.add(right);
-        marks.push(...divider(from, toHalf + right * laneWidth, 0, 1));
+        marks.push(...divider(from, toHalf + right * toLane, 0, 1));
       } else {
-        marks.push(...divider(from, toHalf + (right + 0.5) * laneWidth, 0, 0.65));
+        marks.push(...divider(from, toHalf + (right + 0.5) * toLane, 0, 0.65));
       }
     }
     for (let rank = 1; rank < outside; rank++) {
@@ -261,7 +267,7 @@ function transitionMarkings(transition: Transition): Stroke[] {
         const source =
           Array.from({ length: inside }, (_, i) => i).find((i) => ranks(i).includes(rank)) ?? 0;
         marks.push(
-          ...divider(fromHalf + (source + 0.5) * laneWidth, toHalf + rank * laneWidth, 0.4, 1),
+          ...divider(fromHalf + (source + 0.5) * fromLane, toHalf + rank * toLane, 0.4, 1),
         );
       }
     }

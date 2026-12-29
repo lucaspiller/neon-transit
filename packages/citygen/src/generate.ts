@@ -158,11 +158,14 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
     );
     matchBendKinds(nodes, edges);
     const reverted = settleKinds(nodes, edges, kindsBefore, terrain, CITY_SIZE);
-    if (reverted.size === 0) {
-      break;
-    }
+    let fresh = 0;
     for (const e of reverted) {
+      fresh += 1 - (banned[e] ?? 0);
       banned[e] = 1;
+    }
+    // Nothing new banned: the next try would repeat this one exactly, so this is where it ends.
+    if (fresh === 0) {
+      break;
     }
   }
   demoteStrayMainRoads({ nodes, edges });

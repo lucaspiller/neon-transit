@@ -24,6 +24,7 @@ export function fitRoadLab(
 ): Problem[] {
   const ground = roadTerrain(terrain, size);
   let problems: Problem[] = [];
+  let last = '';
   for (let round = 0; round < rounds; round++) {
     const live: number[] = [];
     for (let e = 0; e < g.edgeCount; e++) {
@@ -74,8 +75,40 @@ export function fitRoadLab(
     if (changed === 0) {
       break;
     }
+    // A fix that undoes itself (a street taken out and put back) leaves the streets as the last
+    // round left them, and every round after would do the same again.
+    const now = snapshot(g);
+    if (now === last) {
+      break;
+    }
+    last = now;
   }
   return problems;
+}
+
+/**
+ * The street graph as the fixes see it: nodes, live streets in order, and the order of the
+ * streets at each node, numbered among the live ones so a street put back under a new id compares
+ * equal.
+ */
+function snapshot(g: Graph): string {
+  const rank = new Int32Array(g.edgeCount).fill(-1);
+  const parts: number[] = [g.nodeCount];
+  for (let n = 0; n < g.nodeCount; n++) {
+    parts.push(g.x[n] ?? 0, g.y[n] ?? 0);
+  }
+  let live = 0;
+  for (let e = 0; e < g.edgeCount; e++) {
+    if (g.alive[e] === true) {
+      rank[e] = live++;
+      parts.push(g.a[e] ?? 0, g.b[e] ?? 0, g.kind[e] ?? 0, g.flags[e] ?? 0);
+    }
+  }
+  for (let n = 0; n < g.nodeCount; n++) {
+    const list = g.adj[n] ?? [];
+    parts.push(-1 - list.length, ...list.map((e) => rank[e] ?? -1));
+  }
+  return parts.join(',');
 }
 
 function fix(

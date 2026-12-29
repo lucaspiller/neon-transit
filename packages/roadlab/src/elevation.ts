@@ -187,9 +187,11 @@ export function profiles(
     (road, i) =>
       (nodeHeight(graph, road.b) - nodeHeight(graph, road.a)) / Math.max(1, required(lengths[i])),
   );
-  const incident = graph.nodes.map((_, id) =>
-    graph.roads.flatMap((road, i) => (road.a === id || road.b === id ? [i] : [])),
-  );
+  const incident = graph.nodes.map((): number[] => []);
+  graph.roads.forEach((road, i) => {
+    incident[road.a]?.push(i);
+    if (road.b !== road.a) incident[road.b]?.push(i);
+  });
   // The road's grade at one of its ends, measured from a to b.
   const endGrade = (road: number, node: number, junction: boolean): number => {
     const roads = required(incident[node]);

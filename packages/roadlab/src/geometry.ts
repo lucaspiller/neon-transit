@@ -533,7 +533,6 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
     chain(arm);
   });
 
-  // ponytail: validate the whole small demo; index the envelopes if large maps need it.
   const surfaces = [...streets, ...bends, ...transitions, ...junctions];
   const boxes = surfaces.map(({ pavement }) => bounds(pavement));
   const kinds = [...graph.roads.map((road) => road.type), ...bends.map((bend) => bend.type)];
@@ -566,12 +565,41 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       roads: [...(a.roads ?? []), ...(b.roads ?? [])],
     };
   };
+  // Earlier surfaces by grid cell, so each is only tested against its neighbours. Candidates are
+  // visited in index order, as a plain loop over every earlier surface would.
+  const cell = 64;
+  const grid = new Map<number, number[]>();
+  const seen = new Int32Array(surfaces.length).fill(-1);
+  const cells = (box: [number, number, number, number], visit: (key: number) => void): void => {
+    const [l, t, r, b] = box;
+    for (let cy = Math.floor(t / cell); cy <= Math.floor(b / cell); cy++) {
+      for (let cx = Math.floor(l / cell); cx <= Math.floor(r / cell); cx++) {
+        visit(cy * 65536 + cx);
+      }
+    }
+  };
   surfaces.forEach(({ pavement, asphalt }, i) => {
     if (!simple(pavement) || !simple(asphalt)) {
       fail('The junction or bend folds over itself. Try more space or a gentler angle.', where(i));
     }
-    const [l, t, r, b] = required(boxes[i]);
-    for (let j = 0; j < i; j++) {
+    const box = required(boxes[i]);
+    const [l, t, r, b] = box;
+    const near: number[] = [];
+    cells(box, (key) => {
+      for (const j of grid.get(key) ?? []) {
+        if (seen[j] !== i) {
+          seen[j] = i;
+          near.push(j);
+        }
+      }
+    });
+    near.sort((p, q) => p - q);
+    cells(box, (key) => {
+      const list = grid.get(key);
+      if (list === undefined) grid.set(key, [i]);
+      else list.push(i);
+    });
+    for (const j of near) {
       const [x, y, right, bottom] = required(boxes[j]);
       if (
         l <= right &&

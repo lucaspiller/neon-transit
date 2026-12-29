@@ -111,8 +111,8 @@ export const GENERATORS: readonly AssetGenerator[] = [
     variants: CAR_TYPES,
     details: CAR_DETAILS,
     detail: 'standard',
-    // Twice where low and lowest first hold up side by side (60 m, 150 m): a margin, picked by eye in the city.
-    detailFrom: [0, 40, 120, 300],
+    // Picked by eye in the city, well past where each level first holds up side by side.
+    detailFrom: [0, 80, 200, 300],
     generate: carBuild,
   },
   {

@@ -64,8 +64,8 @@ describe('AgentLayer', () => {
       return layer.stats.carsByDetail.indexOf(1);
     };
     expect(levelAt(5)).toBe(0);
-    expect(levelAt(80)).toBe(1);
-    expect(levelAt(200)).toBe(2);
+    expect(levelAt(150)).toBe(1);
+    expect(levelAt(250)).toBe(2);
     expect(levelAt(800)).toBe(3);
     // Just back inside a band's edge it holds, so a car on the line doesn't flicker.
     expect(levelAt(296)).toBe(3);

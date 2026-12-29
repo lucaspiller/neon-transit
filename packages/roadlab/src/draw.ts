@@ -105,8 +105,15 @@ const level = {
 };
 
 // The rows of a street split into runs that leave out the spans `gaps` (metres along it).
-function runsOutside(rows: Station[], gaps: { from: number; to: number }[]): Station[][] {
-  if (gaps.length === 0) return [rows];
+function runsOutside(rows: Station[], spans: { from: number; to: number }[]): Station[][] {
+  if (spans.length === 0) return [rows];
+  // Overlapping spans (a give way line inside its crossing's) merged, so every edge is real.
+  const gaps: { from: number; to: number }[] = [];
+  for (const span of [...spans].sort((a, b) => a.from - b.from)) {
+    const last = gaps.at(-1);
+    if (last !== undefined && span.from <= last.to) last.to = Math.max(last.to, span.to);
+    else gaps.push({ ...span });
+  }
   const inGap = (s: number): boolean => gaps.some((gap) => s > gap.from && s < gap.to);
   const at = (a: Station, b: Station, s: number): Station => {
     const t = b.s === a.s ? 0 : (s - a.s) / (b.s - a.s);
@@ -483,11 +490,21 @@ function drawSignals(
   if (timing !== undefined) {
     marks.push({ ...label(box(3.3, 0), `${String(timing.cycle)} s cycle`, zoom), lift, data });
   }
+  const stops = giveWays(graph, result).filter(
+    (l) => l.kind === 'stop' && l.node === junction.node,
+  );
   for (const { road, start, phase } of junction.arms) {
     const r = required(graph.roads[road]);
     if (types[r.type].oneWay && start) continue;
     const rows = required(result.streets[road]).rows;
-    const s = start ? required(rows[0]).s + 0.6 : required(rows.at(-1)).s - 0.6;
+    // On the painted stop line before the crossing; else at the mouth.
+    const stop = stops.find((l) => l.road === road && l.way === (start ? -1 : 1));
+    const s =
+      stop !== undefined
+        ? (stop.from + stop.to) / 2
+        : start
+          ? required(rows[0]).s + 0.6
+          : required(rows.at(-1)).s - 0.6;
     const station = atDistance(r.curve, required(result.samples[road]), s);
     const travel = mul(station.dir, start ? -1 : 1);
     // The incoming lanes: on the driver's right of the centre (past any tram reservation), or
@@ -934,7 +951,7 @@ export function draw(
       giveWaysHere.set(line.road, [...(giveWaysHere.get(line.road) ?? []), line]);
     }
   }
-  const teeth = [...giveWaysHere.values()].flat().flatMap((line) => line.teeth);
+  const teeth = [...giveWaysHere.values()].flat().flatMap((line) => line.paint);
   const detailCuts = crossingsHere.length > 0 ? [...ballast, ...exitBeds] : exitBeds;
   const crossingBeds = crossingsHere.length > 0 ? ballast : [];
   const marks: Stroke[] = [
@@ -960,11 +977,11 @@ export function draw(
                     : zebra.s + zebraDepth / 2 + 0.5,
               }))
               .concat(
-                (giveWaysHere.get(i) ?? []).map(({ start, point }) =>
-                  start
-                    ? { from: -Infinity, to: point + 0.3 }
-                    : { from: point - 0.3, to: Infinity },
-                ),
+                // Wide enough to meet a crossing's gap: no stub of line between them.
+                (giveWaysHere.get(i) ?? []).map(({ from, to }) => ({
+                  from: from - 0.6,
+                  to: to + 0.6,
+                })),
               ),
           );
     }),

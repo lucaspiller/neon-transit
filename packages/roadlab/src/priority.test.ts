@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { example } from './demo.ts';
 import { drawPriorities } from './draw.ts';
+import { giveWays } from './giveway.ts';
 import { layout } from './geometry.ts';
-import { point } from './math.ts';
+import { atDistance, point, required } from './math.ts';
 import { addRoad, type Network, type RoadType } from './network.ts';
 import { choose, phases, priorities, timing } from './priority.ts';
+import { zebras } from './zebras.ts';
 
 const east = { heading: point(1, 0) };
 const west = { heading: point(-1, 0) };
@@ -211,5 +213,55 @@ describe('signs', () => {
     expect(sign?.data?.['priority']).toBe('yield');
     const xs = sign?.kind === 'area' ? sign.polygon.map((p) => p.x) : [];
     expect(Math.min(...xs)).toBeGreaterThan(0);
+  });
+});
+
+describe('give way lines', () => {
+  const graph = example();
+  const result = layout(graph);
+  const lines = giveWays(graph, result);
+  const stem = graph.roads.findIndex((r) => r.type === 'lane' && r.curve[3].y === 55);
+
+  it('stand at the mouth of the yielding approach, before its crossing', () => {
+    // The stem starts at the junction (0, 0); traffic toward it drives b to a, way -1.
+    const toward = lines.filter((l) => l.road === stem && l.way === -1);
+    expect(toward.length).toBe(2);
+    const [mouth, crossing] = toward.sort((a, b) => a.from - b.from);
+    expect(required(crossing).from - required(mouth).to).toBeGreaterThan(5);
+  });
+
+  it("come before every crossing from both sides, teeth on the driver's right", () => {
+    const across = lines.filter((l) => l.road === stem && l.way === 1);
+    expect(across.length).toBe(1);
+    for (const line of lines) {
+      const r = required(graph.roads[line.road]);
+      const { p, dir } = atDistance(
+        r.curve,
+        required(result.samples[line.road]),
+        (line.from + line.to) / 2,
+      );
+      const right = { x: -dir.y * line.way, y: dir.x * line.way };
+      const side = line.paint.flat().map((q) => (q.x - p.x) * right.x + (q.y - p.y) * right.y);
+      const oneWay = r.type === 'oneWay' || r.type === 'slip';
+      if (!oneWay) expect(Math.min(...side)).toBeGreaterThan(-0.01);
+    }
+  });
+});
+
+describe('stop lines', () => {
+  it('stand before the crossing on each approach to traffic lights, with no teeth there', () => {
+    const graph = crossings('avenue', 'avenue', [0]);
+    const result = layout(graph);
+    const hub = required(priorities(graph, result)[0]).node;
+    const here = giveWays(graph, result).filter((l) => l.node === hub);
+    expect(here.map((l) => l.kind)).toEqual(['stop', 'stop', 'stop', 'stop']);
+    const zebraAt = new Map(zebras(graph, result).list.map((z) => [z.road, z.s]));
+    for (const line of here) {
+      const r = required(graph.roads[line.road]);
+      // Toward the hub, and on the far side of the crossing from it.
+      expect(line.way).toBe(r.b === hub ? 1 : -1);
+      const s = required(zebraAt.get(line.road));
+      expect(line.way === 1 ? line.to < s : line.from > s).toBe(true);
+    }
   });
 });

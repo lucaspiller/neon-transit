@@ -141,10 +141,13 @@ export function foldEdge(
 ): boolean {
   const a = g.a[e] ?? 0;
   const b = g.b[e] ?? 0;
+  // A node with kept streets stays where it is.
+  const fixed = (n: number): boolean => (g.adj[n] ?? []).some((d) => d !== e && keepEdge(d));
+  const can = (k: number, d: number): boolean => !fixed(d) && canFold(g, f, k, d);
   let [keep, drop] = g.degree(a) >= g.degree(b) ? [a, b] : [b, a];
-  if (!canFold(g, f, keep, drop)) {
+  if (!can(keep, drop)) {
     [keep, drop] = [drop, keep];
-    if (!canFold(g, f, keep, drop)) {
+    if (!can(keep, drop)) {
       if (keepEdge(e)) {
         return false;
       }

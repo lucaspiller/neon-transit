@@ -964,7 +964,7 @@ async function setMode(next: Mode): Promise<void> {
       await city3d.init();
     }
     city3d.setOverlay(cityOverlay(overlay));
-    city3d.setCity(currentCity);
+    await city3d.setCity(currentCity);
     city3dFor = currentCity;
     if (lastOutput !== undefined) {
       city3d.setSim(lastOutput);

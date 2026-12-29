@@ -153,7 +153,7 @@ export class CityView {
   }
 
   /** Builds the city's scene, replacing any earlier one. */
-  setCity(city: City): CityScene {
+  async setCity(city: City): Promise<CityScene> {
     this.current?.agents.dispose();
     this.current?.overlay.dispose();
     this.current?.transit.dispose();
@@ -161,7 +161,7 @@ export class CityView {
     const materials = createMaterials();
     // Off means not built at all, so it costs exactly what it did before car lights.
     const carLights = this.carLights.enabled ? this.carLights : undefined;
-    const built = createCityScene(city, materials, carLights?.light);
+    const built = await createCityScene(city, materials, carLights?.light);
     // The overlays tint buildings, so moving things and stops get their own set.
     const moving = createMaterials();
     if (carLights !== undefined) {

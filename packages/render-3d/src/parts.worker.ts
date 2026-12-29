@@ -1,4 +1,5 @@
 import type { FromPartWorker, PartDone, PartJobs, ToPartWorker } from './parts.ts';
+import { packedBuffers } from './pack.ts';
 import { partJobs } from './parts.ts';
 
 /** Builds scene parts for `buildPartsInWorkers`: given the city, then job numbers. */
@@ -30,15 +31,7 @@ function buffersOf(part: PartDone): ArrayBuffer[] {
       views.push(positions, normals, uvs, ...levels);
     }
   } else if (part.kind === 'tile') {
-    for (const mesh of part.done.tile?.levels.flatMap((level) => [...level.values()]) ?? []) {
-      const { positions, normals, uvs, colors, lots, facade, windows } = mesh;
-      views.push(positions, normals, uvs, colors);
-      for (const view of [lots, facade, windows]) {
-        if (view !== undefined) {
-          views.push(view);
-        }
-      }
-    }
+    return packedBuffers(part.done.tile?.levels.flatMap((level) => [...level.values()]) ?? []);
   } else {
     for (const { positions, shades } of part.pieces.flatMap((piece) => piece.levels)) {
       views.push(positions, shades);

@@ -11,9 +11,9 @@ import { BuildBatch } from './pack.ts';
 export const TILE_SIZE = 300;
 
 /**
- * The levels each tile is built at, nearest first. Not full: it costs 1.6
- * times medium, in bevels and round sides that hardly show from the street,
- * and every level is on the GPU at once.
+ * The levels each tile is built at with the city, nearest first. Not full: it
+ * costs 1.6 times medium, so it is built later, only for the tiles near the
+ * camera (FullTiles).
  */
 export const TILE_DETAILS: readonly Detail[] = ['medium', 'low'];
 
@@ -56,6 +56,8 @@ export interface TileJobs {
   /** Lots with a building. */
   readonly buildings: number;
   build(job: number): TileDone;
+  /** One tile's meshes at one level, for levels built later (full, near the camera). */
+  buildAt(job: number, detail: Detail): ReadonlyMap<MaterialName, PackedMesh>;
 }
 
 const noneYet = (): Record<Archetype, number> => ({
@@ -81,14 +83,9 @@ export function tileJobs(city: City): TileJobs {
     byTile[iy * cols + ix]?.push(fitted.length);
     fitted.push(fit);
   }
-  const build = (t: number): TileDone => {
-    const byArchetype = noneYet();
-    const members = byTile[t] ?? [];
-    if (members.length === 0) {
-      return { byArchetype };
-    }
-    const batches = TILE_DETAILS.map(() => new BuildBatch());
-    for (const index of members) {
+  const batchesAt = (t: number, details: readonly Detail[], byArchetype = noneYet()) => {
+    const batches = details.map(() => new BuildBatch());
+    for (const index of byTile[t] ?? []) {
       const fit = fitted[index];
       if (fit === undefined) {
         continue;
@@ -104,7 +101,7 @@ export function tileJobs(city: City): TileJobs {
         high - low > 0.2
           ? shapes.extrude(fit.input.footprint, high - low + 0.6, { color: PLINTH })
           : undefined;
-      TILE_DETAILS.forEach((detail, level) => {
+      details.forEach((detail, level) => {
         const batch = batches[level];
         batch?.add(buildLot(fit, detail), fit.x, fit.y, high, fit.lot);
         if (plinth !== undefined) {
@@ -113,6 +110,15 @@ export function tileJobs(city: City): TileJobs {
       });
       byArchetype[fit.archetype]++;
     }
+    return batches;
+  };
+  const build = (t: number): TileDone => {
+    const byArchetype = noneYet();
+    const members = byTile[t] ?? [];
+    if (members.length === 0) {
+      return { byArchetype };
+    }
+    const batches = batchesAt(t, TILE_DETAILS, byArchetype);
     const levels = batches.map((batch) => batch.pack());
     const tile: BuildingTile = {
       ix: t % cols,
@@ -126,7 +132,9 @@ export function tileJobs(city: City): TileJobs {
     };
     return { tile, byArchetype };
   };
-  return { count: cols * cols, buildings: fitted.length, build };
+  const buildAt = (t: number, detail: Detail) =>
+    batchesAt(t, [detail])[0]?.pack() ?? new Map<MaterialName, PackedMesh>();
+  return { count: cols * cols, buildings: fitted.length, build, buildAt };
 }
 
 /** The box round some meshes: min x, y, z, then max x, y, z. */

@@ -18,6 +18,19 @@ export interface PackedMesh {
   readonly windows?: Float32Array;
 }
 
+/** Every typed array's buffer in some meshes, once each, to hand to another thread rather than copy. */
+export function packedBuffers(meshes: Iterable<PackedMesh>): ArrayBuffer[] {
+  const buffers = new Set<ArrayBuffer>();
+  for (const { positions, normals, uvs, colors, lots, facade, windows } of meshes) {
+    for (const view of [positions, normals, uvs, colors, lots, facade, windows]) {
+      if (view?.buffer instanceof ArrayBuffer) {
+        buffers.add(view.buffer);
+      }
+    }
+  }
+  return [...buffers];
+}
+
 /** Materials whose shader reads the facade and windows attributes. */
 const WITH_FACADE: ReadonlySet<MaterialName> = new Set(['facade', 'sign']);
 

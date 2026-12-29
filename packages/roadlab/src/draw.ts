@@ -10,9 +10,11 @@ import {
 } from './elevation.ts';
 import { sweep, sweepStrip } from './geometry.ts';
 import { dot, group, label, line } from './marks.ts';
+import type { Area } from './marks.ts';
 import type { Mark } from './marks.ts';
 import type { Layout, Street, Transition } from './geometry.ts';
 import { straightLaneRanks } from './lanes.ts';
+import { priorities } from './priority.ts';
 import type { LaneLinks, LanePort } from './lanes.ts';
 import { required, add, atDistance, frame, length, mul, offset, sub } from './math.ts';
 import type { Curve, Point, Station } from './math.ts';
@@ -24,6 +26,7 @@ import {
   nodeLevel,
   reservationHalf,
   types,
+  verge,
 } from './network.ts';
 import type { Network, RoadType, TrackPoint } from './network.ts';
 import { linkTrack, reverseTrack, trackConnection, tramApron, visibleLaneTrack } from './tram.ts';
@@ -392,6 +395,7 @@ export function drawGraph(
       }),
     );
   }
+  if (mode === 'overlay') marks.push(...drawPriorities(graph, result, keep));
   if (mode !== 'roads') {
     marks.push(
       ...result.crossings.flatMap(({ p, road }) =>
@@ -433,6 +437,83 @@ export function drawGraph(
     );
   }
   return marks;
+}
+
+// How far back from the junction mouth the signs stand, and how big they are, in metres.
+const signSetback = 3;
+const signSize = 3.6;
+
+/**
+ * Junction priority as road signs laid flat on the kerb, seen from above: a yellow diamond on the
+ * approaches of the priority road and a give way triangle, point toward the driver, on the rest.
+ * A junction with no priority road (right-hand rule) gets a ring at its node.
+ */
+export function drawPriorities(
+  graph: Network,
+  result: Layout,
+  keep: (key: string) => boolean = () => true,
+): Mark[] {
+  return priorities(graph, result).flatMap((junction) => {
+    if (!keep(nodeKey(junction.node))) return [];
+    const node = required(graph.nodes[junction.node]);
+    const lift = nodeField(graph, result, junction.node).at;
+    if (junction.rule === 'equal') {
+      return [
+        dot(node, 2.2, undefined, {
+          stroke: '#ffffff',
+          width: 0.5,
+          lift,
+          data: { priority: 'equal', node: String(junction.node) },
+        }),
+      ];
+    }
+    return junction.arms.flatMap(({ road, start, major }): Mark[] => {
+      const r = required(graph.roads[road]);
+      // A one-way road leaving the junction has no traffic to sign.
+      if (types[r.type].oneWay && start) return [];
+      const rows = required(result.streets[road]).rows;
+      const [first, last] = [required(rows[0]).s, required(rows.at(-1)).s];
+      const s = start
+        ? Math.min(first + signSetback, (first + last) / 2)
+        : Math.max(last - signSetback, (first + last) / 2);
+      const station = atDistance(r.curve, required(result.samples[road]), s);
+      // Travel toward the node, and its right-hand kerb.
+      const travel = mul(station.dir, start ? -1 : 1);
+      const at = offset(station.p, travel, -(types[r.type].half + verge(r.type) / 2 + 0.6));
+      const side = offset({ x: 0, y: 0 }, travel, 1);
+      const h = signSize / 2;
+      const along = (a: number, b: number): Point => add(at, add(mul(travel, a), mul(side, b)));
+      const data = { priority: major ? 'major' : 'yield', road: String(road) };
+      const sign = (polygon: Point[], fill: string, stroke: string, width: number): Area => ({
+        kind: 'area',
+        polygon,
+        fill,
+        stroke,
+        width,
+        lift: roadField(graph, result, road).at,
+        data,
+      });
+      if (major) {
+        const diamond = (r: number): Point[] => [
+          along(r, 0),
+          along(0, r),
+          along(-r, 0),
+          along(0, -r),
+        ];
+        return [
+          // One slab with its border as a stroke: a yellow slab over a white one z-fights from afar.
+          sign(diamond(h * 0.82), '#f5c400', '#ffffff', h * 0.36),
+        ];
+      }
+      // The point faces back down the approach, toward the driver who gives way.
+      const triangle = (r: number): Point[] => [
+        along(-r, 0),
+        along(r * 0.5, r * 0.866),
+        along(r * 0.5, -r * 0.866),
+      ];
+      return [sign(triangle(h), '#ffffff', '#d8262f', 0.45)];
+    });
+  });
 }
 
 function cubic(a: Point, b: Point, c: Point, d: Point, steps = 24): Point[] {

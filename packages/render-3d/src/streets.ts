@@ -1,5 +1,5 @@
 import type { City, StreetKind } from '@neon-transit/core';
-import { cityRoads, ROAD_TYPE } from '@neon-transit/core';
+import { cityRoads, ROAD_TYPE, toRoadLab } from '@neon-transit/core';
 import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import { types, verge } from '@neon-transit/roadlab/network.ts';
 
@@ -21,9 +21,11 @@ export function halfWidth(city: City, edge: number): number {
 /**
  * Height of an edge's road line at `t` from its start (0 to 1, node to
  * node), as Road Lab raises it over the terrain and across rivers. The road
- * is level across, so the point beside it (`_x`, `_y`) doesn't change it.
+ * is level across, but a junction on a hill tilts, so inside one the point
+ * (`x`, `y`) gives its height there.
  */
-export function surfaceAt(city: City, edge: number, t: number, _x?: number, _y?: number): number {
+export function surfaceAt(city: City, edge: number, t: number, x?: number, y?: number): number {
   const { network, layout } = cityRoads(city);
-  return roadField(network, layout, edge).road(edge, Math.min(1, Math.max(0, t)));
+  const at = x === undefined || y === undefined ? undefined : toRoadLab(x, y);
+  return roadField(network, layout, edge).road(edge, Math.min(1, Math.max(0, t)), at);
 }

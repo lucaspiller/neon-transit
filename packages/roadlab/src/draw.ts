@@ -14,6 +14,7 @@ import type { Area } from './marks.ts';
 import type { Mark } from './marks.ts';
 import type { Layout, Street, Transition } from './geometry.ts';
 import { straightLaneRanks } from './lanes.ts';
+import { giveWays } from './giveway.ts';
 import { priorities } from './priority.ts';
 import type { JunctionPriority } from './priority.ts';
 import type { LaneLinks, LanePort } from './lanes.ts';
@@ -514,9 +515,9 @@ function drawSignals(
 }
 
 /**
- * Junction priority as road signs laid flat on the kerb, seen from above: a yellow diamond on the
- * approaches of the priority road and a give way triangle, point toward the driver, on the rest.
- * A junction with no priority road (right-hand rule) gets a ring at its node.
+ * Junction priority as give way signs laid flat on the kerb, seen from above, point toward the
+ * driver, by the give way line (see giveway.ts) on each approach that yields. The priority road has none. A
+ * junction with no priority road (right-hand rule) gets a ring at its node.
  */
 export function drawPriorities(
   graph: Network,
@@ -541,49 +542,34 @@ export function drawPriorities(
     }
     return junction.arms.flatMap(({ road, start, major }): Mark[] => {
       const r = required(graph.roads[road]);
-      // A one-way road leaving the junction has no traffic to sign.
-      if (types[r.type].oneWay && start) return [];
+      // The priority road needs no sign; a one-way road leaving the junction has no traffic.
+      if (major || (types[r.type].oneWay && start)) return [];
       const rows = required(result.streets[road]).rows;
       const [first, last] = [required(rows[0]).s, required(rows.at(-1)).s];
+      const inward = start ? 1 : -1;
+      // Just behind the give way line at the mouth.
       const s = start
         ? Math.min(first + signSetback, (first + last) / 2)
         : Math.max(last - signSetback, (first + last) / 2);
       const station = atDistance(r.curve, required(result.samples[road]), s);
       // Travel toward the node, and the kerb on the driver's right: traffic keeps right.
-      const travel = mul(station.dir, start ? -1 : 1);
+      const travel = mul(station.dir, -inward);
       const at = offset(station.p, travel, types[r.type].half + verge(r.type) / 2 + 0.6);
       const side = offset({ x: 0, y: 0 }, travel, 1);
       const h = signSize / 2;
       const along = (a: number, b: number): Point => add(at, add(mul(travel, a), mul(side, b)));
-      const data = { priority: major ? 'major' : 'yield', road: String(road) };
-      const sign = (polygon: Point[], fill: string, stroke: string, width: number): Area => ({
+      // The point faces back down the approach, toward the driver who gives way.
+      const polygon = [along(-h, 0), along(h * 0.5, h * 0.866), along(h * 0.5, -h * 0.866)];
+      const sign: Area = {
         kind: 'area',
         polygon,
-        fill,
-        stroke,
-        width,
+        fill: '#ffffff',
+        stroke: '#d8262f',
+        width: 0.45,
         lift: roadField(graph, result, road).at,
-        data,
-      });
-      if (major) {
-        const diamond = (r: number): Point[] => [
-          along(r, 0),
-          along(0, r),
-          along(-r, 0),
-          along(0, -r),
-        ];
-        return [
-          // One slab with its border as a stroke: a yellow slab over a white one z-fights from afar.
-          sign(diamond(h * 0.82), '#f5c400', '#ffffff', h * 0.36),
-        ];
-      }
-      // The point faces back down the approach, toward the driver who gives way.
-      const triangle = (r: number): Point[] => [
-        along(-r, 0),
-        along(r * 0.5, r * 0.866),
-        along(r * 0.5, -r * 0.866),
-      ];
-      return [sign(triangle(h), '#ffffff', '#d8262f', 0.45)];
+        data: { priority: 'yield', road: String(road) },
+      };
+      return [sign];
     });
   });
 }
@@ -939,6 +925,16 @@ export function draw(
     (zebrasOf(graph, result).get(road) ?? []).filter((zebra) => zebra.road === road),
   );
   const zebraBands = zebrasHere.map(zebraBand);
+  // Give way lines on the roads drawn, by road.
+  const giveWaysHere = new Map<number, ReturnType<typeof giveWays>>();
+  if (roadIds.length > 0) {
+    const drawn = new Set(roadIds);
+    for (const line of giveWays(graph, result)) {
+      if (!drawn.has(line.road)) continue;
+      giveWaysHere.set(line.road, [...(giveWaysHere.get(line.road) ?? []), line]);
+    }
+  }
+  const teeth = [...giveWaysHere.values()].flat().flatMap((line) => line.teeth);
   const detailCuts = crossingsHere.length > 0 ? [...ballast, ...exitBeds] : exitBeds;
   const crossingBeds = crossingsHere.length > 0 ? ballast : [];
   const marks: Stroke[] = [
@@ -950,15 +946,26 @@ export function draw(
             required(result.streets[i]),
             road.type,
             { curve: road.curve, samples: required(result.samples[i]) },
-            // No paint across a crossing, nor between a junction's crossing and the junction.
-            (zebrasOf(graph, result).get(i) ?? []).map((zebra) => ({
-              from:
-                zebra.junction && zebra.node === road.a
-                  ? -Infinity
-                  : zebra.s - zebraDepth / 2 - 0.5,
-              to:
-                zebra.junction && zebra.node === road.b ? Infinity : zebra.s + zebraDepth / 2 + 0.5,
-            })),
+            // No paint across a crossing, nor between a junction's crossing and the junction,
+            // nor under a give way line.
+            (zebrasOf(graph, result).get(i) ?? [])
+              .map((zebra) => ({
+                from:
+                  zebra.junction && zebra.node === road.a
+                    ? -Infinity
+                    : zebra.s - zebraDepth / 2 - 0.5,
+                to:
+                  zebra.junction && zebra.node === road.b
+                    ? Infinity
+                    : zebra.s + zebraDepth / 2 + 0.5,
+              }))
+              .concat(
+                (giveWaysHere.get(i) ?? []).map(({ start, point }) =>
+                  start
+                    ? { from: -Infinity, to: point + 0.3 }
+                    : { from: point - 0.3, to: Infinity },
+                ),
+              ),
           );
     }),
     ...roadBends.flatMap((bend, i) =>
@@ -1143,7 +1150,7 @@ export function draw(
     coat(
       'markings',
       '#e6edf0',
-      [],
+      teeth,
       marks,
       undefined,
       [...detailCuts, ...grooves],

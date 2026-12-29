@@ -73,7 +73,12 @@ const signalSpacing = 60;
 // Queues for lights this close to a level crossing would stand on the rails.
 const railClearance = 30;
 
+const cache = new WeakMap<Layout, { graph: Network; found: JunctionPriority[] }>();
+
+/** Every junction's priority road and lights. Kept per layout: read it, don't change it. */
 export function priorities(graph: Network, layout: Layout): JunctionPriority[] {
+  const cached = cache.get(layout);
+  if (cached?.graph === graph) return cached.found;
   const found = layout.junctions.flatMap((junction): JunctionPriority[] => {
     const arms = junction.arms.flatMap(({ road, start }) => {
       const r = required(graph.roads[road]);
@@ -102,6 +107,7 @@ export function priorities(graph: Network, layout: Layout): JunctionPriority[] {
   });
   spaceSignals(graph, layout, found);
   for (const j of found) if (j.signals !== undefined) j.timing = timing(graph, j.arms);
+  cache.set(layout, { graph, found });
   return found;
 }
 

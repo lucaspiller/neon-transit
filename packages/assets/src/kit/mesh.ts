@@ -1,5 +1,7 @@
 import type { Matrix4 } from 'three';
 import { Matrix3, Vector3 } from 'three';
+import type { Solid } from './hidden.ts';
+import { moveSolid } from './hidden.ts';
 
 export type Vec3 = readonly [number, number, number];
 export type Vec4 = readonly [number, number, number, number];
@@ -36,6 +38,14 @@ export class MeshData {
   readonly colors: number[] = [];
   readonly facade: number[] = [];
   readonly windows: number[] = [];
+  /** Closed convex parts, which hide what is inside them (see hidden.ts). */
+  readonly solids: Solid[] = [];
+  /**
+   * Triangles a build already culled (see hidden.ts), as first, one past the
+   * last and the build's group, so including it in another build culls them
+   * only with the solids that build adds.
+   */
+  readonly culled: number[] = [];
 
   get vertexCount(): number {
     return this.positions.length / 3;
@@ -101,6 +111,19 @@ export class MeshData {
 
   /** Appends another mesh, optionally transformed. */
   append(other: MeshData, matrix?: Matrix4): void {
+    const offset = this.triangleCount;
+    const turn =
+      matrix === undefined || other.solids.length === 0
+        ? undefined
+        : new Matrix3().getNormalMatrix(matrix);
+    for (const solid of other.solids) {
+      this.solids.push(moveSolid(solid, offset, matrix, turn));
+    }
+    for (let r = 0; r < other.culled.length; r += 3) {
+      const start = (other.culled[r] ?? 0) + offset;
+      const end = (other.culled[r + 1] ?? 0) + offset;
+      this.culled.push(start, end, other.culled[r + 2] ?? 0);
+    }
     if (matrix === undefined) {
       push(this.positions, other.positions);
       push(this.normals, other.normals);

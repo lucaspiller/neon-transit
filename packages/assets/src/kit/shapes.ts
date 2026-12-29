@@ -1,6 +1,7 @@
 import { ShapeUtils, Vector2 } from 'three';
 import type { Paint, Vec3, Vec4 } from './mesh.ts';
 import { isReducedDetail, shows, showsFace, sides } from './detail.ts';
+import { convex, markPrisms, markSolid } from './hidden.ts';
 import { MeshData } from './mesh.ts';
 import type { Polygon, Vec2 } from './polygon.ts';
 import { ccw, edgeLength, inset, rect } from './polygon.ts';
@@ -125,7 +126,21 @@ export function extrude(
     bottom: options.bottom ?? !low,
     ...(options.capPaint === undefined ? {} : { capPaint: options.capPaint }),
   };
-  return loft(rings, paint, loftOptions);
+  const mesh = loft(rings, paint, loftOptions);
+  // Closed, so it hides what is inside it: whole if convex, else piece by piece. Below
+  // full there's no bottom, but it stands on something, so that counts as closed.
+  // Chamfered, it is marked as two prisms inside it: the full polygon between the
+  // chamfers and the top (inset) one all the way up, when that is still convex.
+  if (b === 0) {
+    markPrisms(mesh, shape, height);
+  } else {
+    markPrisms(mesh, shape, height - b, options.bevelBottom === true ? b : 0);
+    const top = inset(shape, b);
+    if (convex(top)) {
+      markPrisms(mesh, top, height);
+    }
+  }
+  return mesh;
 }
 
 /** A box w (x) by d (y) by h (z), centred on x and y, base at z = 0. */
@@ -219,7 +234,7 @@ export function lathe(profile: readonly Vec2[], paint: Paint, wanted = 12): Mesh
 
 /** A closed cylinder (or cone frustum) from z = 0 to h. */
 export function cylinder(r: number, h: number, paint: Paint, segments = 12, rTop = r): MeshData {
-  return lathe(
+  const mesh = lathe(
     [
       [0, 0],
       [r, 0],
@@ -229,6 +244,19 @@ export function cylinder(r: number, h: number, paint: Paint, segments = 12, rTop
     paint,
     segments,
   );
+  if (rTop === r && r > 1e-6) {
+    // A prism on the polygon the lathe turned (quicker than working it out from the mesh).
+    const n = sides(segments, r);
+    const polygon: Vec2[] = [];
+    for (let s = 0; s < n; s++) {
+      const a = (s / n) * Math.PI * 2;
+      polygon.push([r * Math.cos(a), r * Math.sin(a)]);
+    }
+    markPrisms(mesh, polygon, h);
+  } else {
+    markSolid(mesh);
+  }
+  return mesh;
 }
 
 /**

@@ -3,6 +3,7 @@ import type { Vec3 } from './mesh.ts';
 import { MeshData } from './mesh.ts';
 import type { Polygon } from './polygon.ts';
 import { alongEdge, ccw, edgeNormal } from './polygon.ts';
+import { dropHidden } from './hidden.ts';
 
 /**
  * The materials every asset draws from. Each part of an asset names one,
@@ -94,7 +95,10 @@ export class AssetBuilder {
     return this;
   }
 
+  /** The asset, without the faces its solid parts hide (see hidden.ts). */
   build(): AssetBuild {
+    const opaque = [...this.meshes].filter(([name]) => name !== 'clear').map(([, m]) => m);
+    dropHidden(this.meshes.values(), opaque);
     return { parts: this.meshes, lights: this.lightList };
   }
 }

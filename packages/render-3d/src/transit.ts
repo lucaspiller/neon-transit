@@ -1,7 +1,7 @@
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { bus, busStop, srgb, toGeometry, tramCar, tramJoint } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import { heightAt, polygonRange, SEA_LEVEL } from '@neon-transit/core';
+import { heightAt, polygonRange, WATER_SURFACE } from '@neon-transit/core';
 import { routeLine, streetLanes } from '@neon-transit/sim';
 import {
   BoxGeometry,
@@ -1371,7 +1371,7 @@ function signTexture(): CanvasTexture | null {
 }
 
 function ground(city: City, x: number, y: number): number {
-  return Math.max(heightAt(city, x, y), SEA_LEVEL);
+  return Math.max(heightAt(city, x, y), WATER_SURFACE);
 }
 
 function lerp(a: number, b: number, t: number): number {

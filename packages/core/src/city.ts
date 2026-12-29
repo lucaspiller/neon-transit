@@ -16,6 +16,11 @@ export interface Terrain {
 
 /** Ground below this height is water: sea, river or lake. */
 export const SEA_LEVEL = 0;
+/**
+ * The water as drawn, metres: below SEA_LEVEL so a road built down to the
+ * shore stays dry. Generation and the sim keep SEA_LEVEL.
+ */
+export const WATER_SURFACE = SEA_LEVEL - 5;
 
 export interface StreetNodes {
   readonly x: Float64Array;

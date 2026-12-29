@@ -1,5 +1,5 @@
 import type { City } from '@neon-transit/core';
-import { cityRoads, heightAt, SEA_LEVEL } from '@neon-transit/core';
+import { cityRoads, heightAt, WATER_SURFACE } from '@neon-transit/core';
 import { elevation } from '@neon-transit/roadlab/elevation.ts';
 import { roadSurface } from './roads.ts';
 
@@ -30,7 +30,7 @@ export function rayToGround(
   const above = (t: number): number => {
     const x = origin[0] + dx * t;
     const y = origin[1] + dy * t;
-    const ground = Math.max(heightAt(city, x, y), SEA_LEVEL);
+    const ground = Math.max(heightAt(city, x, y), WATER_SURFACE);
     return origin[2] + dz * t - Math.max(ground, roadSurface(city, x, y) ?? ground);
   };
   // Skip down to the highest ground level: nothing can be hit above it.
@@ -47,7 +47,7 @@ export function rayToGround(
     const x = origin[0] + dx * t;
     const y = origin[1] + dy * t;
     if (x < 0 || y < 0 || x > city.size || y > city.size) {
-      if (dz >= 0 || origin[2] + dz * t < SEA_LEVEL) {
+      if (dz >= 0 || origin[2] + dz * t < WATER_SURFACE) {
         return undefined;
       }
     } else if (above(t) <= 0) {
@@ -72,7 +72,7 @@ export function rayToGround(
 /** The highest ground or road in the city, for rayToGround. */
 export function groundTop(city: City): number {
   const { network, layout } = cityRoads(city);
-  let top = Math.max(SEA_LEVEL, elevation(network, layout).top);
+  let top = Math.max(WATER_SURFACE, elevation(network, layout).top);
   for (const h of city.terrain.heights) {
     top = Math.max(top, h);
   }

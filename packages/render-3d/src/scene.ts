@@ -9,7 +9,7 @@ import {
 } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import type { Node } from 'three/webgpu';
-import { SEA_LEVEL } from '@neon-transit/core';
+import { WATER_SURFACE } from '@neon-transit/core';
 import {
   BufferAttribute,
   BufferGeometry,
@@ -191,7 +191,7 @@ export async function createCityScene(
   const waterSize = city.size + WATER_MARGIN * 2;
   const waterMesh = new Mesh(new PlaneGeometry(waterSize, waterSize), water);
   waterMesh.name = 'water';
-  waterMesh.position.set(city.size / 2, city.size / 2, SEA_LEVEL - 0.15);
+  waterMesh.position.set(city.size / 2, city.size / 2, WATER_SURFACE);
   add(waterMesh, 2);
 
   // Roads: one mesh per Road Lab coat per block of chunks. Built in small

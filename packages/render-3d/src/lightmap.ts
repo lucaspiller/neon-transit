@@ -1,5 +1,5 @@
 import type { City } from '@neon-transit/core';
-import { heightAt, SEA_LEVEL } from '@neon-transit/core';
+import { heightAt, WATER_SURFACE } from '@neon-transit/core';
 import type { Pool } from './lamps.ts';
 
 /**
@@ -26,7 +26,7 @@ export function buildLightMap(city: City, pools: readonly Pool[], size = LIGHT_M
   for (let j = 0; j < size; j++) {
     const y = (j + 0.5) * texel;
     for (let i = 0; i < size; i++) {
-      data[(j * size + i) * 4 + 3] = Math.max(heightAt(city, (i + 0.5) * texel, y), SEA_LEVEL);
+      data[(j * size + i) * 4 + 3] = Math.max(heightAt(city, (i + 0.5) * texel, y), WATER_SURFACE);
     }
   }
   for (const pool of pools) {

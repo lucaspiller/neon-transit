@@ -1,7 +1,7 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { car, shapes, srgb, toGeometry } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import { heightAt, SEA_LEVEL, StreetIndex } from '@neon-transit/core';
+import { heightAt, WATER_SURFACE, StreetIndex } from '@neon-transit/core';
 import type { BufferGeometry, InstancedBufferAttribute } from 'three/webgpu';
 import { DynamicDrawUsage, Group, InstancedMesh } from 'three/webgpu';
 import type { CarLights } from './carlight.ts';
@@ -371,7 +371,7 @@ export class AgentLayer {
     const hit = this.streets.nearest(x, y, ON_STREET);
     const z =
       hit === undefined
-        ? Math.max(heightAt(this.city, x, y), SEA_LEVEL)
+        ? Math.max(heightAt(this.city, x, y), WATER_SURFACE)
         : surfaceAt(this.city, hit.edge, hit.t, x, y) + STREET_LIFT;
     this.surfaceX[id] = x;
     this.surfaceY[id] = y;

@@ -92,6 +92,7 @@ export class CityView {
   private readonly nightLights: readonly DirectionalLight[];
   private dayOn: boolean;
   private seeThroughOn: boolean;
+  private detailTintOn: boolean;
 
   constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
     const renderer = new WebGPURenderer({ canvas, antialias: true });
@@ -112,8 +113,9 @@ export class CityView {
     // Three space, y up: high and a little south-west.
     this.sun.position.set(-0.4, 3, -1);
     this.scene.add(this.sun, this.sky);
-    // The page's address can turn either off: ?night=1, ?solid=1.
+    // The page's address can turn either off: ?night=1, ?solid=1; ?lod=1 colours cars by detail level.
     const params = new URLSearchParams(window.location.search);
+    this.detailTintOn = params.get('lod') === '1';
     this.dayOn = options.day ?? params.get('night') !== '1';
     this.seeThroughOn = options.seeThrough ?? params.get('solid') !== '1';
     this.setDay(this.dayOn);
@@ -182,6 +184,7 @@ export class CityView {
     this.current = { city, built, agents, overlay, transit, cleared, top: groundTop(city) };
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
+    this.setDetailTint(this.detailTintOn);
     return built;
   }
 
@@ -316,9 +319,21 @@ export class CityView {
   /** Moves the camera by held keys and the agents to `now`, then draws. */
   frame(now: number, dt: number): void {
     this.controls.update(dt);
-    this.current?.agents.update(now);
+    this.current?.agents.update(now, this.eye());
     this.current?.transit.update(now);
     this.render();
+  }
+
+  get detailTint(): boolean {
+    return this.detailTintOn;
+  }
+
+  /** Debug: paint each car its detail level's colour, to see where levels switch. */
+  setDetailTint(on: boolean): void {
+    this.detailTintOn = on;
+    if (this.current !== undefined) {
+      this.current.agents.detailTint = on;
+    }
   }
 
   /** Draws a frame: the car light map, then the scene. */

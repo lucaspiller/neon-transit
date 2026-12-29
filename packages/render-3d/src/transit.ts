@@ -127,7 +127,15 @@ export interface TransitSelection {
   readonly line?: number | undefined;
   readonly stop?: number | undefined;
   readonly depot?: number | undefined;
+  /** A bus by id: a ring hangs over it, seen through buildings. */
+  readonly bus?: number | undefined;
 }
+
+/** The picked bus's ring: radii and height over the street, metres, and colour (bright, so it blooms). */
+const BUS_RING_INNER = 7;
+const BUS_RING_OUTER = 8.5;
+const BUS_RING_LIFT = 6;
+const BUS_RING_COLOUR = 0x19e6ff;
 
 /** The map's stop ring, and the selected one. */
 const STOP_RING = 0xf4f8ff;
@@ -241,6 +249,7 @@ export class TransitLayer {
   private readonly glides = new Map<number, Glide>();
   private version = -1;
   private selection: TransitSelection = {};
+  private selectedBus: number | undefined;
   private last: TransitFrame | undefined;
   private frameNumber = 0;
   private frameTime = 0;
@@ -250,6 +259,17 @@ export class TransitLayer {
   private readonly at = new Vector3();
   private readonly one = new Vector3(1, 1, 1);
   private readonly up = new Vector3(0, 0, 1);
+  private readonly busRing = new Mesh(
+    new RingGeometry(BUS_RING_INNER, BUS_RING_OUTER, 40),
+    new MeshBasicNodeMaterial({
+      color: new Color(BUS_RING_COLOUR).multiplyScalar(2.5),
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+      depthWrite: false,
+      side: DoubleSide,
+    }),
+  );
 
   constructor(
     city: City,
@@ -261,6 +281,10 @@ export class TransitLayer {
     carLights?.add(this.lights);
     this.materials = materials;
     this.root.name = 'transit';
+    this.busRing.name = 'transit-bus-ring';
+    this.busRing.renderOrder = 11;
+    this.busRing.visible = false;
+    this.root.add(this.busRing);
     this.shelterModel = busStop(3);
     this.routeMaterial = routeMaterial(ROUTE_GLOW);
     this.draftMaterial = glowMaterial(DRAFT_GLOW);
@@ -372,6 +396,7 @@ export class TransitLayer {
   }
 
   setSelection(selection: TransitSelection): void {
+    this.selectedBus = selection.bus;
     if (
       selection.line === this.selection.line &&
       selection.stop === this.selection.stop &&
@@ -387,11 +412,30 @@ export class TransitLayer {
     }
   }
 
+  /** Where a bus is drawn at `now`, city space; undefined when it isn't on the road. */
+  busAt(id: number, now: number): [number, number, number] | undefined {
+    const g = this.glides.get(id);
+    if (g === undefined) {
+      return undefined;
+    }
+    const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
+    return [lerp(g.fx, g.tx, alpha), lerp(g.fy, g.ty, alpha), lerp(g.fz, g.tz, alpha)];
+  }
+
   /** Moves the buses to `now`. */
   update(now: number): void {
     const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
     const used = new Map<number, number>();
     this.drawn.length = 0;
+    const picked = this.selectedBus === undefined ? undefined : this.glides.get(this.selectedBus);
+    this.busRing.visible = picked !== undefined;
+    if (picked !== undefined) {
+      this.busRing.position.set(
+        lerp(picked.fx, picked.tx, alpha),
+        lerp(picked.fy, picked.ty, alpha),
+        lerp(picked.fz, picked.tz, alpha) + BUS_RING_LIFT,
+      );
+    }
     for (const [, g] of this.glides) {
       const fleet = this.fleets.get(g.line);
       if (fleet === undefined) {
@@ -454,6 +498,8 @@ export class TransitLayer {
       mesh?.geometry.dispose();
     }
     this.ringGeometry.dispose();
+    this.busRing.geometry.dispose();
+    this.busRing.material.dispose();
     this.routeMaterial.dispose();
     this.draftMaterial.dispose();
     this.ringMaterial.dispose();

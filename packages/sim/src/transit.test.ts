@@ -32,7 +32,7 @@ import {
   YARD_SECONDS,
 } from './tuning.ts';
 import { depotSite } from './depots.ts';
-import { BusMode } from './transit.ts';
+import { BusFlag, BusMode } from './transit.ts';
 
 /** A straight street east along y = 60, in 150 m blocks, with a home on each. */
 function street(blocks: number, z: (i: number) => number = () => 0): City {
@@ -492,6 +492,37 @@ describe('depots', () => {
       wentIn ||= worn.output().transit.depots[0]?.inDepot === 1;
     }
     expect(wentIn).toBe(true);
+  });
+
+  test('the panels get call times, every bus, and one bus sent in or sold', () => {
+    const sim = withLine(3, 600);
+    sim.runUntil(sim.tick + 30 * 60 * 2);
+    let out = sim.output();
+    const line = out.transit.lines[0];
+    expect(line?.visits.map((v) => v.stop)).toEqual([0, 1]);
+    expect(line?.visits[0]?.offset).toBe(0);
+    expect(line?.visits[1]?.offset).toBeGreaterThan(0);
+    expect(line?.visits[1]?.offset).toBeLessThan(line?.roundTrip ?? 0);
+    expect(line?.length).toBeGreaterThan(1000);
+    expect(line?.depotTimes[0]?.depot).toBe(0);
+    expect(line?.depotTimes[0]?.seconds).toBeLessThan(120);
+    expect(Array.from(out.fleetId)).toEqual([0, 1, 2]);
+    expect(out.lineLedgers[0]?.today.costs).toBeGreaterThan(0);
+    expect(out.lineLedgers[0]?.total.costs).toBe(out.lineLedgers[0]?.today.costs);
+    const running = out.busId[0] ?? -1;
+    run(sim, [{ type: 'sendBusToDepot', bus: running }]);
+    out = sim.output();
+    const k = Array.from(out.fleetId).indexOf(running);
+    expect(out.fleetMode[k]).toBe(BusMode.back);
+    expect((out.fleetFlags[k] ?? 0) & BusFlag.held).not.toBe(0);
+    // A spare goes out to cover it.
+    sim.runUntil(sim.tick + 30 * 60);
+    out = sim.output();
+    expect(out.transit.lines[0]?.buses).toBe(1);
+    expect(out.busId).not.toContain(running);
+    run(sim, [{ type: 'sellBus', bus: running }]);
+    expect(Array.from(sim.output().fleetId)).not.toContain(running);
+    expect(sim.output().notices).toEqual([]);
   });
 
   test('closing a depot sells its buses and leaves its lines without one', () => {

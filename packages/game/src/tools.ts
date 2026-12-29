@@ -1,10 +1,13 @@
 import type { Command, DepotView, LineView, RouteStop, TransitView } from '@neon-transit/sim';
+import { insertAt } from './panels.ts';
 
 /**
  * The player's tools. Pure: clicks and keys in, sim commands and what to
  * draw out. The page wires it to the canvases and the HUD.
  *
- * - select: click a line or a stop to look at it.
+ * - select: click a bus, a line, a stop or a depot to look at it. While
+ *   adding stops to a line (addStops), a click on a stop or a street puts
+ *   that stop into the line where it makes the smallest detour.
  * - stop: click a street to put a stop there; shift-click a stop to remove it.
  * - line: click stops (or streets, which places one) in order; the last
  *   again, the first again or Enter finishes it. Buses call at the stops in
@@ -13,7 +16,8 @@ import type { Command, DepotView, LineView, RouteStop, TransitView } from '@neon
  * - close: click a street to close it to cars, shift-click to open it.
  * - depot: click to turn the eligible lot nearest the click into a depot
  *   (the sim picks it, see depotSite); click a depot to look at it,
- *   shift-click one to close it.
+ *   shift-click one to close it. Armed by pickDepot, a click on a depot
+ *   makes it a line's home instead.
  */
 export type ToolName = 'select' | 'stop' | 'line' | 'close' | 'depot';
 export const TOOL_NAMES: readonly ToolName[] = ['select', 'stop', 'line', 'close', 'depot'];
@@ -50,6 +54,17 @@ export interface Selection {
   readonly line?: number | undefined;
   readonly stop?: number | undefined;
   readonly depot?: number | undefined;
+  /** A bus, by id; the line or depot it was opened from stays selected under it. */
+  readonly bus?: number | undefined;
+}
+
+/** A bus on the road, for picking. */
+export interface BusSpot {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  /** -1 with none. */
+  readonly line: number;
 }
 
 /** How near, metres, a new stop has to be to where it was asked for to count as it. */
@@ -58,6 +73,8 @@ const PENDING_MATCH = 30;
 const PENDING_OUTPUTS = 3;
 /** A click this near a depot's lot centre, metres, is on it (lots are tens of metres across). */
 const DEPOT_RADIUS = 25;
+/** A click this near a bus, metres, is on it (a bus is 12 m long). */
+const BUS_RADIUS = 9;
 
 export class Tools {
   tool: ToolName = 'select';
@@ -69,6 +86,14 @@ export class Tools {
   /** Depot ids there were when one was asked for; the new one is selected once it shows. */
   private madeDepot: ReadonlySet<number> | undefined;
   private madeDepotAge = 0;
+  /** The line addStops is adding to. */
+  inserting: number | undefined;
+  /** The line pickDepot is choosing a depot for. */
+  pickingFor: number | undefined;
+  /** A stop placed to add to the `inserting` line, waiting for the sim to make it. */
+  private pendingInsert: { x: number; y: number; side: 1 | -1; age: number } | undefined;
+  private queued: Command[] = [];
+  private buses: readonly BusSpot[] = [];
   private view: TransitView = {
     version: -1,
     stops: [],
@@ -82,9 +107,43 @@ export class Tools {
   setTool(tool: ToolName): void {
     this.tool = tool;
     this.draftStops = [];
+    this.inserting = undefined;
+    this.pendingInsert = undefined;
+    this.pickingFor = undefined;
     if (tool !== 'select') {
       this.selection = {};
     }
+  }
+
+  /** Starts adding stops to a line: clicks put stops into it until Escape. */
+  addStops(line: number): void {
+    this.setTool('select');
+    this.selection = { line };
+    this.inserting = line;
+  }
+
+  /** Arms the Depot tool to pick a home depot for a line. */
+  pickDepot(line: number): void {
+    this.setTool('depot');
+    this.pickingFor = line;
+  }
+
+  /** Buses on the road now, for clicks; `fleet` is every bus id, parked or not. */
+  setBuses(buses: readonly BusSpot[], fleet?: ReadonlySet<number>): void {
+    this.buses = buses;
+    if (this.selection.bus !== undefined) {
+      const known = fleet ?? new Set(buses.map((b) => b.id));
+      if (!known.has(this.selection.bus)) {
+        this.selection = { ...this.selection, bus: undefined };
+      }
+    }
+  }
+
+  /** Commands worked out between clicks (a stop added once the sim made it); taken once. */
+  drain(): Command[] {
+    const out = this.queued;
+    this.queued = [];
+    return out;
   }
 
   /** Clicks at `hit`; `radius` is how many metres count as on a stop or line at this zoom. */
@@ -93,8 +152,15 @@ export class Tools {
     const nearKerb = this.buildNear(hit, radius);
     switch (this.tool) {
       case 'select': {
+        if (this.inserting !== undefined) {
+          return this.insertClick(hit, nearKerb);
+        }
         const depot = this.depotNear(hit, radius);
-        if (near !== undefined) {
+        const bus = this.busNear(hit, radius);
+        if (bus !== undefined) {
+          const line = this.view.lines.find((l) => l.id === bus.line)?.id;
+          this.selection = { bus: bus.id, line };
+        } else if (near !== undefined) {
           const lines = this.view.lines.filter((l) => l.stops.includes(near));
           this.selection = { stop: near, line: lines[0]?.id };
         } else if (depot !== undefined) {
@@ -106,6 +172,15 @@ export class Tools {
       }
       case 'depot': {
         const depot = this.depotNear(hit, radius);
+        if (this.pickingFor !== undefined) {
+          if (depot === undefined) {
+            return [];
+          }
+          const line = this.pickingFor;
+          this.setTool('select');
+          this.selection = { line };
+          return [{ type: 'setLineDepot', line, depot: depot.id }];
+        }
         if (shift) {
           return depot === undefined ? [] : [{ type: 'removeDepot', depot: depot.id }];
         }
@@ -135,9 +210,17 @@ export class Tools {
   }
 
   key(key: string): Command[] {
+    if (key === 'Escape' && (this.inserting !== undefined || this.pickingFor !== undefined)) {
+      const line = this.inserting ?? this.pickingFor;
+      this.setTool('select');
+      this.selection = { line };
+      return [];
+    }
     if (this.tool !== 'line') {
       if (key === 'Escape') {
-        this.selection = {};
+        // Steps back: from a bus to what it was opened from, then to nothing.
+        this.selection =
+          this.selection.bus !== undefined ? { ...this.selection, bus: undefined } : {};
       }
       return [];
     }
@@ -192,11 +275,25 @@ export class Tools {
         this.madeDepot = undefined;
       }
     }
-    const { line, stop, depot } = this.selection;
+    if (this.pendingInsert !== undefined) {
+      const p = this.pendingInsert;
+      const found = this.stopNear(p, PENDING_MATCH, p.side);
+      if (found !== undefined) {
+        this.pendingInsert = undefined;
+        this.queued.push(...this.insert(found));
+      } else if (++p.age > PENDING_OUTPUTS) {
+        this.pendingInsert = undefined;
+      }
+    }
+    if (this.inserting !== undefined && !view.lines.some((l) => l.id === this.inserting)) {
+      this.inserting = undefined;
+    }
+    const { line, stop, depot, bus } = this.selection;
     this.selection = {
       line: view.lines.some((l) => l.id === line) ? line : undefined,
       stop: stop !== undefined && ids.has(stop) ? stop : undefined,
       depot: view.depots.some((d) => d.id === depot) ? depot : undefined,
+      bus,
     };
   }
 
@@ -281,6 +378,54 @@ export class Tools {
       }
     }
     return best;
+  }
+
+  /** The bus nearest a click, by where it was last drawn. */
+  busNear(
+    p: { x: number; y: number },
+    radius: number,
+  ): { id: number; line: number | undefined } | undefined {
+    let best: BusSpot | undefined;
+    let bestD = Math.min(Math.max(radius * 0.6, BUS_RADIUS), 20);
+    for (const b of this.buses) {
+      const d = Math.hypot(b.x - p.x, b.y - p.y);
+      if (d <= bestD) {
+        best = b;
+        bestD = d;
+      }
+    }
+    return best === undefined
+      ? undefined
+      : { id: best.id, line: best.line >= 0 ? best.line : undefined };
+  }
+
+  /** While adding stops: an existing stop goes in now, a new one once the sim has made it. */
+  private insertClick(hit: ToolHit, near: number | undefined): Command[] {
+    if (near !== undefined) {
+      return this.insert(near);
+    }
+    if (hit.street === null) {
+      return [];
+    }
+    const { x, y, side } = hit.street;
+    this.pendingInsert = { x, y, side, age: 0 };
+    return [{ type: 'placeStop', x, y, side }];
+  }
+
+  /** Puts a stop into the line being added to, where it's the smallest detour. */
+  private insert(stop: number): Command[] {
+    const line = this.view.lines.find((l) => l.id === this.inserting);
+    if (line === undefined || line.stops.includes(stop)) {
+      return [];
+    }
+    const at = (id: number) => this.view.stops.find((s) => s.id === id);
+    const target = at(stop);
+    if (target === undefined) {
+      return [];
+    }
+    const k = insertAt(line.stops, target, at);
+    const stops = [...line.stops.slice(0, k), stop, ...line.stops.slice(k)];
+    return [{ type: 'editLine', line: line.id, stops }];
   }
 
   private lineClick(hit: ToolHit, near: number | undefined): Command[] {

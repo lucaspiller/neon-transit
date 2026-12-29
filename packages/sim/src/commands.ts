@@ -19,7 +19,9 @@ export type Command =
   | RemoveDepot
   | BuyBuses
   | SellBuses
-  | SetServiceProfile;
+  | SetServiceProfile
+  | SendBusToDepot
+  | SellBus;
 
 /**
  * Closes the street nearest a map position to vehicles, or opens it again.
@@ -121,6 +123,18 @@ export interface BuyBuses {
 }
 
 /** Sells spares standing in a depot, most worn first. Buses out on lines can't be sold. */
+/** Sends one bus (by id) to its depot to be serviced back to full; a spare takes its place. */
+export interface SendBusToDepot {
+  readonly type: 'sendBusToDepot';
+  readonly bus: number;
+}
+
+/** Sells one bus (by id) wherever it is; riders on it walk on. */
+export interface SellBus {
+  readonly type: 'sellBus';
+  readonly bus: number;
+}
+
 export interface SellBuses {
   readonly type: 'sellBuses';
   readonly depot: number;
@@ -163,6 +177,8 @@ export const COMMAND_TYPES = [
   'buyBuses',
   'sellBuses',
   'setServiceProfile',
+  'sendBusToDepot',
+  'sellBus',
 ] as const satisfies readonly Command['type'][];
 
 /** A command as numbers, for state hashes. */
@@ -196,5 +212,8 @@ export function commandNumbers({ tick, command }: StampedCommand): number[] {
       return [tick, code, command.depot, command.count];
     case 'setServiceProfile':
       return [tick, code, ...command.factors];
+    case 'sendBusToDepot':
+    case 'sellBus':
+      return [tick, code, command.bus];
   }
 }

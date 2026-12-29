@@ -75,6 +75,8 @@ export interface MapTransitState {
   /** Per stop, in transit.stops order: people waiting. */
   readonly stopWaiting: Uint16Array;
   readonly busCount: number;
+  /** Stable per bus, for picking one out. */
+  readonly busId?: Int32Array | undefined;
   readonly busX: Float32Array;
   readonly busY: Float32Array;
   /** Radians, atan2 of the travel direction. */
@@ -93,11 +95,12 @@ export interface MapDepotGhost {
   readonly lot: number;
 }
 
-/** What's picked: a line, a stop, a depot. */
+/** What's picked: a line, a stop, a depot, a bus by id. */
 export interface MapSelection {
   readonly line?: number | undefined;
   readonly stop?: number | undefined;
   readonly depot?: number | undefined;
+  readonly bus?: number | undefined;
 }
 
 /** A line being drawn with the line tool: the stops so far, dashed. */
@@ -1294,6 +1297,7 @@ function createTransit(
   let version = -1;
   let selectedLine: number | undefined;
   let selectedStop: number | undefined;
+  let selectedBus: number | undefined;
   let selectedDepot: number | undefined;
   let lastState: MapTransitState | undefined;
   let scale = { metresPerPixel: 1, pixelRatio: 1 };
@@ -1637,7 +1641,11 @@ function createTransit(
     for (let i = 0; i < n; i++) {
       positions.set([state.busX[i] ?? 0, state.busY[i] ?? 0, 0], i * 3);
       const line = state.busLine[i] ?? -1;
-      const dim = selectedLine !== undefined && selectedLine !== line;
+      // A picked bus stands out from the rest; else the picked line's buses do.
+      const dim =
+        selectedBus !== undefined
+          ? state.busId?.[i] !== selectedBus
+          : selectedLine !== undefined && selectedLine !== line;
       const offLine = (state.busMode?.[i] ?? 2) !== 2;
       const c = rgb(colours.get(line) ?? NO_LINE)
         .multiplyScalar(dim ? 0.4 : 1)
@@ -1707,6 +1715,7 @@ function createTransit(
       selectedLine = selection.line;
       selectedStop = selection.stop;
       selectedDepot = selection.depot;
+      selectedBus = selection.bus;
       if (lastState !== undefined) {
         buildRoutes(lastState);
         buildDepots(lastState);

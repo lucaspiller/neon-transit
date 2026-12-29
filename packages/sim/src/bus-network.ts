@@ -4,6 +4,7 @@ import {
   STREET_WIDTH,
   laneAt,
   stopDirected,
+  TICKS_PER_DAY,
   TICKS_PER_HOUR,
   TICKS_PER_SECOND,
 } from '@neon-transit/core';
@@ -16,8 +17,11 @@ import type {
   Buses,
   BusTrip,
   DepotState,
+  LineDay,
+  LineLedger,
   LinePath,
   LineState,
+  StopGaveUp,
   StopState,
   TransitInputs,
   TransitLineInput,
@@ -148,6 +152,14 @@ export interface LineView {
   readonly headway: number;
   /** Seconds for one bus to go round, at the last route rebuild. */
   readonly roundTrip: number;
+  /** The most buses it needs in any service period. */
+  readonly peakNeeds: number;
+  /** Metres round the loop. */
+  readonly length: number;
+  /** Each call in order, with seconds after the first call a bus gets there (free flow, planned dwells). */
+  readonly visits: readonly { readonly stop: number; readonly offset: number }[];
+  /** Per depot: seconds to drive from it to where its buses would join this line; Infinity with no way. */
+  readonly depotTimes: readonly { readonly depot: number; readonly seconds: number }[];
   /** Mean condition of its buses (1 fresh, 0 worn out); 1 with none. */
   readonly condition: number;
   /** The street centre line the buses drive, as x, y, z triples, closed back to the start. */
@@ -254,6 +266,10 @@ export class BusNetwork {
   private readonly meets = new Map<string, Meet>();
   /** Buses each line needs now, from the last dispatch. */
   private readonly needs = new Map<number, number>();
+  /** Takings and costs per line id. */
+  private readonly ledgers = new Map<number, LineLedger>();
+  /** People who gave up waiting, per stop id. */
+  private readonly gaveUp = new Map<number, StopGaveUp>();
   private period: number;
   private notices: string[] = [];
   private version = 1;
@@ -267,6 +283,17 @@ export class BusNetwork {
     this.buses = copyBuses(snapshot.buses, Math.max(8, snapshot.buses.count));
     for (const trip of snapshot.trips) {
       this.trips.set(trip.bus, { ...trip, edges: Int32Array.from(trip.edges) });
+    }
+    for (const l of snapshot.ledgers ?? []) {
+      this.ledgers.set(l.line, {
+        line: l.line,
+        today: { ...l.today },
+        yesterday: { ...l.yesterday },
+        total: { ...l.total },
+      });
+    }
+    for (const g of snapshot.gaveUp ?? []) {
+      this.gaveUp.set(g.stop, { ...g });
     }
     this.profile = [...snapshot.profile];
     this.nextStopId = snapshot.nextStopId;
@@ -443,7 +470,45 @@ export class BusNetwork {
         return this.sellBuses(command.depot, command.count);
       case 'setServiceProfile':
         return this.setServiceProfile(command.factors);
+      case 'sendBusToDepot':
+        return this.sendBusToDepot(command.bus);
+      case 'sellBus':
+        return this.sellBus(command.bus);
     }
+  }
+
+  private busIndex(id: number): number {
+    for (let i = 0; i < this.buses.count; i++) {
+      if (this.buses.id[i] === id) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private sendBusToDepot(id: number): boolean {
+    const i = this.busIndex(id);
+    if (i < 0) {
+      return this.refuse(`No bus ${String(id)}`);
+    }
+    const b = this.buses;
+    b.flags[i] = (b.flags[i] ?? 0) | BusFlag.held;
+    if (b.mode[i] === BusMode.line || b.mode[i] === BusMode.out) {
+      this.goBack(i);
+      b.flags[i] = (b.flags[i] ?? 0) | BusFlag.held;
+    }
+    this.changed();
+    return true;
+  }
+
+  private sellBus(id: number): boolean {
+    const i = this.busIndex(id);
+    if (i < 0) {
+      return this.refuse(`No bus ${String(id)}`);
+    }
+    this.removeBuses(new Set([i]), true);
+    this.changed();
+    return true;
   }
 
   private placeStop(x: number, y: number, side: 1 | -1): boolean {
@@ -496,6 +561,7 @@ export class BusNetwork {
       return this.refuse(`No stop ${String(id)}`);
     }
     this.stops = this.stops.filter((s) => s.id !== id);
+    this.gaveUp.delete(id);
     for (const line of [...this.lines]) {
       if (!line.stops.includes(id)) {
         continue;
@@ -581,6 +647,7 @@ export class BusNetwork {
     if (this.lineById(id) === undefined) {
       return this.refuse(`No line ${String(id)}`);
     }
+    this.ledgers.delete(id);
     for (let i = 0; i < this.buses.count; i++) {
       if (this.buses.line[i] === id && this.buses.mode[i] !== BusMode.depot) {
         this.goBack(i);
@@ -842,7 +909,8 @@ export class BusNetwork {
       if (
         b.depot[i] === depot &&
         b.mode[i] === BusMode.depot &&
-        (b.condition[i] ?? 0) >= DUE_CONDITION
+        (b.condition[i] ?? 0) >= DUE_CONDITION &&
+        ((b.flags[i] ?? 0) & BusFlag.held) === 0
       ) {
         out.push(i);
       }
@@ -1228,7 +1296,9 @@ export class BusNetwork {
     b.wait[i] = 0;
     b.yard[i] = 0;
     b.load[i] = 0;
-    b.flags[i] = (b.condition[i] ?? 1) < DUE_CONDITION ? BusFlag.servicing : 0;
+    b.flags[i] =
+      ((b.condition[i] ?? 1) < DUE_CONDITION ? BusFlag.servicing : 0) |
+      ((b.flags[i] ?? 0) & BusFlag.held);
     this.changed();
   }
 
@@ -1373,7 +1443,43 @@ export class BusNetwork {
         ((b.count - parked + parked * PARKED_COST_SHARE) * BUS_HOURLY_COST) / TICKS_PER_HOUR;
       this.moneyNow -= cost;
       this.statsNow.runningCosts += cost;
+      // Each bus out on the road charges its line.
+      const perBus = BUS_HOURLY_COST / TICKS_PER_HOUR;
+      for (let i = 0; i < b.count; i++) {
+        const line = b.line[i] ?? -1;
+        if (b.mode[i] !== BusMode.depot && line >= 0 && this.lineById(line) !== undefined) {
+          const books = this.ledger(line);
+          books.today.costs += perBus;
+          books.total.costs += perBus;
+        }
+      }
     }
+    if ((this.host.tick + 1) % TICKS_PER_DAY === 0) {
+      this.newDay();
+    }
+  }
+
+  /** Midnight: today's counts become yesterday's. */
+  private newDay(): void {
+    for (const books of this.ledgers.values()) {
+      books.yesterday = books.today;
+      books.today = { boardings: 0, fares: 0, costs: 0 };
+    }
+    for (const counted of this.gaveUp.values()) {
+      counted.yesterday = counted.today;
+      counted.today = 0;
+    }
+    this.buses.boardedToday.fill(0);
+  }
+
+  private ledger(line: number): LineLedger {
+    let books = this.ledgers.get(line);
+    if (books === undefined) {
+      const zero = (): LineDay => ({ boardings: 0, fares: 0, costs: 0 });
+      books = { line, today: zero(), yesterday: zero(), total: zero() };
+      this.ledgers.set(line, books);
+    }
+    return books;
   }
 
   /** Condition back while parked; counts the bus serviced once it's full again after coming in worn. */
@@ -1385,6 +1491,7 @@ export class BusNetwork {
       return;
     }
     b.condition[i] = 1;
+    b.flags[i] = (b.flags[i] ?? 0) & ~BusFlag.held;
     if (((b.flags[i] ?? 0) & BusFlag.servicing) !== 0) {
       b.flags[i] = (b.flags[i] ?? 0) & ~BusFlag.servicing;
       this.statsNow.serviced++;
@@ -1612,9 +1719,17 @@ export class BusNetwork {
         ctz.bus[c] = busId;
         ctz.wake[c] = -1;
         insertSorted(staying, c, () => 0);
+        ctz.legStart[c] = this.host.tick;
         this.moneyNow += line.fare;
         this.statsNow.fareIncome += line.fare;
         this.statsNow.boardings++;
+        const books = this.ledger(line.id);
+        books.today.boardings++;
+        books.today.fares += line.fare;
+        books.total.boardings++;
+        books.total.fares += line.fare;
+        b.boardedToday[i] = (b.boardedToday[i] ?? 0) + 1;
+        b.boarded[i] = (b.boarded[i] ?? 0) + 1;
       } else {
         left.push(c);
       }
@@ -1787,6 +1902,9 @@ export class BusNetwork {
       );
     }
     this.statsNow.stranded++;
+    const counted = this.gaveUp.get(stopId) ?? { stop: stopId, today: 0, yesterday: 0 };
+    counted.today++;
+    this.gaveUp.set(stopId, counted);
     this.host.walkOn(c, ctz.node[c] ?? 0);
   }
 
@@ -2011,6 +2129,13 @@ export class BusNetwork {
         condition: on > 0 ? condition / on : 1,
         headway: timing?.headway ?? Infinity,
         roundTrip: timing?.roundTrip ?? Infinity,
+        peakNeeds: this.peakNeeds(l),
+        length: (this.paths.get(l.id)?.starts ?? pathStarts(net, l.path))[edges.length] ?? 0,
+        visits: this.visitTimes(l),
+        depotTimes: this.depots.map((d) => ({
+          depot: d.id,
+          seconds: this.meet(l, d.id)?.outSeconds ?? Infinity,
+        })),
         points,
         edges: Int32Array.from(edges),
         lanes: (
@@ -2061,6 +2186,88 @@ export class BusNetwork {
   }
 
   /** People waiting at each stop, in transitView().stops order. */
+  /** The most buses the line needs in any period, as the profile or its own headways stand. */
+  private peakNeeds(line: LineState): number {
+    const roundTrip = this.roundTripOf(line);
+    let most = 0;
+    for (let p = 0; p < 4; p++) {
+      const target = targetHeadway(line, this.profile, p);
+      if (target > 0 && Number.isFinite(roundTrip)) {
+        most = Math.max(most, Math.ceil(roundTrip / target));
+      }
+    }
+    return most;
+  }
+
+  /** Each call round the loop, and seconds after the first that a bus gets there, at free flow with planned dwells. */
+  private visitTimes(line: LineState): { stop: number; offset: number }[] {
+    const legs = legSeconds(this.host.network, line.path, this.freeTime());
+    let offset = 0;
+    return Array.from(line.path.visitStop, (stop, k) => {
+      const here = { stop, offset };
+      offset += (legs[k] ?? 0) + PLANNED_DWELL;
+      return here;
+    });
+  }
+
+  /** People who gave up waiting since midnight, per stop in transitView().stops order. */
+  stopGaveUp(): Uint16Array {
+    return Uint16Array.from(this.stops, (s) => Math.min(this.gaveUp.get(s.id)?.today ?? 0, 0xffff));
+  }
+
+  /** Each line's books, in transitView().lines order. */
+  lineLedgers(): LineLedgerView[] {
+    return this.lines.map((l) => {
+      const books = this.ledger(l.id);
+      let gaveUp = 0;
+      for (const stop of new Set(l.path.visitStop)) {
+        gaveUp += this.gaveUp.get(stop)?.today ?? 0;
+      }
+      return {
+        line: l.id,
+        today: { ...books.today },
+        yesterday: { ...books.yesterday },
+        total: { ...books.total },
+        gaveUp,
+      };
+    });
+  }
+
+  /** Every bus, parked or out, for the depot and bus panels. */
+  fleetOutput(): FleetOutput {
+    const b = this.buses;
+    const n = b.count;
+    const next = new Int32Array(n).fill(-1);
+    for (let i = 0; i < n; i++) {
+      if (b.mode[i] === BusMode.line) {
+        const line = this.lineById(b.line[i] ?? -1);
+        next[i] = line?.path.visitStop[b.visit[i] ?? 0] ?? -1;
+      }
+    }
+    return {
+      fleetId: b.id.slice(0, n),
+      fleetDepot: b.depot.slice(0, n),
+      fleetLine: b.line.slice(0, n),
+      fleetMode: b.mode.slice(0, n),
+      fleetCondition: b.condition.slice(0, n),
+      fleetLoad: b.load.slice(0, n),
+      fleetFlags: b.flags.slice(0, n),
+      fleetNext: next,
+      fleetBoardedToday: b.boardedToday.slice(0, n),
+      fleetBoarded: b.boarded.slice(0, n),
+    };
+  }
+
+  /** Who is on a bus: the stop each gets off at and the tick they got on. */
+  ridersOn(busId: number): { citizen: number; alight: number; boardedTick: number }[] {
+    const ctz = this.host.citizens;
+    return (this.riders.get(busId) ?? []).map((c) => ({
+      citizen: c,
+      alight: ctz.alight[c] ?? -1,
+      boardedTick: ctz.legStart[c] ?? 0,
+    }));
+  }
+
   waiting(out?: Uint16Array): Uint16Array {
     const counts = out?.length === this.stops.length ? out : new Uint16Array(this.stops.length);
     this.stops.forEach((s, i) => {
@@ -2149,6 +2356,15 @@ export class BusNetwork {
         .sort((a, z) => a.bus - z.bus)
         .map((t) => ({ ...t, edges: Int32Array.from(t.edges) })),
       profile: [...this.profile],
+      ledgers: [...this.ledgers.values()]
+        .sort((a, z) => a.line - z.line)
+        .map((l) => ({
+          line: l.line,
+          today: { ...l.today },
+          yesterday: { ...l.yesterday },
+          total: { ...l.total },
+        })),
+      gaveUp: [...this.gaveUp.values()].sort((a, z) => a.stop - z.stop).map((g) => ({ ...g })),
       nextStopId: this.nextStopId,
       nextLineId: this.nextLineId,
       nextDepotId: this.nextDepotId,
@@ -2188,6 +2404,19 @@ export class BusNetwork {
     for (const t of trips) {
       h.number(t.bus).number(t.endAlong).number(t.seg).bytes(t.edges);
     }
+    const ledgers = [...this.ledgers.values()].sort((a, z) => a.line - z.line);
+    h.number(ledgers.length);
+    for (const l of ledgers) {
+      h.number(l.line);
+      for (const day of [l.today, l.yesterday, l.total]) {
+        h.number(day.boardings).number(day.fares).number(day.costs);
+      }
+    }
+    const gaveUp = [...this.gaveUp.values()].sort((a, z) => a.stop - z.stop);
+    h.number(gaveUp.length);
+    for (const g of gaveUp) {
+      h.number(g.stop).number(g.today).number(g.yesterday);
+    }
     h.number(this.buses.count);
     for (const name of BUS_FIELD_NAMES) {
       h.bytes(this.buses[name].subarray(0, this.buses.count));
@@ -2201,6 +2430,33 @@ export class BusNetwork {
       h.number(value);
     }
   }
+}
+
+/** A line's books for the views, with people who gave up at its stops today. */
+export interface LineLedgerView {
+  readonly line: number;
+  readonly today: Readonly<LineDay>;
+  readonly yesterday: Readonly<LineDay>;
+  readonly total: Readonly<LineDay>;
+  readonly gaveUp: number;
+}
+
+/** Every bus, parked or out, in one order; new arrays each output. */
+export interface FleetOutput {
+  readonly fleetId: Int32Array;
+  readonly fleetDepot: Int32Array;
+  /** The line it serves or is heading to; -1 parked. */
+  readonly fleetLine: Int32Array;
+  /** A BusMode. */
+  readonly fleetMode: Uint8Array;
+  readonly fleetCondition: Float32Array;
+  readonly fleetLoad: Int32Array;
+  /** BusFlag bits: release, urgent, servicing, held. */
+  readonly fleetFlags: Uint8Array;
+  /** Stop id it's driving to on its line; -1 off the line. */
+  readonly fleetNext: Int32Array;
+  readonly fleetBoardedToday: Int32Array;
+  readonly fleetBoarded: Int32Array;
 }
 
 /** Bus arrays in SimOutput: one entry per bus, `busId` stable across outputs. */

@@ -149,6 +149,8 @@ const COMMAND_FIELDS: Readonly<Record<Command['type'], Readonly<Record<string, F
   buyBuses: { depot: 'id', count: 'count' },
   sellBuses: { depot: 'id', count: 'count' },
   setServiceProfile: { factors: 'factors' },
+  sendBusToDepot: { bus: 'id' },
+  sellBus: { bus: 'id' },
 };
 
 const FIELD_RULES: Readonly<Record<Field, [check: (v: unknown) => boolean, rule: string]>> = {

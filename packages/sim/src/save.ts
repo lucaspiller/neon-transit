@@ -133,6 +133,8 @@ function fromVersion5(sim: SimSnapshot): SimSnapshot {
     mode: new Uint8Array(n).fill(BusMode.line),
     condition: new Float32Array(n).fill(1),
     yard: new Int32Array(n),
+    boardedToday: new Int32Array(n),
+    boarded: new Int32Array(n),
   } as Buses;
   return {
     ...sim,

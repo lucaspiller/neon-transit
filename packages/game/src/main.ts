@@ -15,19 +15,16 @@ import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
 import { CityView, ground } from './city/view.ts';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
-import type { Command, DepotView, LineView } from '@neon-transit/sim';
+import type { Command, DepotView } from '@neon-transit/sim';
 import { depotSite, SERVICE_PERIOD_NAMES } from '@neon-transit/sim';
 import { DraftPlanner } from './draft-route.ts';
+import type { Rider } from './fleet.ts';
+import { fleetIndex, fleetOf, linesOf } from './fleet.ts';
+import { Panel } from './panel.ts';
+import type { PanelContext, PanelModel } from './panels.ts';
+import { busPanel, depotPanel, linePanel, withoutVisit } from './panels.ts';
 import type { Periods } from './service.ts';
-import {
-  fleetText,
-  formatHeadway,
-  nextDepot,
-  stepBaseHeadway,
-  stepPeriodHeadway,
-  stepProfile,
-  toggleOwnPeriods,
-} from './service.ts';
+import { stepBaseHeadway, stepPeriodHeadway, stepProfile, toggleOwnPeriods } from './service.ts';
 import type { ToolName } from './tools.ts';
 import { TOOL_NAMES, Tools } from './tools.ts';
 
@@ -175,27 +172,18 @@ const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('#tools but
 const moneyText = element('#money', HTMLDivElement);
 const hintText = element('#hint', HTMLDivElement);
 const noticeBox = element('#notices', HTMLDivElement);
-const linePanel = element('#line-panel', HTMLDivElement);
-const lineSwatch = element('#line-swatch', HTMLSpanElement);
-const lineName = element('#line-name', HTMLSpanElement);
-const lineRoute = element('#line-route', HTMLDivElement);
-const lineHeadway = element('#line-headway', HTMLSpanElement);
-const lineNow = element('#line-now', HTMLSpanElement);
-const lineOwn = element('#line-own', HTMLButtonElement);
-const linePeriods = element('#line-periods', HTMLDivElement);
-const lineFleet = element('#line-fleet', HTMLDivElement);
-const lineDepot = element('#line-depot', HTMLButtonElement);
-const lineFare = element('#line-fare', HTMLSpanElement);
-const lineTiming = element('#line-timing', HTMLDivElement);
-const depotPanel = element('#depot-panel', HTMLDivElement);
-const depotName = element('#depot-name', HTMLSpanElement);
-const depotStats = element('#depot-stats', HTMLDivElement);
-const depotLines = element('#depot-lines', HTMLDivElement);
-const depotBuses = element('#depot-buses', HTMLSpanElement);
 const profilePanel = element('#profile-panel', HTMLDivElement);
 const serviceButton = element('#service', HTMLButtonElement);
 const periodText = element('#period', HTMLSpanElement);
 let profileOpen = false;
+/** Ms between asking the worker who's on the open bus. */
+const RIDERS_POLL = 500;
+/** Map span, metres, when following a bus without a view set. */
+const FOLLOW_SPAN = 400;
+/** How much of the way the 3D camera closes on a followed bus per 1/60 s. */
+const FOLLOW_EASE = 0.12;
+/** How near, metres, and how steeply, radians, the 3D camera closes in on a bus it starts following. */
+const FOLLOW_CLOSE = { distance: 220, pitch: 1.05 };
 
 // --- Worker calls ---
 
@@ -393,6 +381,15 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
         city3d?.setSim(message);
       }
       showAgents(message);
+      tools.setBuses(
+        Array.from({ length: message.busCount }, (_, i) => ({
+          id: message.busId[i] ?? -1,
+          x: message.busX[i] ?? 0,
+          y: message.busY[i] ?? 0,
+          line: message.busLine[i] ?? -1,
+        })),
+        new Set(message.fleetId),
+      );
       showTransit(message);
       clockText.textContent = formatClock(tick);
       periodText.textContent = SERVICE_PERIOD_NAMES[message.transit.period] ?? '--';
@@ -424,13 +421,10 @@ function money(value: number): string {
   return `${value < 0 ? '−' : ''}§${Math.abs(Math.round(value)).toLocaleString('en')}`;
 }
 
-function minutes(seconds: number): string {
-  return Number.isFinite(seconds) ? `${(seconds / 60).toFixed(1)} min` : '--';
-}
-
 /** Money, notices and the selected line's panel; and the tools' view of the network. */
 function showTransit(output: OutputMessage): void {
   tools.update(output.transit);
+  sendCommands(tools.drain());
   const { economy } = output;
   moneyText.textContent = `${money(economy.money)}${economy.locked ? ' · credit used up' : ''} · ${String(output.counts.waiting)} waiting · ${String(output.counts.riding)} on buses`;
   moneyText.classList.toggle('debt', economy.money < 0);
@@ -464,16 +458,7 @@ function showToolState(): void {
   view?.setSelection(tools.selection);
   city3d?.setDraft(plannedDraft());
   city3d?.setSelection(tools.selection);
-  const line = tools.selectedLine();
-  linePanel.hidden = line === undefined;
-  if (line !== undefined) {
-    showLine(line);
-  }
-  const depot = tools.selectedDepot();
-  depotPanel.hidden = depot === undefined || line !== undefined;
-  if (depot !== undefined) {
-    showDepot(depot);
-  }
+  showPanel();
   showProfile();
   for (const button of toolButtons) {
     button.classList.toggle('active', button.dataset['tool'] === tools.tool);
@@ -492,50 +477,285 @@ function depotLabel(depot: DepotView | undefined): string {
   return `Depot ${String(depot.id + 1)}${name === undefined ? '' : ` · ${name}`}`;
 }
 
-function showLine(line: LineView): void {
-  const transit = lastOutput?.transit;
-  const depots = transit?.depots ?? [];
-  const depot = depots.find((d) => d.id === line.depot);
-  const colour = `#${line.colour.toString(16).padStart(6, '0')}`;
-  lineSwatch.style.background = colour;
-  lineSwatch.style.color = colour;
-  lineName.textContent = `Line ${String(line.id + 1)}`;
-  lineRoute.textContent = `${String(line.stops.length)} stops · loop · buses ${String(Math.round(line.condition * 100))}% condition`;
-  const own = line.periods !== null;
-  lineHeadway.textContent = formatHeadway(line.baseHeadway);
-  const period = SERVICE_PERIOD_NAMES[transit?.period ?? 1] ?? 'day';
-  lineNow.textContent = `${period}: ${formatHeadway(line.targetHeadway)}`;
-  lineOwn.textContent = own ? 'Own' : 'City profile';
-  lineOwn.classList.toggle('active', own);
-  linePeriods.hidden = !own;
-  for (const row of linePeriods.querySelectorAll<HTMLElement>('[data-period]')) {
-    const value = row.querySelector('.value');
-    if (value !== null) {
-      value.textContent = formatHeadway(line.periods?.[Number(row.dataset['period'])] ?? 0);
-    }
-  }
-  // The base headway only matters while the profile stretches it.
-  for (const id of ['#headway-down', '#headway-up']) {
-    element(id, HTMLButtonElement).disabled = own;
-  }
-  lineFleet.textContent = fleetText(line, depot);
-  lineFleet.classList.toggle(
-    'short',
-    depot === undefined || (line.buses < line.needs && depot.spares === 0),
-  );
-  lineDepot.textContent = depots.length === 0 ? 'Place one (5)' : depotLabel(depot);
-  lineFare.textContent = money(line.fare);
-  lineTiming.textContent = `Running every ${minutes(line.headway)} · round trip ${minutes(line.roundTrip)}`;
+// --- The line, depot and bus panel ---
+
+const panel = new Panel(element('#panel', HTMLElement), panelAct, showToolState);
+/** The bus the camera follows, by id. */
+let following: number | undefined;
+/** CityControls' pan count when following began: a pan since lets go. */
+let followPans = 0;
+/** While following starts in 3D: the distance the camera is closing in to, once. */
+let followZoom: typeof FOLLOW_CLOSE | undefined;
+/** Who's on the open bus, as last asked, and which bus that was. */
+let riders: { bus: number; list: readonly Rider[] } = { bus: -1, list: [] };
+let ridersAsked = 0;
+
+function panelContext(output: OutputMessage): PanelContext {
+  return {
+    stops: output.transit.stops,
+    lines: linesOf(output),
+    depots: output.transit.depots,
+    period: output.transit.period,
+    waiting: output.stopWaiting,
+    gaveUp: output.stopGaveUp,
+    fleet: fleetOf(output),
+    tick: output.tick,
+    depotName: depotLabel,
+  };
 }
 
-function showDepot(depot: DepotView): void {
-  depotName.textContent = depotLabel(depot);
-  depotStats.textContent = `${String(depot.inDepot)} in · ${String(depot.spares)} spare · ${String(depot.buses - depot.inDepot)} out · ${String(depot.spaces)} spaces`;
-  depotLines.textContent =
-    depot.lines.length === 0
-      ? 'Serves no lines yet'
-      : `Serves ${depot.lines.map((l) => `line ${String(l + 1)}`).join(', ')}`;
-  depotBuses.textContent = String(depot.buses);
+/** The open panel: a bus over the line it's on, a line over a depot. */
+function panelModel(): PanelModel | undefined {
+  const output = lastOutput;
+  if (output === undefined) {
+    return undefined;
+  }
+  const { bus, line, depot } = tools.selection;
+  const key =
+    bus !== undefined
+      ? `bus:${String(bus)}`
+      : line !== undefined
+        ? `line:${String(line)}`
+        : depot !== undefined
+          ? `depot:${String(depot)}`
+          : undefined;
+  panel.showing(key);
+  const ctx = panelContext(output);
+  if (bus !== undefined) {
+    return busPanel(ctx, bus, panel.tab, following === bus, riders.bus === bus ? riders.list : []);
+  }
+  const l = ctx.lines.find((x) => x.id === line);
+  if (l !== undefined) {
+    return linePanel(ctx, l, panel.tab, panel.menu);
+  }
+  const d = ctx.depots.find((x) => x.id === depot);
+  return d === undefined ? undefined : depotPanel(ctx, d, panel.tab);
+}
+
+function showPanel(): void {
+  panel.show(panelModel());
+  const bus = tools.selection.bus;
+  if (
+    bus !== undefined &&
+    panel.tab === 'riders' &&
+    performance.now() - ridersAsked > RIDERS_POLL
+  ) {
+    ridersAsked = performance.now();
+    call('riders', { bus }).then((list) => {
+      riders = { bus, list };
+      panel.show(panelModel());
+    }, reportError);
+  }
+}
+
+/** A panel button: a command for the sim, or something on the page. */
+function panelAct(act: string, arg: number | undefined): void {
+  const output = lastOutput;
+  if (output === undefined) {
+    return;
+  }
+  const n = arg ?? -1;
+  const line = tools.selectedLine();
+  const commands: Command[] = [];
+  switch (act) {
+    case 'close':
+      if (tools.selection.bus === undefined) {
+        tools.selection = {};
+      } else {
+        stopFollowing();
+        tools.selection = { ...tools.selection, bus: undefined };
+      }
+      break;
+    case 'openLine':
+      tools.selection = { line: n };
+      break;
+    case 'openDepot':
+      tools.selection = { depot: n };
+      break;
+    case 'openBus':
+      tools.selection = { ...tools.selection, bus: n };
+      break;
+    case 'showStop':
+      tools.selection = { ...tools.selection, stop: n };
+      break;
+    case 'centre':
+      centreOnSelection();
+      break;
+    case 'follow':
+      if (following === undefined && tools.selection.bus !== undefined) {
+        following = tools.selection.bus;
+        followPans = city3d?.controls.pans ?? 0;
+        followZoom = FOLLOW_CLOSE;
+      } else {
+        stopFollowing();
+      }
+      break;
+    case 'addStop':
+      if (line !== undefined) {
+        tools.addStops(line.id);
+      }
+      break;
+    case 'depotMenu':
+      panel.menu = !panel.menu;
+      break;
+    case 'setDepot':
+      panel.menu = false;
+      if (line !== undefined) {
+        commands.push({ type: 'setLineDepot', line: line.id, depot: n });
+      }
+      break;
+    case 'pickDepot':
+      panel.menu = false;
+      if (line !== undefined) {
+        tools.pickDepot(line.id);
+      }
+      break;
+    case 'removeLine':
+      commands.push({ type: 'removeLine', line: n });
+      break;
+    case 'removeVisit': {
+      const stops = line === undefined ? undefined : withoutVisit(line, n);
+      if (line !== undefined && stops !== undefined) {
+        commands.push({ type: 'editLine', line: line.id, stops });
+      }
+      break;
+    }
+    case 'headway':
+      if (line !== undefined) {
+        commands.push(stepBaseHeadway(line, n));
+      }
+      break;
+    case 'ownPeriods':
+      if (line !== undefined && (n === 1) !== (line.periods !== null)) {
+        commands.push(toggleOwnPeriods(line, currentProfile()));
+      }
+      break;
+    case 'periodDown':
+    case 'periodUp':
+      if (line !== undefined) {
+        commands.push(stepPeriodHeadway(line, n, act === 'periodUp' ? 1 : -1));
+      }
+      break;
+    case 'fare':
+      if (line !== undefined) {
+        commands.push({ type: 'setLineFare', line: line.id, fare: line.fare + n * 0.5 });
+      }
+      break;
+    case 'buyBus':
+      commands.push({ type: 'buyBuses', depot: n, count: 1 });
+      break;
+    case 'sellSpare':
+      commands.push({ type: 'sellBuses', depot: n, count: 1 });
+      break;
+    case 'removeDepot':
+      commands.push({ type: 'removeDepot', depot: n });
+      break;
+    case 'sendHome':
+      commands.push({ type: 'sendBusToDepot', bus: n });
+      break;
+    case 'sellBus':
+      commands.push({ type: 'sellBus', bus: n });
+      break;
+  }
+  sendCommands(commands);
+  showToolState();
+}
+
+function stopFollowing(): void {
+  following = undefined;
+}
+
+/** Where a bus is now, city space: as drawn in 3D, else its last output position. */
+function busPosition(id: number): { x: number; y: number; z: number } | undefined {
+  if (mode === 'city') {
+    const at = city3d?.busAt(id);
+    if (at !== undefined) {
+      return { x: at[0], y: at[1], z: at[2] };
+    }
+  }
+  const o = lastOutput;
+  if (o === undefined) {
+    return undefined;
+  }
+  for (let i = 0; i < o.busCount; i++) {
+    if (o.busId[i] === id) {
+      return { x: o.busX[i] ?? 0, y: o.busY[i] ?? 0, z: o.busZ[i] ?? 0 };
+    }
+  }
+  return undefined;
+}
+
+/** The middle of what the panel shows: a bus, a line's stops, or a depot's lot. */
+function selectionCentre(): { x: number; y: number; z: number } | undefined {
+  const { bus } = tools.selection;
+  if (bus !== undefined) {
+    const at = busPosition(bus);
+    if (at !== undefined) {
+      return at;
+    }
+    // A parked bus: its depot.
+    const fleet = lastOutput === undefined ? undefined : fleetOf(lastOutput);
+    const i = fleet === undefined ? -1 : fleetIndex(fleet, bus);
+    const depot = lastOutput?.transit.depots.find((d) => d.id === fleet?.depot[i]);
+    return depot === undefined ? undefined : depotCentre(depot);
+  }
+  const line = tools.selectedLine();
+  if (line !== undefined) {
+    const stops = lastOutput?.transit.stops.filter((s) => line.stops.includes(s.id)) ?? [];
+    if (stops.length === 0) {
+      return undefined;
+    }
+    const mean = (pick: (s: (typeof stops)[number]) => number) =>
+      stops.reduce((t, s) => t + pick(s), 0) / stops.length;
+    return { x: mean((s) => s.x), y: mean((s) => s.y), z: mean((s) => s.z) };
+  }
+  const depot = tools.selectedDepot();
+  return depot === undefined ? undefined : depotCentre(depot);
+}
+
+function depotCentre(depot: DepotView): { x: number; y: number; z: number } {
+  return { x: depot.x, y: depot.y, z: depot.z };
+}
+
+function centreOnSelection(): void {
+  const at = selectionCentre();
+  if (at === undefined) {
+    return;
+  }
+  if (mode === 'city') {
+    city3d?.moveTo(at.x, at.y, at.z, 0);
+  } else {
+    focus = { x: at.x, y: at.y, span: focus?.span ?? FOLLOW_SPAN };
+    view?.setFocus(focus);
+    dirty = true;
+  }
+}
+
+/** Each frame while following: keeps the bus in the middle, until a pan, Esc or the bus is gone. */
+function follow(dt: number): void {
+  if (following === undefined) {
+    return;
+  }
+  if (tools.selection.bus !== following || (city3d?.controls.pans ?? 0) !== followPans) {
+    stopFollowing();
+    showToolState();
+    return;
+  }
+  const at = busPosition(following);
+  if (at === undefined) {
+    return;
+  }
+  if (mode === 'city') {
+    // Closes in once, then leaves the zoom to the wheel.
+    const off = city3d?.moveTo(at.x, at.y, at.z, dt, FOLLOW_EASE, followZoom) ?? 0;
+    if (off < 1) {
+      followZoom = undefined;
+    }
+  } else {
+    focus = { x: at.x, y: at.y, span: focus?.span ?? FOLLOW_SPAN };
+    view?.setFocus(focus);
+    dirty = true;
+  }
 }
 
 function showProfile(): void {
@@ -598,6 +818,7 @@ let lastFrame = performance.now();
 function frame(now: number): void {
   const dt = Math.min(0.1, (now - lastFrame) / 1000);
   lastFrame = now;
+  follow(dt);
   if (mode === 'city') {
     city3d?.frame(performance.now(), dt);
   } else if (dirty && view !== undefined) {
@@ -1015,6 +1236,11 @@ window.addEventListener('keydown', (event) => {
     setTool(tool);
     return;
   }
+  if (event.key === 'Escape' && following !== undefined) {
+    stopFollowing();
+    showToolState();
+    return;
+  }
   const commands = tools.key(event.key);
   if (event.key === 'Backspace' || event.key === 'Enter') {
     event.preventDefault();
@@ -1029,64 +1255,9 @@ for (const button of toolButtons) {
   });
 }
 
-/** Changes the selected line: buses or fare by a step. */
-function lineButton(selector: string, change: (line: LineView) => Command): void {
-  element(selector, HTMLButtonElement).addEventListener('click', () => {
-    const line = tools.selectedLine();
-    if (line !== undefined) {
-      sendCommands([change(line)]);
-    }
-  });
-}
-lineButton('#headway-down', (l) => stepBaseHeadway(l, -1));
-lineButton('#headway-up', (l) => stepBaseHeadway(l, 1));
-lineButton('#line-own', (l) => toggleOwnPeriods(l, currentProfile()));
-for (const row of linePeriods.querySelectorAll<HTMLElement>('[data-period]')) {
-  const period = Number(row.dataset['period']);
-  for (const [cls, steps] of [
-    ['.down', -1],
-    ['.up', 1],
-  ] as const) {
-    row.querySelector(cls)?.addEventListener('click', () => {
-      const line = tools.selectedLine();
-      if (line !== undefined) {
-        sendCommands([stepPeriodHeadway(line, period, steps)]);
-      }
-    });
-  }
-}
-lineDepot.addEventListener('click', () => {
-  const line = tools.selectedLine();
-  const depots = lastOutput?.transit.depots ?? [];
-  if (line === undefined) {
-    return;
-  }
-  if (depots.length === 0) {
-    setTool('depot');
-    return;
-  }
-  const command = nextDepot(line, depots);
-  if (command !== undefined) {
-    sendCommands([command]);
-  }
-});
-
 function currentProfile(): Periods {
   return lastOutput?.transit.profile ?? [1, 1, 1, 1];
 }
-
-/** Acts on the selected depot. */
-function depotButton(selector: string, change: (depot: DepotView) => Command): void {
-  element(selector, HTMLButtonElement).addEventListener('click', () => {
-    const depot = tools.selectedDepot();
-    if (depot !== undefined) {
-      sendCommands([change(depot)]);
-    }
-  });
-}
-depotButton('#depot-buy', (d) => ({ type: 'buyBuses', depot: d.id, count: 1 }));
-depotButton('#depot-sell', (d) => ({ type: 'sellBuses', depot: d.id, count: 1 }));
-depotButton('#depot-remove', (d) => ({ type: 'removeDepot', depot: d.id }));
 
 serviceButton.addEventListener('click', () => {
   profileOpen = !profileOpen;
@@ -1105,9 +1276,6 @@ for (const row of profilePanel.querySelectorAll<HTMLElement>('[data-period]')) {
     });
   }
 }
-lineButton('#fare-down', (l) => ({ type: 'setLineFare', line: l.id, fare: l.fare - 0.5 }));
-lineButton('#fare-up', (l) => ({ type: 'setLineFare', line: l.id, fare: l.fare + 0.5 }));
-lineButton('#line-remove', (l) => ({ type: 'removeLine', line: l.id }));
 
 for (const button of overlayButtons) {
   button.addEventListener('click', () => {

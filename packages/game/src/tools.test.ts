@@ -26,6 +26,10 @@ function line(id: number, stops: number[]): LineView {
     points: Float32Array.of(0, 0, 0, 500, 0, 0),
     edges: new Int32Array(0),
     lanes: new Float32Array(0),
+    peakNeeds: 0,
+    length: 0,
+    visits: [],
+    depotTimes: [],
   };
 }
 
@@ -180,5 +184,49 @@ describe('the depot tool', () => {
     tools.update(network([], [], 1, [depot(2, 300, 300)]));
     tools.click(at(305, 300), false, 10);
     expect(tools.selection).toEqual({ depot: 2 });
+  });
+});
+
+describe('the panels’ modes', () => {
+  test('a click on a bus selects it over the line it runs on; Escape steps back to the line', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0), stop(1, 200)], [line(2, [0, 1])]));
+    tools.setBuses([{ id: 7, x: 100, y: -3, line: 2 }]);
+    tools.click(at(102), false, 10);
+    expect(tools.selection).toMatchObject({ bus: 7, line: 2 });
+    tools.key('Escape');
+    expect(tools.selection).toMatchObject({ bus: undefined, line: 2 });
+    // A bus that's been sold lets go.
+    tools.click(at(102), false, 10);
+    tools.setBuses([], new Set());
+    expect(tools.selection.bus).toBeUndefined();
+  });
+
+  test('adding stops puts each where the detour is smallest, a new one once it shows', () => {
+    const tools = new Tools();
+    const stops = [stop(0, 0), stop(1, 200), stop(2, 400)];
+    tools.update(network(stops, [line(1, [0, 2])]));
+    tools.addStops(1);
+    expect(tools.click(at(200), false, 10)).toEqual([
+      { type: 'editLine', line: 1, stops: [0, 1, 2] },
+    ]);
+    expect(tools.click(at(300), false, 10)).toEqual([{ type: 'placeStop', x: 300, y: 0, side: 1 }]);
+    tools.update(network([...stops, stop(3, 300)], [line(1, [0, 1, 2])], 2));
+    expect(tools.drain()).toEqual([{ type: 'editLine', line: 1, stops: [0, 1, 3, 2] }]);
+    tools.key('Escape');
+    expect(tools.inserting).toBeUndefined();
+    expect(tools.selection.line).toBe(1);
+  });
+
+  test('picking a depot for a line makes the clicked depot its home', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0)], [line(0, [0])], 1, [depot(0, 0, 500), depot(1, 900, 500)]));
+    tools.pickDepot(0);
+    expect(tools.tool).toBe('depot');
+    expect(tools.click({ x: 905, y: 500, street: null }, false, 10)).toEqual([
+      { type: 'setLineDepot', line: 0, depot: 1 },
+    ]);
+    expect(tools.tool).toBe('select');
+    expect(tools.selection.line).toBe(0);
   });
 });

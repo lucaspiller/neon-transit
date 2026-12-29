@@ -28,6 +28,10 @@ function line(over: Partial<LineView> = {}): LineView {
     points: new Float32Array(0),
     edges: new Int32Array(0),
     lanes: new Float32Array(0),
+    peakNeeds: 0,
+    length: 0,
+    visits: [],
+    depotTimes: [],
     ...over,
   };
 }

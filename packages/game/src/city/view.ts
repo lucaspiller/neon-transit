@@ -208,6 +208,27 @@ export class CityView {
     this.controls.setPose(toThree(eye), toThree(target));
   }
 
+  /**
+   * Slides the camera to look at (x, y) at height z, keeping its angle; `ease` per
+   * 1/60 s, 1 jumps. With `close` it closes in to that distance (metres)
+   * and pitch too, and returns how far off the distance still is.
+   */
+  moveTo(
+    x: number,
+    y: number,
+    z: number,
+    dt: number,
+    ease = 1,
+    close?: { distance: number; pitch: number },
+  ): number {
+    return this.controls.moveTo(x, z, -y, dt, ease, close);
+  }
+
+  /** Where a bus is drawn now, city space; undefined off the road. */
+  busAt(id: number): CityPoint | undefined {
+    return this.current?.transit.busAt(id, performance.now());
+  }
+
   /** Where the camera is, city space. */
   eye(): CityPoint {
     const p = this.camera.position;

@@ -2,6 +2,7 @@ import { TICKS_PER_SECOND } from '@neon-transit/core';
 import type { SimOutput } from '@neon-transit/sim';
 import { generateCity } from '@neon-transit/citygen';
 import { decodeSave, encodeSave, Simulation } from '@neon-transit/sim';
+import { FLEET_KEYS } from './fleet.ts';
 import type { CallMessage, Calls, FromWorker, ToWorker } from './protocol.ts';
 
 /**
@@ -76,6 +77,8 @@ function postOutput(): void {
     message.busCondition.buffer,
     message.busMode.buffer,
     message.busDepot.buffer,
+    message.stopGaveUp.buffer,
+    ...FLEET_KEYS.map((key) => message[key].buffer),
   ]);
   // The bus arrays in scratch are now detached; output() never reuses them.
 }
@@ -114,6 +117,8 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
     }
     case 'hash':
       return current().hash();
+    case 'riders':
+      return current().ridersOn(message.bus);
   }
 }
 
@@ -137,6 +142,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
     case 'advanceTo':
     case 'save':
     case 'hash':
+    case 'riders':
       try {
         post({ type: 'result', id: message.id, value: call(message) });
       } catch (error) {

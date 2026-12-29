@@ -23,6 +23,8 @@ export class CityControls {
   floor: (x: number, z: number) => number = () => 0;
   /** Off, it ignores the mouse and keys: the view is hidden. */
   enabled = true;
+  /** Counts the player's pans (a drag or the keys), so a camera following something knows to let go. */
+  pans = 0;
 
   private readonly target = new Vector3();
   private distance = 1000;
@@ -82,6 +84,7 @@ export class CityControls {
       // far the ground under the cursor slid.
       const now = this.groundAt(event, this.drag.planeY);
       if (now !== undefined) {
+        this.pans++;
         this.target.x += this.drag.grab.x - now.x;
         this.target.z += this.drag.grab.z - now.z;
         this.apply();
@@ -119,6 +122,35 @@ export class CityControls {
     this.apply(false);
   }
 
+  /**
+   * Slides what the camera looks at toward (x, y, z), three space, keeping
+   * its angle: `ease` of the way per tick of 1/60 s, so it trails a moving
+   * thing smoothly; 1 jumps. With `close` it closes in (or backs off) to
+   * that distance and tilts to that pitch (radians above level) too, at the
+   * same rate, so a bus in a narrow street isn't hidden behind the blocks.
+   * Returns how far off the distance still is.
+   */
+  moveTo(
+    x: number,
+    y: number,
+    z: number,
+    dt: number,
+    ease = 1,
+    close?: { distance: number; pitch: number },
+  ): number {
+    const t = ease >= 1 ? 1 : 1 - Math.pow(1 - ease, dt * 60);
+    this.target.x += (x - this.target.x) * t;
+    this.target.y += (y - this.target.y) * t;
+    this.target.z += (z - this.target.z) * t;
+    if (close !== undefined) {
+      const goal = clamp(close.distance, MIN_DISTANCE, MAX_DISTANCE);
+      this.distance += (goal - this.distance) * t;
+      this.pitch += (close.pitch - this.pitch) * t;
+    }
+    this.apply();
+    return close === undefined ? 0 : Math.abs(this.distance - close.distance);
+  }
+
   /** Pans and turns by the held keys over `dt` seconds. */
   update(dt: number): void {
     const k = this.keys;
@@ -129,6 +161,9 @@ export class CityControls {
     const turn = Number(k.has('KeyQ')) - Number(k.has('KeyE'));
     if (!this.enabled || (forward === 0 && right === 0 && turn === 0)) {
       return;
+    }
+    if (forward !== 0 || right !== 0) {
+      this.pans++;
     }
     const fast = k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1;
     const step = this.distance * 0.9 * fast * dt;

@@ -137,6 +137,9 @@ export const BUS_FIELDS = {
   flags: Uint8Array,
   /** Passengers on board. */
   load: Int32Array,
+  /** People who got on since midnight, and since it was bought. */
+  boardedToday: Int32Array,
+  boarded: Int32Array,
 } as const;
 
 export const BusFlag = {
@@ -150,6 +153,8 @@ export const BusFlag = {
   urgent: 8,
   /** Parked after coming in worn: counts as serviced once back to full. */
   servicing: 16,
+  /** Sent in by the player: not a spare until serviced back to full. */
+  held: 32,
 } as const;
 
 type BusFieldName = keyof typeof BUS_FIELDS;
@@ -172,7 +177,11 @@ export function copyBuses(source: Buses, capacity = source.count): Buses {
   const target = allocateBuses(Math.max(capacity, source.count));
   target.count = source.count;
   for (const name of BUS_FIELD_NAMES) {
-    target[name].set(source[name].subarray(0, source.count));
+    // A field added since the save was made starts at 0.
+    const from = source[name] as BusArrays[typeof name] | undefined;
+    if (from !== undefined) {
+      target[name].set(from.subarray(0, source.count));
+    }
   }
   return target;
 }
@@ -194,6 +203,28 @@ export interface TransitStats {
   serviced: number;
 }
 
+/** A line's takings and costs over some span. Costs are its buses' running costs out on the road. */
+export interface LineDay {
+  boardings: number;
+  fares: number;
+  costs: number;
+}
+
+/** A line's books: since midnight, the whole of yesterday, and since it opened. */
+export interface LineLedger {
+  readonly line: number;
+  today: LineDay;
+  yesterday: LineDay;
+  readonly total: LineDay;
+}
+
+/** People who gave up waiting at a stop, since midnight and yesterday. */
+export interface StopGaveUp {
+  readonly stop: number;
+  today: number;
+  yesterday: number;
+}
+
 /** The player's network and money: everything G3 adds to a snapshot. */
 export interface TransitSnapshot {
   readonly stops: readonly StopState[];
@@ -204,6 +235,9 @@ export interface TransitSnapshot {
   readonly trips: readonly BusTrip[];
   /** Per period (ServicePeriod order): the factor base headways are stretched by, 0 for no service. */
   readonly profile: readonly [number, number, number, number];
+  /** Per line, by line id order; missing in saves made before they were kept. */
+  readonly ledgers?: readonly LineLedger[];
+  readonly gaveUp?: readonly StopGaveUp[];
   readonly nextStopId: number;
   readonly nextLineId: number;
   readonly nextDepotId: number;

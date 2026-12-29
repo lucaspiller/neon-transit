@@ -187,6 +187,16 @@ Either way, when a bus leaves the line the depot sends a spare if it has one, an
 
 Bunching, dwell time at busy stops and congestion all come out of the simulation and the traffic model above. They're the problems the dispatcher abilities exist to solve.
 
+**Depots on the street.** Each depot gets a shed on its lot with an open bay door facing the street. A bus pulling out takes about 8 seconds to drive from inside the shed to the kerb, and one coming in does the same in reverse, so you can watch the depot work.
+
+**Panels.** Lines, depots and buses each get a panel with the same shape: a header with a one-line status and a coloured dot, a row of actions, then tabs. The information comes from Cities in Motion, but the look fits ours.
+
+- Line: running has of needs. Actions are add stop, go to depot, change depot (a list with each depot's spares and how far it is, plus picking one on the map), remove and centre. Info shows today's and yesterday's takings, costs and net, then length, round trip, headways, needs now and at peak, boardings and condition. Stops lists the depot first, then each call with its time after the first ("+3:20"), how many are waiting and how many gave up today. Buses lists each bus with its load, condition and what it's doing.
+- Depot: available spares of buses owned. Info shows spaces, value and the lines it serves. Buses lists every bus it owns, parked or out, with a sell button.
+- Bus: its load. Actions are follow with the camera, send to depot, sell and centre. Info shows condition, value, line and boardings. Riders lists who's on board, where they get off and for how long they've been on.
+
+Money is tracked per line, not per bus: buses on one line all earn about the same, so a per-bus figure wouldn't tell you anything. A line's costs are its buses' running costs while out on the road. A bus the player sends in stays in the depot until it's serviced back to full.
+
 ## The asset pipeline
 
 This is the idea doc, scoped to one game. Every asset is TypeScript source that produces geometry and materials. A CLI renders them in a browser with no visible window, and the agent looks at the pictures and iterates. Saving a generator hot-reloads it, so one look-and-revise cycle takes about a second.

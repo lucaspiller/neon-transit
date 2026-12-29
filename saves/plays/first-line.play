@@ -27,13 +27,48 @@ shot depot-placed
 press #depot-buy 6
 tool select
 click 1699 1207
-# Home it at the depot (does nothing if the sim already did).
-press #line-depot
 # Buses every 2:00 at the base (the profile stretches it off peak).
 press #headway-down 2
 shot bought
+# The depot picker: each depot with its spares and drive; press again to shut.
+press #line-depot
+shot panel-line-depots
+press #line-depot
 wait 1h
 shot an-hour-on
+# Each panel and tab: the line's stops and buses, then a bus from the list.
+view 1700,1300,700
+press #line-tab-stops
+shot panel-line-stops
+press #line-tab-buses
+shot panel-line-buses
+press [data-act=openBus]
+shot panel-bus-info
+press #bus-tab-riders
+wait 30s
+shot panel-bus-riders
+# Follow it: the map keeps it in the middle as it drives, then the 3D view.
+press #bus-follow
+wait 2m
+shot follow-map
+mode city
+# Short waits, so the camera gets frames to close in on it.
+wait 15s
+wait 15s
+wait 15s
+wait 15s
+shot follow-city
+key Escape
+mode map
+# Back to the line, over to its depot.
+press #bus-close
+press #line-go-depot
+shot panel-depot-info
+press #depot-tab-buses
+shot panel-depot-buses
+# And back to the line from the depot's list of lines it serves.
+press #depot-tab-info
+press [data-act=openLine]
 until 17:30
 view 1700,1300,900
 shot evening-rush

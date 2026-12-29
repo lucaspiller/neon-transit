@@ -39,18 +39,10 @@ body {
 
 #hud[hidden],
 .panel[hidden],
-#line-periods[hidden],
 #map[hidden],
 #city[hidden],
 #error[hidden] {
   display: none;
-}
-
-#line-panel,
-#depot-panel {
-  top: auto;
-  bottom: 12px;
-  min-width: 240px;
 }
 
 #profile-panel {
@@ -86,28 +78,6 @@ body {
   letter-spacing: 0.1em;
 }
 
-#line-periods {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-left: 8px;
-  border-left: 1px solid rgb(25 230 255 / 25%);
-}
-
-#line-fleet.short {
-  color: #ff3350;
-}
-
-#depot-glyph {
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  border: 2px solid #f4f8ff;
-  border-radius: 3px;
-  box-shadow: 0 0 8px #f4f8ff;
-  box-sizing: border-box;
-}
-
 .panel button {
   font: inherit;
   color: inherit;
@@ -116,14 +86,6 @@ body {
   border-radius: 4px;
   padding: 1px 8px;
   cursor: pointer;
-}
-
-#line-swatch {
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
-  box-shadow: 0 0 8px currentcolor;
 }
 
 #money.debt {
@@ -215,4 +177,385 @@ body {
   border: 1px solid #ff2bd6;
   border-radius: 6px;
   white-space: pre-wrap;
+}
+
+/* The line, depot and bus panel (panel.ts): header, icon actions, tabs. */
+.card {
+  --cyan: #19e6ff;
+  --pink: #ff2bd6;
+  --ok: #3dffa0;
+  --warn: #ffb020;
+  --bad: #ff3350;
+  --dim: rgb(184 251 255 / 50%);
+  --line: rgb(25 230 255 / 18%);
+
+  top: auto;
+  bottom: 12px;
+  width: 320px;
+  max-height: calc(100vh - 220px);
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgb(10 12 28 / 92%), rgb(4 4 10 / 92%));
+  backdrop-filter: blur(6px);
+  border-radius: 10px;
+}
+
+.card header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 10px 10px 14px;
+}
+
+.card .heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.card h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #f4f8ff;
+}
+
+.card .status {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.card .dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+
+.card .dot.ok {
+  background: var(--ok);
+  box-shadow: 0 0 8px var(--ok);
+}
+
+.card .dot.warn {
+  background: var(--warn);
+  box-shadow: 0 0 8px var(--warn);
+}
+
+.card .dot.bad {
+  background: var(--bad);
+  box-shadow: 0 0 8px var(--bad);
+}
+
+.card .dot.none {
+  background: transparent;
+}
+
+.card .swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--c);
+  box-shadow: 0 0 10px var(--c);
+}
+
+.card button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.card button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.card .icon-button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 30px;
+  border-radius: 7px;
+  color: var(--cyan);
+}
+
+.card .icon-button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.card .icon-button:not(:disabled, .active):hover {
+  background: rgb(25 230 255 / 12%);
+}
+
+.card .icon-button.active {
+  color: #04040a;
+  background: var(--cyan);
+  box-shadow: 0 0 12px rgb(25 230 255 / 60%);
+}
+
+.card .icon-button.close {
+  width: 26px;
+  height: 26px;
+  color: var(--dim);
+}
+
+.card .icon-button.small {
+  width: 26px;
+  height: 26px;
+  color: var(--dim);
+}
+
+.card .actions {
+  display: flex;
+  gap: 4px;
+  padding: 0 10px 8px;
+}
+
+.card .popover {
+  margin: 0 10px 8px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgb(25 230 255 / 5%);
+}
+
+.card .tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.card .tabs button {
+  padding: 7px 10px 6px;
+  font-size: 12px;
+  color: var(--dim);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.card .tabs button.active {
+  color: var(--pink);
+  border-bottom-color: var(--pink);
+  text-shadow: 0 0 8px rgb(255 43 214 / 60%);
+}
+
+.card .tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 14px;
+  overflow-y: auto;
+}
+
+.card h3 {
+  margin: 4px 0 -2px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--pink);
+}
+
+.card .facts {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.card dt {
+  color: var(--dim);
+}
+
+.card dd {
+  margin: 0;
+}
+
+.card .link {
+  text-align: left;
+  border-bottom: 1px dotted rgb(25 230 255 / 50%);
+}
+
+.card .tally {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.card .tally th,
+.card .tally td {
+  padding: 2px 0;
+  text-align: right;
+  font-weight: 400;
+}
+
+.card .tally thead th {
+  font-size: 10px;
+  color: var(--dim);
+}
+
+.card .tally tbody th {
+  text-align: left;
+  color: var(--dim);
+}
+
+.card .tally tr:nth-child(3) > * {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+
+.card .stepper,
+.card .toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.card .stepper.indent {
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+
+.card .label {
+  width: 72px;
+  color: var(--dim);
+}
+
+.card .stepper .value {
+  min-width: 48px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.card .step {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid rgb(25 230 255 / 35%) !important;
+  color: var(--cyan);
+}
+
+.card .step:not(:disabled):hover {
+  background: rgb(25 230 255 / 12%);
+}
+
+.card .stepper .note {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.card .segmented {
+  display: flex;
+  border: 1px solid rgb(25 230 255 / 35%);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.card .segmented button {
+  padding: 2px 10px;
+  color: var(--dim);
+}
+
+.card .segmented button.active {
+  color: #04040a;
+  background: var(--cyan);
+}
+
+.card .list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card .list li {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.card .item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  text-align: left;
+}
+
+.card button.item:hover,
+.card button.item.active {
+  background: rgb(25 230 255 / 9%);
+}
+
+.card .row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.card .row-title {
+  font-size: 12px;
+  color: #f4f8ff;
+}
+
+.card .row-sub {
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card .figs {
+  display: flex;
+  gap: 10px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.card .empty,
+.card p.note {
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.card .tone-warn {
+  color: var(--warn);
+}
+
+.card .tone-bad {
+  color: var(--bad);
+}
+
+.card .tone-good {
+  color: var(--ok);
+}
+
+.card .tone-dim {
+  color: var(--dim);
 }

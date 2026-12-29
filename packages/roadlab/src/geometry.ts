@@ -23,6 +23,7 @@ import type { Network, RoadType, TramLink } from './network.ts';
 import type { LayoutMemo } from './memo.ts';
 
 import { railDirections } from './rail.ts';
+import { checkSpacing } from './spacing.ts';
 import { trackConnection } from './tram.ts';
 import type { TrackConnection } from './tram.ts';
 
@@ -659,6 +660,7 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       }
     }
   });
+  checkSpacing(graph, samples, bends, fail);
   result.layers = layers(lifted, conflicts);
   for (const link of graph.tramLinks) {
     result.trackConnections.set(link, trackConnection(graph, result, link));

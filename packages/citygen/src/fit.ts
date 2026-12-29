@@ -28,6 +28,8 @@ export function fitRoadLab(
   const memo = layoutMemo();
   let problems: Problem[] = [];
   let last = '';
+  // Once a fix has undone itself, problems go last first, so the ones it kept waiting get a turn.
+  let backwards = false;
   for (let round = 0; round < rounds; round++) {
     const live: number[] = [];
     for (let e = 0; e < g.edgeCount; e++) {
@@ -58,7 +60,7 @@ export function fitRoadLab(
       touched.add(g.b[e] ?? 0);
     };
     let changed = 0;
-    for (const problem of problems) {
+    for (const problem of backwards ? problems.toReversed() : problems) {
       const edges = problem.roads.map((r) => live[r] ?? -1).filter((e) => g.alive[e] === true);
       const ends = edges.flatMap((e) => [g.a[e] ?? 0, g.b[e] ?? 0]);
       if (!free([...problem.nodes, ...ends])) {
@@ -66,7 +68,11 @@ export function fitRoadLab(
       }
       // Nothing named a street: take the streets at the nodes it named.
       const near = edges.length > 0 ? edges : problem.nodes.flatMap((n) => g.adj[n] ?? []);
-      const fixed = fix(g, f, problem, near, keep) || untangle(g, f, problem, near, keep, true);
+      // Folding a street into a junction only crowds the junction's arms closer together.
+      const fixed =
+        fix(g, f, problem, near, keep) ||
+        (!problem.message.startsWith('Roads too close') &&
+          untangle(g, f, problem, near, keep, true));
       if (fixed) {
         edges.forEach(touch);
         problem.nodes.forEach((n) => touched.add(n));
@@ -79,10 +85,14 @@ export function fitRoadLab(
       break;
     }
     // A fix that undoes itself (a street taken out and put back) leaves the streets as the last
-    // round left them, and every round after would do the same again.
+    // round left them, and every round after would do the same again: the problems it blocked
+    // (one fix per node) get a round of going first, and if that changes nothing either, it ends.
     const now = snapshot(g);
     if (now === last) {
-      break;
+      if (backwards) {
+        break;
+      }
+      backwards = true;
     }
     last = now;
   }
@@ -155,6 +165,9 @@ function fix(
   }
   if (message.startsWith('Roads overlap') || message.startsWith('Too low to pass over')) {
     return untangle(g, f, problem, edges, keep);
+  }
+  if (message.startsWith('Roads too close')) {
+    return separate(g, f, edges, keep);
   }
   return false;
 }
@@ -290,6 +303,50 @@ function untangle(
     const deadEnd = g.degree(a) === 1 || g.degree(b) === 1;
     g.removeEdge(e);
     if (deadEnd || joined(g, a, b)) {
+      return true;
+    }
+    g.addEdge(a, b, kind, flags);
+  }
+  return false;
+}
+
+/**
+ * Two streets too close together, beside each other or as a narrow wedge at a junction. Only the
+ * lesser one it may change gives way, so a main road never gives way to a side street (nor the
+ * airport loop to anything): it loses a dead end, straightens a bend at one end, or goes, if the
+ * network stays joined without it.
+ */
+function separate(
+  g: Graph,
+  f: Fields,
+  edges: readonly number[],
+  keep: (e: number) => boolean,
+): boolean {
+  const free = edges.filter((e) => !keep(e));
+  const least = Math.min(...free.map((e) => g.kind[e] ?? 0));
+  const candidates = free
+    .filter((e) => (g.kind[e] ?? 0) === least)
+    .sort((p, q) => g.length(p) - g.length(q));
+  for (const e of candidates) {
+    if (g.degree(g.a[e] ?? 0) === 1 || g.degree(g.b[e] ?? 0) === 1) {
+      g.removeEdge(e);
+      return true;
+    }
+  }
+  for (const e of candidates) {
+    for (const n of [g.a[e] ?? 0, g.b[e] ?? 0]) {
+      if (g.degree(n) === 2 && dissolve(g, f, n)) {
+        return true;
+      }
+    }
+  }
+  for (const e of candidates) {
+    const a = g.a[e] ?? 0;
+    const b = g.b[e] ?? 0;
+    const kind = g.kind[e] ?? 0;
+    const flags = g.flags[e] ?? 0;
+    g.removeEdge(e);
+    if (joined(g, a, b)) {
       return true;
     }
     g.addEdge(a, b, kind, flags);

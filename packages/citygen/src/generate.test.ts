@@ -16,11 +16,11 @@ describe('generateCity', () => {
   // so a speed-up can prove it changed nothing. A deliberate generator
   // change updates these along with the goldens.
   const PINNED: Record<number, string> = {
-    7: '0cbf890e',
-    42: 'db708a55',
-    48: 'f45042ba',
-    125: 'f71b037d',
-    186: 'c1081dbf',
+    7: 'edb39870',
+    42: 'ba5951ec',
+    48: '1074960a',
+    125: '6ecd4d3e',
+    186: '9eedf968',
   };
   test.each(Object.entries(PINNED))('seed %s hashes to %s', (seed, hash) => {
     expect(hashCity(generateCity(Number(seed)))).toBe(hash);

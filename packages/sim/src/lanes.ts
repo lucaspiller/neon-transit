@@ -121,7 +121,7 @@ export class StreetLanes {
       const end = street.at(-1)?.s ?? roadLength;
       const behind = (atStart: boolean): number => {
         const zebra = crossings.get(zebraEnd(e, atStart));
-        if (zebra === undefined || !zebra.junction) {
+        if (zebra?.junction !== true) {
           return PORT_INSET;
         }
         const far = atStart ? zebra.s + zebraDepth / 2 - start : end - (zebra.s - zebraDepth / 2);

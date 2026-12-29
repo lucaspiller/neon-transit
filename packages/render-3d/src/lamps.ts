@@ -42,7 +42,7 @@ const LAYOUT: Readonly<
   [StreetKind.street]: { spacing: 30, sides: 'alternate' },
   [StreetKind.avenue]: { spacing: 32, sides: 'both' },
   [StreetKind.boulevard]: { spacing: 34, sides: 'middle' },
-  [StreetKind.arterial]: { spacing: 38, sides: 'both' },
+  [StreetKind.sixLane]: { spacing: 38, sides: 'both' },
 };
 
 /** Lanes and streets this close to the old core get lanterns. */

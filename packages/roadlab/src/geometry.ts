@@ -92,6 +92,31 @@ export interface Crossing {
 }
 export class RoadClearanceError extends Error {}
 
+// A broken placement rule, with the nodes and roads it concerns. The editor stops at the first;
+// a generated city collects them all and fixes them.
+export interface Problem {
+  message: string;
+  nodes: number[];
+  roads: number[];
+}
+export interface LayoutOptions {
+  // When given, rule breaks are collected here and layout carries on with its best guess.
+  problems?: Problem[];
+}
+type Fail = (
+  message: string,
+  where: { nodes?: number[]; roads?: number[] },
+  clearance?: boolean,
+) => void;
+function failer(problems: Problem[] | undefined): Fail {
+  return (message, { nodes = [], roads = [] }, clearance = false) => {
+    if (problems === undefined) {
+      throw clearance ? new RoadClearanceError(message) : new Error(message);
+    }
+    problems.push({ message, nodes, roads });
+  };
+}
+
 export interface Layout {
   streets: Street[];
   junctions: Junction[];
@@ -116,7 +141,7 @@ export function sweepStrip(rows: Station[], from: number, to: number): Point[] {
   return ring(sweepEdge(rows, from), sweepEdge(rows, to));
 }
 
-function checkWidth(rows: Station[], half: number): void {
+function checkWidth(rows: Station[], half: number): boolean {
   for (const [i, r] of rows.entries()) {
     const q = rows[i + 1];
     if (q !== undefined) {
@@ -126,10 +151,11 @@ function checkWidth(rows: Station[], half: number): void {
           (w) => dot(sub(offset(q.p, q.dir, w), offset(r.p, r.dir, w)), forward) <= 0,
         )
       ) {
-        throw new Error('This bend is too tight for the road width.');
+        return false;
       }
     }
   }
+  return true;
 }
 
 export function sweep(rows: Station[], type: RoadType, capStart = false, capEnd = false): Surface {
@@ -212,7 +238,8 @@ function crossing(road: Street, rail: Street, roadHalf: number): Point[] {
   return hits;
 }
 
-export function layout(graph: Network): Layout {
+export function layout(graph: Network, options: LayoutOptions = {}): Layout {
+  const fail = failer(options.problems);
   const samples = graph.roads.map((road) => stations(road.curve, road.type === 'rail' ? 0.5 : 2));
   const lengths = samples.map((rows) => required(rows[rows.length - 1]).s);
   const seam = (arm: Arm): Seam => ({
@@ -223,9 +250,11 @@ export function layout(graph: Network): Layout {
   const arms = graph.nodes.map((): Arm[] => []);
   const ends = graph.roads.map((road, id) => {
     const make = (start: boolean): Arm => {
-      const dir = mul(frame(road.curve, start ? 0 : 1).dir, start ? 1 : -1);
+      let dir = mul(frame(road.curve, start ? 0 : 1).dir, start ? 1 : -1);
       if (length(dir) < 0.5) {
-        throw new Error('Move the curve handle away from its endpoint.');
+        fail('Move the curve handle away from its endpoint.', { roads: [id] });
+        const chord = sub(road.curve[start ? 3 : 0], road.curve[start ? 0 : 3]);
+        dir = mul(chord, 1 / Math.max(1e-9, length(chord)));
       }
       const arm = {
         id,
@@ -255,10 +284,12 @@ export function layout(graph: Network): Layout {
     const [a, b] = list as [Arm, Arm, ...Arm[]];
     const type = a.type;
     if (list.some((arm) => !sameNetwork(arm.type, type))) {
-      throw new Error('A level crossing does not join railway and road nodes.');
+      fail('A level crossing does not join railway and road nodes.', { nodes: [node] });
+      return [];
     }
     if (type === 'rail' && list.length > 2) {
-      throw new Error('For a rail switch, leave a gap and use Tram → Link tracks.');
+      fail('For a rail switch, leave a gap and use Tram → Link tracks.', { nodes: [node] });
+      return [];
     }
     if (list.length === 2) {
       continuation.set(a, b);
@@ -266,14 +297,14 @@ export function layout(graph: Network): Layout {
       const turn = Math.acos(Math.max(-1, Math.min(1, -dot(a.dir, b.dir))));
       if (b.type !== type) {
         if (turn > Math.PI / 6 + 1e-8) {
-          throw new Error(
+          fail(
             'Change road type on a gentler stretch (30° or less). Keep the same type through the bend.',
+            { nodes: [node], roads: [a.id, b.id] },
           );
         }
+      } else if (turn > Math.PI - Math.PI / 12) {
+        // Too sharp to round: falls through to the corners below, which report it.
       } else {
-        if (turn > Math.PI - Math.PI / 12) {
-          throw new Error('Roads need at least 15° between approaches.');
-        }
         if (turn > 1e-5) {
           // Round the corner on the centreline, then sweep the whole road over it.
           const bendRadius = type === 'rail' ? 10 : roadBendRadius(type);
@@ -285,9 +316,10 @@ export function layout(graph: Network): Layout {
     }
     const corners = list.map((a, i): Corner => {
       const b = required(list[(i + 1) % list.length]);
-      const gap = b.angle - a.angle + (i === list.length - 1 ? tau : 0);
+      let gap = b.angle - a.angle + (i === list.length - 1 ? tau : 0);
       if (gap < Math.PI / 12) {
-        throw new Error('Roads need at least 15° between approaches.');
+        fail('Roads need at least 15° between approaches.', { nodes: [node], roads: [a.id, b.id] });
+        gap = Math.PI / 12;
       }
       let from = 6;
       let to = 6;
@@ -357,25 +389,34 @@ export function layout(graph: Network): Layout {
   const streets = graph.roads.map((road, id): Street => {
     const [a, b] = required(ends[id]);
     const all = required(samples[id]);
-    const to = required(lengths[id]) - b.trim;
-    if (to - a.trim < 3) {
-      throw new RoadClearanceError(
+    const total = required(lengths[id]);
+    if (total - b.trim - a.trim < 3) {
+      fail(
         types[road.type].lanes >= 4 && (continuation.has(a) || continuation.has(b))
           ? 'This wide road needs a broader bend. Move the endpoint farther away or use a gentler angle.'
           : 'Not enough road between junctions or bends. Move the endpoint farther away.',
+        { roads: [id], nodes: [road.a, road.b] },
+        true,
       );
+      // Share out what road there is, leaving 3 m or less of street between the ends.
+      const scale = Math.max(0, total - 3) / Math.max(1e-9, a.trim + b.trim);
+      a.trim *= scale;
+      b.trim *= scale;
     }
+    const to = total - b.trim;
     const rows = [
       atDistance(road.curve, all, a.trim),
       ...all.filter(({ s }) => s > a.trim && s < to),
       atDistance(road.curve, all, to),
     ];
     if (types[road.type].lanes >= 4 && !hasBendRadius(road.curve, roadBendRadius(road.type))) {
-      throw new Error(
-        'This wide road needs a broader curve. Move the bend handle or extend the road.',
-      );
+      fail('This wide road needs a broader curve. Move the bend handle or extend the road.', {
+        roads: [id],
+      });
     }
-    checkWidth(all, a.half + verge(road.type));
+    if (!checkWidth(all, a.half + verge(road.type))) {
+      fail('This bend is too tight for the road width.', { roads: [id] });
+    }
     return {
       ...sweep(
         rows,
@@ -390,7 +431,7 @@ export function layout(graph: Network): Layout {
       reverse: false,
     };
   });
-  checkGrades(graph, samples, streets);
+  checkGrades(graph, samples, streets, fail);
   const seamAt = new Map<
     Arm,
     { seam: Pick<Street, 'rows' | 'phase' | 'reverse'>; reverse: boolean }
@@ -402,7 +443,9 @@ export function layout(graph: Network): Layout {
       [start.p, sub(start.p, mul(start.dir, handle)), sub(end.p, mul(end.dir, handle)), end.p],
       type === 'rail' ? 0.5 : 2,
     );
-    checkWidth(rows, a.half + verge(type));
+    if (!checkWidth(rows, a.half + verge(type))) {
+      fail('This bend is too tight for the road width.', { nodes: [node], roads: [a.id, b.id] });
+    }
     const bend = {
       ...sweep(rows, type),
       type,
@@ -511,9 +554,21 @@ export function layout(graph: Network): Layout {
       ? heights(graph, result).list
       : [];
   const conflicts: [number, number][] = [];
+  const where = (i: number): { nodes?: number[]; roads?: number[] } => {
+    if (i < streets.length) return { roads: [i] };
+    const surface = surfaces[i];
+    return surface !== undefined && 'node' in surface ? { nodes: [surface.node] } : {};
+  };
+  const both = (i: number, j: number): { nodes: number[]; roads: number[] } => {
+    const [a, b] = [where(i), where(j)];
+    return {
+      nodes: [...(a.nodes ?? []), ...(b.nodes ?? [])],
+      roads: [...(a.roads ?? []), ...(b.roads ?? [])],
+    };
+  };
   surfaces.forEach(({ pavement, asphalt }, i) => {
     if (!simple(pavement) || !simple(asphalt)) {
-      throw new Error('The junction or bend folds over itself. Try more space or a gentler angle.');
+      fail('The junction or bend folds over itself. Try more space or a gentler angle.', where(i));
     }
     const [l, t, r, b] = required(boxes[i]);
     for (let j = 0; j < i; j++) {
@@ -533,9 +588,11 @@ export function layout(graph: Network): Layout {
             continue;
           }
           if (gap > 0.5) {
-            throw new Error(
+            fail(
               `Too low to pass over: leave ${String(clearance)} m between the levels, or join the roads at one height.`,
+              both(i, j),
             );
+            continue;
           }
         }
         const railI = kinds[i] === 'rail';
@@ -552,14 +609,17 @@ export function layout(graph: Network): Layout {
               continue;
             }
           }
-          throw new Error(
+          fail(
             'Run the track across a road segment, clear of junctions, bends and endpoints.',
+            both(i, j),
           );
+          continue;
         }
         if (railI) {
-          throw new Error('Tracks overlap. Extend a track from its endpoint or leave more space.');
+          fail('Tracks overlap. Extend a track from its endpoint or leave more space.', both(i, j));
+          continue;
         }
-        throw new Error('Roads overlap. Snap to a road to join it, or leave more space.');
+        fail('Roads overlap. Snap to a road to join it, or leave more space.', both(i, j));
       }
     }
   });

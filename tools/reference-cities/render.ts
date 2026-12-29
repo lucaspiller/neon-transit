@@ -159,7 +159,7 @@ function draw(d: DrawData): string {
     ['street', colour[1] ?? ''],
     ['avenue', colour[2] ?? ''],
     ['boulevard', colour[3] ?? ''],
-    ['arterial', colour[4] ?? ''],
+    ['sixLane', colour[4] ?? ''],
     ['bridge', '#ff4fff'],
     ['stairs', '#5dff7a'],
   ];

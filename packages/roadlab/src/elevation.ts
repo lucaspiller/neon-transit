@@ -261,6 +261,9 @@ export function checkGrades(
   graph: Network,
   samples: Station[][],
   streets: Pick<Street, 'rows' | 'fromJunction' | 'toJunction'>[],
+  fail: (message: string, where: { roads: number[] }) => void = (message) => {
+    throw new Error(message);
+  },
 ): void {
   for (const [i, profile] of profiles(graph, samples, streets).entries()) {
     if (profile.flat) continue;
@@ -273,18 +276,20 @@ export function checkGrades(
       sharpest = Math.max(sharpest, Math.abs(profile.bend(s)));
     }
     if (type === 'rail' && sharpest * railRadius > 1 + 1e-6) {
-      throw new Error(
+      fail(
         `Too sharp a change of grade: railways need vertical curves of ${String(railRadius)} m. Lengthen the segment or change the height less.`,
+        { roads: [i] },
       );
     }
     if (steepest > maxGrade(type) + 1e-6) {
       // Name the road: a new junction can steepen a ramp next to it by taking its flat part.
       const { a, b } = required(graph.roads[i]);
       const percent = (grade: number): string => `${String(Math.round(grade * 1000) / 10)}%`;
-      throw new Error(
+      fail(
         `Too steep: N${String(a + 1)} to N${String(b + 1)} would climb ${percent(steepest)}, and ${
           type === 'rail' ? 'railways' : 'roads'
         } climb at most ${percent(maxGrade(type))}. Lengthen it or change the height less.`,
+        { roads: [i] },
       );
     }
   }

@@ -244,6 +244,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@neon-transit/core@workspace:packages/core"
   dependencies:
+    "@neon-transit/roadlab": "workspace:*"
     typescript7: "npm:typescript@7.1.2"
   languageName: unknown
   linkType: soft

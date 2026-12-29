@@ -9,5 +9,8 @@
   },
   "devDependencies": {
     "typescript7": "npm:typescript@7.1.2"
+  },
+  "dependencies": {
+    "@neon-transit/roadlab": "workspace:*"
   }
 }

@@ -340,7 +340,7 @@ export function layMajorRoads(
       majorOptions,
     );
     if (line !== undefined) {
-      layLine(g, f, gate.node, target, line, StreetKind.arterial, 340, 60);
+      layLine(g, f, gate.node, target, line, StreetKind.sixLane, 340, 60);
       router.markRoad(line);
     }
   });
@@ -373,7 +373,7 @@ export function layMajorRoads(
     }
     const line = router.route(g.x[na] ?? 0, g.y[na] ?? 0, g.x[nb] ?? 0, g.y[nb] ?? 0, majorOptions);
     if (line !== undefined) {
-      layLine(g, f, na, nb, line, StreetKind.arterial, 340, 60);
+      layLine(g, f, na, nb, line, StreetKind.sixLane, 340, 60);
       router.markRoad(line);
     }
   }

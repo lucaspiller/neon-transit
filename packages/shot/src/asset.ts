@@ -1,7 +1,10 @@
-// yarn shot asset <name> [--seed N] [--sheet N | --seeds 1-20 | --turntable N | --views]
-//                        [--view beauty] [--tile 480] [--cols 5] [--pitch 25] [--out <png>]
+// yarn shot asset <name> [--seed N] [--sheet N | --seeds 1-20 | --turntable N | --views | --grid]
+//                        [--view beauty] [--tile 480] [--cols 5] [--pitch 25] [--yaw 0]
+//                        [--distance M] [--day] [--type T] [--detail D] [--out <png>]
 // Renders a generator in the asset viewer (asset.html) on WebGPU: one tile,
-// a contact sheet of seeds, a turntable of one seed, or every debug view.
+// a contact sheet of seeds, a turntable of one seed, every debug view, or
+// the viewer's grid: every detail level at night, by day and in --view
+// (wireframe unless given).
 import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -29,9 +32,10 @@ export const ASSET_VIEWS = [
 const READY_TIMEOUT_MS = 30_000;
 
 const USAGE = [
-  'usage: yarn shot asset <name> [--seed N] [--sheet N | --seeds 1-20 | --turntable N | --views]',
+  'usage: yarn shot asset <name> [--seed N] [--sheet N | --seeds 1-20 | --turntable N | --views | --grid]',
   '                              [--view beauty|albedo|emissive|normals|depth|wireframe]',
-  '                              [--tile 480] [--cols 5] [--pitch 25] [--out <png>]',
+  '                              [--tile 480] [--cols 5] [--pitch 25] [--yaw 0]',
+  '                              [--distance M] [--day] [--type T] [--detail D] [--out <png>]',
 ].join('\n');
 
 /** What the page's show() returns (see packages/game/src/asset/main.ts). */
@@ -67,12 +71,19 @@ export async function asset(args: string[]): Promise<void> {
       tile: { type: 'string' },
       cols: { type: 'string' },
       pitch: { type: 'string', default: '25' },
+      yaw: { type: 'string', default: '0' },
+      distance: { type: 'string' },
+      day: { type: 'boolean', default: false },
+      type: { type: 'string' },
+      detail: { type: 'string' },
+      grid: { type: 'boolean', default: false },
       out: { type: 'string' },
     },
   });
   const [name] = positionals;
   const modes = [values.sheet, values.seeds, values.turntable].filter((v) => v !== undefined);
-  if (name === undefined || positionals.length > 1 || modes.length + (values.views ? 1 : 0) > 1) {
+  const flags = (values.views ? 1 : 0) + (values.grid ? 1 : 0);
+  if (name === undefined || positionals.length > 1 || modes.length + flags > 1) {
     throw new Error(USAGE);
   }
   if (!(ASSET_VIEWS as readonly string[]).includes(values.view)) {
@@ -82,8 +93,38 @@ export async function asset(args: string[]): Promise<void> {
   if (!Number.isFinite(pitch) || pitch < -10 || pitch > 90) {
     throw new Error(`Bad --pitch "${values.pitch}" (expected -10 to 90 degrees)`);
   }
+  const baseYaw = Number(values.yaw);
+  if (!Number.isFinite(baseYaw)) {
+    throw new Error(`Bad --yaw "${values.yaw}" (expected degrees)`);
+  }
+  const distance = values.distance === undefined ? undefined : Number(values.distance);
+  if (distance !== undefined && !(distance > 0 && distance <= 1500)) {
+    throw new Error(`Bad --distance "${String(values.distance)}" (expected 1 to 1500 metres)`);
+  }
   const seed = parseSeed(values.seed);
   const view = values.view;
+  const extra = {
+    ...(values.type === undefined ? {} : { variant: values.type }),
+    ...(values.detail === undefined ? {} : { detail: values.detail }),
+  };
+  if (values.grid) {
+    await gridShot(
+      name,
+      {
+        asset: name,
+        seed,
+        view: view === 'beauty' ? 'wireframe' : view,
+        yaw: baseYaw,
+        pitch,
+        ...(distance === undefined ? {} : { distance }),
+        grid: true,
+        ...extra,
+      },
+      values.out,
+      started,
+    );
+    return;
+  }
 
   let shots: Shot[];
   let mode: string;
@@ -160,8 +201,11 @@ export async function asset(args: string[]): Promise<void> {
           asset: name,
           seed: shot.seed,
           view: shot.view,
-          yaw: shot.yaw,
+          yaw: baseYaw + shot.yaw,
           pitch,
+          ...(distance === undefined ? {} : { distance }),
+          day: values.day,
+          ...extra,
         });
         const result = await page.evaluate<ShowResult>(`assetPage.show(${request})`);
         results.push(result);
@@ -218,6 +262,61 @@ export async function asset(args: string[]): Promise<void> {
   if (failed.length + errors.length > 0) {
     process.exitCode = 1;
   }
+}
+
+/**
+ * One picture of the viewer's grid: every detail level as a row, drawn at
+ * night, by day and in the request's view, from one camera.
+ */
+async function gridShot(
+  name: string,
+  request: Record<string, unknown>,
+  out: string | undefined,
+  started: number,
+): Promise<void> {
+  const outPath =
+    out === undefined
+      ? resolve(REPO_ROOT, 'shots', `asset-${name}-grid.png`)
+      : resolveFromCaller(out);
+  await mkdir(dirname(outPath), { recursive: true });
+  const harness = await startHarness({ webgpu: true });
+  const errors: string[] = [];
+  let result: ShowResult & { readonly cells: readonly GridCell[] };
+  let backend: string;
+  try {
+    const page = await harness.browser.newPage({ viewport: { width: 1200, height: 1000 } });
+    page.on('pageerror', (error) => errors.push(error.message));
+    backend = await openAssetViewer(page, harness.base);
+    result = await page.evaluate(`assetPage.show(${JSON.stringify(request)})`);
+    await page.screenshot({ path: outPath });
+    await page.close();
+  } finally {
+    await harness.close();
+  }
+  const rows = new Map<string, number>();
+  for (const cell of result.cells) {
+    rows.set(cell.detail ?? name, cell.triangles);
+  }
+  const lines = [
+    `png      ${displayPath(outPath)}`,
+    `asset    ${name} (grid)`,
+    `looks    ${[...new Set(result.cells.map((c) => c.look))].join(', ')}`,
+    ...[...rows].map(([level, tris]) => `tris     ${level.padEnd(9)}${String(tris)}`),
+    `backend  ${backend}`,
+    `errors   ${String(errors.length)}`,
+    ...errors.slice(0, 3).map((e) => `  ${e.split('\n')[0] ?? ''}`),
+    `wall     ${String(Math.round(performance.now() - started))} ms`,
+  ];
+  process.stdout.write(`${lines.join('\n')}\n`);
+  if (errors.length > 0) {
+    process.exitCode = 1;
+  }
+}
+
+interface GridCell {
+  readonly detail?: string;
+  readonly look: string;
+  readonly triangles: number;
 }
 
 /** Opens asset.html with no HUD, waits for it, and returns its backend. */

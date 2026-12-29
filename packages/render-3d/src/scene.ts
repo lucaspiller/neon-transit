@@ -24,7 +24,7 @@ import { ROAD_CHUNK } from './roads.ts';
 import { RoadLayer } from './road-lod.ts';
 import { buildPartsInWorkers } from './parts.ts';
 import { BuildingLayer } from './building-layer.ts';
-import { FullTiles } from './full-tiles.ts';
+import { LazyTiles } from './lazy-tiles.ts';
 import { LampLayer } from './lamp-layer.ts';
 import { TerrainLayer } from './terrain-lod.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
@@ -162,7 +162,7 @@ export async function createCityScene(
   // Buildings, one mesh per material per tile, a level of detail per tile.
   const pools: Pool[] = [];
   const { buildings } = parts;
-  const buildingLayer = new BuildingLayer(parts.tiles, materials, geometryOf, new FullTiles(city));
+  const buildingLayer = new BuildingLayer(parts.tiles, materials, geometryOf, new LazyTiles(city));
   root.add(buildingLayer.root);
   owned.push(buildingLayer);
   triangles += buildingLayer.triangles;

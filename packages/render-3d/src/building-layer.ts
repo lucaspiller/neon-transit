@@ -6,7 +6,7 @@ import { float, mix, step, uniform, vec3 } from 'three/tsl';
 import type { BuildingTile } from './buildings.ts';
 import { TILE_DETAILS } from './buildings.ts';
 import type { PackedMesh } from './pack.ts';
-import type { FullTiles } from './full-tiles.ts';
+import type { LazyTiles } from './lazy-tiles.ts';
 import { boxDistance, DETAIL_TINT, detailLevel } from './terrain-lod.ts';
 
 /**
@@ -15,8 +15,12 @@ import { boxDistance, DETAIL_TINT, detailLevel } from './terrain-lod.ts';
  */
 const DETAIL_FROM: readonly number[] = findGenerator('tenement')?.detailFrom ?? [0];
 
-/** Full tiles kept built at most; past it, the farthest not wanted go. */
-const MAX_FULL = 8;
+/**
+ * Per level of DETAILS built later (LazyTiles), the tiles kept built at most;
+ * past it, the one wanted longest ago goes. About 5.5 MB a tile at full, 3 MB
+ * at medium.
+ */
+const KEEP: Readonly<Partial<Record<number, number>>> = { 0: 15, 1: 30 };
 
 /** Per object, its level's index in DETAILS: what the debug tint paints. */
 const DETAIL_KEY = 'detail';
@@ -24,48 +28,53 @@ const DETAIL_KEY = 'detail';
 interface Tile {
   readonly ix: number;
   readonly iy: number;
-  /** Per level of DETAILS; full only once built. */
+  /** Per level of DETAILS; medium and full only once built. */
   readonly groups: (Group | undefined)[];
   readonly box: readonly number[];
   /** The level its distance asks for, in DETAILS. */
   level: number;
-  /** The level shown: medium while full is still building. */
+  /** The level shown: the nearest built one at or coarser than `level`. */
   shown: number;
   /** From the camera, at the last update. */
   distance: number;
+  /** Per level of DETAILS, the update it was last wanted at, to let go the stalest first. */
+  readonly wanted: number[];
 }
 
 /**
  * The buildings: per tile, a group of meshes (one per material) at each of
  * DETAILS, and per tile only the level for its distance from the camera
- * shown. Medium and low come with the city; full is built for a tile when the
- * camera comes near it (FullTiles), and medium stands in till then. Every
- * level shares the city's building materials, so the overlays, hidden lots and
- * see-through reach them all. Medium until `update` is given a camera.
+ * shown. Low and lowest come with the city; medium and full are built for a
+ * tile when the camera first comes near it (LazyTiles), the next coarser
+ * level standing in till then, and kept (up to KEEP tiles) for when it comes
+ * back. Every level shares the city's building materials, so the overlays,
+ * hidden lots and see-through reach them all. Low until `update` is given a
+ * camera.
  */
 export class BuildingLayer {
   readonly root = new Group();
-  /** At the nearest level. */
+  /** At the nearest level built with the city (low). */
   readonly triangles: number;
-  /** Draws at the nearest level. */
+  /** Draws at the nearest level built with the city (low). */
   readonly drawables: number;
   private readonly tiles: Tile[] = [];
   private readonly geometries: BufferGeometry[] = [];
   private readonly tint = uniform(0);
   private readonly materials: Readonly<Record<MaterialName, AssetMaterial>>;
   private readonly geometryOf: (packed: PackedMesh) => BufferGeometry;
-  private readonly full: FullTiles | undefined;
+  private readonly lazy: LazyTiles | undefined;
+  private updates = 0;
   private readonly start = DETAILS.indexOf(TILE_DETAILS[0] ?? 'medium');
 
   constructor(
     tiles: readonly BuildingTile[],
     materials: Readonly<Record<MaterialName, AssetMaterial>>,
     geometryOf: (packed: PackedMesh) => BufferGeometry,
-    full?: FullTiles,
+    lazy?: LazyTiles,
   ) {
     this.materials = materials;
     this.geometryOf = geometryOf;
-    this.full = full;
+    this.lazy = lazy;
     this.root.name = 'buildings';
     let triangles = 0;
     let drawables = 0;
@@ -85,13 +94,23 @@ export class BuildingLayer {
       });
       const { ix, iy, box } = tile;
       const start = this.start;
-      this.tiles.push({ ix, iy, groups, box, level: start, shown: start, distance: Infinity });
+      const wanted = DETAILS.map(() => 0);
+      this.tiles.push({
+        ix,
+        iy,
+        groups,
+        box,
+        level: start,
+        shown: start,
+        distance: Infinity,
+        wanted,
+      });
     }
     this.triangles = triangles;
     this.drawables = drawables;
-    if (full !== undefined) {
-      full.onDone = (ix, iy, meshes) => {
-        this.arrive(ix, iy, meshes);
+    if (lazy !== undefined) {
+      lazy.onDone = (ix, iy, detail, meshes) => {
+        this.arrive(ix, iy, DETAILS.indexOf(detail), meshes);
       };
     }
   }
@@ -118,29 +137,37 @@ export class BuildingLayer {
     return group;
   }
 
-  /** A full tile from the worker: shown if still wanted, and the farthest unwanted let go. */
-  private arrive(ix: number, iy: number, meshes: ReadonlyMap<MaterialName, PackedMesh>): void {
+  /**
+   * A tile from the worker at a level: shown if still wanted, and past KEEP
+   * the tile at that level wanted longest ago let go (never one shown).
+   */
+  private arrive(
+    ix: number,
+    iy: number,
+    level: number,
+    meshes: ReadonlyMap<MaterialName, PackedMesh>,
+  ): void {
     const tile = this.tiles.find((t) => t.ix === ix && t.iy === iy);
-    if (tile === undefined || tile.groups[0] !== undefined) {
+    if (tile === undefined || level < 0 || tile.groups[level] !== undefined) {
       return;
     }
-    tile.groups[0] = this.group(ix, iy, 0, meshes);
+    tile.groups[level] = this.group(ix, iy, level, meshes);
     this.show(tile, tile.level);
-    const built = this.tiles.filter((t) => t.groups[0] !== undefined && t.level !== 0);
-    built.sort((a, b) => b.distance - a.distance);
-    let count = this.tiles.filter((t) => t.groups[0] !== undefined).length;
-    for (const t of built) {
-      if (count <= MAX_FULL) {
-        break;
+    const keep = KEEP[level] ?? Infinity;
+    const built = this.tiles.filter((t) => t.groups[level] !== undefined);
+    const spare = built.filter((t) => t.shown !== level);
+    spare.sort((a, b) => (a.wanted[level] ?? 0) - (b.wanted[level] ?? 0));
+    for (let i = 0; i < built.length - keep && i < spare.length; i++) {
+      const stale = spare[i];
+      if (stale !== undefined) {
+        this.drop(stale, level);
       }
-      this.drop(t);
-      count--;
     }
   }
 
-  /** Lets a tile's full level go, GPU memory and all. */
-  private drop(tile: Tile): void {
-    const group = tile.groups[0];
+  /** Lets a tile's level go, GPU memory and all. */
+  private drop(tile: Tile, level: number): void {
+    const group = tile.groups[level];
     if (group === undefined) {
       return;
     }
@@ -152,7 +179,7 @@ export class BuildingLayer {
         this.geometries.splice(this.geometries.indexOf(geometry), 1);
       }
     }
-    tile.groups[0] = undefined;
+    tile.groups[level] = undefined;
   }
 
   /** Shows a tile at a level, or the nearest built one coarser than it. */
@@ -207,28 +234,31 @@ export class BuildingLayer {
 
   /**
    * Shows each tile at the level for its distance from `eye`, city space (z
-   * up), and starts building full for the nearest tile that wants it.
+   * up), and starts building the nearest tile that wants a level not built.
    */
   update(eye: readonly [number, number, number]): void {
+    this.updates++;
     let nearest: Tile | undefined;
     for (const tile of this.tiles) {
       tile.distance = boxDistance(eye, tile.box);
       const level = detailLevel(tile.distance, tile.level, DETAIL_FROM);
       tile.level = level;
+      tile.wanted[level] = this.updates;
       this.show(tile, level);
-      if (level === 0 && tile.groups[0] === undefined) {
+      if (tile.groups[level] === undefined) {
         if (nearest === undefined || tile.distance < nearest.distance) {
           nearest = tile;
         }
       }
     }
-    if (nearest !== undefined && this.full?.idle === true) {
-      this.full.build(nearest.ix, nearest.iy);
+    const detail = nearest === undefined ? undefined : DETAILS[nearest.level];
+    if (nearest !== undefined && detail !== undefined && this.lazy?.idle === true) {
+      this.lazy.build(nearest.ix, nearest.iy, detail);
     }
   }
 
   dispose(): void {
-    this.full?.dispose();
+    this.lazy?.dispose();
     for (const geometry of this.geometries) {
       geometry.dispose();
     }

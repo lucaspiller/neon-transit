@@ -131,6 +131,7 @@ export function linkDistricts(
   centreX: ArrayLike<number>,
   centreY: ArrayLike<number>,
   height: (x: number, y: number) => number,
+  banned?: Uint8Array,
 ): void {
   const { nodes, edges } = streets;
   const around = adjacency(edges, nodes.x.length);
@@ -152,6 +153,10 @@ export function linkDistricts(
   }
   const upgrade = (e: number): number => {
     if (isStairs(streets, e)) {
+      return Infinity;
+    }
+    // A street Road Lab would not take wider stays as it is, unless it is a main road already.
+    if (banned?.[e] === 1 && (edges.kind[e] ?? 0) < StreetKind.avenue) {
       return Infinity;
     }
     const len = lengths[e] ?? 0;

@@ -100,7 +100,10 @@ function rect(x0: number, y0: number, x1: number, y1: number): Point[] {
   ];
 }
 
-/** A square of streets (10 m wide) from 50 to 150, one block, one lot on the south side. */
+/**
+ * A square of streets from 50 to 150 (pavements end 7.8 m from the centre
+ * line), one block, one lot behind the south pavement.
+ */
 const SQUARE: Spec = {
   nodes: [
     [50, 50],
@@ -115,7 +118,7 @@ const SQUARE: Spec = {
     [3, 0],
   ],
   blocks: [{ ring: rect(55, 55, 145, 145) }],
-  lots: [{ ring: rect(60, 55, 80, 75), front: 0 }],
+  lots: [{ ring: rect(60, 58, 80, 78), front: 0 }],
 };
 
 function checks(spec: Spec, check: CityCheck): string[] {
@@ -142,6 +145,27 @@ describe('validateCity', () => {
     ]);
     const twoVertexLot = { ...SQUARE, lots: [{ ring: [[60, 55] as const, [80, 55] as const] }] };
     expect(checks(twoVertexLot, 'references')).toEqual(['references: lot 0 has 2 vertices']);
+  });
+
+  test('roadlab: a square passes; a 10° fork breaks its rules, with places in city coordinates', () => {
+    expect(checks(SQUARE, 'roadlab')).toEqual([]);
+    const angle = (10 * Math.PI) / 180;
+    const tight: Spec = {
+      ...SQUARE,
+      nodes: [...SQUARE.nodes, [50 + 40 * Math.cos(angle), 50 + 40 * Math.sin(angle)]],
+      edges: [...SQUARE.edges, [0, 4]],
+    };
+    const problems = validateCity(makeCity(tight), { checks: ['roadlab'], limit: 1 });
+    const fork = problems.find((p) => p.message === 'Roads need at least 15° between approaches.');
+    expect(fork).toMatchObject({ check: 'roadlab', x: 50, y: 50 });
+    expect(fork?.places?.map((p) => `${p.kind} ${String(p.id)}`)).toEqual([
+      'node 0',
+      'road 4',
+      'road 0',
+    ]);
+    expect(fork?.places?.[2]).toMatchObject({ x: 100, y: 50 });
+    // Never cut by the limit.
+    expect(problems.length).toBeGreaterThan(1);
   });
 
   test('connected: one component passes; an island and a stairs-only link fail', () => {
@@ -286,44 +310,35 @@ describe('validateCity', () => {
     ]);
   });
 
-  test('sliver-edge: a clean square passes; short, loop, duplicate and tight-angle edges fail', () => {
+  test('sliver-edge: a clean square passes; loop and duplicate edges fail', () => {
     expect(checks(SQUARE, 'sliver-edge')).toEqual([]);
-    const short: Spec = {
-      ...SQUARE,
-      nodes: [...SQUARE.nodes, [50, 47]],
-      edges: [...SQUARE.edges, [0, 4]],
-    };
-    expect(checks(short, 'sliver-edge')).toEqual(['sliver-edge: edge 4 is 3.0 m long']);
     expect(checks({ ...SQUARE, edges: [...SQUARE.edges, [2, 2]] }, 'sliver-edge')).toEqual([
       'sliver-edge: edge 4 is a loop on node 2',
     ]);
-    expect(checks({ ...SQUARE, edges: [...SQUARE.edges, [1, 0]] }, 'sliver-edge')).toContain(
+    expect(checks({ ...SQUARE, edges: [...SQUARE.edges, [1, 0]] }, 'sliver-edge')).toEqual([
       'sliver-edge: edges 0 and 4 join the same nodes',
-    );
-    // 10° off the edge 0 -> 1 heading east.
-    const angle = (10 * Math.PI) / 180;
-    const tight: Spec = {
-      ...SQUARE,
-      nodes: [...SQUARE.nodes, [50 + 40 * Math.cos(angle), 50 + 40 * Math.sin(angle)]],
-      edges: [...SQUARE.edges, [0, 4]],
-    };
-    expect(checks(tight, 'sliver-edge')).toEqual(['sliver-edge: node 0 has streets 10.0° apart']);
+    ]);
   });
 
-  test('lot-touches-street: a lot at the kerb passes; a lot set back or in the street fails', () => {
+  test('lot-touches-street: a lot behind the pavement passes; a lot set back or on a road fails', () => {
     expect(checks(SQUARE, 'lot-touches-street')).toEqual([]);
-    const setBack = { ...SQUARE, lots: [{ ring: rect(60, 60, 80, 80), front: 0 }] };
+    const setBack = { ...SQUARE, lots: [{ ring: rect(70, 62, 90, 82), front: 0 }] };
     expect(checks(setBack, 'lot-touches-street')).toEqual([
-      'lot-touches-street: lot 0 is 5.0 m from the kerb of its front edge 0',
+      'lot-touches-street: lot 0 is 4.2 m from the pavement of its front edge 0',
     ]);
-    const intruding = { ...SQUARE, lots: [{ ring: rect(60, 52, 80, 72), front: 0 }] };
+    const intruding = { ...SQUARE, lots: [{ ring: rect(60, 55, 80, 75), front: 0 }] };
     expect(checks(intruding, 'lot-touches-street')).toEqual([
-      'lot-touches-street: lot 0 reaches 3.0 m into edge 0',
+      'lot-touches-street: lot 0 reaches 2.8 m onto edge 0',
     ]);
     // Fronts the south street but pokes into the west one.
-    const corner = { ...SQUARE, lots: [{ ring: rect(52, 55, 70, 75), front: 0 }] };
+    const side = { ...SQUARE, lots: [{ ring: rect(56, 59, 75, 78), front: 0 }] };
+    expect(checks(side, 'lot-touches-street')).toEqual([
+      'lot-touches-street: lot 0 reaches 1.8 m onto edge 3',
+    ]);
+    // A square corner across the rounded kerb where the streets meet.
+    const corner = { ...SQUARE, lots: [{ ring: rect(56, 56, 75, 75), front: 0 }] };
     expect(checks(corner, 'lot-touches-street')).toEqual([
-      'lot-touches-street: lot 0 reaches 3.0 m into edge 3',
+      'lot-touches-street: lot 0 reaches 3.6 m onto the junction at node 0',
     ]);
   });
 

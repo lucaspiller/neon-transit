@@ -1,4 +1,5 @@
 import type { City, Polygons } from '@neon-transit/core';
+import type { Point } from '@neon-transit/roadlab/math.ts';
 import { createFields, MAX_BUILD_SLOPE } from './fields.ts';
 import {
   adjacency,
@@ -12,23 +13,27 @@ import {
 import {
   BLOCK_KIND_NAMES,
   BlockKind,
+  cityRoads,
   isWater,
   LAND_USES,
   polygonCount,
   polygonRange,
-  STREET_WIDTH,
   StreetFlag,
 } from '@neon-transit/core';
 
 /**
  * Checks a generated city against the data contract and the plan's rules
  * ("the street graph is connected, every lot touches a street, no lots
- * overlap, no sliver edges, every bridge lands at both ends"). Pure: runs in
- * Node, a worker or a test. Used by `yarn citycheck` over many seeds.
+ * overlap, no sliver edges, every bridge lands at both ends"). How wide roads
+ * are, how they meet and whether they overlap is Road Lab's to judge: the
+ * `roadlab` check reports the rules its layout finds broken, and lots are
+ * measured against its road surfaces. Pure: runs in Node, a worker or a test.
+ * Used by `yarn citycheck` over many seeds.
  */
 
 export const CITY_CHECKS = [
   'references',
+  'roadlab',
   'connected',
   'planar',
   'bridge-ends',
@@ -44,26 +49,34 @@ export const CITY_CHECKS = [
 ] as const;
 export type CityCheck = (typeof CITY_CHECKS)[number];
 
+/** A street node or edge (Road Lab road) a problem concerns, and where it is in the city. */
+export interface CityPlace {
+  readonly kind: 'node' | 'road';
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+}
+
 export interface CityProblem {
   readonly check: CityCheck;
   readonly message: string;
   /** Where on the map, when the problem has a place. */
   readonly x?: number;
   readonly y?: number;
+  /** The nodes and roads a Road Lab problem names, nodes first. */
+  readonly places?: readonly CityPlace[];
 }
 
 export interface ValidateOptions {
   /** Only run these checks. `references` always runs: the others index by it. */
   readonly checks?: readonly CityCheck[];
-  /** Problems kept per check; the rest are counted in one closing problem. */
+  /** Problems kept per check, but for `roadlab`; the rest are counted in one closing problem. */
   readonly limit?: number;
 }
 
-export const MIN_EDGE_LENGTH = 6;
-export const MIN_EDGE_ANGLE_DEGREES = 15;
-/** Lots must reach within this of their front street's kerb. */
+/** Lots must reach within this of their front street's pavement. */
 export const FRONT_SLACK = 1.5;
-/** A lot may come this far into a street's half width before it intrudes. */
+/** A lot may come this far onto a road's pavement before it intrudes. */
 export const KERB_SLACK = 0.5;
 export const MIN_LOT_AREA = 40;
 export const MIN_LOT_WIDTH = 3;
@@ -89,7 +102,10 @@ export function validateCity(city: City, options: ValidateOptions = {}): CityPro
   }
   const run = (check: CityCheck): boolean =>
     options.checks === undefined || options.checks.includes(check);
-  const streets = run('planar') || run('lot-touches-street') ? new EdgeGrid(city) : undefined;
+  const streets = run('planar') ? new EdgeGrid(city) : undefined;
+  if (run('roadlab')) {
+    checkRoadLab(city, report);
+  }
   if (run('connected')) {
     checkConnected(city, report);
   }
@@ -102,8 +118,8 @@ export function validateCity(city: City, options: ValidateOptions = {}): CityPro
   if (run('sliver-edge')) {
     checkSlivers(city, report);
   }
-  if (run('lot-touches-street') && streets !== undefined) {
-    checkLotsTouchStreets(city, streets, report);
+  if (run('lot-touches-street')) {
+    checkLotsTouchStreets(city, report);
   }
   if (run('lot-overlap')) {
     checkLotOverlap(city, report);
@@ -140,12 +156,19 @@ class Report {
   }
 
   add(check: CityCheck, message: string, x?: number, y?: number): void {
-    const count = (this.counts.get(check) ?? 0) + 1;
-    this.counts.set(check, count);
+    this.push(x === undefined || y === undefined ? { check, message } : { check, message, x, y });
+  }
+
+  /** Road Lab problems are never cut: each is a place the generator has to fix. */
+  push(problem: CityProblem): void {
+    if (problem.check === 'roadlab') {
+      this.kept.push(problem);
+      return;
+    }
+    const count = (this.counts.get(problem.check) ?? 0) + 1;
+    this.counts.set(problem.check, count);
     if (count <= this.limit) {
-      this.kept.push(
-        x === undefined || y === undefined ? { check, message } : { check, message, x, y },
-      );
+      this.kept.push(problem);
     }
   }
 
@@ -313,6 +336,47 @@ function sameLength(
   const lengths = arrays.map((a) => a.length);
   if (lengths.some((length) => length !== expected)) {
     bad(`${what}: arrays have lengths ${lengths.join(', ')}, expected ${String(expected)}`);
+  }
+}
+
+// roadlab
+
+/**
+ * The rules Road Lab's layout finds broken: roads too close or overlapping,
+ * approaches under 15° apart, bends too tight for the width, grades and so on.
+ * Each keeps Road Lab's message, so the same rule groups across a city.
+ */
+function checkRoadLab(city: City, report: Report): void {
+  let problems;
+  try {
+    problems = cityRoads(city).problems;
+  } catch (error) {
+    report.add(
+      'roadlab',
+      `layout failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return;
+  }
+  const { from, to } = city.edges;
+  for (const problem of problems) {
+    const places: CityPlace[] = [
+      ...problem.nodes.map((n): CityPlace => {
+        const [x, y] = nodeAt(city, n);
+        return { kind: 'node', id: n, x, y };
+      }),
+      ...problem.roads.map((e): CityPlace => {
+        const [ax, ay] = nodeAt(city, from[e] ?? 0);
+        const [bx, by] = nodeAt(city, to[e] ?? 0);
+        return { kind: 'road', id: e, x: (ax + bx) / 2, y: (ay + by) / 2 };
+      }),
+    ];
+    const first = places[0];
+    report.push({
+      check: 'roadlab',
+      message: problem.message,
+      ...(first !== undefined && { x: first.x, y: first.y }),
+      places,
+    });
   }
 }
 
@@ -576,18 +640,14 @@ function leadsOn(
 
 // sliver-edge
 
+/** Loops and twin edges; short edges and tight angles are Road Lab's to judge. */
 function checkSlivers(city: City, report: Report): void {
   const { from, to } = city.edges;
-  const { x, y } = city.nodes;
   const seen = new Map<string, number>();
-  const around: number[][] = Array.from({ length: x.length }, () => []);
   for (let e = 0; e < from.length; e++) {
     const a = from[e] ?? 0;
     const b = to[e] ?? 0;
-    const ax = x[a] ?? 0;
-    const ay = y[a] ?? 0;
-    const bx = x[b] ?? 0;
-    const by = y[b] ?? 0;
+    const [ax, ay] = nodeAt(city, a);
     if (a === b) {
       report.add('sliver-edge', `edge ${String(e)} is a loop on node ${String(a)}`, ax, ay);
       continue;
@@ -603,87 +663,96 @@ function checkSlivers(city: City, report: Report): void {
       );
     }
     seen.set(key, e);
-    const length = Math.hypot(bx - ax, by - ay);
-    if (length < MIN_EDGE_LENGTH) {
-      report.add(
-        'sliver-edge',
-        `edge ${String(e)} is ${length.toFixed(1)} m long`,
-        (ax + bx) / 2,
-        (ay + by) / 2,
-      );
-    }
-    around[a]?.push(Math.atan2(by - ay, bx - ax));
-    around[b]?.push(Math.atan2(ay - by, ax - bx));
-  }
-  const minAngle = (MIN_EDGE_ANGLE_DEGREES * Math.PI) / 180;
-  for (let n = 0; n < around.length; n++) {
-    const angles = (around[n] ?? []).sort((p, q) => p - q);
-    if (angles.length < 2) {
-      continue;
-    }
-    let smallest = Infinity;
-    for (let i = 0; i < angles.length; i++) {
-      const next = i + 1 < angles.length ? (angles[i + 1] ?? 0) : (angles[0] ?? 0) + 2 * Math.PI;
-      smallest = Math.min(smallest, next - (angles[i] ?? 0));
-    }
-    if (smallest < minAngle) {
-      report.add(
-        'sliver-edge',
-        `node ${String(n)} has streets ${((smallest * 180) / Math.PI).toFixed(1)}° apart`,
-        ...nodeAt(city, n),
-      );
-    }
   }
 }
 
 // lot-touches-street
 
-function checkLotsTouchStreets(city: City, streets: EdgeGrid, report: Report): void {
+/** A Road Lab surface in city coordinates: a road's strip or the junction, bend or transition at a node. */
+interface RoadSurface {
+  readonly kind: 'node' | 'road';
+  readonly id: number;
+  readonly ring: readonly number[];
+  readonly box: readonly [number, number, number, number];
+}
+
+/** Road Lab's road surfaces, pavements included, flipped back to city coordinates. */
+function roadSurfaces(city: City): RoadSurface[] {
+  const { layout } = cityRoads(city);
+  const surface = (kind: 'node' | 'road', id: number, pavement: readonly Point[]): RoadSurface => {
+    const ring = pavement.flatMap((p) => [p.x, -p.y]);
+    return { kind, id, ring, box: ringBounds(ring) };
+  };
+  return [
+    ...layout.streets.map((street, road) => surface('road', road, street.pavement)),
+    ...[...layout.junctions, ...layout.bends, ...layout.transitions].map((s) =>
+      surface('node', s.node, s.pavement),
+    ),
+  ].filter((s) => s.ring.length >= 6);
+}
+
+/**
+ * Every lot reaches its front street's pavement, and none comes onto a road:
+ * measured against Road Lab's surfaces, so junction corners count too.
+ */
+function checkLotsTouchStreets(city: City, report: Report): void {
   const { lots, edges } = city;
-  const reach = Math.max(...Object.values(STREET_WIDTH)) / 2;
+  const surfaces = roadSurfaces(city);
+  const grid = new Grid(city.size, surfaces.length);
+  const atNode = new Map<number, RoadSurface[]>();
+  const ofRoad = new Map<number, RoadSurface>();
+  surfaces.forEach((s, i) => {
+    grid.insert(i, ...s.box);
+    if (s.kind === 'road') {
+      ofRoad.set(s.id, s);
+    } else {
+      atNode.set(s.id, [...(atNode.get(s.id) ?? []), s]);
+    }
+  });
   for (let lot = 0; lot < polygonCount(lots.polygons); lot++) {
     const ring = ringOf(lots.polygons, lot);
-    const front = lots.frontEdge[lot] ?? 0;
-    const [fx0, fy0, fx1, fy1] = streets.segment(front);
-    const half = halfWidth(edges.kind[front] ?? 0);
-    const gap = polygonSegmentDistance(ring, fx0, fy0, fx1, fy1);
     const [cx, cy] = ringCentre(ring);
-    if (gap > half + FRONT_SLACK) {
+    const front = lots.frontEdge[lot] ?? 0;
+    const fronts = [
+      ofRoad.get(front),
+      ...(atNode.get(edges.from[front] ?? 0) ?? []),
+      ...(atNode.get(edges.to[front] ?? 0) ?? []),
+    ].filter((s) => s !== undefined);
+    const gap = Math.min(...fronts.map((s) => ringDistance(ring, s.ring)));
+    if (gap > FRONT_SLACK) {
       report.add(
         'lot-touches-street',
-        `lot ${String(lot)} is ${(gap - half).toFixed(1)} m from the kerb of its front edge ${String(front)}`,
+        `lot ${String(lot)} is ${fmt(gap)} m from the pavement of its front edge ${String(front)}`,
         cx,
         cy,
       );
     }
     const [minX, minY, maxX, maxY] = ringBounds(ring);
-    let intruded = false;
-    streets.grid.query(minX - reach, minY - reach, maxX + reach, maxY + reach, (e) => {
-      if (intruded) {
+    let worst: { depth: number; surface: RoadSurface } | undefined;
+    grid.query(minX, minY, maxX, maxY, (i) => {
+      const s = surfaces[i];
+      if (s === undefined) {
         return;
       }
-      const [ax, ay, bx, by] = streets.segment(e);
-      const limit = halfWidth(edges.kind[e] ?? 0) - KERB_SLACK;
-      // Boxes further apart than the limit: the shapes are too.
-      if (
-        Math.min(ax, bx) >= maxX + limit ||
-        Math.max(ax, bx) <= minX - limit ||
-        Math.min(ay, by) >= maxY + limit ||
-        Math.max(ay, by) <= minY - limit
-      ) {
+      const [x0, y0, x1, y1] = s.box;
+      if (x0 > maxX || x1 < minX || y0 > maxY || y1 < minY) {
         return;
       }
-      const d = polygonSegmentDistance(ring, ax, ay, bx, by);
-      if (d < limit) {
-        intruded = true;
-        report.add(
-          'lot-touches-street',
-          `lot ${String(lot)} reaches ${(limit + KERB_SLACK - d).toFixed(1)} m into edge ${String(e)}`,
-          cx,
-          cy,
-        );
+      const depth = penetration(ring, s.ring);
+      if (depth > KERB_SLACK && depth > (worst?.depth ?? 0)) {
+        worst = { depth, surface: s };
       }
     });
+    if (worst !== undefined) {
+      const { kind, id } = worst.surface;
+      const what = kind === 'road' ? `edge ${String(id)}` : `the junction at node ${String(id)}`;
+      report.add(
+        'lot-touches-street',
+        `lot ${String(lot)} reaches ${fmt(worst.depth)} m onto ${what}`,
+        cx,
+        cy,
+      );
+    }
   }
 }
 
@@ -1236,6 +1305,64 @@ function polygonSegmentDistance(
   return best;
 }
 
+/** 0 when the rings touch or overlap; else the gap between them. */
+function ringDistance(a: readonly number[], b: readonly number[]): number {
+  if (pointInRing(b, a[0] ?? 0, a[1] ?? 0) || pointInRing(a, b[0] ?? 0, b[1] ?? 0)) {
+    return 0;
+  }
+  let best = Infinity;
+  const n = b.length / 2;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    best = Math.min(
+      best,
+      polygonSegmentDistance(a, b[i * 2] ?? 0, b[i * 2 + 1] ?? 0, b[j * 2] ?? 0, b[j * 2 + 1] ?? 0),
+    );
+  }
+  return best;
+}
+
+/**
+ * How far two rings reach into each other: the deepest vertex of either
+ * inside the other, measured to the other's boundary. 0 when apart.
+ */
+function penetration(a: readonly number[], b: readonly number[]): number {
+  let depth = 0;
+  for (const [ring, other] of [
+    [a, b],
+    [b, a],
+  ] as const) {
+    for (let i = 0; i < ring.length; i += 2) {
+      const x = ring[i] ?? 0;
+      const y = ring[i + 1] ?? 0;
+      if (pointInRing(other, x, y)) {
+        depth = Math.max(depth, boundaryDistance(other, x, y));
+      }
+    }
+  }
+  return depth;
+}
+
+function boundaryDistance(ring: readonly number[], x: number, y: number): number {
+  const n = ring.length / 2;
+  let best = Infinity;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    best = Math.min(
+      best,
+      pointSegmentDistance(
+        x,
+        y,
+        ring[i * 2] ?? 0,
+        ring[i * 2 + 1] ?? 0,
+        ring[j * 2] ?? 0,
+        ring[j * 2 + 1] ?? 0,
+      ),
+    );
+  }
+  return best;
+}
+
 function pointInRing(ring: readonly number[], x: number, y: number): boolean {
   let inside = false;
   const n = ring.length / 2;
@@ -1249,10 +1376,6 @@ function pointInRing(ring: readonly number[], x: number, y: number): boolean {
     }
   }
   return inside;
-}
-
-function halfWidth(kind: number): number {
-  return ((STREET_WIDTH[kind as keyof typeof STREET_WIDTH] as number | undefined) ?? 0) / 2;
 }
 
 function nodeAt(city: City, n: number): [number, number] {

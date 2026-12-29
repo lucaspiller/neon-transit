@@ -489,21 +489,22 @@ function drawSignals(
     const s = start ? required(rows[0]).s + 0.6 : required(rows.at(-1)).s - 0.6;
     const station = atDistance(r.curve, required(result.samples[road]), s);
     const travel = mul(station.dir, start ? -1 : 1);
-    // The incoming lanes: right of the centre (past any tram reservation), or all of a one-way.
+    // The incoming lanes: on the driver's right of the centre (past any tram reservation), or
+    // all of a one-way. Traffic keeps right, and `offset` puts the right on the positive side.
     const half = carriageHalf(r.type);
-    const inner = types[r.type].oneWay ? half : -reservationHalf(r.type);
+    const inner = types[r.type].oneWay ? -half : reservationHalf(r.type);
     const color = phaseColors[phase % phaseColors.length] ?? '#ffffff';
     const green = timing?.greens[phase];
     if (green !== undefined) {
       marks.push({
-        ...label(offset(station.p, travel, -half), `${String(green)} s`, zoom),
+        ...label(offset(station.p, travel, half), `${String(green)} s`, zoom),
         color,
         lift: roadField(graph, result, road).at,
         data: { ...data, phase: String(phase), green: String(green) },
       });
     }
     marks.push(
-      line([offset(station.p, travel, inner), offset(station.p, travel, -half)], color, 0.9, {
+      line([offset(station.p, travel, inner), offset(station.p, travel, half)], color, 0.9, {
         lift: roadField(graph, result, road).at,
         data: { ...data, phase: String(phase), road: String(road) },
       }),
@@ -548,9 +549,9 @@ export function drawPriorities(
         ? Math.min(first + signSetback, (first + last) / 2)
         : Math.max(last - signSetback, (first + last) / 2);
       const station = atDistance(r.curve, required(result.samples[road]), s);
-      // Travel toward the node, and its right-hand kerb.
+      // Travel toward the node, and the kerb on the driver's right: traffic keeps right.
       const travel = mul(station.dir, start ? -1 : 1);
-      const at = offset(station.p, travel, -(types[r.type].half + verge(r.type) / 2 + 0.6));
+      const at = offset(station.p, travel, types[r.type].half + verge(r.type) / 2 + 0.6);
       const side = offset({ x: 0, y: 0 }, travel, 1);
       const h = signSize / 2;
       const along = (a: number, b: number): Point => add(at, add(mul(travel, a), mul(side, b)));

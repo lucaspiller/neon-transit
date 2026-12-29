@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { example } from './demo.ts';
+import { drawPriorities } from './draw.ts';
 import { layout } from './geometry.ts';
 import { point } from './math.ts';
 import { addRoad, type Network, type RoadType } from './network.ts';
@@ -195,5 +196,20 @@ describe('timing', () => {
   it('counts no traffic from a one-way road leaving the junction', () => {
     const plan = timing(roads('avenue', 'oneWay'), [arm(0, 0), { road: 1, start: true, phase: 1 }]);
     expect(plan.greens[1]).toBe(12);
+  });
+});
+
+describe('signs', () => {
+  it("stand on the kerb to the driver's right: traffic keeps right", () => {
+    // The example's lane runs north from the junction at (0, 0) to (0, 55). Drivers coming in head
+    // to -y, and their right is +x, the side the lane links put their incoming lane on.
+    const graph = example();
+    const stem = graph.roads.findIndex((r) => r.type === 'lane' && r.curve[3].y === 55);
+    const sign = drawPriorities(graph, layout(graph), 1).find(
+      (mark) => mark.data?.['road'] === String(stem),
+    );
+    expect(sign?.data?.['priority']).toBe('yield');
+    const xs = sign?.kind === 'area' ? sign.polygon.map((p) => p.x) : [];
+    expect(Math.min(...xs)).toBeGreaterThan(0);
   });
 });

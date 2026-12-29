@@ -60,6 +60,8 @@ interface FrameTiming {
   readonly gpuP95Ms: number | null;
   readonly carLightGpuMs: number;
   readonly shownTriangles: number;
+  readonly shownRoadTriangles: number;
+  readonly drawnTriangles: number;
 }
 
 export interface CitySource {
@@ -280,7 +282,7 @@ export async function city(args: string[]): Promise<void> {
     `build    ${String(s.buildMs)} ms (light map ${String(s.lightMapMs)} ms, load ${String(info.city.loadMs)} ms${info.city.generateMs === null ? '' : `, generate ${String(info.city.generateMs)} ms`})`,
     ...timings.map(
       ({ view, timing: t }) =>
-        `frames   ${view.padEnd(9)} ${String(t.fps)} fps, mean ${String(t.meanMs)} ms, p95 ${String(t.p95Ms)} ms, cpu ${String(t.cpuMs)} ms, gpu ${t.gpuMs === null ? 'n/a' : `${String(t.gpuMs)} ms (p95 ${String(t.gpuP95Ms)}, car lights ${String(t.carLightGpuMs)})`}, shown ${t.shownTriangles.toLocaleString('en')} tris (${String(t.frames)})`,
+        `frames   ${view.padEnd(9)} ${String(t.fps)} fps, mean ${String(t.meanMs)} ms, p95 ${String(t.p95Ms)} ms, cpu ${String(t.cpuMs)} ms, gpu ${t.gpuMs === null ? 'n/a' : `${String(t.gpuMs)} ms (p95 ${String(t.gpuP95Ms)}, car lights ${String(t.carLightGpuMs)})`}, shown ${t.shownTriangles.toLocaleString('en')} tris (roads ${t.shownRoadTriangles.toLocaleString('en')}), drawn ${t.drawnTriangles.toLocaleString('en')} (${String(t.frames)})`,
     ),
     `backend  ${info.backend}`,
     `errors   ${String(errors.length)}`,

@@ -399,7 +399,7 @@ export class CityView {
     return this.detailTintOn;
   }
 
-  /** Debug: paint each car and terrain chunk its detail level's colour, to see where levels switch. */
+  /** Debug: paint each car, terrain chunk and road block its detail level's colour, to see where levels switch. */
   setDetailTint(on: boolean): void {
     this.detailTintOn = on;
     if (this.current !== undefined) {
@@ -415,12 +415,13 @@ export class CityView {
 
   /**
    * Triangles in what's shown now: every visible mesh, instances counted,
-   * before the camera culls anything. Walks the scene, so not every frame.
+   * before the camera culls anything; only meshes whose name starts with
+   * `prefix` if given. Walks the scene, so not every frame.
    */
-  sceneTriangles(): number {
+  sceneTriangles(prefix = ''): number {
     let triangles = 0;
     this.scene.traverseVisible((object) => {
-      if (!(object instanceof Mesh)) {
+      if (!(object instanceof Mesh) || !object.name.startsWith(prefix)) {
         return;
       }
       const geometry = object.geometry as BufferGeometry;
@@ -431,7 +432,7 @@ export class CityView {
     return Math.round(triangles);
   }
 
-  /** Picks the terrain's level of detail per chunk for where the camera is; render() does it first. */
+  /** Picks the terrain's and roads' levels of detail for where the camera is; render() does it first. */
   updateDetail(): void {
     this.current?.built.update(this.eye());
   }

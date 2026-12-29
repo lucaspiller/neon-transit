@@ -113,12 +113,12 @@ function moveTraffic(now: number): void {
     agents.setFrame(traffic.step(TRAFFIC_STEP_MS / 1000), now);
     trafficAt = now;
   }
-  agents.update(now);
+  agents.update(now, view3d.eye());
 }
 
 /** For stills: agents exactly where the last frame put them, no glide. */
 function settleTraffic(): void {
-  view3d.agents?.update(Infinity);
+  view3d.agents?.update(Infinity, view3d.eye());
 }
 
 function resize(): void {
@@ -297,7 +297,7 @@ function hud(stats: CitySceneStats, view: string): void {
     `${stats.buildings.buildings.toLocaleString('en')} buildings · ${stats.triangles.toLocaleString('en')} tris · ${String(stats.drawables)} draws · built in ${String(stats.buildMs)} ms`,
     ...(traffic === undefined ? [] : [`${String(traffic.frame.count)} made-up agents`]),
     'wheel zoom · right drag pan · left drag turn and tilt · WASD pan · Q/E turn · 1-4 views',
-    `N ${view3d.day ? 'day' : 'night'} · B ${view3d.seeThrough ? 'see-through' : 'solid'} buildings`,
+    `N ${view3d.day ? 'day' : 'night'} · B ${view3d.seeThrough ? 'see-through' : 'solid'} buildings · L car detail ${view3d.detailTint ? 'colours on' : 'colours off'}`,
   ].join('\n');
 }
 
@@ -368,7 +368,7 @@ async function start(): Promise<void> {
       view3d.setSeeThrough(on);
     },
     get agents() {
-      return view3d.agents?.stats ?? { cars: 0, walkers: 0, dropped: 0 };
+      return view3d.agents?.stats ?? { cars: 0, carsByDetail: [], walkers: 0, dropped: 0 };
     },
   };
   await show(firstView);
@@ -394,6 +394,9 @@ async function start(): Promise<void> {
         hud(built.stats, 'live');
       } else if (event.key === 'b') {
         view3d.setSeeThrough(!view3d.seeThrough);
+        hud(built.stats, 'live');
+      } else if (event.key === 'l') {
+        view3d.setDetailTint(!view3d.detailTint);
         hud(built.stats, 'live');
       }
     });

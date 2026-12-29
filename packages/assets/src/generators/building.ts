@@ -4,6 +4,7 @@ import { AssetBuilder, place } from '../kit/build.ts';
 import type { Paint, Vec3 } from '../kit/mesh.ts';
 import type { Polygon, Vec2 } from '../kit/polygon.ts';
 import { bounds, ccw, contains, edgeLength, inset, shortestEdge } from '../kit/polygon.ts';
+import { atDetail } from '../kit/detail.ts';
 import { cap, walls } from '../kit/shapes.ts';
 import { usePair } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -185,8 +186,12 @@ export function scatter(
 export function fittedGenerator(
   sample: (random: Random, seed: number) => BuildingInput,
   fit: (input: BuildingInput) => AssetBuild,
-): (seed: number) => AssetBuild {
-  return (seed) => fit(sample(new Random(seed * 7919 + 13), seed));
+): (seed: number, options?: { readonly detail?: string }) => AssetBuild {
+  // Sampled outside the detail level, so both levels get the same lot.
+  return (seed, options) => {
+    const input = sample(new Random(seed * 7919 + 13), seed);
+    return atDetail(options?.detail, () => fit(input));
+  };
 }
 
 export { AssetBuilder, place };

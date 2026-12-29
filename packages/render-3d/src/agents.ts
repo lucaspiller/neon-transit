@@ -1,12 +1,21 @@
-import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
-import { car, shapes, srgb, toGeometry } from '@neon-transit/assets';
+import type { AssetMaterial, CarType, MaterialName, Vec3 } from '@neon-transit/assets';
+import { car, CarLamp, carPaints, shapes, srgb, toGeometry } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, SEA_LEVEL, StreetIndex } from '@neon-transit/core';
-import type { BufferGeometry, InstancedBufferAttribute } from 'three/webgpu';
-import { DynamicDrawUsage, Group, InstancedMesh } from 'three/webgpu';
+import type { Node } from 'three/webgpu';
+import {
+  DynamicDrawUsage,
+  Group,
+  InstancedBufferAttribute,
+  InstancedMesh,
+  MeshBasicNodeMaterial,
+  MeshStandardNodeMaterial,
+} from 'three/webgpu';
+import { attribute, float, fract, step, uniform } from 'three/tsl';
 import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
+import { carLit } from './surfaces.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
 export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4 } as const;
@@ -44,8 +53,33 @@ export interface AgentStats {
   readonly dropped: number;
 }
 
-/** Car models: each agent keeps one, by id, so it doesn't change colour. */
-const CAR_VARIANTS = 6;
+/**
+ * Car models: each agent keeps one by id, so it doesn't change shape. A
+ * body type can appear more than once with a different seed (length,
+ * lamps). About 1 car in 12 is a taxi.
+ */
+const CAR_MODELS: readonly CarType[] = [
+  'hatch',
+  'saloon',
+  'pod',
+  'hatch',
+  'estate',
+  'saloon',
+  'taxi',
+  'hatch',
+  'van',
+  'pod',
+  'estate',
+  'saloon',
+];
+/** Slower than this, metres a second, and the brake lights are on. */
+const BRAKE_SPEED = 1.5;
+/** Brake lights over tail lights. */
+const BRAKE_GAIN = 1.8;
+/** A lit indicator over an unlit one (the asset's off level). */
+const INDICATOR_GAIN = 20;
+/** Indicator flashes a second. */
+const BLINK_HZ = 1.4;
 /** Further than this between outputs is a jump (a car out of a garage), not a drive. */
 const SNAP_DISTANCE = 40;
 /** Sine of the smallest heading change, about 6 degrees, that bends a glide. */
@@ -71,10 +105,16 @@ export class AgentLayer {
   private readonly streets: StreetIndex;
   private readonly carMeshes: InstancedMesh[][] = [];
   private readonly carMatrices: InstancedBufferAttribute[] = [];
+  /** Per variant: body colour per car (the paint mesh's carPaint attribute). */
+  private readonly carColors: InstancedBufferAttribute[] = [];
+  /** Per variant: brake (0 or 1), indicator (-1 right, 0, 1 left) and blink phase per car. */
+  private readonly carSignals: InstancedBufferAttribute[] = [];
+  private readonly carPalettes: (readonly Vec3[])[] = [];
+  private readonly clock = uniform(0);
   private readonly walkerMesh: InstancedMesh;
   private readonly perVariant: number;
   private readonly walkerCapacity: number;
-  private readonly owned: BufferGeometry[] = [];
+  private readonly owned: { dispose(): void }[] = [];
 
   // Per agent id: where it was drawn from and is going to.
   private fromX = new Float32Array(0);
@@ -89,6 +129,10 @@ export class AgentLayer {
   private bendX = new Float32Array(0);
   private bendY = new Float32Array(0);
   private kindOf = new Uint8Array(0);
+  /** Metres a second over the last output. */
+  private speedOf = new Float32Array(0);
+  /** 1 turning left, -1 right, 0 straight on. */
+  private turnOf = new Int8Array(0);
   private seenAt = new Uint32Array(0);
   private surfaceX = new Float32Array(0);
   private surfaceY = new Float32Array(0);
@@ -111,20 +155,32 @@ export class AgentLayer {
     this.streets = new StreetIndex(city);
     this.root.name = 'agents';
     // Ids spread evenly over the variants; leave room for an uneven spread.
-    this.perVariant = Math.ceil((capacity / CAR_VARIANTS) * 1.5) + 64;
+    this.perVariant = Math.ceil((capacity / CAR_MODELS.length) * 1.5) + 64;
     this.walkerCapacity = capacity;
+    const glow = carGlow(this.clock);
+    const paint = carPaint(materials.paint, carLights?.light);
 
-    for (let v = 0; v < CAR_VARIANTS; v++) {
-      const build = car(v + 1);
+    CAR_MODELS.forEach((type, v) => {
+      // White paint: each car's colour comes from its instance colour.
+      const build = car(v + 1, { type, paint: [1, 1, 1] });
       const meshes: InstancedMesh[] = [];
       let shared: InstancedBufferAttribute | undefined;
+      const colors = new InstancedBufferAttribute(new Float32Array(this.perVariant * 3), 3);
+      const signals = new InstancedBufferAttribute(new Float32Array(this.perVariant * 3), 3);
       for (const [name, mesh] of build.parts) {
         if (mesh.vertexCount === 0) {
           continue;
         }
         const geometry = toGeometry(mesh);
         this.owned.push(geometry);
-        const instanced = new InstancedMesh(geometry, materials[name].material, this.perVariant);
+        if (name === 'glow') {
+          geometry.setAttribute('carSignal', signals);
+        } else if (name === 'paint') {
+          geometry.setAttribute('carPaint', colors);
+        }
+        const material =
+          name === 'glow' ? glow : name === 'paint' ? paint : materials[name].material;
+        const instanced = new InstancedMesh(geometry, material, this.perVariant);
         if (shared === undefined) {
           // Static usage on purpose: three re-uploads a DynamicDrawUsage buffer
           // whole in every pass that draws it, and the car light pass draws these
@@ -154,8 +210,12 @@ export class AgentLayer {
       if (shared !== undefined) {
         this.carMeshes.push(meshes);
         this.carMatrices.push(shared);
+        this.carColors.push(colors);
+        this.carSignals.push(signals);
+        this.carPalettes.push(carPaints(type));
       }
-    }
+    });
+    this.owned.push(glow, paint);
 
     const body = toGeometry(shapes.box(0.5, 0.4, 1.75, { color: srgb(0x6a6e78) }));
     this.owned.push(body);
@@ -218,6 +278,8 @@ export class AgentLayer {
       const dx = x - (this.toX[id] ?? 0);
       const dy = y - (this.toY[id] ?? 0);
       const moved = continuing && dx * dx + dy * dy > 0.01;
+      // A car seen for the first time counts as moving, so it doesn't arrive braking.
+      this.speedOf[id] = continuing ? Math.hypot(dx, dy) / (this.frameGap / 1000) : BRAKE_SPEED * 2;
       const heading = moved
         ? (frame.heading?.[i] ?? Math.atan2(dy, dx))
         : continuing
@@ -240,6 +302,7 @@ export class AgentLayer {
   /** Moves every instance to where it is at `now`. Call once per rendered frame. */
   update(now: number): void {
     const alpha = this.alpha(now);
+    this.clock.value = now / 1000;
     const carCounts = new Array<number>(this.carMatrices.length).fill(0);
     const walkerArray = this.walkerMesh.instanceMatrix.array;
     let walkers = 0;
@@ -257,6 +320,7 @@ export class AgentLayer {
           continue;
         }
         writeMatrix(matrices.array, n, x, y, z, Math.cos(h), Math.sin(h));
+        this.writeLooks(v, n, id);
         carCounts[v] = n + 1;
       } else {
         if (walkers >= this.walkerCapacity) {
@@ -274,11 +338,10 @@ export class AgentLayer {
       for (const mesh of meshes) {
         mesh.count = n;
       }
-      const matrices = this.carMatrices[v];
-      if (matrices !== undefined && n > 0) {
-        matrices.clearUpdateRanges();
-        matrices.addUpdateRange(0, n * 16);
-        matrices.needsUpdate = true;
+      if (n > 0) {
+        upload(this.carMatrices[v], n * 16);
+        upload(this.carColors[v], n * 3);
+        upload(this.carSignals[v], n * 3);
       }
     });
     this.walkerMesh.count = walkers;
@@ -289,6 +352,29 @@ export class AgentLayer {
       matrices.needsUpdate = true;
     }
     this.counts = { cars, walkers, dropped };
+  }
+
+  /** A car's colour, brake lights and indicator, into slot n of its variant. */
+  private writeLooks(v: number, n: number, id: number): void {
+    const palette = this.carPalettes[v] ?? [];
+    const hash = hashId(id);
+    const paint = palette[Math.floor(hash * palette.length) % palette.length] ?? [0.02, 0.02, 0.02];
+    // Hash bits past the palette pick, for brightness and the blink phase.
+    const shade = 0.85 + 0.3 * fract1(hash * 97.13);
+    const colors = this.carColors[v]?.array;
+    if (colors !== undefined) {
+      colors[n * 3] = paint[0] * shade;
+      colors[n * 3 + 1] = paint[1] * shade;
+      colors[n * 3 + 2] = paint[2] * shade;
+    }
+    const signals = this.carSignals[v]?.array;
+    if (signals !== undefined) {
+      const stopped =
+        this.kindOf[id] === AgentKind.stuckCar || (this.speedOf[id] ?? 0) < BRAKE_SPEED;
+      signals[n * 3] = stopped ? 1 : 0;
+      signals[n * 3 + 1] = this.turnOf[id] ?? 0;
+      signals[n * 3 + 2] = fract1(hash * 31.7);
+    }
   }
 
   dispose(): void {
@@ -307,6 +393,7 @@ export class AgentLayer {
    */
   private bend(id: number, turning: boolean): void {
     this.bendX[id] = Number.NaN;
+    this.turnOf[id] = 0;
     if (!turning) {
       return;
     }
@@ -328,6 +415,7 @@ export class AgentLayer {
     if (ahead <= 0 || behind <= 0 || ahead > chord * 1.5 || behind > chord * 1.5) {
       return;
     }
+    this.turnOf[id] = cross > 0 ? 1 : -1;
     this.bendX[id] = (this.fromX[id] ?? 0) + ux * ahead;
     this.bendY[id] = (this.fromY[id] ?? 0) + uy * ahead;
   }
@@ -421,6 +509,10 @@ export class AgentLayer {
     this.surfaceX = f32(this.surfaceX);
     this.surfaceY = f32(this.surfaceY);
     this.surfaceZ = f32(this.surfaceZ);
+    this.speedOf = f32(this.speedOf);
+    const turns = new Int8Array(size);
+    turns.set(this.turnOf);
+    this.turnOf = turns;
     const kinds = new Uint8Array(size);
     kinds.set(this.kindOf);
     this.kindOf = kinds;
@@ -442,6 +534,67 @@ function lengthOf(parts: Iterable<{ readonly positions: ArrayLike<number> }>): n
     }
   }
   return front - back;
+}
+
+/**
+ * Car lamps lit per car: the asset's light, brake lights brighter while the
+ * car is stopped, and the indicator on the side it's turning, blinking.
+ */
+function carGlow(clock: Node<'float'>): MeshBasicNodeMaterial {
+  const role = attribute('facade', 'vec4').x;
+  const signal = attribute('carSignal', 'vec3');
+  const tail = step(CarLamp.tail - 0.5, role).mul(step(role, CarLamp.tail + 0.5));
+  const left = step(CarLamp.indicatorLeft - 0.5, role).mul(step(role, CarLamp.indicatorLeft + 0.5));
+  const right = step(CarLamp.indicatorRight - 0.5, role);
+  const blink = step(0.5, fract(clock.mul(BLINK_HZ).add(signal.z)));
+  const indicating = left
+    .mul(step(0.5, signal.y))
+    .add(right.mul(step(signal.y, -0.5)))
+    .mul(blink);
+  const gain = float(1)
+    .add(tail.mul(signal.x).mul(BRAKE_GAIN - 1))
+    .add(indicating.mul(INDICATOR_GAIN - 1));
+  const material = new MeshBasicNodeMaterial();
+  material.colorNode = attribute('color', 'vec3').mul(gain);
+  return material;
+}
+
+/**
+ * The city's paint, coloured per car from the carPaint attribute. Not
+ * instanceColor: other cars' headlights light the paint's colour node, and
+ * that should be the car's colour, not the white it's built with.
+ */
+function carPaint(base: AssetMaterial, cars: Node<'vec3'> | undefined): MeshStandardNodeMaterial {
+  const color = base.nodes.color.mul(attribute('carPaint', 'vec3'));
+  const material = new MeshStandardNodeMaterial();
+  material.colorNode = color;
+  material.roughnessNode = base.nodes.roughness;
+  material.metalnessNode = base.nodes.metalness;
+  material.emissiveNode =
+    cars === undefined ? base.nodes.emissive : carLit(base.nodes.emissive, color, cars);
+  return material;
+}
+
+/** Uploads the first `count` floats of an instance buffer this frame. */
+function upload(buffer: InstancedBufferAttribute | undefined, count: number): void {
+  if (buffer === undefined) {
+    return;
+  }
+  buffer.clearUpdateRanges();
+  buffer.addUpdateRange(0, count);
+  buffer.needsUpdate = true;
+}
+
+/** 0 to 1 from an agent id, the same every frame. */
+function hashId(id: number): number {
+  let h = Math.imul(id ^ 0x9e3779b9, 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4_294_967_296;
+}
+
+function fract1(x: number): number {
+  return x - Math.floor(x);
 }
 
 function isCar(kind: number): boolean {

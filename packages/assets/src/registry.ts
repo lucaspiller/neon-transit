@@ -1,10 +1,10 @@
 import type { AssetBuild } from './kit/build.ts';
 import { fittedGenerator } from './generators/building.ts';
 import { bus } from './generators/bus.ts';
-import { car } from './generators/car.ts';
+import { car, CAR_DETAILS, CAR_TYPES } from './generators/car.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
-import { streetLamp } from './generators/lamp.ts';
+import { LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
 import { busStop } from './generators/stop.ts';
 import { sampleTenement, tenement } from './generators/tenement.ts';
@@ -21,7 +21,38 @@ export interface AssetGenerator {
   readonly summary: string;
   /** Camera yaw in degrees for the default view (0 looks north at the asset's south side). */
   readonly front: number;
-  generate(seed: number): AssetBuild;
+  /** Kinds a viewer can ask for by name (a car's body type); the seed picks one otherwise. */
+  readonly variants?: readonly string[];
+  /**
+   * Detail levels, most detailed first, for drawing nearer or further from
+   * the camera. Without them the asset has one level.
+   */
+  readonly details?: readonly string[];
+  /** The level the city draws when it doesn't ask for one; one of `details`. */
+  readonly detail?: string;
+  generate(seed: number, options?: GenerateOptions): AssetBuild;
+}
+
+export interface GenerateOptions {
+  /** One of the generator's `variants`; ignored otherwise. */
+  readonly variant?: string;
+  /** One of the generator's `details`; ignored otherwise. */
+  readonly detail?: string;
+}
+
+/** A generator's detail levels, most detailed first; `[undefined]` when it has just the one. */
+export function detailsOf(generator: AssetGenerator): readonly (string | undefined)[] {
+  return generator.details ?? [undefined];
+}
+
+/** A car of the asked-for body type and detail level, else the seed's type at the city's detail. */
+function carBuild(seed: number, options?: GenerateOptions): AssetBuild {
+  const type = CAR_TYPES.find((t) => t === options?.variant);
+  const detail = CAR_DETAILS.find((d) => d === options?.detail);
+  return car(seed, {
+    ...(type === undefined ? {} : { type }),
+    ...(detail === undefined ? {} : { detail }),
+  });
 }
 
 export const GENERATORS: readonly AssetGenerator[] = [
@@ -70,9 +101,12 @@ export const GENERATORS: readonly AssetGenerator[] = [
   {
     name: 'car',
     kind: 'kit',
-    summary: 'Small city car: dark body, white headlights, red tail lights',
+    summary: 'City car: hatch, saloon, estate, van, taxi or pod',
     front: 50,
-    generate: car,
+    variants: CAR_TYPES,
+    details: CAR_DETAILS,
+    detail: 'standard',
+    generate: carBuild,
   },
   {
     name: 'stop',
@@ -86,7 +120,12 @@ export const GENERATORS: readonly AssetGenerator[] = [
     kind: 'kit',
     summary: 'Street lamp: lantern, single or double arm',
     front: 70,
-    generate: streetLamp,
+    variants: LAMP_STYLES,
+    generate: (seed, options) =>
+      streetLamp(
+        seed,
+        LAMP_STYLES.find((style) => style === options?.variant),
+      ),
   },
 ];
 

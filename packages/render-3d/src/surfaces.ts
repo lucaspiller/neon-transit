@@ -208,6 +208,11 @@ export function lightVehicles(
 ): void {
   for (const name of WALLS) {
     const { material, nodes } = materials[name];
-    material.emissiveNode = nodes.emissive.add(nodes.color.mul(cars).mul(VEHICLE_GAIN));
+    material.emissiveNode = carLit(nodes.emissive, nodes.color, cars);
   }
+}
+
+/** A vehicle surface's own glow plus other cars' headlights on its colour. */
+export function carLit(emissive: Vec3Node, color: Vec3Node, cars: Vec3Node): Vec3Node {
+  return emissive.add(color.mul(cars).mul(VEHICLE_GAIN));
 }

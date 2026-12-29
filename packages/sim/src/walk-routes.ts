@@ -38,6 +38,12 @@ export class WalkTrees {
   private readonly nodeDist: Float64Array;
   private readonly heap: MinHeap;
   private readonly scratch: Int32Array;
+  /** States the last search gave a time, so only they need clearing. */
+  private touched: number[] = [];
+  /** Per index of a full tree, 1 while a near search still needs it reached. */
+  private readonly mark: Uint8Array;
+  /** How far the last search went. */
+  private reached = 0;
 
   constructor(network: RoadNetwork, ways: Walkways) {
     this.network = network;
@@ -45,7 +51,10 @@ export class WalkTrees {
     this.stateDist = new Float64Array(2 * network.tail.length);
     this.nodeDist = new Float64Array(network.nodeCount);
     this.heap = new MinHeap(walkBlock(network));
-    this.scratch = new Int32Array(walkBlock(network));
+    this.scratch = new Int32Array(walkBlock(network)).fill(-1);
+    this.stateDist.fill(Infinity);
+    this.nodeDist.fill(Infinity);
+    this.mark = new Uint8Array(walkBlock(network));
   }
 
   /** The tree to node `target`. */
@@ -62,32 +71,73 @@ export class WalkTrees {
         ends.push(2 * p, 2 * p + 1);
         costs.push(cost, cost);
       }
-      const next = new Int32Array(walkBlock(this.network));
-      this.search(target, ends, costs, Infinity, next);
+      const next = new Int32Array(walkBlock(this.network)).fill(-1);
+      const nodes = this.search(target, ends, costs, Infinity, next);
       tree = { next, dist: Float32Array.from(this.nodeDist) };
       this.trees.set(target, tree);
+      this.clear(nodes);
     }
     return tree;
   }
 
   /**
    * The tree to a spot part way along pavements `ends`, `costs` seconds
-   * from their starts, over only what is within `reach` seconds of it.
+   * from their starts, over only what is within `reach` seconds of it, or
+   * further, out to every index of a full tree in `need` (up to `cap`).
    */
-  near(ends: readonly number[], costs: readonly number[], reach: number): NearTree {
+  near(
+    ends: readonly number[],
+    costs: readonly number[],
+    reach: number,
+    need: readonly number[] = [],
+    cap = reach,
+  ): NearTree {
     const next = this.scratch;
-    this.search(-1, ends, costs, reach, next);
-    const keys: number[] = [];
-    const values: number[] = [];
-    const N = this.network.nodeCount;
-    for (let i = 0; i < next.length; i++) {
-      const d = i < N ? (this.nodeDist[i] ?? Infinity) : (this.stateDist[i - N] ?? Infinity);
-      if (d <= reach) {
-        keys.push(i);
-        values.push(next[i] ?? -1);
+    const mark = this.mark;
+    let pending = 0;
+    for (const i of need) {
+      if (mark[i] === 0) {
+        mark[i] = 1;
+        pending++;
       }
     }
-    return { keys: Int32Array.from(keys), next: Int32Array.from(values) };
+    const nodes = this.search(-1, ends, costs, cap, next, reach, pending);
+    const out = this.reached;
+    for (const i of need) {
+      mark[i] = 0;
+    }
+    const N = this.network.nodeCount;
+    const found: number[] = [];
+    for (const v of nodes) {
+      if ((this.nodeDist[v] ?? Infinity) <= out) {
+        found.push(v);
+      }
+    }
+    for (const t of this.touched) {
+      if ((this.stateDist[t] ?? Infinity) <= out) {
+        found.push(N + t);
+      }
+    }
+    const keys = Int32Array.from(found).sort();
+    const tree = { keys, next: keys.map((i) => next[i] ?? -1) };
+    this.clear(nodes);
+    for (const t of this.touched) {
+      next[N + t] = -1;
+    }
+    for (const v of nodes) {
+      next[v] = -1;
+    }
+    return tree;
+  }
+
+  /** Back to no times, after a search that reached `nodes` and `touched`. */
+  private clear(nodes: readonly number[]): void {
+    for (const t of this.touched) {
+      this.stateDist[t] = Infinity;
+    }
+    for (const v of nodes) {
+      this.nodeDist[v] = Infinity;
+    }
   }
 
   private search(
@@ -96,19 +146,27 @@ export class WalkTrees {
     costs: readonly number[],
     reach: number,
     next: Int32Array,
-  ): void {
+    least = reach,
+    needed = 0,
+  ): number[] {
+    let pending = needed;
+    const mark = this.mark;
+    this.reached = least;
     const N = this.network.nodeCount;
     const { inStart, inEdges, tail, walkTime } = this.network;
     const { armIndex, armStart, turnStart, turn } = this.ways;
     const dist = this.stateDist;
     const nodeDist = this.nodeDist;
     const heap = this.heap;
-    dist.fill(Infinity);
-    next.fill(-1);
+    const touched: number[] = [];
+    this.touched = touched;
     heap.clear();
     ends.forEach((t, i) => {
       const cost = costs[i] ?? Infinity;
       if (cost < (dist[t] ?? Infinity)) {
+        if (dist[t] === Infinity) {
+          touched.push(t);
+        }
         dist[t] = cost;
         heap.push(cost, t);
       }
@@ -119,11 +177,24 @@ export class WalkTrees {
       if (d > reach) {
         break;
       }
+      if (d > least && pending === 0) {
+        break;
+      }
       const t = heap.pop();
       if (d > (dist[t] ?? Infinity)) {
         continue;
       }
       const v = tail[t >> 1] ?? 0;
+      if (pending > 0) {
+        // Settled: out to here, at least.
+        for (const i of [N + t, v]) {
+          if (mark[i] === 1) {
+            mark[i] = 2;
+            pending--;
+            this.reached = Math.max(this.reached, d);
+          }
+        }
+      }
       if (v === target) {
         continue;
       }
@@ -144,6 +215,9 @@ export class WalkTrees {
           const nd = d + walk + round;
           const s = 2 * p + b;
           if (nd < (dist[s] ?? Infinity)) {
+            if (dist[s] === Infinity) {
+              touched.push(s);
+            }
             dist[s] = nd;
             next[N + s] = t;
             heap.push(nd, s);
@@ -151,17 +225,30 @@ export class WalkTrees {
         }
       }
     }
-    nodeDist.fill(Infinity);
+    // Each node sets off on its quickest state; in state order, so ties go the same way every time.
+    const nodes: number[] = [];
     if (target >= 0) {
       nodeDist[target] = 0;
+      nodes.push(target);
     }
-    for (let t = 0; t < dist.length; t++) {
+    // Most of the city: every state in order; a small area: just those reached, sorted.
+    const order = touched.length * 8 > dist.length ? null : Int32Array.from(touched).sort();
+    const count = order === null ? dist.length : order.length;
+    for (let k = 0; k < count; k++) {
+      const t = order === null ? k : (order[k] ?? 0);
+      if (dist[t] === Infinity) {
+        continue;
+      }
       const v = tail[t >> 1] ?? 0;
       if (v !== target && (dist[t] ?? Infinity) < (nodeDist[v] ?? Infinity)) {
+        if (nodeDist[v] === Infinity) {
+          nodes.push(v);
+        }
         nodeDist[v] = dist[t] ?? Infinity;
         next[v] = t;
       }
     }
+    return nodes;
   }
 }
 

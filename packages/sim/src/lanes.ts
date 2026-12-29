@@ -107,6 +107,8 @@ export class StreetLanes {
   /** Per (directed edge in, directed edge out): the lane links between them, as leave, enter pairs. */
   private readonly turns = new Map<number, Int32Array>();
   private readonly connectors = new Map<string, Connector>();
+  /** Per turn (turnKey), its connectors by `turn`'s pick, for turnConnector. */
+  private readonly turnConnectors = new Map<number, Connector[]>();
 
   constructor(city: City) {
     const { network, layout } = cityRoads(city);
@@ -263,6 +265,31 @@ export class StreetLanes {
     return n === (d ^ 1)
       ? { leave: 0, enter: 0 }
       : { leave: this.lanes(d) - 1, enter: this.lanes(n) - 1 };
+  }
+
+  /** The connector for `turn(d, n, choice)`, between those lanes: the same as `connector` makes, without its string key. */
+  turnConnector(d: number, n: number, choice: number): Connector {
+    if (d < 0 || d === n) {
+      return NO_CONNECTOR;
+    }
+    const key = this.turnKey(d, n);
+    const pairs = this.turns.get(key);
+    const k =
+      pairs !== undefined && pairs.length >= 2
+        ? Math.abs(Math.trunc(choice)) % (pairs.length / 2)
+        : 0;
+    let list = this.turnConnectors.get(key);
+    if (list === undefined) {
+      list = [];
+      this.turnConnectors.set(key, list);
+    }
+    let connector = list[k];
+    if (connector === undefined) {
+      const turn = this.turn(d, n, choice);
+      connector = this.connector(d, this.right(d, turn.leave), n, this.right(n, turn.enter));
+      list[k] = connector;
+    }
+    return connector;
   }
 
   /** Every lane link from d onto n, as leave, enter pairs; empty when there is none. */

@@ -39,6 +39,8 @@ export class Zones {
   readonly frontDoor: Float64Array;
   /** Per street node: the zone whose cell it's in, or -1. Trips end at the first node in their zone. */
   readonly nodeZone: Int32Array;
+  /** Per zone: its street nodes (those with it as nodeZone), in order. */
+  readonly zoneNodes: readonly Int32Array[];
   /** Per zone: street edges with kerb spaces in the zone's cell, nearest the node first. */
   readonly kerbEdges: readonly Int32Array[];
   /** Per zone: lots of each use with their capacity, for picking destinations. */
@@ -162,6 +164,14 @@ export class Zones {
     this.nodeZone = Int32Array.from({ length: network.nodeCount }, (_, v) =>
       network.drivable[v] === 1 ? (this.zoneOfCell[cellOf(network.x(v), network.y(v))] ?? -1) : -1,
     );
+
+    const inZone: number[][] = Array.from({ length: zones }, () => []);
+    this.nodeZone.forEach((z, v) => {
+      if (z >= 0) {
+        inZone[z]?.push(v);
+      }
+    });
+    this.zoneNodes = inZone.map((list) => Int32Array.from(list));
 
     // Kerbs by zone, nearest the zone's node first.
     const kerbs: { edge: number; d: number }[][] = Array.from({ length: zones }, () => []);

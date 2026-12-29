@@ -57,6 +57,8 @@ export const CitizenFlag = {
   ditching: 8,
   /** Walking to `stop` to catch a bus, not to the destination. */
   toStop: 16,
+  /** Walking: stopped at the kerb of `crossing`, not on it yet. */
+  atKerb: 32,
 } as const;
 
 /**
@@ -108,8 +110,10 @@ export const CITIZEN_FIELDS = {
   from: Int32Array,
   /** Ticks waited to get onto a full segment. */
   wait: Int32Array,
-  /** Ticks left at a signal. */
+  /** Driving: ticks left at a signal. Walking: ticks left looking at the kerb before crossing. */
   hold: Int32Array,
+  /** Walking: their hold on the crossing they stand at or walk over (see crossings.ts), 0 for none. */
+  crossing: Int32Array,
   /** Tick the current trip began. */
   tripStart: Int32Array,
   /** Bus trips: the stop id walked to or waited at, the line id waited for, the stop id to get off at, the bus id ridden. */

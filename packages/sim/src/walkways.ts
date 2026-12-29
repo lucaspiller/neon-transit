@@ -19,11 +19,18 @@ import type { StreetLanes } from './lanes.ts';
  * they only change sides on a zebra.
  */
 
-/** A walker's drawn path: points in city space, and the deck height where on a bridge (NaN on the ground). */
+/**
+ * A walker's drawn path: points in city space, the deck height where on a
+ * bridge (NaN on the ground), and per point what is crossed on the way to it
+ * from the point before: -1 for nothing (along a pavement or round a
+ * corner), else 2 * arm, + 1 when starting on its side +1 (the kerb by the
+ * lanes leaving the node along it, so over those first).
+ */
 export interface WalkPath {
   readonly x: number[];
   readonly y: number[];
   readonly z: number[];
+  readonly cross: number[];
 }
 
 export class Walkways {
@@ -125,7 +132,7 @@ export class Walkways {
    * `next` on side `nextSide`. With no next, the path ends at the street.
    */
   path(d: number, side: number, next: number, nextSide: number): WalkPath {
-    const out: WalkPath = { x: [], y: [], z: [] };
+    const out: WalkPath = { x: [], y: [], z: [], cross: [] };
     const e = d >> 1;
     const length = this.lanes.roadLength[e] ?? 0;
     const forward = (d & 1) === 0;
@@ -178,9 +185,15 @@ export class Walkways {
           out.x.push(ax);
           out.y.push(this.apexY[base + corner] ?? 0);
           out.z.push(Number.NaN);
+          out.cross.push(-1);
         }
       }
-      this.place(out, required(this.arms[base + i]), s);
+      const d = required(this.arms[base + i]);
+      this.place(out, d, s);
+      if (i === at) {
+        // Same arm, the other side: over it.
+        out.cross[out.cross.length - 1] = 2 * d + (atSide > 0 ? 1 : 0);
+      }
       at = i;
       atSide = s;
     };
@@ -220,6 +233,7 @@ export class Walkways {
     } else {
       out.z.push(Number.NaN);
     }
+    out.cross.push(-1);
   }
 
   private pavement(e: number): number {

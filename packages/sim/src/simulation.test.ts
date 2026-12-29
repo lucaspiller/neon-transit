@@ -141,6 +141,6 @@ describe('saves', () => {
       city,
       sim: new Simulation(city, undefined, { population: 0 }).snapshot(),
     });
-    expect(() => decodeSave(text.replace('"version":7', '"version":99'))).toThrow(/version 99/);
+    expect(() => decodeSave(text.replace('"version":8', '"version":99'))).toThrow(/version 99/);
   });
 });

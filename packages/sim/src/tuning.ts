@@ -44,6 +44,8 @@ export const JAM_SPACING = 7.5;
 export const JAMMED_SPEED_SHARE = 0.35;
 /** Fixed wait at a signalled junction, for every vehicle entering it (signals cycle faster too). */
 export const SIGNAL_DELAY = 5 / MOVEMENT_SPEED;
+/** A walker at a crossing's kerb stops this long to look before stepping out, if it's clear. */
+export const KERB_LOOK = 1 / MOVEMENT_SPEED;
 /**
  * A car held at the end of a segment because the next one is full squeezes
  * on after this long anyway (MATSim's "stuck time"). Without it, rings of

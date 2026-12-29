@@ -9,6 +9,7 @@ import {
   TICKS_PER_SECOND,
 } from '@neon-transit/core';
 import type { Citizens } from './citizens.ts';
+import type { Crossings } from './crossings.ts';
 import { CitizenFlag, Phase } from './citizens.ts';
 import type { Command, TrackPick, VehicleMode } from './commands.ts';
 import { joinTram, planTramLink, trackConnection } from '@neon-transit/roadlab/tram.ts';
@@ -118,6 +119,8 @@ export interface TransitHost {
   readonly closed: Uint8Array;
   readonly tick: number;
   readonly routes: RouteTable;
+  /** Who has each pedestrian crossing: buses give way like cars. */
+  readonly crossings: Crossings;
   /** Current car speed on a directed edge for its load, m/s. */
   carSpeedOn(d: number): number;
   /**
@@ -1900,6 +1903,27 @@ export class BusNetwork {
     }
   }
 
+  /** Adds each bus driving through a junction to the crossings it passes over (see Crossings). */
+  countCrossings(crossings: Crossings): void {
+    const b = this.buses;
+    for (let i = 0; i < b.count; i++) {
+      if (b.mode[i] === BusMode.depot || (b.yard[i] ?? 0) !== 0 || (b.along[i] ?? 0) >= 0) {
+        continue;
+      }
+      const edges =
+        b.mode[i] === BusMode.line
+          ? this.lineById(b.line[i] ?? -1)?.path.edges
+          : this.trips.get(b.id[i] ?? -1)?.edges;
+      const seg = b.seg[i] ?? 0;
+      if (edges === undefined || edges.length === 0) {
+        continue;
+      }
+      const prev =
+        seg > 0 ? (edges[seg - 1] ?? -1) : b.mode[i] === BusMode.line ? (edges.at(-1) ?? -1) : -1;
+      crossings.enter(prev, edges[seg] ?? 0);
+    }
+  }
+
   private stepBus(i: number): void {
     const b = this.buses;
     const host = this.host;
@@ -2016,6 +2040,10 @@ export class BusNetwork {
       return;
     }
     const next = edges[nextSeg] ?? 0;
+    if (host.crossings.blocked(d, next)) {
+      // Giving way to walkers at or on a crossing on the way through.
+      return;
+    }
     if (
       (host.load[next] ?? 0) >= (net.capacity[next] ?? 0) &&
       next !== d &&
@@ -2028,6 +2056,7 @@ export class BusNetwork {
       }
     }
     this.moveLoad(d, next, i);
+    host.crossings.enter(d, next);
     b.seg[i] = nextSeg;
     // Through the junction first: the connector's metres count down to the next lane's start.
     // Trips out and back keep to the kerb lane.

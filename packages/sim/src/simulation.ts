@@ -34,6 +34,7 @@ import {
 } from './citizens.ts';
 import type { Command, StampedCommand } from './commands.ts';
 import { commandNumbers } from './commands.ts';
+import { Crossings, Half } from './crossings.ts';
 import { MinHeap } from './heap.ts';
 import type { Connector, LanePlace } from './lanes.ts';
 import { RoadNetwork } from './network.ts';
@@ -49,6 +50,7 @@ import {
   STUCK_PUSH,
   ZONE_SIZE,
   INITIAL_PARKED_SHARE,
+  KERB_LOOK,
   JAMMED_SPEED_SHARE,
   ROUTE_REFRESH_HOURS,
   SIGNAL_DELAY,
@@ -183,7 +185,12 @@ interface DrawPath {
   readonly z: Float64Array;
   /** Metres along the path to each point; the last is its length. */
   readonly at: Float64Array;
+  /** Per point: the arm crossed on the way to it, -1 for none (see Walkways). */
+  readonly cross: Int32Array;
 }
+
+/** Slack in metres when matching a walker's spot on their path to a kerb. */
+const KERB_EPSILON = 1e-6;
 
 export class Simulation {
   readonly city: City;
@@ -209,6 +216,15 @@ export class Simulation {
   private readonly stats: SimStats;
   private readonly pending: StampedCommand[];
   private readonly wakes = new MinHeap(1024);
+  /** Who has each pedestrian crossing; counts rebuilt every tick. */
+  private readonly crossings: Crossings;
+  /**
+   * Per citizen, derived: the segment walked and the share along it where
+   * the next kerb is (Infinity past the last), so a walker far from one
+   * needn't look at their path. Dropped when routes change their paths.
+   */
+  private readonly kerbEdge: Int32Array;
+  private readonly kerbShare: Float64Array;
   private readonly planner: Planner;
   /** The player's stops, lines and buses, and the money. */
   readonly transit: BusNetwork;
@@ -219,6 +235,7 @@ export class Simulation {
     this.zones = new Zones(city, this.network);
     const edges = this.network.edgeCount;
     this.load = new Int32Array(2 * edges);
+    this.crossings = new Crossings(2 * edges);
     if (snapshot === undefined) {
       this.tickNow = 0;
       this.rng = createRng(city.seed);
@@ -270,6 +287,8 @@ export class Simulation {
       snapshot?.transit ?? emptyTransit(START_MONEY),
     );
     this.routes = this.build(this.routeInputs);
+    this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
+    this.kerbShare = new Float64Array(this.citizens.count);
     this.planner = new Planner(this.citizens, this.zones, this.rng, () => this.routes);
     const ctz = this.citizens;
     if (snapshot === undefined) {
@@ -324,6 +343,7 @@ export class Simulation {
     if (this.rebuildNow || this.tickNow >= this.nextRouteTick) {
       this.routeInputs = this.captureRouteInputs();
       this.routes = this.build(this.routeInputs);
+      this.kerbEdge.fill(-1);
       this.stats.routeBuilds++;
       if (this.tickNow >= this.nextRouteTick) {
         this.nextRouteTick += Math.round(ROUTE_REFRESH_HOURS * TICKS_PER_HOUR);
@@ -805,6 +825,7 @@ export class Simulation {
         walk.x.push(corner.x);
         walk.y.push(corner.y);
         walk.z.push(Number.NaN);
+        walk.cross.push(-1);
       }
       const at = new Float64Array(walk.x.length);
       for (let k = 1; k < walk.x.length; k++) {
@@ -820,6 +841,7 @@ export class Simulation {
         y: Float64Array.from(walk.y),
         z: Float64Array.from(walk.z),
         at,
+        cross: Int32Array.from(walk.cross),
       };
       // Door-leg paths depend on the lot too: keep only the street ones.
       if (next >= 0) {
@@ -940,6 +962,7 @@ export class Simulation {
       get routes() {
         return sim.routes;
       },
+      crossings: this.crossings,
       carSpeedOn: (d) => this.carSpeedOn(d),
       place: (from, leave, d, enter, exit, along) =>
         this.placeVehicle(from, leave, d, enter, exit, along),
@@ -1185,6 +1208,7 @@ export class Simulation {
     // Start somewhere new each tick, so no one always loses the race for
     // the last space on a segment.
     const n = ctz.count;
+    this.countCrossings();
     const first = n > 0 ? (this.tickNow * 7919) % n : 0;
     for (let i = 0; i < n; i++) {
       const c = first + i < n ? first + i : first + i - n;
@@ -1197,6 +1221,105 @@ export class Simulation {
     }
   }
 
+  /** Rebuilds who stands at, walks over and drives over each crossing from where everyone is. */
+  private countCrossings(): void {
+    const ctz = this.citizens;
+    const x = this.crossings;
+    x.clear();
+    for (let c = 0; c < ctz.count; c++) {
+      const phase = ctz.phase[c];
+      if (phase === Phase.walk) {
+        x.hold(ctz.crossing[c] ?? 0, 1);
+      } else if (phase === Phase.drive && (ctz.along[c] ?? 0) < 0 && (ctz.edge[c] ?? -1) >= 0) {
+        x.enter(ctz.from[c] ?? -1, ctz.edge[c] ?? 0);
+      }
+    }
+    this.transit.countCrossings(x);
+  }
+
+  /**
+   * Walker c going from `from` to `to` metres along segment e this tick:
+   * how far they get. They stop at the kerb of each crossing on their drawn
+   * path, look for KERB_LOOK, and step out once no vehicle is driving over
+   * it. Vehicles wait for them meanwhile, and for the half of the road they
+   * are still to clear once past the middle (see Crossings).
+   */
+  private crossStep(c: number, e: number, from: number, to: number): number {
+    const ctz = this.citizens;
+    const length = this.network.lengthOf(e);
+    const held = ctz.crossing[c] ?? 0;
+    if (held === 0 && this.kerbEdge[c] === e && to < (this.kerbShare[c] ?? 0) * length) {
+      return to;
+    }
+    if (held !== 0 && ((ctz.flags[c] ?? 0) & CitizenFlag.atKerb) !== 0) {
+      const hold = ctz.hold[c] ?? 0;
+      if (hold > 0) {
+        ctz.hold[c] = hold - 1;
+        return from;
+      }
+      if (!this.crossings.free(held >> 2)) {
+        return from;
+      }
+      ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.atKerb;
+    }
+    const path = this.drawPath(c, e);
+    const total = path.at[path.at.length - 1] ?? 0;
+    let next = Infinity;
+    if (length > 0 && total > 0) {
+      const u0 = (from / length) * total;
+      const u1 = (to / length) * total;
+      for (let k = 1; k < path.at.length; k++) {
+        const over = path.cross[k] ?? -1;
+        if (over < 0) {
+          continue;
+        }
+        const arm = over >> 1;
+        const start = path.at[k - 1] ?? 0;
+        const end = path.at[k] ?? 0;
+        if (held !== 0 && held >> 2 === arm && u0 >= start - KERB_EPSILON && u0 < end) {
+          if (u1 < end) {
+            // On it: past the middle, only the half ahead is still theirs.
+            const ahead = (over & 1) === 1 ? Half.in : Half.out;
+            this.holdCrossing(c, 4 * arm + (u1 >= (start + end) / 2 ? ahead : Half.in | Half.out));
+            return to;
+          }
+          this.holdCrossing(c, 0);
+          continue;
+        }
+        if (start > u1) {
+          next = start / total;
+          break;
+        }
+        if (start >= u0 - KERB_EPSILON) {
+          this.holdCrossing(c, 4 * arm + (Half.in | Half.out));
+          ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.atKerb;
+          ctz.hold[c] = Math.round(KERB_LOOK * TICKS_PER_SECOND);
+          return (start / total) * length;
+        }
+      }
+    }
+    // Off any crossing; one no longer on the path (a route rebuild moved it) too.
+    this.holdCrossing(c, 0);
+    this.kerbEdge[c] = e;
+    this.kerbShare[c] = next;
+    return to;
+  }
+
+  /** Walker c's hold on a crossing becomes `hold` (see Crossings); 0 lets go. */
+  private holdCrossing(c: number, hold: number): void {
+    const ctz = this.citizens;
+    const was = ctz.crossing[c] ?? 0;
+    if (was === hold) {
+      return;
+    }
+    this.crossings.hold(was, -1);
+    this.crossings.hold(hold, 1);
+    ctz.crossing[c] = hold;
+    if (hold === 0) {
+      ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.atKerb;
+    }
+  }
+
   private walkStep(c: number): void {
     const ctz = this.citizens;
     const net = this.network;
@@ -1205,7 +1328,11 @@ export class Simulation {
     let e = ctz.edge[c] ?? -1;
     let along = ctz.along[c] ?? 0;
     if (e >= 0) {
-      along += (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * SECONDS_PER_TICK;
+      const to = along + (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * SECONDS_PER_TICK;
+      along = this.crossStep(c, e, along, to);
+    }
+    if (e < 0 || along >= net.lengthOf(e)) {
+      this.holdCrossing(c, 0);
     }
     while (e < 0 || along >= net.lengthOf(e)) {
       const carry = e < 0 ? 0 : along - net.lengthOf(e);
@@ -1286,6 +1413,10 @@ export class Simulation {
       this.giveUp(c, e, at, true);
       return;
     }
+    if (this.crossings.blocked(e, next)) {
+      // Giving way to walkers at or on a crossing on the way through.
+      return;
+    }
     let waited = 0;
     if ((this.load[next] ?? 0) >= (net.capacity[next] ?? 0)) {
       waited = (ctz.wait[c] ?? 0) + 1;
@@ -1299,6 +1430,7 @@ export class Simulation {
     }
     this.leaveEdge(e);
     this.load[next] = (this.load[next] ?? 0) + 1;
+    this.crossings.enter(e, next);
     ctz.edge[c] = next;
     ctz.from[c] = e;
     // Through the junction first: the connector's metres count down to the new lane's start.

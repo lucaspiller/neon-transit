@@ -3,7 +3,7 @@ import { example } from './demo.ts';
 import { layout } from './geometry.ts';
 import { point } from './math.ts';
 import { addRoad, type Network, type RoadType } from './network.ts';
-import { choose, priorities } from './priority.ts';
+import { choose, phases, priorities } from './priority.ts';
 
 const east = { heading: point(1, 0) };
 const west = { heading: point(-1, 0) };
@@ -91,5 +91,75 @@ describe('priorities', () => {
     };
     const graph = cross('street');
     expect(priorities(graph, layout(graph)).map((j) => j.rule)).toEqual(['equal']);
+  });
+});
+
+const none: Network = { nodes: [], roads: [], tramLanes: [], tramLinks: [] };
+const hubAt = (g: Network, x: number): number => g.nodes.findIndex((n) => n.x === x && n.y === 0);
+// An east-west main road with a road crossing it at each of `xs`, from y = -60 to 60.
+function crossings(main: RoadType, side: RoadType, xs: number[], tee = false): Network {
+  let g = addRoad(none, { p: point(-200, 0) }, { p: point(200, 0) }, main);
+  for (const x of xs) {
+    const road = g.roads.findIndex(
+      (r) =>
+        r.type === main &&
+        Math.min(r.curve[0].x, r.curve[3].x) < x &&
+        Math.max(r.curve[0].x, r.curve[3].x) > x,
+    );
+    const r = g.roads[road];
+    if (r === undefined) throw new Error('no main road there');
+    const t = (x - r.curve[0].x) / (r.curve[3].x - r.curve[0].x);
+    g = addRoad(g, { p: point(x, 0), edge: { road, t } }, { p: point(x, 60) }, side);
+    if (!tee) g = addRoad(g, { p: point(x, 0), node: hubAt(g, x) }, { p: point(x, -60) }, side);
+  }
+  return g;
+}
+const signalsOf = (g: Network): (string | undefined)[] =>
+  priorities(g, layout(g))
+    .sort((a, b) => (g.nodes[a.node]?.x ?? 0) - (g.nodes[b.node]?.x ?? 0))
+    .map((j) => j.signals);
+
+describe('traffic lights', () => {
+  it('go where two big roads cross', () => {
+    expect(signalsOf(crossings('avenue', 'avenue', [0]))).toEqual(['big roads']);
+  });
+
+  it('go where a street crosses a big road', () => {
+    expect(signalsOf(crossings('avenue', 'street', [0]))).toEqual(['crossing a big road']);
+  });
+
+  it('stay off a T, a lane crossing and two streets', () => {
+    expect(signalsOf(crossings('avenue', 'street', [0], true))).toEqual([undefined]);
+    expect(signalsOf(crossings('avenue', 'lane', [0]))).toEqual([undefined]);
+    expect(signalsOf(crossings('street', 'street', [0]))).toEqual([undefined]);
+  });
+
+  it('keep only the busier of two junctions close together', () => {
+    // 40 m apart: one set of lights. 140 m apart: both.
+    expect(signalsOf(crossings('avenue', 'street', [0, 40]))).toEqual([
+      'crossing a big road',
+      undefined,
+    ]);
+    expect(signalsOf(crossings('avenue', 'street', [-70, 70]))).toEqual([
+      'crossing a big road',
+      'crossing a big road',
+    ]);
+  });
+
+  it('stay off a junction beside a level crossing', () => {
+    const g = crossings('avenue', 'avenue', [0]);
+    const rail = addRoad(g, { p: point(20, -30) }, { p: point(20, 30) }, 'rail');
+    expect(signalsOf(rail)).toEqual([undefined]);
+  });
+});
+
+describe('phases', () => {
+  it('runs each straight pair of a crossroads together', () => {
+    expect(phases([east, north, west, south], [0, 2])).toEqual([0, 1, 0, 1]);
+    expect(phases([east, north, west, south], undefined)).toEqual([0, 1, 0, 1]);
+  });
+
+  it('gives the stem of a T its own phase', () => {
+    expect(phases([east, north, west], [0, 2])).toEqual([0, 1, 0]);
   });
 });

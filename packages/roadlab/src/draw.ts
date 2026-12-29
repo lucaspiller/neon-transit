@@ -15,6 +15,7 @@ import type { Mark } from './marks.ts';
 import type { Layout, Street, Transition } from './geometry.ts';
 import { straightLaneRanks } from './lanes.ts';
 import { priorities } from './priority.ts';
+import type { JunctionPriority } from './priority.ts';
 import type { LaneLinks, LanePort } from './lanes.ts';
 import { required, add, atDistance, frame, length, mul, offset, sub } from './math.ts';
 import type { Curve, Point, Station } from './math.ts';
@@ -443,6 +444,59 @@ export function drawGraph(
 const signSetback = 3;
 const signSize = 3.6;
 
+// One colour per signal phase: the approaches that would get green together.
+const phaseColors = ['#3ee07a', '#4fc3ff', '#ff7ad9', '#ffb347', '#c39bff'];
+
+/**
+ * A junction that should get traffic lights: a light head lying at the node, along the priority
+ * road, and a stop bar across each approach's incoming lanes in the colour of its phase.
+ */
+function drawSignals(graph: Network, result: Layout, junction: JunctionPriority): Mark[] {
+  const node = required(graph.nodes[junction.node]);
+  const lift = nodeField(graph, result, junction.node).at;
+  const data = { signals: junction.signals ?? '', node: String(junction.node) };
+  const axis = (junction.arms.find((arm) => arm.major) ?? required(junction.arms[0])).heading;
+  const side = offset({ x: 0, y: 0 }, axis, 1);
+  const box = (a: number, b: number): Point => add(node, add(mul(axis, a), mul(side, b)));
+  const marks: Mark[] = [
+    {
+      kind: 'area',
+      polygon: [box(-3.3, -1.4), box(3.3, -1.4), box(3.3, 1.4), box(-3.3, 1.4)],
+      fill: '#11161a',
+      stroke: '#f0f0f0',
+      width: 0.3,
+      lift,
+      data,
+    },
+    ...(['#ff3b30', '#ffcc00', '#34c759'] as const).map((color, i) =>
+      dot(box((i - 1) * 2.1, 0), 0.85, color, { lift, data }),
+    ),
+  ];
+  for (const { road, start, phase } of junction.arms) {
+    const r = required(graph.roads[road]);
+    if (types[r.type].oneWay && start) continue;
+    const rows = required(result.streets[road]).rows;
+    const s = start ? required(rows[0]).s + 0.6 : required(rows.at(-1)).s - 0.6;
+    const station = atDistance(r.curve, required(result.samples[road]), s);
+    const travel = mul(station.dir, start ? -1 : 1);
+    // The incoming lanes: right of the centre (past any tram reservation), or all of a one-way.
+    const half = carriageHalf(r.type);
+    const inner = types[r.type].oneWay ? half : -reservationHalf(r.type);
+    marks.push(
+      line(
+        [offset(station.p, travel, inner), offset(station.p, travel, -half)],
+        phaseColors[phase % phaseColors.length] ?? '#ffffff',
+        0.9,
+        {
+          lift: roadField(graph, result, road).at,
+          data: { ...data, phase: String(phase), road: String(road) },
+        },
+      ),
+    );
+  }
+  return marks;
+}
+
 /**
  * Junction priority as road signs laid flat on the kerb, seen from above: a yellow diamond on the
  * approaches of the priority road and a give way triangle, point toward the driver, on the rest.
@@ -457,6 +511,7 @@ export function drawPriorities(
     if (!keep(nodeKey(junction.node))) return [];
     const node = required(graph.nodes[junction.node]);
     const lift = nodeField(graph, result, junction.node).at;
+    if (junction.signals !== undefined) return drawSignals(graph, result, junction);
     if (junction.rule === 'equal') {
       return [
         dot(node, 2.2, undefined, {

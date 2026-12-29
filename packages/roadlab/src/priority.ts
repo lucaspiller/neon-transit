@@ -1,6 +1,7 @@
 import type { Layout } from './geometry.ts';
 import { cross, dot, frame, mul, required } from './math.ts';
 import type { Point } from './math.ts';
+import { types } from './network.ts';
 import type { Network, RoadType } from './network.ts';
 
 // Who gives way at a junction. One road runs through as the priority road (a diamond on its
@@ -14,17 +15,26 @@ import type { Network, RoadType } from './network.ts';
 // 3. When two through pairs tie (a plain crossroads of equal streets), nobody gets priority and
 //    the junction falls back to the right-hand rule.
 
+//
+// Some junctions should get traffic lights instead (see `signalReason`). Their priority road
+// still stands for when the lights are off, and `phase` groups the approaches that would get
+// green together: the priority road first, then the straightest pairs of what's left.
+
 export type Rule = 'major' | 'equal';
 export interface ArmPriority {
   road: number;
   start: boolean;
   heading: Point; // Outward from the node.
   major: boolean;
+  phase: number; // Arms with the same phase run together under traffic lights.
 }
+export type SignalReason = 'big roads' | 'crossing a big road' | 'five arms' | 'tram';
 export interface JunctionPriority {
   node: number;
   rule: Rule;
   arms: ArmPriority[];
+  // Set when the junction should have traffic lights, with the rule that put them there.
+  signals?: SignalReason;
 }
 
 // How much a road outranks another. Parking streets and one-way roads sit in the middle.
@@ -50,8 +60,15 @@ const tightest = (50 * Math.PI) / 180;
 const bendOf = (a: Point, b: Point): number =>
   Math.PI - Math.abs(Math.atan2(cross(a, b), dot(a, b)));
 
+// Roads of this rank or above are big: 4 lanes or wider.
+const big = 2;
+// Traffic lights closer than this along the road queue into each other: keep the busier one.
+const signalSpacing = 60;
+// Queues for lights this close to a level crossing would stand on the rails.
+const railClearance = 30;
+
 export function priorities(graph: Network, layout: Layout): JunctionPriority[] {
-  return layout.junctions.flatMap((junction): JunctionPriority[] => {
+  const found = layout.junctions.flatMap((junction): JunctionPriority[] => {
     const arms = junction.arms.flatMap(({ road, start }) => {
       const r = required(graph.roads[road]);
       if (r.type === 'rail') return [];
@@ -60,6 +77,8 @@ export function priorities(graph: Network, layout: Layout): JunctionPriority[] {
     });
     if (arms.length < 3) return [];
     const pick = choose(arms);
+    const phase = phases(arms, pick);
+    const signals = signalReason(graph, layout, junction.node, arms);
     return [
       {
         node: junction.node,
@@ -69,10 +88,127 @@ export function priorities(graph: Network, layout: Layout): JunctionPriority[] {
           start,
           heading,
           major: pick?.includes(i) ?? false,
+          phase: required(phase[i]),
         })),
+        ...(signals !== undefined && { signals }),
       },
     ];
   });
+  spaceSignals(graph, layout, found);
+  return found;
+}
+
+/**
+ * Why a junction should have traffic lights, judged from its own roads; `spaceSignals` then
+ * thins out the ones too close together.
+ * - Rail: never with a level crossing close by on an approach.
+ * - Big roads: three or more big arms, so two big roads cross or meet. Nobody can wait for a gap
+ *   across that much traffic.
+ * - Crossing a big road: a crossroads where a two-way street or bigger crosses a big road, and
+ *   has to get over all of it. A T stays give way: turning in and out is easy.
+ * - Five arms: too many approaches for anyone to follow the give way rules.
+ * - Tram: a tram link runs through the junction and needs its own phase.
+ * Lanes, slip roads and one-way feeders never count as the road crossing, so they stay give way.
+ */
+export function signalReason(
+  graph: Network,
+  layout: Layout,
+  node: number,
+  arms: { road: number; rank: number }[],
+): SignalReason | undefined {
+  const at = required(graph.nodes[node]);
+  const roads = new Set(arms.map((arm) => arm.road));
+  const nearRail = layout.crossings.some(
+    ({ road, p }) => roads.has(road) && Math.hypot(p.x - at.x, p.y - at.y) < railClearance,
+  );
+  if (nearRail) return undefined;
+  const bigArms = arms.filter((arm) => arm.rank >= big).length;
+  if (bigArms >= 3) return 'big roads';
+  const crosser = arms.some(
+    (arm) => arm.rank >= 1 && arm.rank < big && !types[required(graph.roads[arm.road]).type].oneWay,
+  );
+  if (arms.length >= 4 && bigArms >= 2 && crosser) return 'crossing a big road';
+  if (arms.length >= 5) return 'five arms';
+  const tram = graph.tramLinks.some(({ a, b }) => {
+    const end = ({ road, t }: { road: number; t: number }): number | undefined => {
+      const r = graph.roads[road];
+      return r === undefined ? undefined : t < 0.5 ? r.a : r.b;
+    };
+    return a.road !== b.road && end(a) === node && end(b) === node;
+  });
+  return tram ? 'tram' : undefined;
+}
+
+// Drops the lights of a junction that has a busier signalled junction within `signalSpacing`
+// along the road, walking on through bends. Busier: more road on its arms.
+function spaceSignals(graph: Network, layout: Layout, found: JunctionPriority[]): void {
+  const weight = (j: JunctionPriority): number =>
+    j.arms.reduce((sum, arm) => sum + rank[required(graph.roads[arm.road]).type] + 1, 0);
+  const byNode = new Map(found.map((j) => [j.node, j]));
+  const roadsAt = graph.nodes.map((): number[] => []);
+  graph.roads.forEach((road, id) => {
+    if (road.type === 'rail') return;
+    roadsAt[road.a]?.push(id);
+    roadsAt[road.b]?.push(id);
+  });
+  const lengthOf = (road: number): number => required(layout.samples[road]).at(-1)?.s ?? 0;
+  // The junctions within reach of a node along its roads.
+  const near = (from: number): number[] => {
+    const hits: number[] = [];
+    for (const first of roadsAt[from] ?? []) {
+      let [node, road, gone] = [from, first, 0];
+      for (;;) {
+        const r = required(graph.roads[road]);
+        gone += lengthOf(road);
+        node = r.a === node ? r.b : r.a;
+        if (gone >= signalSpacing || node === from) break;
+        const next = roadsAt[node] ?? [];
+        if (next.length !== 2) {
+          hits.push(node);
+          break;
+        }
+        road = required(next[0] === road ? next[1] : next[0]);
+      }
+    }
+    return hits;
+  };
+  const kept = new Set<number>();
+  const ranked = found
+    .filter((j) => j.signals !== undefined)
+    .sort((x, y) => weight(y) - weight(x) || x.node - y.node);
+  for (const j of ranked) {
+    if (near(j.node).some((other) => kept.has(other) && byNode.get(other)?.signals !== undefined)) {
+      delete j.signals;
+    } else {
+      kept.add(j.node);
+    }
+  }
+}
+
+/**
+ * Groups the arms that would get green together: the priority pair (else the straightest pair)
+ * first, then the straightest pairs of the rest, then any arm left on its own.
+ */
+export function phases(arms: { heading: Point }[], pick: [number, number] | undefined): number[] {
+  const phase = arms.map(() => -1);
+  let next = 0;
+  if (pick !== undefined) {
+    for (const k of pick) phase[k] = next;
+    next++;
+  }
+  for (;;) {
+    let best: { i: number; j: number; bend: number } | undefined;
+    for (let i = 0; i < arms.length; i++) {
+      for (let j = i + 1; j < arms.length; j++) {
+        if (phase[i] !== -1 || phase[j] !== -1) continue;
+        const bend = bendOf(required(arms[i]).heading, required(arms[j]).heading);
+        if (bend <= throughBend && (best === undefined || bend < best.bend)) best = { i, j, bend };
+      }
+    }
+    if (best === undefined) break;
+    phase[best.i] = phase[best.j] = next++;
+  }
+  return phase.map((p) => (p === -1 ? next++ : p));
 }
 
 /** The two arms that make up the priority road, or none when the right-hand rule applies. */

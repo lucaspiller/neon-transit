@@ -23,12 +23,14 @@ import {
   Vector3,
 } from 'three/webgpu';
 import { abs, attribute, float, fract, mix, oneMinus, smoothstep, time, uniform } from 'three/tsl';
+import type { InstancedBufferAttribute } from 'three/webgpu';
 import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
 import type { Triangles } from './depot-shed.ts';
 import { buildShed, DOOR_WIDTH, fitShed } from './depot-shed.ts';
 import type { RailTrack } from './rails.ts';
 import { railMesh } from './rails.ts';
+import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
 
 /**
@@ -174,6 +176,11 @@ const SNAP_DISTANCE = 60;
 const BUS_LENGTH = 12;
 /** A tram car's length, metres, joint to joint (the sim's TRAM_CAR_LENGTH). */
 const TRAM_CAR_LENGTH = 8;
+/** Body widths, metres, for their blob shadows by day. */
+const BUS_WIDTH = 2.55;
+const TRAM_WIDTH = 2.65;
+/** How far a bus's or tram car's blob shadow reaches past its body, metres. */
+const VEHICLE_SHADOW_SPREAD = 1;
 /** Cars per tram; the sim's tramCars holds this many per vehicle. */
 const TRAM_CARS = 4;
 /** Tram fleets are kept apart from bus fleets under this key offset. */
@@ -245,6 +252,9 @@ export class TransitLayer {
   private readonly railMaterial: MeshBasicNodeMaterial;
   private draft: Mesh | undefined;
   private rings: InstancedMesh | undefined;
+  /** Blob shadows under buses and tram cars, by day: one per fleet (per tram car kind). */
+  private readonly shadows = new Set<InstancedMesh>();
+  private dayOn = false;
   private ghost: Group | undefined;
   private readonly ghostMeshes: Mesh[] = [];
   private shelters: InstancedMesh[] = [];
@@ -455,6 +465,38 @@ export class TransitLayer {
     return [lerp(g.fx, g.tx, alpha), lerp(g.fy, g.ty, alpha), lerp(g.fz, g.tz, alpha)];
   }
 
+  /** Day: blob shadows under buses and tram cars. Night has none. */
+  get day(): boolean {
+    return this.dayOn;
+  }
+
+  set day(on: boolean) {
+    this.dayOn = on;
+    for (const mesh of this.shadows) {
+      mesh.visible = on;
+    }
+  }
+
+  /** A fleet's blob shadows, on its matrices; removed with the fleet's meshes. */
+  private shadowFor(
+    length: number,
+    width: number,
+    matrices: InstancedBufferAttribute,
+    capacity: number,
+  ): InstancedMesh {
+    const shape = blob(length, width, VEHICLE_SHADOW_SPREAD, VEHICLE_SHADOW_LIFT);
+    const mesh = shadowMesh(shape, matrices, capacity);
+    mesh.visible = this.dayOn;
+    // The fleet's meshes are dropped with their geometry; the material goes with it.
+    mesh.addEventListener('removed', () => {
+      this.shadows.delete(mesh);
+      shape.material.dispose();
+    });
+    this.shadows.add(mesh);
+    this.root.add(mesh);
+    return mesh;
+  }
+
   /** Moves the buses to `now`. */
   update(now: number): void {
     const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
@@ -604,6 +646,9 @@ export class TransitLayer {
         this.root.add(instanced);
       }
       const first = meshes[0];
+      if (first !== undefined && end !== 'joint') {
+        meshes.push(this.shadowFor(TRAM_CAR_LENGTH, TRAM_WIDTH, first.instanceMatrix, count));
+      }
       if (
         this.carLights !== undefined &&
         first !== undefined &&
@@ -1081,6 +1126,9 @@ export class TransitLayer {
       this.root.add(instanced);
     }
     const first = meshes[0];
+    if (first !== undefined) {
+      meshes.push(this.shadowFor(BUS_LENGTH, BUS_WIDTH, first.instanceMatrix, capacity));
+    }
     if (this.carLights !== undefined && first !== undefined) {
       // Headlights and taillights on the road, moving with the bus.
       const splats = new InstancedMesh(

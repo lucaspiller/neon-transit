@@ -231,6 +231,7 @@ export class CityView {
     this.current?.built.setDay(on);
     if (this.current !== undefined) {
       this.current.agents.day = on;
+      this.current.transit.day = on;
     }
   }
 

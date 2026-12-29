@@ -19,24 +19,12 @@ import {
   InstancedMesh,
   MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
-  PlaneGeometry,
 } from 'three/webgpu';
-import {
-  abs,
-  attribute,
-  float,
-  fract,
-  mix,
-  pow,
-  smoothstep,
-  step,
-  uniform,
-  uv,
-  vec3,
-} from 'three/tsl';
+import { attribute, float, fract, mix, step, uniform } from 'three/tsl';
 import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
+import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { carLit } from './surfaces.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
@@ -128,19 +116,14 @@ const MIN_BEND = 0.1;
 const SURFACE_REFRESH = 8;
 /** How far an agent can be from a street's centre line and still be on it. */
 const ON_STREET = 7;
-/**
- * By day, a soft dark blob under every car and walker: no shadow map, one
- * flat quad each, two draws in all. Metres: length and width of the car's
- * blob, a walker's across, and how far above the street they float, so a car
- * on a slope (drawn level) doesn't bury its own.
- */
-const CAR_SHADOW_LENGTH = 6;
-const CAR_SHADOW_WIDTH = 3;
-const CAR_SHADOW_LIFT = 0.15;
-const WALKER_SHADOW = 1.1;
+/** Blob shadows by day (see shadows.ts), metres: a car's body and how far its blob reaches past it. */
+const CAR_BODY_LENGTH = 4.6;
+const CAR_BODY_WIDTH = 1.9;
+const CAR_SHADOW_SPREAD = 0.6;
+/** A walker's footprint across, its blob's reach past it, and its lift. */
+const WALKER_FOOT = 0.45;
+const WALKER_SHADOW_SPREAD = 0.35;
 const WALKER_SHADOW_LIFT = 0.04;
-/** Darkness at a blob's middle, 0 to 1. */
-const SHADOW_DARKNESS = 0.55;
 
 /** One car model at one detail level: its meshes and the per-car buffers they share. */
 interface CarBatch {
@@ -251,29 +234,16 @@ export class AgentLayer {
     this.root.add(this.walkerMesh);
     carLights?.add(this.lights);
 
-    const shadow = shadowMaterial();
-    const carBlob = new PlaneGeometry(CAR_SHADOW_LENGTH, CAR_SHADOW_WIDTH).translate(
-      0,
-      0,
-      CAR_SHADOW_LIFT,
-    );
-    const walkerBlob = new PlaneGeometry(WALKER_SHADOW, WALKER_SHADOW).translate(
-      0,
-      0,
-      WALKER_SHADOW_LIFT,
-    );
-    this.owned.push(shadow, carBlob, walkerBlob);
-    this.carShadows = new InstancedMesh(carBlob, shadow, capacity);
+    const carBlob = blob(CAR_BODY_LENGTH, CAR_BODY_WIDTH, CAR_SHADOW_SPREAD, VEHICLE_SHADOW_LIFT);
+    const walkerBlob = blob(WALKER_FOOT, WALKER_FOOT, WALKER_SHADOW_SPREAD, WALKER_SHADOW_LIFT);
+    for (const shape of [carBlob, walkerBlob]) {
+      this.owned.push(shape.geometry, shape.material);
+    }
+    this.carShadows = shadowMesh(carBlob, undefined, capacity);
     this.carShadows.name = 'car-shadows';
-    this.walkerShadows = new InstancedMesh(walkerBlob, shadow, capacity);
-    this.walkerShadows.instanceMatrix = this.walkerMesh.instanceMatrix;
+    this.walkerShadows = shadowMesh(walkerBlob, this.walkerMesh.instanceMatrix, capacity);
     this.walkerShadows.name = 'walker-shadows';
     for (const mesh of [this.carShadows, this.walkerShadows]) {
-      mesh.count = 0;
-      mesh.frustumCulled = false;
-      mesh.visible = false;
-      // After the road's own see-through coats, which would otherwise paint over them.
-      mesh.renderOrder = 1;
       this.root.add(mesh);
     }
   }
@@ -766,23 +736,6 @@ function carPaint(
 }
 
 /** Uploads the first `count` floats of an instance buffer this frame. */
-/**
- * A soft black rounded rectangle filling its quad: dark out to about where
- * a car's body ends, then fading to nothing at the quad's edge.
- */
-function shadowMaterial(): MeshBasicNodeMaterial {
-  const material = new MeshBasicNodeMaterial();
-  const d = abs(uv().sub(0.5).mul(2));
-  const corner = pow(pow(d.x, 4).add(pow(d.y, 4)), 0.25);
-  material.colorNode = vec3(0, 0, 0);
-  material.opacityNode = float(1)
-    .sub(smoothstep(0.6, 1, corner))
-    .mul(SHADOW_DARKNESS);
-  material.transparent = true;
-  material.depthWrite = false;
-  return material;
-}
-
 function upload(buffer: InstancedBufferAttribute | undefined, count: number): void {
   if (buffer === undefined) {
     return;

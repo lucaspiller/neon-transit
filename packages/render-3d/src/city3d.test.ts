@@ -8,7 +8,7 @@ import { buildLot, chooseArchetype, fitLot, lotRing, lotSeed } from './fit.ts';
 import { lampPools, placeLamps } from './lamps.ts';
 import { buildLightMap } from './lightmap.ts';
 import { buildRoads } from './roads.ts';
-import { buildTerrain } from './terrain.ts';
+import { buildTerrain, TERRAIN_STEPS } from './terrain.ts';
 
 let city: City;
 beforeAll(() => {
@@ -94,10 +94,20 @@ describe('city geometry', () => {
 
   test('roads and terrain are well-formed meshes', () => {
     const terrain = buildTerrain(city);
-    const vertices = terrain.positions.length / 3;
-    expect(terrain.index.length % 3).toBe(0);
-    expect(terrain.index.every((i) => i < vertices)).toBe(true);
-    expect(terrain.positions.every(Number.isFinite)).toBe(true);
+    expect(terrain.length).toBeGreaterThan(1);
+    for (const chunk of terrain) {
+      const vertices = chunk.positions.length / 3;
+      expect(chunk.levels.length).toBe(TERRAIN_STEPS.length);
+      for (const index of chunk.levels) {
+        expect(index.length % 3).toBe(0);
+        expect(index.every((i) => i < vertices)).toBe(true);
+      }
+      // Each coarser level has fewer triangles.
+      for (let level = 1; level < chunk.levels.length; level++) {
+        expect(chunk.levels[level]?.length).toBeLessThan(chunk.levels[level - 1]?.length ?? 0);
+      }
+      expect(chunk.positions.every(Number.isFinite)).toBe(true);
+    }
   });
 
   test('every road coat is plain finite triangles', () => {

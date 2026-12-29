@@ -399,11 +399,12 @@ export class CityView {
     return this.detailTintOn;
   }
 
-  /** Debug: paint each car its detail level's colour, to see where levels switch. */
+  /** Debug: paint each car and terrain chunk its detail level's colour, to see where levels switch. */
   setDetailTint(on: boolean): void {
     this.detailTintOn = on;
     if (this.current !== undefined) {
       this.current.agents.detailTint = on;
+      this.current.built.setDetailTint(on);
     }
   }
 
@@ -430,8 +431,14 @@ export class CityView {
     return Math.round(triangles);
   }
 
+  /** Picks the terrain's level of detail per chunk for where the camera is; render() does it first. */
+  updateDetail(): void {
+    this.current?.built.update(this.eye());
+  }
+
   /** Draws a frame: the car light map, then the scene. */
   render(): void {
+    this.updateDetail();
     const { info } = this.renderer;
     info.autoReset = false;
     info.reset();

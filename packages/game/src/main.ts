@@ -15,8 +15,8 @@ import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
 import { CityView, ground } from './city/view.ts';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
-import type { Command, DepotView } from '@neon-transit/sim';
-import { depotSite, SERVICE_PERIOD_NAMES } from '@neon-transit/sim';
+import type { Command, DepotView, TrackPick, VehicleMode } from '@neon-transit/sim';
+import { depotSite, SERVICE_PERIOD_NAMES, trackDirection, trackPickAt } from '@neon-transit/sim';
 import { DraftPlanner } from './draft-route.ts';
 import type { Rider } from './fleet.ts';
 import { fleetIndex, fleetOf, linesOf } from './fleet.ts';
@@ -32,7 +32,7 @@ import { rectOf } from './place.ts';
 import { installTooltips } from './tooltip.ts';
 import type { Periods } from './service.ts';
 import { stepBaseHeadway, stepPeriodHeadway, stepProfile, toggleOwnPeriods } from './service.ts';
-import type { ToolHit, ToolName } from './tools.ts';
+import type { ToolHit, ToolName, TrackMode } from './tools.ts';
 import { TOOL_NAMES, Tools } from './tools.ts';
 
 /** The map from above, or the city in 3D. Both draw the same simulation. */
@@ -140,6 +140,8 @@ interface CursorHit {
   readonly y: number;
   readonly z: number | null;
   readonly street: { edge: number; t: number; x: number; y: number; side: 1 | -1 } | null;
+  /** The Track tool's: the track lane under the point. */
+  readonly track?: TrackPick | null;
 }
 
 declare global {
@@ -176,6 +178,10 @@ const loadFile = element('#load-file', HTMLInputElement);
 const speedButtons = [...document.querySelectorAll<HTMLButtonElement>('#speeds button')];
 const modeButtons = [...document.querySelectorAll<HTMLButtonElement>('#modes button')];
 const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('#tools button')];
+const trackModeRow = element('#track-modes', HTMLDivElement);
+const trackModeButtons = [...trackModeRow.querySelectorAll<HTMLButtonElement>('button')];
+const vehicleRow = element('#vehicles', HTMLDivElement);
+const vehicleButtons = [...vehicleRow.querySelectorAll<HTMLButtonElement>('button')];
 const moneyText = element('#money', HTMLDivElement);
 const hintText = element('#hint', HTMLDivElement);
 const noticeBox = element('#notices', HTMLDivElement);
@@ -256,6 +262,26 @@ const TOOL_HINTS: Readonly<Record<ToolName, string>> = {
   line: 'Click stops in order · Enter or the last again to finish; buses come back round · Esc drops it',
   close: 'Click a street to close it to cars, shift-click to open it',
   depot: 'Click a big lot on a main street to make it a depot · shift-click a depot to close it',
+  track: 'Track · lay: click a lane to lay track along it, one way · shift-click takes it up',
+};
+
+/** The Track tool's hint, step by step as in Road Lab. */
+function trackHint(): string {
+  if (tools.trackMode === 'lay') {
+    return TOOL_HINTS.track;
+  }
+  const start = tools.trackStart;
+  if (start === undefined) {
+    return 'Track · link, step 1 of 2: click a lane where it runs into a junction';
+  }
+  const way = currentCity === undefined ? 1 : trackDirection(currentCity, start.road, start.lane);
+  return `Track · link, step 2 of 2: click the lane to turn onto (from street ${String(start.road)}, ${way > 0 ? 'with' : 'against'} it) · Esc drops it`;
+}
+
+/** The Line and Depot tools' hint for trams. */
+const TRAM_HINTS: Partial<Record<ToolName, string>> = {
+  line: 'Tram line: click stops in order on laid track · trams only take linked track · Enter finishes',
+  depot: 'Tram depot: click a big lot on a street with track · trams leave and come back by track',
 };
 
 window.neonTransit = {
@@ -335,7 +361,7 @@ window.neonTransit = {
       mode === 'city' && city3d !== undefined && currentCity !== undefined
         ? city3d.toScreen(x, y, ground(currentCity, x, y))
         : (view?.worldToScreen(x, y) ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 });
-    clickTool({ x, y, street: snap(x, y) }, shift, at);
+    clickTool({ x, y, street: snap(x, y), track: trackAt(x, y) }, shift, at);
   },
   key(key) {
     sendCommands(tools.key(key));
@@ -489,7 +515,18 @@ function showToolState(): void {
   for (const button of toolButtons) {
     button.classList.toggle('active', button.dataset['tool'] === tools.tool);
   }
-  hintText.textContent = TOOL_HINTS[tools.tool];
+  hintText.textContent =
+    tools.tool === 'track'
+      ? trackHint()
+      : ((tools.vehicle === 'tram' ? TRAM_HINTS[tools.tool] : undefined) ?? TOOL_HINTS[tools.tool]);
+  trackModeRow.hidden = tools.tool !== 'track';
+  for (const button of trackModeButtons) {
+    button.classList.toggle('active', button.dataset['trackMode'] === tools.trackMode);
+  }
+  vehicleRow.hidden = tools.tool !== 'line' && tools.tool !== 'depot';
+  for (const button of vehicleButtons) {
+    button.classList.toggle('active', button.dataset['vehicle'] === tools.vehicle);
+  }
   dirty = true;
 }
 
@@ -1003,7 +1040,15 @@ function pick(px: number, py: number): CursorHit | undefined {
   if (point === undefined) {
     return undefined;
   }
-  return { ...point, street: snap(point.x, point.y) };
+  return { ...point, street: snap(point.x, point.y), track: trackAt(point.x, point.y) };
+}
+
+/** With the Track tool: the lane under (x, y). Others don't pay for the pick. */
+function trackAt(x: number, y: number): TrackPick | null {
+  if (tools.tool !== 'track' || currentCity === undefined) {
+    return null;
+  }
+  return trackPickAt(currentCity, x, y) ?? null;
 }
 
 /** The street point under (x, y), and which kerb (x, y) is on: where a stop placed there goes. */
@@ -1368,7 +1413,10 @@ window.addEventListener('keydown', (event) => {
   }
   // Esc: a tool's own step back first, then following, then the front panel.
   const toolBusy =
-    tools.tool === 'line' || tools.inserting !== undefined || tools.pickingFor !== undefined;
+    tools.tool === 'line' ||
+    tools.inserting !== undefined ||
+    tools.pickingFor !== undefined ||
+    tools.trackStart !== undefined;
   if (event.key === 'Escape' && !toolBusy && following !== undefined) {
     stopFollowing();
     showToolState();
@@ -1391,6 +1439,18 @@ window.addEventListener('keydown', (event) => {
 for (const button of toolButtons) {
   button.addEventListener('click', () => {
     setTool(button.dataset['tool'] as ToolName);
+  });
+}
+for (const button of trackModeButtons) {
+  button.addEventListener('click', () => {
+    tools.setTrackMode(button.dataset['trackMode'] as TrackMode);
+    showToolState();
+  });
+}
+for (const button of vehicleButtons) {
+  button.addEventListener('click', () => {
+    tools.setVehicle(button.dataset['vehicle'] as VehicleMode);
+    showToolState();
   });
 }
 

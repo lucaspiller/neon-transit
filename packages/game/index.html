@@ -31,6 +31,21 @@
         <button type="button" data-tool="line" title="Lines (3)">Line</button>
         <button type="button" data-tool="close" title="Close streets (4)">Close</button>
         <button type="button" data-tool="depot" title="Depots (5)">Depot</button>
+        <button type="button" data-tool="track" title="Tram track (6)">Track</button>
+      </div>
+      <div class="row" id="track-modes" hidden>
+        <button type="button" data-track-mode="lay" class="active" title="Lay one lane, one way">
+          Lay track
+        </button>
+        <button type="button" data-track-mode="link" title="Join two lanes through a junction">
+          Link tracks
+        </button>
+      </div>
+      <div class="row" id="vehicles" hidden>
+        <button type="button" data-vehicle="bus" class="active">Bus</button>
+        <button type="button" data-vehicle="tram" title="Tram lines run on laid track only">
+          Tram
+        </button>
       </div>
       <div class="row" id="modes">
         <button type="button" data-mode="map" class="active">Map</button>

@@ -1,0 +1,212 @@
+import { Matrix4 } from 'three';
+import { rotateX, signPaint } from '../components.ts';
+import type { AssetBuild } from '../kit/build.ts';
+import { AssetBuilder, place } from '../kit/build.ts';
+import type { Paint } from '../kit/mesh.ts';
+import { roundRect } from '../kit/polygon.ts';
+import { box, cylinder, extrude } from '../kit/shapes.ts';
+import { HEX, light, scale, srgb } from '../palette.ts';
+import { Random } from '../random.ts';
+import { LINE_COLORS } from './bus.ts';
+
+/** Which end of the tram a car is: a cab at the front, at the back, or neither. */
+export type TramEnd = 'front' | 'rear' | 'middle';
+
+export interface TramCarOptions {
+  readonly seed: number;
+  readonly lineColor?: number;
+  readonly end?: TramEnd;
+  /** Metres, joint to joint; 8 for the game's trams. */
+  readonly length?: number;
+}
+
+export interface TramOptions {
+  readonly seed: number;
+  readonly lineColor?: number;
+  /** Cars, articulated; 4 for the game's trams. */
+  readonly cars?: number;
+  readonly carLength?: number;
+  /** Metres between car middles: a car and a joint. */
+  readonly spacing?: number;
+}
+
+const WIDTH = 2.4;
+const HEIGHT = 3.4;
+const CLEARANCE = 0.35;
+
+/** Turns an extrusion along z into one along x, as for the bus. */
+const ALONG_X = new Matrix4().set(0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1);
+
+/**
+ * One car of an articulated low-floor tram, facing +x, centred on the
+ * origin at rail level. The cab ends get a raked windscreen, head and tail
+ * lights and the destination sign; every car gets a lit window band, a
+ * pair of doors on the right (-y), a pantograph-free roof pod, the line
+ * colour as a glowing stripe and a bogie under its middle. Drawn once per
+ * car so the game can bend a tram at its joints.
+ */
+export function tramCar(options: TramCarOptions): AssetBuild {
+  const random = new Random(options.seed);
+  const b = new AssetBuilder();
+  const length = options.length ?? 8;
+  const end = options.end ?? 'middle';
+  const lineHex = options.lineColor ?? random.pick(LINE_COLORS);
+  const half = length / 2;
+  const bodyH = HEIGHT - CLEARANCE;
+  const cabFront = end === 'front';
+  const cabRear = end === 'rear';
+
+  // Body, light grey with the livery low down.
+  const shell: Paint = { color: scale(srgb(0xd9dee6), random.range(0.18, 0.28)) };
+  const section = roundRect(WIDTH, bodyH, 0.32, 3);
+  b.add(
+    'paint',
+    extrude(section, length, shell, { bevel: cabFront || cabRear ? 0.4 : 0.05, bevelBottom: true }),
+    place(-half, 0, CLEARANCE + bodyH / 2).multiply(ALONG_X),
+  );
+  b.add(
+    'rubber',
+    box(length - 0.2, WIDTH + 0.02, 0.3, { color: srgb(HEX.rubber) }),
+    place(0, 0, CLEARANCE),
+  );
+
+  // Window band, both sides.
+  const interior = light(random.pick([0xfff1d6, 0xd8f2ff, 0xffe6c2]), random.range(0.45, 0.7));
+  const bandZ = CLEARANCE + 1.25;
+  const bandH = 1.25;
+  const bandLength = length - 0.9;
+  const pillar: Paint = { color: scale(srgb(HEX.metal), 0.7) };
+  for (const side of [-1, 1]) {
+    const y = side * (WIDTH / 2 + 0.005);
+    b.add('glow', box(bandLength, 0.02, bandH, { color: interior }), place(0, y, bandZ));
+    const panes = Math.max(2, Math.round(bandLength / random.range(1.6, 2.1)));
+    for (let i = 0; i <= panes; i++) {
+      const x = -bandLength / 2 + (i * bandLength) / panes;
+      b.add('rubber', box(0.1, 0.04, bandH, pillar), place(x, y, bandZ));
+    }
+  }
+
+  // A double door on the right of each car.
+  const doorX = random.range(-0.4, 0.4);
+  const y = -(WIDTH / 2 + 0.012);
+  b.add('rubber', box(1.4, 0.03, 2.45, { color: srgb(HEX.rubber) }), place(doorX, y, CLEARANCE));
+  for (const dx of [-0.32, 0.32]) {
+    b.add(
+      'glow',
+      box(0.6, 0.035, 2.2, { color: scale(interior, 0.6) }),
+      place(doorX + dx, y, CLEARANCE + 0.12),
+    );
+  }
+
+  // Cabs: windscreen, destination sign, head or tail lights.
+  const destColor = random.pick([0xffa63d, 0xffffff, 0xb4ff2b]);
+  for (const [cab, sign] of [
+    [cabFront, 1],
+    [cabRear, -1],
+  ] as const) {
+    if (!cab) {
+      continue;
+    }
+    const face = sign * (half + 0.005);
+    b.add(
+      'glass',
+      box(0.04, WIDTH - 0.35, 1.7, { color: srgb(HEX.glass) }),
+      place(face, 0, CLEARANCE + 1.1),
+    );
+    b.add(
+      'sign',
+      box(0.05, WIDTH - 0.6, 0.28, signPaint(light(destColor, 4), 0.2, random.seed())),
+      place(face + sign * 0.02, 0, HEIGHT - 0.5),
+    );
+    for (const side of [-1, 1]) {
+      b.add(
+        'glow',
+        box(0.05, 0.3, 0.16, { color: sign > 0 ? light(HEX.led, 8) : light(0xff1a2a, 5) }),
+        place(face + sign * 0.01, side * (WIDTH / 2 - 0.35), CLEARANCE + 0.45),
+      );
+    }
+  }
+  if (cabFront) {
+    b.light({
+      position: [half + 1.5, 0, 0.8],
+      color: light(HEX.led, 1),
+      intensity: 150,
+      range: 20,
+    });
+  }
+
+  // Livery: a glowing stripe under the windows, and one on the roof.
+  const stripeZ = CLEARANCE + random.range(0.4, 0.55);
+  for (const side of [-1, 1]) {
+    b.add(
+      'glow',
+      box(length - 0.3, 0.02, 0.12, { color: light(lineHex, 4) }),
+      place(0, side * (WIDTH / 2 + 0.01), stripeZ),
+    );
+  }
+  b.add(
+    'glow',
+    box(length * 0.7, 0.18, 0.02, { color: light(lineHex, 2.5) }),
+    place(0, 0, HEIGHT + 0.005),
+  );
+  // Roof equipment on alternate cars, and the rest now and then.
+  if (end !== 'middle' || random.chance(0.5)) {
+    const podLength = random.range(2, 3.4);
+    b.add(
+      'paint',
+      extrude(
+        roundRect(podLength, 1.6, 0.25, 2),
+        0.35,
+        { color: scale(shell.color, 1.4) },
+        { bevel: 0.08 },
+      ),
+      place(random.range(-0.8, 0.8), 0, HEIGHT),
+    );
+  }
+
+  // One bogie under the middle: four small wheels.
+  const tyre: Paint = { color: srgb(HEX.rubber) };
+  const hub: Paint = { color: srgb(0x5a5f66) };
+  for (const x of [-0.9, 0.9]) {
+    for (const side of [-1, 1]) {
+      const at = place(x, side * (WIDTH / 2 - 0.4), 0.35).multiply(rotateX((side * Math.PI) / 2));
+      b.add('metal', cylinder(0.35, 0.15, hub, 12), at);
+    }
+  }
+  b.add('rubber', box(2.6, WIDTH - 0.5, 0.25, tyre), place(0, 0, 0.3));
+  return b.build();
+}
+
+/**
+ * A whole articulated tram, straight, facing +x and centred on the
+ * origin: `cars` cars with dark bellows at the joints. For pictures; the
+ * game draws the cars one by one.
+ */
+export function tram(options: TramOptions): AssetBuild {
+  const random = new Random(options.seed);
+  const cars = options.cars ?? 4;
+  const carLength = options.carLength ?? 8;
+  const spacing = options.spacing ?? 8.6;
+  const lineColor = options.lineColor ?? random.pick(LINE_COLORS);
+  const seed = random.seed();
+  const b = new AssetBuilder();
+  const first = ((cars - 1) * spacing) / 2;
+  for (let c = 0; c < cars; c++) {
+    const end: TramEnd = c === 0 ? 'front' : c === cars - 1 ? 'rear' : 'middle';
+    b.include(
+      tramCar({ seed: seed + c, lineColor, end, length: carLength }),
+      place(first - c * spacing, 0, 0),
+    );
+  }
+  // Bellows between cars.
+  for (let c = 0; c < cars - 1; c++) {
+    b.add(
+      'rubber',
+      box(spacing - carLength + 0.1, WIDTH - 0.3, HEIGHT - CLEARANCE - 0.3, {
+        color: srgb(HEX.rubber),
+      }),
+      place(first - (c + 0.5) * spacing, 0, CLEARANCE + 0.15),
+    );
+  }
+  return b.build();
+}

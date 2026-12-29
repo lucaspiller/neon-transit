@@ -16,6 +16,7 @@ const BUDGET: Record<string, number> = {
   house: 1000,
   shed: 2000,
   bus: 2000,
+  tram: 5000,
   // Drawn thousands of times: keep it a few boxes.
   car: 300,
   stop: 1000,
@@ -30,6 +31,7 @@ const HEIGHT: Record<string, [number, number]> = {
   house: [4, 15],
   shed: [7, 40],
   bus: [3, 3.6],
+  tram: [3.4, 4],
   car: [1.3, 1.6],
   stop: [2.5, 3.5],
   lamp: [4, 12],

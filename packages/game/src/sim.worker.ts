@@ -77,6 +77,8 @@ function postOutput(): void {
     message.busCondition.buffer,
     message.busMode.buffer,
     message.busDepot.buffer,
+    message.busTram.buffer,
+    message.tramCars.buffer,
     message.stopGaveUp.buffer,
     ...FLEET_KEYS.map((key) => message[key].buffer),
   ]);

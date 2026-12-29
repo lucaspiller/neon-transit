@@ -573,6 +573,7 @@ export class BusNetwork {
     this.tram = new TramTrack(this.host.network, track);
     this.meets.clear();
     this.replanAll();
+    this.changed();
   }
 
   private laneCost(road: number, lane: number): number {
@@ -1242,7 +1243,9 @@ export class BusNetwork {
   private tramWay(
     from: readonly { lane: number; along: number }[],
     to: readonly number[],
-  ): { edges: Int32Array; track: Int16Array; seconds: number; along: number; to: number } | undefined {
+  ):
+    | { edges: Int32Array; track: Int16Array; seconds: number; along: number; to: number }
+    | undefined {
     const net = this.host.network;
     const time = this.freeTime('tram');
     let best:
@@ -1818,11 +1821,7 @@ export class BusNetwork {
   step(): void {
     this.dispatch();
     const b = this.buses;
-    let parked = 0;
     for (let i = 0; i < b.count; i++) {
-      if (b.mode[i] === BusMode.depot) {
-        parked++;
-      }
       this.stepBus(i);
     }
     if (b.count > 0) {
@@ -2910,7 +2909,9 @@ export class BusNetwork {
       h.number(this.track.links.length);
       for (const { a, b } of this.track.links) {
         for (const p of [a, b]) {
-          h.number(p.road).number(p.lane ?? -1).number(p.t);
+          h.number(p.road)
+            .number(p.lane ?? -1)
+            .number(p.t);
         }
       }
     }

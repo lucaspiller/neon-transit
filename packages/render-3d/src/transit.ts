@@ -1,5 +1,6 @@
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
-import { bus, busStop, srgb, toGeometry } from '@neon-transit/assets';
+import type { TramEnd } from '@neon-transit/assets';
+import { bus, busStop, srgb, toGeometry, tramCar } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, polygonRange, SEA_LEVEL } from '@neon-transit/core';
 import { routeLine, streetLanes } from '@neon-transit/sim';
@@ -27,6 +28,8 @@ import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
 import type { Triangles } from './depot-shed.ts';
 import { buildShed, DOOR_WIDTH, fitShed } from './depot-shed.ts';
+import type { RailTrack } from './rails.ts';
+import { railMesh } from './rails.ts';
 import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
 
 /**
@@ -78,6 +81,8 @@ export interface TransitFrame {
           readonly gateY: number;
         }[]
       | undefined;
+    /** Tram track laid, drawn as rails. */
+    readonly track?: RailTrack | undefined;
   };
   /** Per stop in transit.stops order: people waiting. */
   readonly stopWaiting: Uint16Array;
@@ -89,6 +94,13 @@ export interface TransitFrame {
   readonly busZ: Float32Array;
   readonly busHeading: Float32Array;
   readonly busLine: Int32Array;
+  /** 1 for a tram; buses when missing. */
+  readonly busTram?: Uint8Array | undefined;
+  /**
+   * Per vehicle, its cars as x, y, z, heading each (the sim's tramCars):
+   * a tram is drawn car by car so it bends at its joints.
+   */
+  readonly tramCars?: Float32Array | undefined;
 }
 
 /** A line being drawn: straight between its stops so far. */
@@ -161,6 +173,12 @@ const DRAFT_DASH = 5;
 const SNAP_DISTANCE = 60;
 /** Bus length, metres: the model and its light splats. */
 const BUS_LENGTH = 12;
+/** A tram car's length, metres, joint to joint (the sim's TRAM_CAR_LENGTH). */
+const TRAM_CAR_LENGTH = 8;
+/** Cars per tram; the sim's tramCars holds this many per vehicle. */
+const TRAM_CARS = 4;
+/** Tram fleets are kept apart from bus fleets under this key offset. */
+const TRAM_KEY = 1 << 20;
 /** The shelter stands this far back from the street edge, metres. */
 const SHELTER_SETBACK = 0.4;
 /** Depots: white like the stop rings, the picked one pink, the Depot tool's lot yellow. */
@@ -193,12 +211,17 @@ interface Glide {
   th: number;
   line: number;
   seen: number;
+  /** A tram's cars, from and to (x, y, z, heading each); undefined for a bus. */
+  cf?: Float32Array;
+  ct?: Float32Array;
 }
 
 /** One line's buses: the bus model in its livery, a mesh per material sharing one matrix buffer. */
 interface Fleet {
   readonly meshes: InstancedMesh[];
   readonly capacity: number;
+  /** A tram fleet's: per kind of car (front, middle, rear), its meshes, sharing a matrix buffer. */
+  readonly cars?: readonly InstancedMesh[][];
 }
 
 export class TransitLayer {
@@ -214,6 +237,8 @@ export class TransitLayer {
   private readonly ringGeometry = new RingGeometry(0.78, 1, 32);
   private readonly shelterModel: AssetBuild;
   private routes: Mesh | undefined;
+  private rails: Mesh | undefined;
+  private readonly railMaterial: MeshBasicNodeMaterial;
   private draft: Mesh | undefined;
   private rings: InstancedMesh | undefined;
   private ghost: Group | undefined;
@@ -288,6 +313,11 @@ export class TransitLayer {
     this.draftMaterial.depthTest = false;
     this.draftMaterial.transparent = true;
     this.draftMaterial.opacity = 0.9;
+    this.railMaterial = new MeshBasicNodeMaterial();
+    this.railMaterial.colorNode = attribute('color', 'vec3');
+    this.railMaterial.polygonOffset = true;
+    this.railMaterial.polygonOffsetFactor = -2;
+    this.railMaterial.polygonOffsetUnits = -4;
     this.ringMaterial = new MeshBasicNodeMaterial();
     this.ringMaterial.side = DoubleSide;
     this.ringMaterial.polygonOffset = true;
@@ -321,6 +351,7 @@ export class TransitLayer {
     if (frame.transit.version !== this.version) {
       this.version = frame.transit.version;
       this.buildRoutes(frame);
+      this.buildRails(frame);
       this.buildStops(frame);
       this.buildDepots(frame);
     }
@@ -433,15 +464,20 @@ export class TransitLayer {
       );
     }
     for (const [, g] of this.glides) {
-      const fleet = this.fleets.get(g.line);
+      const key = g.ct === undefined ? g.line : TRAM_KEY + g.line;
+      const fleet = this.fleets.get(key);
       if (fleet === undefined) {
         continue;
       }
-      const slot = used.get(g.line) ?? 0;
+      const slot = used.get(key) ?? 0;
       if (slot >= fleet.capacity) {
         continue;
       }
-      used.set(g.line, slot + 1);
+      used.set(key, slot + 1);
+      if (g.ct !== undefined && fleet.cars !== undefined) {
+        this.placeTram(g, fleet.cars, slot, alpha);
+        continue;
+      }
       const h = g.fh + angleTo(g.fh, g.th) * alpha;
       this.turn.setFromAxisAngle(this.up, h);
       this.at.set(lerp(g.fx, g.tx, alpha), lerp(g.fy, g.ty, alpha), lerp(g.fz, g.tz, alpha));
@@ -451,13 +487,18 @@ export class TransitLayer {
     }
     for (const [line, fleet] of this.fleets) {
       const count = used.get(line) ?? 0;
-      for (const mesh of fleet.meshes) {
-        mesh.count = count;
-      }
-      const first = fleet.meshes[0];
-      if (first !== undefined) {
-        first.instanceMatrix.needsUpdate = true;
-      }
+      const kinds = fleet.cars ?? [fleet.meshes];
+      kinds.forEach((meshes, kind) => {
+        // A tram has TRAM_CARS - 2 middle cars and one of each cab.
+        const per = fleet.cars !== undefined && kind === 1 ? TRAM_CARS - 2 : 1;
+        for (const mesh of meshes) {
+          mesh.count = count * per;
+        }
+        const first = meshes[0];
+        if (first !== undefined) {
+          first.instanceMatrix.needsUpdate = true;
+        }
+      });
     }
     for (const door of this.doors) {
       let busy = false;
@@ -470,7 +511,98 @@ export class TransitLayer {
     }
   }
 
+  /** Tram `slot`'s cars, each between its from and to place: the cab first, then the middles, then the rear cab. */
+  private placeTram(g: Glide, cars: readonly InstancedMesh[][], slot: number, alpha: number): void {
+    const from = g.cf ?? g.ct;
+    const to = g.ct;
+    if (from === undefined || to === undefined) {
+      return;
+    }
+    for (let c = 0; c < TRAM_CARS; c++) {
+      const o = 4 * c;
+      const fh = from[o + 3] ?? 0;
+      this.turn.setFromAxisAngle(this.up, fh + angleTo(fh, to[o + 3] ?? 0) * alpha);
+      this.at.set(
+        lerp(from[o] ?? 0, to[o] ?? 0, alpha),
+        lerp(from[o + 1] ?? 0, to[o + 1] ?? 0, alpha),
+        lerp(from[o + 2] ?? 0, to[o + 2] ?? 0, alpha),
+      );
+      this.matrix.compose(this.at, this.turn, this.one);
+      const kind = c === 0 ? 0 : c === TRAM_CARS - 1 ? 2 : 1;
+      const index = kind === 1 ? slot * (TRAM_CARS - 2) + c - 1 : slot;
+      cars[kind]?.[0]?.setMatrixAt(index, this.matrix);
+    }
+  }
+
+  /** The laid track as rails, rebuilt when the network changes. */
+  private buildRails(frame: TransitFrame): void {
+    this.rails?.removeFromParent();
+    this.rails?.geometry.dispose();
+    this.rails = undefined;
+    const track = frame.transit.track;
+    if (track === undefined || track.lanes.length === 0) {
+      return;
+    }
+    this.rails = railMesh(this.city, track, this.railMaterial);
+    this.root.add(this.rails);
+  }
+
+  /** The tram cars in a line's livery, a set of meshes per kind of car, with room for `needed` trams. */
+  private tramFleetFor(line: number, colour: number, needed: number): Fleet | undefined {
+    const key = TRAM_KEY + line;
+    const existing = this.fleets.get(key);
+    if (existing !== undefined && existing.capacity >= needed) {
+      return existing;
+    }
+    for (const mesh of existing?.meshes ?? []) {
+      mesh.removeFromParent();
+      mesh.geometry.dispose();
+    }
+    const capacity = Math.max(4, Math.ceil(needed * 1.5));
+    const ends: readonly TramEnd[] = ['front', 'middle', 'rear'];
+    const cars = ends.map((end) => {
+      const count = end === 'middle' ? capacity * (TRAM_CARS - 2) : capacity;
+      const build = tramCar({ seed: 7, lineColor: colour, end, length: TRAM_CAR_LENGTH });
+      const meshes: InstancedMesh[] = [];
+      for (const [name, mesh] of build.parts) {
+        if (mesh.vertexCount === 0) {
+          continue;
+        }
+        const instanced = new InstancedMesh(toGeometry(mesh), this.materials[name].material, count);
+        const first = meshes[0];
+        if (first !== undefined) {
+          instanced.instanceMatrix = first.instanceMatrix;
+        }
+        instanced.count = 0;
+        instanced.frustumCulled = false;
+        instanced.name = `tram-${String(line)}-${end}-${name}`;
+        meshes.push(instanced);
+        this.root.add(instanced);
+      }
+      const first = meshes[0];
+      if (this.carLights !== undefined && first !== undefined && end !== 'middle') {
+        const splats = new InstancedMesh(
+          carLightGeometry(TRAM_CAR_LENGTH),
+          this.carLights.material,
+          count,
+        );
+        splats.instanceMatrix = first.instanceMatrix;
+        splats.count = 0;
+        splats.frustumCulled = false;
+        splats.name = `tram-${String(line)}-${end}-light`;
+        meshes.push(splats);
+        this.lights.add(splats);
+      }
+      return meshes;
+    });
+    const fleet: Fleet = { meshes: cars.flat(), capacity, cars };
+    this.fleets.set(key, fleet);
+    return fleet;
+  }
+
   dispose(): void {
+    this.rails?.geometry.dispose();
+    this.railMaterial.dispose();
     this.clearStops();
     this.clearFleets();
     this.clearDepots();
@@ -951,17 +1083,25 @@ export class TransitLayer {
     const stamp = this.frameNumber;
 
     const perLine = new Map<number, number>();
+    const tram = (i: number): boolean => frame.busTram?.[i] === 1 && frame.tramCars !== undefined;
     for (let i = 0; i < frame.busCount; i++) {
       const line = frame.busLine[i] ?? -1;
-      perLine.set(line, (perLine.get(line) ?? 0) + 1);
+      const key = tram(i) ? TRAM_KEY + line : line;
+      perLine.set(key, (perLine.get(key) ?? 0) + 1);
     }
     const colours = new Map(frame.transit.lines.map((l) => [l.id, l.colour]));
     colours.set(-1, NO_LINE);
-    for (const [line, count] of perLine) {
-      this.fleetFor(line, colours.get(line) ?? 0xffffff, count);
+    for (const [key, count] of perLine) {
+      if (key >= TRAM_KEY - 1) {
+        const line = key - TRAM_KEY;
+        this.tramFleetFor(line, colours.get(line) ?? 0xffffff, count);
+      } else {
+        this.fleetFor(key, colours.get(key) ?? 0xffffff, count);
+      }
     }
     for (const line of [...this.fleets.keys()]) {
-      if (!perLine.has(line) || !colours.has(line)) {
+      const own = line >= TRAM_KEY - 1 ? line - TRAM_KEY : line;
+      if (!perLine.has(line) || !colours.has(own)) {
         for (const mesh of this.fleets.get(line)?.meshes ?? []) {
           mesh.removeFromParent();
           mesh.geometry.dispose();
@@ -977,12 +1117,33 @@ export class TransitLayer {
       const z = (frame.busZ[i] ?? 0) + STREET_LIFT;
       const h = frame.busHeading[i] ?? 0;
       const line = frame.busLine[i] ?? -1;
+      const cars = tram(i)
+        ? frame.tramCars?.slice(4 * TRAM_CARS * i, 4 * TRAM_CARS * (i + 1))
+        : undefined;
+      if (cars !== undefined) {
+        for (let c = 0; c < TRAM_CARS; c++) {
+          cars[4 * c + 2] = (cars[4 * c + 2] ?? 0) + STREET_LIFT;
+        }
+      }
       const g = this.glides.get(id);
       if (
         g?.seen === stamp - 1 &&
         g.line === line &&
+        (g.ct !== undefined) === (cars !== undefined) &&
         Math.hypot(x - g.tx, y - g.ty) < SNAP_DISTANCE
       ) {
+        if (g.ct !== undefined && cars !== undefined) {
+          const from = g.cf ?? g.ct;
+          const now = new Float32Array(from.length);
+          for (let o = 0; o < now.length; o += 4) {
+            now[o] = lerp(from[o] ?? 0, g.ct[o] ?? 0, alpha);
+            now[o + 1] = lerp(from[o + 1] ?? 0, g.ct[o + 1] ?? 0, alpha);
+            now[o + 2] = lerp(from[o + 2] ?? 0, g.ct[o + 2] ?? 0, alpha);
+            now[o + 3] = (from[o + 3] ?? 0) + angleTo(from[o + 3] ?? 0, g.ct[o + 3] ?? 0) * alpha;
+          }
+          g.cf = now;
+          g.ct = cars;
+        }
         // Carry on from where it's drawn now.
         g.fx = lerp(g.fx, g.tx, alpha);
         g.fy = lerp(g.fy, g.ty, alpha);
@@ -1003,6 +1164,7 @@ export class TransitLayer {
           th: h,
           line,
           seen: stamp,
+          ...(cars !== undefined && { cf: cars, ct: cars }),
         });
       }
     }

@@ -14,6 +14,8 @@ import {
 } from '@neon-transit/core';
 import type { LandUse } from '@neon-transit/core';
 import { draw } from '@neon-transit/roadlab/draw.ts';
+import type { TramLane, TramLink } from '@neon-transit/roadlab/network.ts';
+import { linkTrack, visibleLaneTrack } from '@neon-transit/roadlab/tram.ts';
 import type { Coat } from '@neon-transit/roadlab/draw.ts';
 import type { Surface } from '@neon-transit/roadlab/geometry.ts';
 import type { Point, Station } from '@neon-transit/roadlab/math.ts';
@@ -78,6 +80,9 @@ export interface MapTransitState {
           readonly gateY: number;
         }[]
       | undefined;
+    /** Tram track laid, in Road Lab's terms: drawn as Road Lab draws it. */
+    readonly track?:
+      { readonly lanes: readonly TramLane[]; readonly links: readonly TramLink[] } | undefined;
   };
   /** Per stop, in transit.stops order: people waiting. */
   readonly stopWaiting: Uint16Array;
@@ -669,6 +674,9 @@ function fillMesh(out: FillBuffers, outline: number): Mesh<BufferGeometry, Shade
 // --- Streets and lines ---
 
 /** A straight piece of line with its own width and colour. */
+/** Road Lab's tram track colour, #efb582. */
+const TRACK_COLOUR = new Vector3(0xef / 255, 0xb5 / 255, 0x82 / 255);
+
 interface Segment {
   ax: number;
   ay: number;
@@ -1769,6 +1777,36 @@ function createTransit(
     }
     const glows: Segment[] = [];
     const cores: Segment[] = [];
+    // Tram track under the lines, in Road Lab's track colour.
+    const track = state.transit.track;
+    if (track !== undefined && track.lanes.length > 0) {
+      const roads = cityRoads(city);
+      const graph = { ...roads.network, tramLanes: [...track.lanes], tramLinks: [...track.links] };
+      const runs = track.lanes.map((lane) => visibleLaneTrack(graph, roads.layout, lane));
+      for (const link of track.links) {
+        try {
+          runs.push(linkTrack(graph, roads.layout, link));
+        } catch {
+          // The roads no longer fit this link.
+        }
+      }
+      for (const rows of runs) {
+        for (let i = 1; i < rows.length; i++) {
+          const a = rows[i - 1]?.p ?? { x: 0, y: 0 };
+          const b = rows[i]?.p ?? a;
+          cores.push({
+            ax: a.x,
+            ay: -a.y,
+            bx: b.x,
+            by: -b.y,
+            width: 1.8,
+            minPixels: 1.5,
+            color: TRACK_COLOUR,
+            dashed: false,
+          });
+        }
+      }
+    }
     for (const line of state.transit.lines) {
       const dim = selectedLine !== undefined && selectedLine !== line.id;
       const colour = rgb(line.colour).multiplyScalar(dim ? 0.3 : 1);

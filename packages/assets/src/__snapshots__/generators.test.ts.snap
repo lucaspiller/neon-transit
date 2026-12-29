@@ -11,5 +11,6 @@ exports[`generator output is pinned, so an accidental change shows up 1`] = `
   "stop": "ee0382df",
   "tenement": "f9a009eb",
   "tower": "2098175b",
+  "tram": "13ee36ca",
 }
 `;

@@ -157,6 +157,7 @@ export const BUS_TABS = [
 ] as const;
 
 const BUS_VALUE = tuning.BUS_COST * tuning.BUS_RESALE;
+const TRAM_VALUE = tuning.TRAM_COST * tuning.BUS_RESALE;
 /** Below this a bus shows as worn. */
 const WORN = 0.5;
 
@@ -168,8 +169,8 @@ export function stopName(id: number): string {
   return `Stop ${String(id + 1)}`;
 }
 
-export function busName(id: number): string {
-  return `Bus ${String(id + 1)}`;
+export function busName(id: number, tram = false): string {
+  return `${tram ? 'Tram' : 'Bus'} ${String(id + 1)}`;
 }
 
 export function colourHex(colour: number): string {
@@ -286,11 +287,12 @@ function busRow(ctx: PanelContext, i: number, withLine: boolean, sell: boolean):
   const status = busStatus(fleet, i);
   const line = ctx.lines.find((l) => l.id === fleet.line[i]);
   const parked = (fleet.mode[i] ?? 0) === BusMode.depot;
+  const tram = fleet.tram?.[i] === 1;
   return {
-    open: { act: 'openBus', arg: id, tip: 'Open the bus' },
+    open: { act: 'openBus', arg: id, tip: tram ? 'Open the tram' : 'Open the bus' },
     dot: busDot(fleet, i),
     dotTip: busDotTip(fleet, i),
-    title: busName(id),
+    title: busName(id, tram),
     sub:
       withLine && line !== undefined && !parked
         ? `${lineName(line.id)} · ${status.text}`
@@ -301,14 +303,19 @@ function busRow(ctx: PanelContext, i: number, withLine: boolean, sell: boolean):
         ? []
         : [
             {
-              text: `${String(fleet.load[i] ?? 0)}/${String(tuning.BUS_CAPACITY)}`,
+              text: `${String(fleet.load[i] ?? 0)}/${String(tram ? tuning.TRAM_CAPACITY : tuning.BUS_CAPACITY)}`,
               tip: 'On board, of the seats',
             },
           ]),
       { text: percent(condition), tone: conditionTone(condition), tip: 'Condition' },
     ],
     button: sell
-      ? { act: 'sellBus', arg: id, icon: 'sell', tip: `Sell for ${money(BUS_VALUE)}` }
+      ? {
+          act: 'sellBus',
+          arg: id,
+          icon: 'sell',
+          tip: `Sell for ${money(tram ? TRAM_VALUE : BUS_VALUE)}`,
+        }
       : undefined,
   };
 }
@@ -408,7 +415,7 @@ export function linePanel(
   return {
     key: `line:${String(line.id)}`,
     kind: 'line',
-    title: lineName(line.id),
+    title: line.mode === 'tram' ? `${lineName(line.id)} · tram` : lineName(line.id),
     swatch: colourHex(line.colour),
     status,
     dot: lineDot(line),
@@ -646,12 +653,14 @@ function depotPicker(ctx: PanelContext, line: PanelLine): Block[] {
 
 /** The depot panel. */
 export function depotPanel(ctx: PanelContext, depot: DepotView, tab: string): PanelModel {
+  const tram = depot.mode === 'tram';
+  const what = tram ? 'tram' : 'bus';
   const actions: Action[] = [
     {
       act: 'buyBus',
       arg: depot.id,
       icon: 'buy',
-      tip: `Buy a bus (${money(tuning.BUS_COST)})`,
+      tip: `Buy a ${what} (${money(tram ? tuning.TRAM_COST : tuning.BUS_COST)})`,
       id: 'depot-buy',
     },
     {
@@ -660,8 +669,8 @@ export function depotPanel(ctx: PanelContext, depot: DepotView, tab: string): Pa
       icon: 'sell',
       tip:
         depot.inDepot === 0
-          ? 'No buses parked here to sell'
-          : `Sell a parked bus for ${money(BUS_VALUE)}`,
+          ? `No ${tram ? 'trams' : 'buses'} parked here to sell`
+          : `Sell a parked ${what} for ${money(tram ? TRAM_VALUE : BUS_VALUE)}`,
       id: 'depot-sell',
       disabled: depot.inDepot === 0,
     },
@@ -728,7 +737,7 @@ export function depotPanel(ctx: PanelContext, depot: DepotView, tab: string): Pa
   return {
     key: `depot:${String(depot.id)}`,
     kind: 'depot',
-    title: ctx.depotName(depot),
+    title: tram ? `${ctx.depotName(depot)} · trams` : ctx.depotName(depot),
     status: `${String(depot.spares)} of ${String(depot.buses)} available`,
     dot: depot.buses === 0 ? 'bad' : short && depot.spares === 0 ? 'warn' : 'ok',
     dotTip:
@@ -822,7 +831,11 @@ export function busPanel(
             value: percent(condition),
             tone: conditionTone(condition),
           },
-          { label: 'Value', tip: 'What it sells for', value: money(BUS_VALUE) },
+          {
+            label: 'Value',
+            tip: 'What it sells for',
+            value: money(fleet.tram?.[i] === 1 ? TRAM_VALUE : BUS_VALUE),
+          },
           {
             label: 'Line',
             tip: 'The line it runs on',
@@ -853,11 +866,11 @@ export function busPanel(
   return {
     key: `bus:${String(bus)}`,
     kind: 'bus',
-    title: busName(bus),
+    title: busName(bus, fleet.tram?.[i] === 1),
     swatch: line === undefined ? undefined : colourHex(line.colour),
     status: parked
       ? status.text
-      : `${String(fleet.load[i] ?? 0)} / ${String(tuning.BUS_CAPACITY)} on board`,
+      : `${String(fleet.load[i] ?? 0)} / ${String(fleet.tram?.[i] === 1 ? tuning.TRAM_CAPACITY : tuning.BUS_CAPACITY)} on board`,
     dot: busDot(fleet, i),
     dotTip: busDotTip(fleet, i),
     actions,
@@ -985,8 +998,9 @@ export function confirmFor(ctx: PanelContext, commands: readonly Command[]): Con
         const i = fleetIndex(ctx.fleet, c.bus);
         const load = i < 0 ? 0 : (ctx.fleet.load[i] ?? 0);
         const line = i < 0 ? undefined : ctx.lines.find((l) => l.id === ctx.fleet.line[i]);
+        const tram = i >= 0 && ctx.fleet.tram?.[i] === 1;
         return {
-          text: `Sell ${busName(c.bus)} for ${money(BUS_VALUE)}?${load === 0 ? '' : ` Its ${plural(load, 'rider')} get off where it is.`}${line === undefined ? '' : ` ${lineName(line.id)} runs one bus short until a spare takes over.`}`,
+          text: `Sell ${busName(c.bus, tram)} for ${money(tram ? TRAM_VALUE : BUS_VALUE)}?${load === 0 ? '' : ` Its ${plural(load, 'rider')} get off where it is.`}${line === undefined ? '' : ` ${lineName(line.id)} runs one bus short until a spare takes over.`}`,
           ok: 'Sell',
         };
       }
@@ -1009,6 +1023,11 @@ export function confirmFor(ctx: PanelContext, commands: readonly Command[]): Con
       case 'setLineFare':
       case 'setLineHeadway':
       case 'setServiceProfile':
+      case 'layTrack':
+      case 'linkTrack':
+        break;
+      // Taken up at once like a closed street: the sim refuses track a line or depot uses.
+      case 'removeTrack':
         break;
     }
   }

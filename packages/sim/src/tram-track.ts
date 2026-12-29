@@ -1,9 +1,11 @@
-import { ROAD_TYPE, stopDirected } from '@neon-transit/core';
-import type { StreetKind } from '@neon-transit/core';
+import { cityRoads, ROAD_TYPE, stopDirected, toRoadLab } from '@neon-transit/core';
+import type { City, StreetKind } from '@neon-transit/core';
 import { laneOffset, travelDirection, types } from '@neon-transit/roadlab/network.ts';
+import { pickTrack } from '@neon-transit/roadlab/tram.ts';
 import type { RoadType, TramLane, TramLink } from '@neon-transit/roadlab/network.ts';
 import { MinHeap } from './heap.ts';
 import type { RoadNetwork } from './network.ts';
+import type { TrackPick } from './commands.ts';
 import type { LinePath, RouteStop } from './transit.ts';
 import { climbShare, stopAlong } from './transit.ts';
 import { TRAM_TOP_SPEED } from './tuning.ts';
@@ -22,6 +24,24 @@ export interface TrackState {
 }
 
 export const NO_TRACK: TrackState = { lanes: [], links: [] };
+
+/**
+ * The track lane under a city point, as Road Lab's Track tool picks it:
+ * the street within its half width, the lane slot across it the point is
+ * in, and how far along (0 to 1). Undefined off the streets.
+ */
+export function trackPickAt(city: City, x: number, y: number): TrackPick | undefined {
+  const { network, layout } = cityRoads(city);
+  const hit = pickTrack(network, layout, toRoadLab(x, y), 0);
+  return hit === undefined || hit.lane === null
+    ? undefined
+    : { road: hit.road, lane: hit.lane, t: hit.t };
+}
+
+/** Which way a track lane runs along its street: 1 from → to, -1 back. */
+export function trackDirection(city: City, road: number, lane: number): 1 | -1 {
+  return travelDirection(ROAD_TYPE[(city.edges.kind[road] ?? 0) as StreetKind], lane);
+}
 
 /** The Road Lab road type of each street edge. */
 export function roadTypes(network: RoadNetwork): (e: number) => RoadType {
@@ -301,11 +321,7 @@ export function tramLegs(
     let leg: number[] | undefined;
     let best = Infinity;
     for (const to of targets) {
-      if (
-        to === at &&
-        dA === dB &&
-        stopAlong(network, b, dB) > stopAlong(network, a, dA) + 0.5
-      ) {
+      if (to === at && dA === dB && stopAlong(network, b, dB) > stopAlong(network, a, dA) + 0.5) {
         leg = [];
         break;
       }
@@ -335,7 +351,11 @@ export function tramLegs(
  * Per path edge, metres right of travel entering and leaving it (as
  * busLanes gives for buses): the track lane all the way along.
  */
-export function trackOffsets(network: RoadNetwork, edges: ArrayLike<number>, lanes: ArrayLike<number>): Float32Array {
+export function trackOffsets(
+  network: RoadNetwork,
+  edges: ArrayLike<number>,
+  lanes: ArrayLike<number>,
+): Float32Array {
   const typeOf = roadTypes(network);
   const out = new Float32Array(2 * edges.length);
   for (let i = 0; i < edges.length; i++) {

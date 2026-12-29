@@ -1,4 +1,12 @@
-import type { Command, DepotView, LineView, RouteStop, TransitView } from '@neon-transit/sim';
+import type {
+  Command,
+  DepotView,
+  LineView,
+  RouteStop,
+  TrackPick,
+  TransitView,
+  VehicleMode,
+} from '@neon-transit/sim';
 import { insertAt } from './panels.ts';
 
 /**
@@ -18,9 +26,27 @@ import { insertAt } from './panels.ts';
  *   (the sim picks it, see depotSite); click a depot to look at it,
  *   shift-click one to close it. Armed by pickDepot, a click on a depot
  *   makes it a line's home instead.
+ * - track: lays tram track as Road Lab's Tram tool does. Lay: a click lays
+ *   the lane under it, one way; shift-click takes it up. Link: click a lane
+ *   running into a junction, then one running out of it, and the sim joins
+ *   them with a curve (or says it needs more room). Trams turn only where
+ *   track is linked.
+ *
+ * The Line and Depot tools make bus lines and depots, or tram ones with
+ * `vehicle` set to 'tram'.
  */
-export type ToolName = 'select' | 'stop' | 'line' | 'close' | 'depot';
-export const TOOL_NAMES: readonly ToolName[] = ['select', 'stop', 'line', 'close', 'depot'];
+export type ToolName = 'select' | 'stop' | 'line' | 'close' | 'depot' | 'track';
+export const TOOL_NAMES: readonly ToolName[] = [
+  'select',
+  'stop',
+  'line',
+  'close',
+  'depot',
+  'track',
+];
+
+/** The Track tool's two steps, as in Road Lab. */
+export type TrackMode = 'lay' | 'link';
 
 /** A click on the ground: where, and the street point it snaps to (and which kerb), if any. */
 export interface ToolHit {
@@ -34,6 +60,8 @@ export interface ToolHit {
     readonly y: number;
     readonly side: 1 | -1;
   } | null;
+  /** The track lane under the click, as Road Lab picks it; only the Track tool asks. */
+  readonly track?: TrackPick | null | undefined;
 }
 
 /** A stop for the route planner, with a key that's the same while it is (for caching legs). */
@@ -79,6 +107,11 @@ const BUS_RADIUS = 9;
 export class Tools {
   tool: ToolName = 'select';
   selection: Selection = {};
+  /** What the Line and Depot tools make. */
+  vehicle: VehicleMode = 'bus';
+  trackMode: TrackMode = 'lay';
+  /** Link mode: the lane picked first, waiting for the one to link it to. */
+  trackStart: TrackPick | undefined;
   private draftStops: DraftStop[] = [];
   private pendingAge = 0;
   /** A line asked for; selected once the sim has made it. */
@@ -111,9 +144,20 @@ export class Tools {
     this.inserting = undefined;
     this.pendingInsert = undefined;
     this.pickingFor = undefined;
+    this.trackStart = undefined;
     if (tool !== 'select') {
       this.selection = {};
     }
+  }
+
+  setTrackMode(mode: TrackMode): void {
+    this.trackMode = mode;
+    this.trackStart = undefined;
+  }
+
+  setVehicle(vehicle: VehicleMode): void {
+    this.vehicle = vehicle;
+    this.draftStops = [];
   }
 
   /** Starts adding stops to a line: clicks put stops into it until Escape. */
@@ -191,7 +235,14 @@ export class Tools {
         }
         this.madeDepot = new Set(this.view.depots.map((d) => d.id));
         this.madeDepotAge = 0;
-        return [{ type: 'placeDepot', x: hit.x, y: hit.y }];
+        return [
+          {
+            type: 'placeDepot',
+            x: hit.x,
+            y: hit.y,
+            ...(this.vehicle === 'tram' && { mode: 'tram' as const }),
+          },
+        ];
       }
       case 'stop':
         if (shift) {
@@ -207,10 +258,38 @@ export class Tools {
       }
       case 'line':
         return this.lineClick(hit, nearKerb);
+      case 'track':
+        return this.trackClick(hit, shift);
     }
   }
 
+  /** Lay: one lane, one way. Link: the first lane, then the second, then the sim links them. */
+  private trackClick(hit: ToolHit, shift: boolean): Command[] {
+    const at = hit.track;
+    if (at === undefined || at === null) {
+      return [];
+    }
+    if (shift) {
+      this.trackStart = undefined;
+      return [{ type: 'removeTrack', road: at.road, lane: at.lane }];
+    }
+    if (this.trackMode === 'lay') {
+      return [{ type: 'layTrack', road: at.road, lane: at.lane }];
+    }
+    const from = this.trackStart;
+    if (from === undefined) {
+      this.trackStart = at;
+      return [];
+    }
+    this.trackStart = undefined;
+    return [{ type: 'linkTrack', from, to: at }];
+  }
+
   key(key: string): Command[] {
+    if (key === 'Escape' && this.trackStart !== undefined) {
+      this.trackStart = undefined;
+      return [];
+    }
     if (key === 'Escape' && (this.inserting !== undefined || this.pickingFor !== undefined)) {
       const line = this.inserting ?? this.pickingFor;
       this.setTool('select');
@@ -322,7 +401,8 @@ export class Tools {
     hover: ToolHit | undefined,
     radius: number,
   ): { stops: KeyedStop[]; hover: KeyedStop | undefined } | undefined {
-    if (this.tool !== 'line' || this.draftStops.length === 0) {
+    // Trams run on track the bus planner doesn't know: their draft stays straight.
+    if (this.tool !== 'line' || this.draftStops.length === 0 || this.vehicle === 'tram') {
       return undefined;
     }
     const keyed = (d: DraftStop): KeyedStop | undefined => {
@@ -453,7 +533,9 @@ export class Tools {
     this.draftStops = [];
     this.madeLine = stops;
     this.tool = 'select';
-    return [{ type: 'createLine', stops }];
+    return [
+      { type: 'createLine', stops, ...(this.vehicle === 'tram' && { mode: 'tram' as const }) },
+    ];
   }
 
   /** The stop a building click at `hit` is on: not the one across the street, which is for the other way. */

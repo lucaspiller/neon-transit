@@ -22,6 +22,8 @@ export interface Fleet {
   readonly next: ArrayLike<number>;
   readonly boardedToday: ArrayLike<number>;
   readonly boarded: ArrayLike<number>;
+  /** 1 for a tram; buses when missing. */
+  readonly tram?: ArrayLike<number>;
 }
 
 /** The output's fleet arrays, which the worker transfers. */
@@ -36,6 +38,7 @@ export const FLEET_KEYS = [
   'fleetNext',
   'fleetBoardedToday',
   'fleetBoarded',
+  'fleetTram',
 ] as const satisfies readonly (keyof FleetOutput)[];
 
 /** Someone on a bus: where they get off, and the tick they got on. */
@@ -66,6 +69,7 @@ export function fleetOf(output: SimOutput): Fleet {
     next: output.fleetNext,
     boardedToday: output.fleetBoardedToday,
     boarded: output.fleetBoarded,
+    tram: output.fleetTram,
   };
 }
 

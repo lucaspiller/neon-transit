@@ -11,3 +11,4 @@ export * from './simulation.ts';
 export * as tuning from './tuning.ts';
 export * from './transit.ts';
 export * from './zones.ts';
+export * from './tram-track.ts';

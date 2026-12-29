@@ -7,6 +7,7 @@ import { sampleShed, shed } from './generators/shed.ts';
 import { streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
 import { busStop } from './generators/stop.ts';
+import { tram } from './generators/tram.ts';
 import { sampleTenement, tenement } from './generators/tenement.ts';
 import { sampleTower, tower } from './generators/tower.ts';
 
@@ -66,6 +67,13 @@ export const GENERATORS: readonly AssetGenerator[] = [
     summary: 'Standard 12 m city bus',
     front: 50,
     generate: (seed) => bus({ seed }),
+  },
+  {
+    name: 'tram',
+    kind: 'kit',
+    summary: 'Articulated 4-car low-floor tram, 34 m',
+    front: 50,
+    generate: (seed) => tram({ seed }),
   },
   {
     name: 'car',

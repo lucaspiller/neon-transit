@@ -1377,11 +1377,6 @@ window.addEventListener('keydown', (event) => {
     toggleDebug();
     return;
   }
-  // Debug: shift+L colours each car by the detail level it's drawn at.
-  if (event.key === 'L' && city3d !== undefined) {
-    city3d.setDetailTint(!city3d.detailTint);
-    return;
-  }
   const digit = Number(event.key);
   const tool = TOOL_NAMES[digit - 1];
   if (tool !== undefined) {

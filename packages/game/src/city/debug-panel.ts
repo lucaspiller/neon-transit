@@ -7,7 +7,6 @@ const REFRESH_MS = 250;
 /** A switch on the panel: its label, and how to read and set it on the view. */
 interface Toggle {
   readonly label: string;
-  readonly key?: string;
   get(view: CityView): boolean;
   set(view: CityView, on: boolean): void;
 }
@@ -42,8 +41,8 @@ const TOGGLES: readonly Toggle[] = [
     },
   },
   {
-    label: 'Car detail colours',
-    key: 'Shift+L',
+    // Everything drawn at a detail level, coloured by it: green nearest, then cyan, yellow, magenta.
+    label: 'LOD colours',
     get: (view) => view.detailTint,
     set: (view, on) => {
       view.setDetailTint(on);
@@ -97,12 +96,6 @@ export class DebugPanel {
       const text = document.createElement('span');
       text.textContent = toggle.label;
       label.append(box, text);
-      if (toggle.key !== undefined) {
-        const key = document.createElement('span');
-        key.className = 'hint';
-        key.textContent = toggle.key;
-        label.append(key);
-      }
       this.boxes.push(box);
       root.append(label);
     }

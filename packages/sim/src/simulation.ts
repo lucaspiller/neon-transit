@@ -6,6 +6,7 @@ import {
   SEA_LEVEL,
   PAVEMENT_CENTRE,
   StreetFlag,
+  surfaceAt,
   nextFloat,
   SECONDS_PER_TICK,
   TICKS_PER_HOUR,
@@ -112,7 +113,7 @@ export interface SimOutput extends BusOutput, FleetOutput {
    * a car's look).
    */
   readonly agentId: Int32Array;
-  /** Height in metres: the bridge deck (node heights along the edge) or the ground (at least sea level). */
+  /** Height in metres: the street surface as the 3D view draws it, or the ground (at least sea level) off the streets. */
   readonly agentZ: Float32Array;
   /** Travel direction in radians, atan2(dy, dx); 0 for someone waiting at a node. */
   readonly agentHeading: Float32Array;
@@ -177,7 +178,7 @@ function groundAt(city: City, x: number, y: number): number {
 
 /** Where a walker on a segment is drawn: see Simulation.drawPath. */
 interface DrawPath {
-  /** Points in city space; z is the deck height on a bridge, NaN on the ground. */
+  /** Points in city space; z is the street surface on a pavement, NaN off the streets (the ground). */
   readonly x: Float64Array;
   readonly y: Float64Array;
   readonly z: Float64Array;
@@ -646,11 +647,9 @@ export class Simulation {
         Number.isNaN(z0) || Number.isNaN(z1)
           ? Number.isNaN(z0) && Number.isNaN(z1)
             ? groundAt(this.city, x, y)
-            : Math.max(
-                Number.isNaN(z0) ? 0 : z0,
-                Number.isNaN(z1) ? 0 : z1,
-                groundAt(this.city, x, y),
-              )
+            : Number.isNaN(z0)
+              ? z1
+              : z0
           : z0 + (z1 - z0) * f;
       if (span > 0) {
         agentHeading[i] = Math.atan2(y1 - y0, x1 - x0);
@@ -732,15 +731,9 @@ export class Simulation {
     return { x: place.x, y: place.y, z: this.laneZ(place), heading: place.heading };
   }
 
-  /** Height of the street under a spot on a lane: the deck on a bridge, else the ground. */
+  /** Height of the street under a spot on a lane, as the 3D view draws it (cuttings, embankments, bridges). */
   private laneZ(place: LanePlace): number {
-    const street = place.edge;
-    if (((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) === 0) {
-      return groundAt(this.city, place.x, place.y);
-    }
-    const nodeZ = this.city.nodes.z;
-    const az = nodeZ[this.city.edges.from[street] ?? 0] ?? 0;
-    return az + ((nodeZ[this.city.edges.to[street] ?? 0] ?? 0) - az) * place.t;
+    return surfaceAt(this.city, place.edge, place.t, place.x, place.y);
   }
 
   /** The directed edge citizen c drives on after d, or -1 at their destination's node. */

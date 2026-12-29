@@ -1,3 +1,4 @@
+import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import { layout } from '@neon-transit/roadlab/geometry.ts';
 import type { Layout, Problem } from '@neon-transit/roadlab/geometry.ts';
 import type { Point } from '@neon-transit/roadlab/math.ts';
@@ -84,4 +85,16 @@ export function cityRoads(city: City): CityRoads {
     cache.set(city, roads);
   }
   return roads;
+}
+
+/**
+ * Height of an edge's road line at `t` from its start (0 to 1, node to
+ * node), as Road Lab raises it over the terrain and across rivers: what the
+ * road meshes are built from. The road is level across, but a junction on a
+ * hill tilts, so inside one the point (`x`, `y`) gives its height there.
+ */
+export function surfaceAt(city: City, edge: number, t: number, x?: number, y?: number): number {
+  const { network, layout: roadLayout } = cityRoads(city);
+  const at = x === undefined || y === undefined ? undefined : toRoadLab(x, y);
+  return roadField(network, roadLayout, edge).road(edge, Math.min(1, Math.max(0, t)), at);
 }

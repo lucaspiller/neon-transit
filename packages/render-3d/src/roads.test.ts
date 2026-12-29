@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { roadNormals } from './roads.ts';
+import { cityRoads } from '@neon-transit/core';
+import { draw } from '@neon-transit/roadlab/draw.ts';
+import { coatRegion, triangulate } from '@neon-transit/roadlab/roads3d.ts';
+import { decodeSave } from '@neon-transit/sim';
+import demo from '../../../saves/demo.json?raw';
+import { roadChunks, roadNormals } from './roads.ts';
 
 /** Normal of corner `v`, rounded so tests compare plainly. */
 const normalAt = (normals: Float32Array, v: number): number[] =>
@@ -30,5 +35,47 @@ describe('roadNormals', () => {
 
   test('walls keep their flat normal', () => {
     expect(normalAt(normals, 6).map(Math.abs)).toEqual([1, 0, 0]);
+  });
+});
+
+describe('road tops', () => {
+  // Cut into chunks, pavement outlines touch themselves and asphalt holes touch the outline
+  // where a chunk ends; earcut once laid pavement over the asphalt there (53 tops on seed 42).
+  test("every chunk's tops cover exactly their outline in the demo save (seed 42)", () => {
+    const { city } = decodeSave(demo);
+    const { network, layout } = cityRoads(city);
+    const wrong: string[] = [];
+    for (const [chunk, keys] of roadChunks(city, layout).entries()) {
+      if (keys.size === 0) {
+        continue;
+      }
+      for (const coat of draw(network, layout, undefined, keys)) {
+        const region = coatRegion(coat);
+        // Outlines and holes wind opposite ways, so the signed sum is the area between them.
+        const want = Math.abs(
+          region.reduce(
+            (sum, ring) =>
+              sum +
+              ring.reduce((s, p, i) => {
+                const q = ring[(i + 1) % ring.length] ?? p;
+                return s + (p.x * q.y - q.x * p.y) / 2;
+              }, 0),
+            0,
+          ),
+        );
+        const triangles = triangulate(region);
+        let got = 0;
+        for (let i = 0; i + 2 < triangles.length; i += 3) {
+          const [a, b, c] = [0, 1, 2].map((k) => triangles[i + k] ?? { x: 0, y: 0 });
+          if (a !== undefined && b !== undefined && c !== undefined) {
+            got += Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+          }
+        }
+        if (Math.abs(got - want) > 1e-3 * want + 0.5) {
+          wrong.push(`chunk ${String(chunk)} ${coat.id}`);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
   });
 });

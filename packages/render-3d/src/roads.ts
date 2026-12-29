@@ -3,6 +3,7 @@ import { cityRoads, toRoadLab } from '@neon-transit/core';
 import type { Coat } from '@neon-transit/roadlab/draw.ts';
 import { draw, layers } from '@neon-transit/roadlab/draw.ts';
 import type { Elevation } from '@neon-transit/roadlab/elevation.ts';
+import type { Layout } from '@neon-transit/roadlab/geometry.ts';
 import { elevation, nodeKey, roadKey } from '@neon-transit/roadlab/elevation.ts';
 import type { Point } from '@neon-transit/roadlab/math.ts';
 import type { Zone } from '@neon-transit/roadlab/roads3d.ts';
@@ -241,9 +242,11 @@ export interface RoadJobs {
   build(job: number): RoadPiece[];
 }
 
-export function roadJobs(city: City, detail = ROAD_DETAIL): RoadJobs {
-  const { network, layout } = cityRoads(city);
-  // Each surface goes in the chunk its outline's middle falls in.
+/**
+ * The keys of the road surfaces in each chunk (see ROAD_CHUNK), row by row from
+ * the north-west: each surface goes in the chunk its outline's middle falls in.
+ */
+export function roadChunks(city: City, layout: Layout): Set<string>[] {
   const chunkOf = new Map<string, number>();
   const side = Math.ceil(city.size / ROAD_CHUNK);
   const place = (key: string, outline: readonly Point[]): void => {
@@ -263,14 +266,20 @@ export function roadJobs(city: City, detail = ROAD_DETAIL): RoadJobs {
       place(nodeKey(surface.node), surface.pavement);
     }
   }
-  const layered = layout.layers.size > 0;
-  const levels = layers(layout);
-  const chunks = side * side;
-  const grids = new Map<number, SlopedGrid>();
-  const keysIn = Array.from({ length: chunks }, () => new Set<string>());
+  const keysIn = Array.from({ length: side * side }, () => new Set<string>());
   for (const [key, chunk] of chunkOf) {
     keysIn[chunk]?.add(key);
   }
+  return keysIn;
+}
+
+export function roadJobs(city: City, detail = ROAD_DETAIL): RoadJobs {
+  const { network, layout } = cityRoads(city);
+  const keysIn = roadChunks(city, layout);
+  const layered = layout.layers.size > 0;
+  const levels = layers(layout);
+  const chunks = keysIn.length;
+  const grids = new Map<number, SlopedGrid>();
   const build = (job: number): RoadPiece[] => {
     const level = levels[Math.floor(job / chunks)] ?? 0;
     const chunk = job % chunks;

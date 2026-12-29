@@ -439,13 +439,24 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
   const cellKey = (x: number, y: number): number => x * 65_536 + y;
   const sloped: Box[] = [];
   const pads: { surface: Surface; box: Box; layer: number }[] = [];
+  // The pads whose boxes touch each cell, so a lookup checks a few rather than every junction.
+  const padGrid = new Map<number, number[]>();
   if (raised) {
     for (const surface of list) {
       const own = layerOf(surface.key);
       if (layer >= 0 && own !== layer) continue;
       const rows = surface.rows;
       if (rows === undefined) {
-        pads.push({ surface, box: boxOf(surface.pavement, 6), layer: own });
+        const box = boxOf(surface.pavement, 6);
+        for (let x = Math.floor(box.minX / cell); x <= Math.floor(box.maxX / cell); x++) {
+          for (let y = Math.floor(box.minY / cell); y <= Math.floor(box.maxY / cell); y++) {
+            const key = cellKey(x, y);
+            const found = padGrid.get(key);
+            if (found === undefined) padGrid.set(key, [pads.length]);
+            else found.push(pads.length);
+          }
+        }
+        pads.push({ surface, box, layer: own });
         continue;
       }
       // Pieces of at least 2 m: rail rows come every half metre, and every lookup near a road
@@ -531,7 +542,9 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
     bestOn.fill(0);
     // A junction counts on its outline too, and reaches out like a street does: its corners are
     // often farther from the streets' sweeps than they reach, and must not fall to the ground.
-    for (const { surface, box, layer: own } of pads) {
+    const cellAt = cellKey(Math.floor(p.x / cell), Math.floor(p.y / cell));
+    for (const index of padGrid.get(cellAt) ?? []) {
+      const { surface, box, layer: own } = required(pads[index]);
       if (!inBox(p, box)) continue;
       const d = inside(p, surface.pavement) ? 0 : edgeDistance(p, surface.pavement);
       consider(own, d, d <= 0.05, () => surface.height(0));

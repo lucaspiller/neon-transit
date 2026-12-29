@@ -1,0 +1,197 @@
+import type { City } from '@neon-transit/core';
+import { cityRoads, toRoadLab } from '@neon-transit/core';
+import type { Coat } from '@neon-transit/roadlab/draw.ts';
+import { draw, layers } from '@neon-transit/roadlab/draw.ts';
+import type { Elevation } from '@neon-transit/roadlab/elevation.ts';
+import { elevation, nodeKey, roadKey } from '@neon-transit/roadlab/elevation.ts';
+import type { Point } from '@neon-transit/roadlab/math.ts';
+import type { Zone } from '@neon-transit/roadlab/roads3d.ts';
+import { coatLevel, coatRegion, slab } from '@neon-transit/roadlab/roads3d.ts';
+
+/**
+ * The city's roads as Road Lab draws them: its coats (decks, piers, pavement,
+ * asphalt, kerbs, paint) built into slabs over the road heights, then turned
+ * from Road Lab's y-up frame (x, height, -north) into the city's z-up one.
+ *
+ * The city is cut into square chunks and each chunk's surfaces are drawn on
+ * their own. That keeps the mesh builder's sloped boxes few per chunk (it
+ * checks every box for every triangle) and gives three.js something to cull.
+ */
+
+/** Chunk side, metres. */
+export const ROAD_CHUNK = 150;
+/** Flat coats (paint) sit this far above the coat before them. Road Lab uses 1 cm. */
+const FLAT_LIFT = 0.04;
+/**
+ * Least step the slabs are cut at on sloped ground, metres. Road Lab goes down
+ * to 1.5 m so paint never sinks into the asphalt on a sharp crest; the game
+ * lifts paint more and cuts coarser, or the city runs to tens of millions of
+ * triangles.
+ */
+const MIN_STEP = 5;
+/**
+ * Decks only where a road stands this far above the ground somewhere: lower,
+ * the earthworked ground fills up to it and hides the deck's walls anyway.
+ */
+const DECK_GAP = 1.5;
+
+export interface RoadPiece {
+  /** Road Lab's coat id: deck, piers, pavement, asphalt, reservation, kerbs, markings. */
+  readonly coat: string;
+  /** Which chunk, row by row from the north-west: see ROAD_CHUNK. */
+  readonly chunk: number;
+  /** Plain triangles, city space, z up. */
+  readonly positions: Float32Array;
+  /** Grey multiplier per vertex: 1 on tops, darker on walls facing away from the light. */
+  readonly shades: Float32Array;
+}
+
+interface Bounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+const boundsOf = (points: readonly Point[]): Bounds => {
+  let [minX, maxX, minY, maxY] = [Infinity, -Infinity, Infinity, -Infinity];
+  for (const { x, y } of points) {
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
+  return { minX, maxX, minY, maxY };
+};
+
+const meets = (a: Bounds, b: Bounds): boolean =>
+  a.maxX >= b.minX && a.minX <= b.maxX && a.maxY >= b.minY && a.minY <= b.maxY;
+
+/**
+ * A coat's level lifted onto the road heights, as Road Lab's `elevated` does,
+ * but keeping only the sloped boxes that touch `area`.
+ */
+function lifted(
+  coat: Coat,
+  lift: number,
+  field: Elevation,
+  area: Bounds,
+): { level: (p: Point) => readonly [number, number]; zone?: Zone } {
+  const own = coatLevel(coat, lift);
+  if (!field.raised) {
+    return own;
+  }
+  const boxes = [
+    ...(own.zone?.boxes.map((box) => ({ ...box, step: box.step ?? own.zone?.step ?? 2 })) ?? []),
+    ...field.sloped
+      .filter((box) => meets(box, area))
+      .map((box) => ({ ...box, step: Math.max(MIN_STEP, box.step ?? 6) })),
+  ];
+  const level = (p: Point): readonly [number, number] => {
+    const [base, top] = own.level(p);
+    const h = field.at(p);
+    return [Math.min(top + h, Math.max(field.ground(p), base + h)), top + h];
+  };
+  return boxes.length > 0 ? { level, zone: { boxes, step: 2 } } : { level };
+}
+
+/** Keeps a deck's walls and drops its top, which the pavement and asphalt cover. */
+function wallsOnly(solid: { positions: number[]; shades: number[] }): void {
+  const positions: number[] = [];
+  const shades: number[] = [];
+  for (let v = 0; v < solid.shades.length; v += 9) {
+    if ((solid.shades[v] ?? 1) < 1) {
+      for (let k = 0; k < 9; k++) {
+        positions.push(solid.positions[v + k] ?? 0);
+        shades.push(solid.shades[v + k] ?? 0);
+      }
+    }
+  }
+  solid.positions = positions;
+  solid.shades = shades;
+}
+
+/** Every chunk's coats, built. */
+export function buildRoads(city: City): RoadPiece[] {
+  const { network, layout } = cityRoads(city);
+  // Each surface goes in the chunk its outline's middle falls in.
+  const chunkOf = new Map<string, number>();
+  const side = Math.ceil(city.size / ROAD_CHUNK);
+  const place = (key: string, outline: readonly Point[]): void => {
+    const b = boundsOf(outline);
+    const i = Math.min(side - 1, Math.max(0, Math.floor((b.minX + b.maxX) / 2 / ROAD_CHUNK)));
+    const j = Math.min(
+      side - 1,
+      Math.max(0, Math.floor((b.minY + b.maxY) / 2 / ROAD_CHUNK) + side),
+    );
+    chunkOf.set(key, j * side + i);
+  };
+  for (const [road, street] of layout.streets.entries()) {
+    place(roadKey(road), street.pavement);
+  }
+  for (const surface of [...layout.junctions, ...layout.bends, ...layout.transitions]) {
+    if (!chunkOf.has(nodeKey(surface.node))) {
+      place(nodeKey(surface.node), surface.pavement);
+    }
+  }
+  const layered = layout.layers.size > 0;
+  const pieces: RoadPiece[] = [];
+  for (const level of layers(layout)) {
+    const field = elevation(network, layout, layered ? level : -1);
+    for (let chunk = 0; chunk < side * side; chunk++) {
+      const coats = draw(network, layout, layered ? level : undefined, (key) => {
+        return chunkOf.get(key) === chunk;
+      });
+      let flats = 0;
+      for (const coat of coats) {
+        const flat = (coat.top ?? 0) - (coat.base ?? 0) <= 1e-3;
+        if (flat) {
+          flats++;
+        }
+        const deck = coat.id === 'deck';
+        const fills = deck
+          ? coat.fills.filter((polygon) =>
+              polygon.some((p) => field.at(p) - field.ground(p) > DECK_GAP),
+            )
+          : coat.fills;
+        if (fills.length === 0 && coat.strokes.length === 0) {
+          continue;
+        }
+        const region = coatRegion({ ...coat, fills });
+        if (region.length === 0) {
+          continue;
+        }
+        const area = boundsOf(region.flat());
+        const { level: at, zone } = lifted(coat, flat ? flats * FLAT_LIFT : 0, field, area);
+        const solid = slab(region, at, zone);
+        if (deck) {
+          wallsOnly(solid);
+        }
+        const count = solid.positions.length / 3;
+        if (count === 0) {
+          continue;
+        }
+        const positions = new Float32Array(count * 3);
+        const shades = new Float32Array(count);
+        for (let v = 0; v < count; v++) {
+          // Road Lab (x, height, -north) to city (x, north, height).
+          positions[v * 3] = solid.positions[v * 3] ?? 0;
+          positions[v * 3 + 1] = -(solid.positions[v * 3 + 2] ?? 0);
+          positions[v * 3 + 2] = solid.positions[v * 3 + 1] ?? 0;
+          shades[v] = solid.shades[v * 3] ?? 1;
+        }
+        pieces.push({ coat: coat.id, chunk, positions, shades });
+      }
+    }
+  }
+  return pieces;
+}
+
+/**
+ * Height of the topmost road surface at a city point, or undefined off the
+ * roads: for picking and placing things on bridges as well as streets.
+ */
+export function roadSurface(city: City, x: number, y: number): number | undefined {
+  const { network, layout } = cityRoads(city);
+  return elevation(network, layout).surface(toRoadLab(x, y));
+}

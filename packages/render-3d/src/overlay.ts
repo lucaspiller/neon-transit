@@ -1,5 +1,15 @@
 import type { City, LandUse, StreetKind } from '@neon-transit/core';
-import { dominantUse, lotCells, polygonCount, STREET_WIDTH, StreetFlag } from '@neon-transit/core';
+import {
+  cityRoads,
+  dominantUse,
+  fromRoadLab,
+  lotCells,
+  polygonCount,
+  ROAD_TYPE,
+  StreetFlag,
+} from '@neon-transit/core';
+import { roadField } from '@neon-transit/roadlab/elevation.ts';
+import { types } from '@neon-transit/roadlab/network.ts';
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { MATERIALS, srgb } from '@neon-transit/assets';
 import type { Node } from 'three/webgpu';
@@ -16,7 +26,7 @@ import {
   UnsignedByteType,
 } from 'three/webgpu';
 import { attribute, floor, mix, mod, positionWorld, step, texture, uniform, vec2 } from 'three/tsl';
-import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
+import { STREET_LIFT } from './streets.ts';
 
 /**
  * Data overlays over the 3D city, the way Cities in Motion does them: the
@@ -332,50 +342,45 @@ function lotUseTable(city: City): DataTexture {
 
 /**
  * A flat ribbon over every street but stairs, narrower than the road and a
- * little above it, cut every few metres so it follows the ground. `edges`
- * gets (edge, vertex count) pairs in vertex order, for recolouring.
+ * little above it, along Road Lab's centre line node to node and at its
+ * heights. `edges` gets (edge, vertex count) pairs in vertex order, for
+ * recolouring.
  */
 function buildRibbons(city: City, edges: number[]): BufferGeometry {
   const positions: number[] = [];
   const index: number[] = [];
-  const { nodes } = city;
+  const { network, layout } = cityRoads(city);
   for (let e = 0; e < city.edges.from.length; e++) {
-    if (((city.edges.flags[e] ?? 0) & StreetFlag.stairs) !== 0) {
+    const rows = layout.samples[e] ?? [];
+    if (((city.edges.flags[e] ?? 0) & StreetFlag.stairs) !== 0 || rows.length < 2) {
       continue;
     }
-    const a = city.edges.from[e] ?? 0;
-    const b = city.edges.to[e] ?? 0;
-    const ax = nodes.x[a] ?? 0;
-    const ay = nodes.y[a] ?? 0;
-    const bx = nodes.x[b] ?? 0;
-    const by = nodes.y[b] ?? 0;
-    const length = Math.hypot(bx - ax, by - ay);
-    if (length < 0.01) {
-      continue;
-    }
-    const w = Math.min(
-      halfWidth(city, e),
-      STREET_WIDTH[(city.edges.kind[e] ?? 0) as StreetKind] * 0.35,
-    );
-    const nx = (-(by - ay) / length) * w;
-    const ny = ((bx - ax) / length) * w;
-    const steps = Math.max(1, Math.ceil(length / RIBBON_STEP));
+    const w = types[ROAD_TYPE[(city.edges.kind[e] ?? 0) as StreetKind]].half * 0.7;
+    const field = roadField(network, layout, e);
     const first = positions.length / 3;
-    for (let s = 0; s <= steps; s++) {
-      const t = s / steps;
-      const cx = ax + (bx - ax) * t;
-      const cy = ay + (by - ay) * t;
-      for (const side of [1, -1]) {
-        const x = cx + nx * side;
-        const y = cy + ny * side;
-        positions.push(x, y, surfaceAt(city, e, t, x, y) + STREET_LIFT + 0.12);
+    let kept = 0;
+    let along = -Infinity;
+    for (const [i, row] of rows.entries()) {
+      if (row.s - along < RIBBON_STEP && i < rows.length - 1) {
+        continue;
       }
-      if (s > 0) {
-        const v = first + s * 2;
+      along = row.s;
+      const z = field.road(e, row.t) + STREET_LIFT + 0.12;
+      for (const side of [1, -1]) {
+        // Road Lab's left is (-dir.y, dir.x); in the city, y flipped.
+        const p = fromRoadLab({
+          x: row.p.x - row.dir.y * w * side,
+          y: row.p.y + row.dir.x * w * side,
+        });
+        positions.push(p.x, p.y, z);
+      }
+      if (kept > 0) {
+        const v = first + kept * 2;
         index.push(v - 2, v - 1, v + 1, v - 2, v + 1, v);
       }
+      kept++;
     }
-    edges.push(e, (steps + 1) * 2);
+    edges.push(e, kept * 2);
   }
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));

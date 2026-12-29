@@ -4,9 +4,9 @@
 // like a city builder (see controls.ts).
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
-import { heightAt, StreetKind } from '@neon-transit/core';
+import { cityRoads, heightAt, StreetKind } from '@neon-transit/core';
 import type { AgentStats, CitySceneStats } from '@neon-transit/render-3d';
-import { FakeTraffic } from '@neon-transit/render-3d';
+import { FakeTraffic, surfaceAt } from '@neon-transit/render-3d';
 import { decodeSave } from '@neon-transit/sim';
 import { GPUTimer } from 'three/webgpu';
 import { CityView, ground } from './view.ts';
@@ -58,6 +58,10 @@ interface CityPageApi {
   measure(frames: number): Promise<FrameTiming>;
   /** Sky glow strength, live: 0 is a black sky, 1 the default. */
   setGlow(strength: number): void;
+  /** Daylight, or the night. Day is the default; ?night=1 starts at night. */
+  setDay(on: boolean): void;
+  /** See-through buildings. On by default; ?solid=1 starts them solid. */
+  setSeeThrough(on: boolean): void;
   /** Pauses the car light map's pass (the materials still read it), to time the pass alone. */
   setCarLights(on: boolean): void;
   /** Made-up traffic drawn last frame (?traffic=N); zeros without it. */
@@ -128,8 +132,8 @@ async function nextFrame(): Promise<number> {
 }
 
 /** The widest street near the old core: where the street view stands. */
-function mainStreet(city: City, cx: number, cy: number): { a: number; b: number } {
-  let best = { a: 0, b: 0 };
+function mainStreet(city: City, cx: number, cy: number): { e: number; a: number; b: number } {
+  let best = { e: 0, a: 0, b: 0 };
   let bestScore = -Infinity;
   for (let e = 0; e < city.edges.from.length; e++) {
     const a = city.edges.from[e] ?? 0;
@@ -147,7 +151,7 @@ function mainStreet(city: City, cx: number, cy: number): { a: number; b: number 
     const score = kind * 100 + Math.min(length, 200) - distance * 0.5;
     if (score > bestScore) {
       bestScore = score;
-      best = { a, b };
+      best = { e, a, b };
     }
   }
   return best;
@@ -185,22 +189,24 @@ function poseFor(city: City, view: View): CameraPose {
       return { eye: [cx - 260, cy - 380, g + 220], target: [cx, cy, g] };
     }
     case 'street': {
-      const { a, b } = mainStreet(city, cx, cy);
+      const { e, a, b } = mainStreet(city, cx, cy);
       const ax = city.nodes.x[a] ?? 0;
       const ay = city.nodes.y[a] ?? 0;
       const bx = city.nodes.x[b] ?? 0;
       const by = city.nodes.y[b] ?? 0;
-      const length = Math.hypot(bx - ax, by - ay) || 1;
+      const length = Math.max(1, Math.hypot(bx - ax, by - ay));
       const ux = (bx - ax) / length;
       const uy = (by - ay) / length;
+      // Where the street's own stretch starts, past the junction at its end.
+      const start = (cityRoads(city).layout.streets[e]?.rows[0]?.t ?? 0) * length;
+      const eyeAt = Math.min(length / 2, start + 4);
+      const targetAt = Math.min(length, eyeAt + 120);
       // A little off the centre line, eye height a top-deck bus window.
-      const ex = ax + ux * 8 - uy * 2;
-      const ey = ay + uy * 8 + ux * 2;
-      const tx = ax + ux * 120;
-      const ty = ay + uy * 120;
+      const ex = ax + ux * eyeAt - uy * 2;
+      const ey = ay + uy * eyeAt + ux * 2;
       return {
-        eye: [ex, ey, ground(city, ex, ey) + 4.5],
-        target: [tx, ty, ground(city, tx, ty) + 6],
+        eye: [ex, ey, surfaceAt(city, e, eyeAt / length) + 4.5],
+        target: [ax + ux * targetAt, ay + uy * targetAt, surfaceAt(city, e, targetAt / length) + 6],
       };
     }
     case 'river': {
@@ -291,6 +297,7 @@ function hud(stats: CitySceneStats, view: string): void {
     `${stats.buildings.buildings.toLocaleString('en')} buildings · ${stats.triangles.toLocaleString('en')} tris · ${String(stats.drawables)} draws · built in ${String(stats.buildMs)} ms`,
     ...(traffic === undefined ? [] : [`${String(traffic.frame.count)} made-up agents`]),
     'wheel zoom · right drag pan · left drag turn and tilt · WASD pan · Q/E turn · 1-4 views',
+    `N ${view3d.day ? 'day' : 'night'} · B ${view3d.seeThrough ? 'see-through' : 'solid'} buildings`,
   ].join('\n');
 }
 
@@ -354,6 +361,12 @@ async function start(): Promise<void> {
     setCarLights: (on) => {
       view3d.carLights.enabled = on;
     },
+    setDay: (on) => {
+      view3d.setDay(on);
+    },
+    setSeeThrough: (on) => {
+      view3d.setSeeThrough(on);
+    },
     get agents() {
       return view3d.agents?.stats ?? { cars: 0, walkers: 0, dropped: 0 };
     },
@@ -376,6 +389,12 @@ async function start(): Promise<void> {
       const view = VIEWS[Number(event.key) - 1];
       if (view !== undefined) {
         void show(view).catch(reportError);
+      } else if (event.key === 'n') {
+        view3d.setDay(!view3d.day);
+        hud(built.stats, 'live');
+      } else if (event.key === 'b') {
+        view3d.setSeeThrough(!view3d.seeThrough);
+        hud(built.stats, 'live');
       }
     });
   }

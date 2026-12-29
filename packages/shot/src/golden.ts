@@ -255,7 +255,12 @@ async function renderCity3d(harness: Harness, view: string, traffic: number): Pr
   });
   page.on('pageerror', (error) => errors.push(error.message));
   try {
-    const info = await openCityPage(page, harness.base, { saveText: city3dSave, traffic }, view);
+    const info = await openCityPage(
+      page,
+      harness.base,
+      { saveText: city3dSave, traffic, night: true, solid: true },
+      view,
+    );
     await page.evaluate(`cityPage.show(${JSON.stringify(view)})`);
     const png = await page.screenshot();
     const s = info.stats;

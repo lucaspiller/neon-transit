@@ -27,6 +27,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import {
   ACESFilmicToneMapping,
   DirectionalLight,
+  HemisphereLight,
   PerspectiveCamera,
   Raycaster,
   RenderPipeline,
@@ -47,10 +48,14 @@ export interface CityViewOptions {
   readonly leftRotates?: boolean;
   /** Headlights and taillights light the road, walls and cars. On by default; read once, at setCity. */
   readonly carLights?: boolean;
+  /** Daylight instead of night, for looking at the roads. On unless the address says ?night=1. */
+  readonly day?: boolean;
+  /** See-through buildings, so the roads behind them show. On unless the address says ?solid=1. */
+  readonly seeThrough?: boolean;
 }
 
 /**
- * The city at night in 3D: renderer, sky, lights, bloom, the city builder
+ * The city in 3D, by night or by day: renderer, sky, lights, bloom, the city builder
  * camera, and once a city is set, its scene and a layer of moving agents.
  * The city page and the game page both draw through one of these, so they
  * look the same.
@@ -78,6 +83,12 @@ export class CityView {
   private selection: TransitSelection = {};
   private readonly raycaster = new Raycaster();
   private readonly pointer = new Vector2();
+  /** Daylight: a high sun and a bright sky, off by night. */
+  private readonly sun = new DirectionalLight(0xffffff, 1.6);
+  private readonly sky = new HemisphereLight(0xdde8ff, 0x807060, 1.2);
+  private readonly nightLights: readonly DirectionalLight[];
+  private dayOn: boolean;
+  private seeThroughOn: boolean;
 
   constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
     const renderer = new WebGPURenderer({ canvas, antialias: true });
@@ -94,6 +105,15 @@ export class CityView {
     const bounce = new DirectionalLight(0xff9a3c, 0.35);
     bounce.position.set(0.4, -0.6, 1);
     this.scene.add(this.glow.fill, moon, bounce);
+    this.nightLights = [moon, bounce];
+    // Three space, y up: high and a little south-west.
+    this.sun.position.set(-0.4, 3, -1);
+    this.scene.add(this.sun, this.sky);
+    // The page's address can turn either off: ?night=1, ?solid=1.
+    const params = new URLSearchParams(window.location.search);
+    this.dayOn = options.day ?? params.get('night') !== '1';
+    this.seeThroughOn = options.seeThrough ?? params.get('solid') !== '1';
+    this.setDay(this.dayOn);
 
     this.pipeline = new RenderPipeline(renderer);
     const scenePass = pass(this.scene, this.camera);
@@ -155,7 +175,35 @@ export class CityView {
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
     this.current = { city, built, agents, overlay, transit, top: groundTop(city) };
+    this.setDay(this.dayOn);
+    this.setSeeThrough(this.seeThroughOn);
     return built;
+  }
+
+  get day(): boolean {
+    return this.dayOn;
+  }
+
+  /** Daylight, or the night with its lamps, car lights and glow. */
+  setDay(on: boolean): void {
+    this.dayOn = on;
+    this.sun.visible = on;
+    this.sky.visible = on;
+    for (const light of this.nightLights) {
+      light.visible = !on;
+    }
+    this.glow.setDay(on);
+    this.current?.built.setDay(on);
+  }
+
+  get seeThrough(): boolean {
+    return this.seeThroughOn;
+  }
+
+  /** See-through buildings, to look at the roads behind them. */
+  setSeeThrough(on: boolean): void {
+    this.seeThroughOn = on;
+    this.current?.built.setSeeThrough(on);
   }
 
   /** What the buildings and streets show: their own look, or a data overlay. */

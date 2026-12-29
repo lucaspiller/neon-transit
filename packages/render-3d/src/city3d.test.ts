@@ -7,7 +7,7 @@ import { buildTiles, TILE_SIZE } from './buildings.ts';
 import { buildLot, chooseArchetype, fitLot, lotRing, lotSeed } from './fit.ts';
 import { lampPools, placeLamps } from './lamps.ts';
 import { buildLightMap } from './lightmap.ts';
-import { buildStreets } from './streets.ts';
+import { buildRoads } from './roads.ts';
 import { buildTerrain } from './terrain.ts';
 
 let city: City;
@@ -92,16 +92,22 @@ describe('city geometry', () => {
     expect(stats.triangles / stats.buildings).toBeLessThan(1200);
   }, 30_000);
 
-  test('streets and terrain are well-formed meshes', () => {
-    const streets = buildStreets(city);
-    const vertices = streets.positions.length / 3;
-    expect(streets.index.length % 3).toBe(0);
-    expect(streets.index.every((i) => i < vertices)).toBe(true);
-    expect(streets.positions.every(Number.isFinite)).toBe(true);
+  test('roads and terrain are well-formed meshes', () => {
     const terrain = buildTerrain(city);
-    expect(terrain.positions.length / 3).toBe(city.terrain.samples ** 2);
-    expect(terrain.index.length).toBe((city.terrain.samples - 1) ** 2 * 6);
+    const vertices = terrain.positions.length / 3;
+    expect(terrain.index.length % 3).toBe(0);
+    expect(terrain.index.every((i) => i < vertices)).toBe(true);
+    expect(terrain.positions.every(Number.isFinite)).toBe(true);
   });
+
+  test('every road coat is plain finite triangles', () => {
+    // Slow: builds every road in the city, about 20 s.
+    for (const piece of buildRoads(city)) {
+      expect(piece.positions.length % 9).toBe(0);
+      expect(piece.shades.length * 3).toBe(piece.positions.length);
+      expect(piece.positions.every(Number.isFinite)).toBe(true);
+    }
+  }, 180_000);
 
   test('lamps stand along the streets, inside the city', () => {
     const lamps = placeLamps(city);

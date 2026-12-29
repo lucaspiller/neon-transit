@@ -4,6 +4,7 @@ import type { Paint } from '../kit/mesh.ts';
 import type { Polygon } from '../kit/polygon.ts';
 import { chamferRect, edgeLength, inset } from '../kit/polygon.ts';
 import { edgeFrame } from '../kit/build.ts';
+import { isLowDetail } from '../kit/detail.ts';
 import { box, cap, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -55,8 +56,8 @@ export function tower(input: BuildingInput): AssetBuild {
       color: light(random.pick([0xfff1d6, HEX.led]), random.range(0.25, 0.45)),
     }),
   );
-  // Mullions in front of the lobby glass, every 2 m or so.
-  for (let i = 0; i < podium.length; i++) {
+  // Mullions in front of the lobby glass, every 2 m or so; from far off, just the glow.
+  for (let i = 0; i < (isLowDetail() ? 0 : podium.length); i++) {
     const n = Math.max(1, Math.round(edgeLength(podium, i) / 2));
     for (let k = 0; k < n; k++) {
       b.add('metal', box(0.15, 0.15, lobby - 0.6, spandrel), edgeFrame(podium, i, k / n, 0, 0.08));

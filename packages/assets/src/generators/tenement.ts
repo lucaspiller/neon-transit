@@ -3,6 +3,7 @@ import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
 import { centroid, edgeLength, inset } from '../kit/polygon.ts';
+import { isLowDetail } from '../kit/detail.ts';
 import { box, cap, extrude, loft, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -67,7 +68,10 @@ export function tenement(input: BuildingInput): AssetBuild {
   // Ground floor: rusticated, open on the street side where the shop is.
   const groundEdges = input.retail ? allBut(lot.length, front) : allBut(lot.length, -1);
   b.add('stone', walls(lot, 0, ground, rustic, { edges: groundEdges }));
-  b.add('stone', extrude(inset(lot, -0.12), 0.25, rustic), place(0, 0, ground - 0.25));
+  // The ledge over the ground floor: 12 cm proud, gone in the facade from far off.
+  if (!isLowDetail()) {
+    b.add('stone', extrude(inset(lot, -0.12), 0.25, rustic), place(0, 0, ground - 0.25));
+  }
 
   if (input.retail) {
     const width = edgeLength(lot, front);
@@ -125,7 +129,9 @@ export function tenement(input: BuildingInput): AssetBuild {
       box(1.2, 1.3, 1.5, { color: cornice }),
       frame.clone().multiply(place(0, -0.65, 0)),
     );
-    b.add('roof', box(1.4, 1.5, 0.15, slate), frame.clone().multiply(place(0, -0.65, 1.5)));
+    if (!isLowDetail()) {
+      b.add('roof', box(1.4, 1.5, 0.15, slate), frame.clone().multiply(place(0, -0.65, 1.5)));
+    }
     const glass: Paint = random.chance(litShare)
       ? { color: light(0xffa63d, random.range(1.5, 2.6)) }
       : { color: srgb(HEX.glass) };

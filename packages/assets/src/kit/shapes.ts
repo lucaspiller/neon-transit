@@ -1,6 +1,6 @@
 import { ShapeUtils, Vector2 } from 'three';
 import type { Paint, Vec3, Vec4 } from './mesh.ts';
-import { isLowDetail, sides } from './detail.ts';
+import { isReducedDetail, sides } from './detail.ts';
 import { MeshData } from './mesh.ts';
 import type { Polygon, Vec2 } from './polygon.ts';
 import { ccw, edgeLength, inset, rect } from './polygon.ts';
@@ -107,7 +107,7 @@ export function extrude(
   options: ExtrudeOptions = {},
 ): MeshData {
   const shape = ccw(polygon);
-  const low = isLowDetail();
+  const low = isReducedDetail();
   const b = low ? 0 : Math.min(options.bevel ?? 0, height / 2);
   const rings: Ring[] = [];
   if (b > 0 && options.bevelBottom === true) {

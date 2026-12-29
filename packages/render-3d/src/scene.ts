@@ -23,6 +23,7 @@ import { buildLightMap } from './lightmap.ts';
 import { ROAD_CHUNK } from './roads.ts';
 import { RoadLayer } from './road-lod.ts';
 import { buildPartsInWorkers } from './parts.ts';
+import { BuildingLayer } from './building-layer.ts';
 import { LampLayer } from './lamp-layer.ts';
 import { TerrainLayer } from './terrain-lod.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
@@ -53,9 +54,11 @@ export interface CityScene {
   setDay(on: boolean): void;
   /** See-through buildings, to look at the roads behind them. */
   setSeeThrough(on: boolean): void;
-  /** Picks each terrain chunk's, road block's and lamp's level of detail for the camera at `eye`, city space (z up). */
+  /** Picks each terrain chunk's, road block's, building tile's and lamp's level of detail for the camera at `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void;
-  /** Debug: paint each terrain chunk, road block and lamp its detail level's colour. */
+  /** Debug: paint each terrain chunk, road block, building tile and lamp its detail level's colour. */
+  /** Wires the detail tint into the building materials: call after anything else that changes them. */
+  paintDetail(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
   setDetailTint(on: boolean): void;
   dispose(): void;
 }
@@ -155,22 +158,15 @@ export async function createCityScene(
   triangles += roads.triangles;
   drawables += roads.drawables;
 
-  // Buildings, one mesh per material per tile.
+  // Buildings, one mesh per material per tile, a level of detail per tile.
   const pools: Pool[] = [];
   const { buildings } = parts;
+  const buildingLayer = new BuildingLayer(parts.tiles, materials, geometryOf);
+  root.add(buildingLayer.root);
+  owned.push(buildingLayer);
+  triangles += buildingLayer.triangles;
+  drawables += buildingLayer.drawables;
   for (const tile of parts.tiles) {
-    const group = new Group();
-    group.name = `tile-${String(tile.ix)}-${String(tile.iy)}`;
-    for (const [name, packed] of tile.meshes) {
-      const geometry = geometryOf(packed);
-      const mesh = new Mesh(geometry, materials[name].material);
-      mesh.name = name;
-      group.add(mesh);
-      owned.push(geometry);
-      triangles += packed.positions.length / 9;
-      drawables++;
-    }
-    root.add(group);
     pools.push(...lightPools(tile.lights));
   }
 
@@ -222,11 +218,16 @@ export async function createCityScene(
     },
     update(eye) {
       terrain.update(eye);
+      buildingLayer.update(eye);
       roads.update(eye);
       lampLayer.update(eye);
     },
+    paintDetail(materials) {
+      buildingLayer.paintDetail(materials);
+    },
     setDetailTint(on) {
       terrain.detailTint = on;
+      buildingLayer.detailTint = on;
       roads.detailTint = on;
       lampLayer.detailTint = on;
     },

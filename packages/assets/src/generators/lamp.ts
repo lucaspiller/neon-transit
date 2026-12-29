@@ -10,9 +10,6 @@ import { Random } from '../random.ts';
 export const LAMP_STYLES = ['lantern', 'arm', 'double'] as const;
 export type LampStyle = (typeof LAMP_STYLES)[number];
 
-/** Detail levels, nearest first: as modelled, the kit's low detail, and boxes for far away. */
-export const LAMP_DETAILS = ['full', 'low', 'far'] as const;
-
 /**
  * A street lamp standing at the origin, its arm reaching toward +y (the
  * road). Old-core lanterns are sodium amber, modern arms mostly cold LED.

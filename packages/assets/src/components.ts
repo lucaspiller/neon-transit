@@ -7,7 +7,7 @@ import type { AssetBuild } from './kit/build.ts';
 import { AssetBuilder, place } from './kit/build.ts';
 import type { Paint, Vec3 } from './kit/mesh.ts';
 import { box, cylinder, extrude, lathe, tube } from './kit/shapes.ts';
-import { isLowDetail } from './kit/detail.ts';
+import { isLowDetail, isReducedDetail } from './kit/detail.ts';
 import { circle } from './kit/polygon.ts';
 import { HEX, light, scale, srgb } from './palette.ts';
 import type { Random } from './random.ts';
@@ -15,9 +15,9 @@ import type { Random } from './random.ts';
 const METAL: Paint = { color: srgb(HEX.metal) };
 const RUBBER: Paint = { color: srgb(HEX.rubber) };
 
-/** A single paint for a sign face, with a seeded glyph pattern. */
+/** A single paint for a sign face, with a seeded glyph pattern; at low detail an even glow. */
 export function signPaint(color: Vec3, glyph: number, seed: number): Paint {
-  return { color, facade: [glyph, 0, 0, seed] };
+  return { color, facade: [isLowDetail() ? -1 : glyph, 0, 0, seed] };
 }
 
 /**
@@ -34,10 +34,13 @@ export function shopfront(
   const open = random.chance(0.75);
   const fasciaH = Math.min(0.7, height * 0.18);
   const openingH = height - fasciaH - 0.5;
+  const lean = isLowDetail();
   // Frame and stall riser.
   b.add('metal', box(width, 0.25, 0.5, METAL), place(0, 0.12, 0));
-  b.add('metal', box(0.18, 0.3, height - fasciaH, METAL), place(-width / 2 + 0.09, 0.15, 0));
-  b.add('metal', box(0.18, 0.3, height - fasciaH, METAL), place(width / 2 - 0.09, 0.15, 0));
+  if (!lean) {
+    b.add('metal', box(0.18, 0.3, height - fasciaH, METAL), place(-width / 2 + 0.09, 0.15, 0));
+    b.add('metal', box(0.18, 0.3, height - fasciaH, METAL), place(width / 2 - 0.09, 0.15, 0));
+  }
   if (open) {
     // Lit interior seen through clear glass: a warm room tinted by the sign,
     // with dark shelves and counters in front of the light.
@@ -48,31 +51,35 @@ export function shopfront(
       warm[1] * (1 - tint) + signColor[1] * tint * 0.3,
       warm[2] * (1 - tint) + signColor[2] * tint * 0.3,
     ];
-    b.add('glow', box(width - 0.4, 0.02, openingH, { color: fill }), place(0, -0.25, 0.5));
+    // Without the glass in front, a touch dimmer so it reads the same from afar.
+    const room = lean ? scale(fill, 0.8) : fill;
+    b.add('glow', box(width - 0.4, 0.02, openingH, { color: room }), place(0, -0.25, 0.5));
     const shelves = 1 + random.int(0, 2);
     for (let i = 0; i < shelves; i++) {
       const w = random.range(0.6, 1.4);
       const x = random.range(-width / 2 + 0.3 + w / 2, width / 2 - 0.3 - w / 2);
+      const h = random.range(0.6, openingH * 0.7);
+      if (!lean) {
+        b.add('rubber', box(w, 0.05, h, { color: srgb(0x050508) }), place(x, -0.15, 0.5));
+      }
+    }
+    // From far off the lit room is all that shows: no glass, no mullions.
+    if (!lean) {
       b.add(
-        'rubber',
-        box(w, 0.05, random.range(0.6, openingH * 0.7), { color: srgb(0x050508) }),
-        place(x, -0.15, 0.5),
+        'clear',
+        box(width - 0.36, 0.04, openingH, { color: srgb(0x223344) }),
+        place(0, 0.05, 0.5),
       );
     }
-    b.add(
-      'clear',
-      box(width - 0.36, 0.04, openingH, { color: srgb(0x223344) }),
-      place(0, 0.05, 0.5),
-    );
     // Mullions.
-    const panes = Math.max(1, Math.round(width / 1.8));
+    const panes = lean ? 1 : Math.max(1, Math.round(width / 1.8));
     for (let i = 1; i < panes; i++) {
       const x = -width / 2 + (i * width) / panes;
       b.add('metal', box(0.08, 0.1, openingH, METAL), place(x, 0.08, 0.5));
     }
   } else {
     // Roller shutter: dark ribbed metal, one slab at low detail.
-    const step = isLowDetail() ? openingH : 0.25;
+    const step = isReducedDetail() ? openingH : 0.25;
     for (let z = 0.5; z < 0.5 + openingH - 0.01; z += step) {
       b.add(
         'metal',
@@ -109,8 +116,10 @@ export function bladeSign(random: Random, height: number, color: Vec3): AssetBui
   const b = new AssetBuilder();
   const width = random.range(0.6, 1.1);
   const out = 0.4;
-  b.add('metal', box(0.08, out, 0.08, METAL), place(0, out / 2, height * 0.9));
-  b.add('metal', box(0.08, out, 0.08, METAL), place(0, out / 2, height * 0.1));
+  if (!isLowDetail()) {
+    b.add('metal', box(0.08, out, 0.08, METAL), place(0, out / 2, height * 0.9));
+    b.add('metal', box(0.08, out, 0.08, METAL), place(0, out / 2, height * 0.1));
+  }
   // The sign's face is in the x = 0 plane, so the glyph faces point along the wall.
   const face = signPaint(scale(color, random.range(4, 7)), width * 0.55, random.seed());
   const body = box(0.16, width, height, face);
@@ -130,6 +139,10 @@ export function acUnit(random: Random): AssetBuild {
   const d = random.range(0.5, 0.8);
   const h = random.range(0.5, 0.9);
   const tone = scale(srgb(HEX.concreteLight), random.range(0.6, 1.1));
+  // Too small to see from where low detail starts: none at all.
+  if (isLowDetail()) {
+    return b.build();
+  }
   b.add('metal', box(w, d, h, { color: tone }, 0.03));
   b.add('rubber', cylinder(Math.min(w, d) * 0.3, 0.03, RUBBER, 12), place(0, 0, h));
   return b.build();
@@ -141,8 +154,13 @@ export function waterTank(random: Random): AssetBuild {
   const r = random.range(0.9, 1.6);
   const h = random.range(1.6, 2.6);
   const legs = 1.2;
-  for (const [x, y] of circle(r * 0.75, 4)) {
-    b.add('metal', box(0.12, 0.12, legs, METAL), place(x, y, 0));
+  if (isLowDetail()) {
+    // One post for the 4 legs.
+    b.add('metal', box(r * 0.6, r * 0.6, legs, METAL));
+  } else {
+    for (const [x, y] of circle(r * 0.75, 4)) {
+      b.add('metal', box(0.12, 0.12, legs, METAL), place(x, y, 0));
+    }
   }
   b.add('stone', cylinder(r, h, { color: srgb(0x3a3430) }, 14), place(0, 0, legs));
   b.add(
@@ -156,12 +174,16 @@ export function waterTank(random: Random): AssetBuild {
 /** A thin antenna mast, optionally with a red aircraft light on top. */
 export function antenna(random: Random, height: number, beacon: boolean): AssetBuild {
   const b = new AssetBuilder();
-  b.add('metal', cylinder(0.06, height, METAL, 6, 0.025));
+  const lean = isLowDetail();
+  b.add('metal', lean ? box(0.1, 0.1, height, METAL) : cylinder(0.06, height, METAL, 6, 0.025));
   const bars = random.int(1, 3);
   for (let i = 0; i < bars; i++) {
     const z = height * random.range(0.5, 0.92);
     const length = random.range(0.6, 1.4);
-    b.add('metal', box(length, 0.04, 0.04, METAL), place(0, 0, z, random.range(0, Math.PI)));
+    const turn = random.range(0, Math.PI);
+    if (!lean) {
+      b.add('metal', box(length, 0.04, 0.04, METAL), place(0, 0, z, turn));
+    }
   }
   if (beacon) {
     // Big enough to stay a dot from 600 m.
@@ -181,6 +203,10 @@ export function antenna(random: Random, height: number, beacon: boolean): AssetB
 export function dish(random: Random): AssetBuild {
   const b = new AssetBuilder();
   const r = random.range(0.35, 0.7);
+  // Too small to see from where low detail starts: none at all.
+  if (isLowDetail()) {
+    return b.build();
+  }
   b.add('metal', cylinder(0.04, 0.6, METAL, 6));
   const bowl = lathe(
     [
@@ -204,7 +230,7 @@ export function chimney(random: Random, height: number): AssetBuild {
   b.add('stone', box(w, d, height, stone));
   b.add('stone', box(w + 0.12, d + 0.12, 0.15, stone), place(0, 0, height));
   const pots = random.int(1, 3);
-  for (let i = 0; i < pots; i++) {
+  for (let i = 0; i < (isLowDetail() ? 0 : pots); i++) {
     const y = -d / 2 + ((i + 0.5) * d) / pots;
     b.add('stone', cylinder(0.1, 0.35, { color: srgb(0x4a3020) }, 6), place(0, y, height + 0.15));
   }
@@ -217,12 +243,11 @@ export function roofHut(random: Random, w: number, d: number, h: number, paint: 
   b.add('stone', box(w, d, h, paint));
   b.add('roof', box(w + 0.2, d + 0.2, 0.15, { color: srgb(0x1c1d21) }), place(0, 0, h));
   // A door with a small lamp above it, the only light up here.
-  b.add('metal', box(0.9, 0.05, 2, METAL), place(0, -d / 2 - 0.02, 0));
-  b.add(
-    'glow',
-    box(0.25, 0.08, 0.1, { color: light(HEX.led, random.range(2, 4)) }),
-    place(0, -d / 2 - 0.05, 2.15),
-  );
+  const lamp = light(HEX.led, random.range(2, 4));
+  if (!isLowDetail()) {
+    b.add('metal', box(0.9, 0.05, 2, METAL), place(0, -d / 2 - 0.02, 0));
+    b.add('glow', box(0.25, 0.08, 0.1, { color: lamp }), place(0, -d / 2 - 0.05, 2.15));
+  }
   return b.build();
 }
 
@@ -232,6 +257,9 @@ export function billboard(random: Random, width: number, height: number, color: 
   const legs = random.range(1.2, 2.5);
   for (const x of [-width * 0.35, width * 0.35]) {
     b.add('metal', box(0.2, 0.2, legs + height, METAL), place(x, -0.3, 0));
+    if (isLowDetail()) {
+      continue;
+    }
     b.add(
       'metal',
       tube(

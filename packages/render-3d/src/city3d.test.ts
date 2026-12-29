@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from 'vitest';
-import { polygon, triangleCount, withLowDetail, sizeOf, tenement } from '@neon-transit/assets';
+import { atDetail, polygon, triangleCount, sizeOf, tenement } from '@neon-transit/assets';
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
 import { polygonCount } from '@neon-transit/core';
@@ -65,7 +65,7 @@ describe('fitting lots', () => {
       return;
     }
     const full = tenement(input);
-    const low = withLowDetail(() => tenement(input));
+    const low = atDetail('medium', () => tenement(input));
     expect(triangleCount(low)).toBeLessThan(triangleCount(full));
     expect(sizeOf(low)).toEqual(sizeOf(full));
   });
@@ -81,7 +81,7 @@ describe('city geometry', () => {
       buildings += tile.buildings;
       expect(tile.ix).toBeLessThan(cols);
       expect(tile.iy).toBeLessThan(cols);
-      for (const mesh of tile.meshes.values()) {
+      for (const mesh of tile.levels.flatMap((level) => [...level.values()])) {
         expect(mesh.positions.length % 9).toBe(0);
         expect(mesh.positions.every(Number.isFinite)).toBe(true);
       }

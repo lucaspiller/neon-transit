@@ -27,4 +27,5 @@ export { toGeometry, toObject3D } from './object.ts';
 export { Random } from './random.ts';
 export { boundsOf, hashBuild, sizeOf, summariseBuild } from './summary.ts';
 export { HEX, light, scale, srgb, USE_HEX } from './palette.ts';
-export { atDetail, isLowDetail, KIT_DETAILS, withLowDetail } from './kit/detail.ts';
+export type { Detail } from './kit/detail.ts';
+export { atDetail, DETAILS, isLowDetail, isReducedDetail } from './kit/detail.ts';

@@ -3,6 +3,7 @@ import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
 import { edgeLength, inset } from '../kit/polygon.ts';
+import { isLowDetail } from '../kit/detail.ts';
 import { box, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -84,6 +85,11 @@ export function midrise(input: BuildingInput): AssetBuild {
     for (let f = 1; f < floors; f++) {
       const z = ground + (f - 1) * floorH;
       const frame = edgeFrame(lot, front, 0.5, z, depth / 2);
+      if (isLowDetail()) {
+        // Slab and rail as one block: a band per floor from far off.
+        b.add('stone', box(width, depth, 1.18, { color: scale(concrete, 1.2) }), frame);
+        continue;
+      }
       b.add('stone', box(width, depth, 0.18, { color: scale(concrete, 1.2) }), frame);
       b.add('metal', box(width, 0.05, 1, rail), frame.clone().multiply(place(0, depth / 2, 0.18)));
     }

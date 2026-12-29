@@ -30,7 +30,7 @@ function buffersOf(part: PartDone): ArrayBuffer[] {
       views.push(positions, normals, uvs, ...levels);
     }
   } else if (part.kind === 'tile') {
-    for (const mesh of part.done.tile?.meshes.values() ?? []) {
+    for (const mesh of part.done.tile?.levels.flatMap((level) => [...level.values()]) ?? []) {
       const { positions, normals, uvs, colors, lots, facade, windows } = mesh;
       views.push(positions, normals, uvs, colors);
       for (const view of [lots, facade, windows]) {

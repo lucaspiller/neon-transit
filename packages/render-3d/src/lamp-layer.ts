@@ -17,12 +17,12 @@ import { lightBuildings } from './surfaces.ts';
 import { DETAIL_TINT } from './terrain-lod.ts';
 
 const LAMP = findGenerator('lamp');
-/** The lamp's levels, nearest first: full, low, far. */
-const LEVELS: readonly string[] = LAMP?.details ?? ['low'];
+/** The lamp's levels, nearest first: full, medium, low (boxes). */
+const LEVELS: readonly string[] = LAMP?.details ?? ['medium'];
 /** Metres from the camera at which each level takes over: the generator's, judged in the asset viewer. */
 const DETAIL_FROM: readonly number[] = LAMP?.detailFrom ?? [0];
 /** Until a camera is given, every lamp is drawn at the level the city always used. */
-const DEFAULT_LEVEL = Math.max(0, LEVELS.indexOf(LAMP?.detail ?? 'low'));
+const DEFAULT_LEVEL = Math.max(0, LEVELS.indexOf(LAMP?.detail ?? 'medium'));
 /** A lamp switches level only this far past the line, so one on it doesn't flicker. */
 const DETAIL_SLACK = 0.06;
 /** Lamps are only sorted again once the camera has moved this far, metres. */
@@ -31,7 +31,7 @@ const RESORT = 2;
 /** A lamp of one style and colour, its glass recoloured so one model serves every seed. */
 function lampModel(style: LampStyle, sodium: boolean, detail: string): AssetBuild {
   const build = atDetail(detail, () =>
-    streetLamp(style === 'lantern' ? 3 : 7, style, detail === 'far'),
+    streetLamp(style === 'lantern' ? 3 : 7, style, detail === 'low'),
   );
   const glow = build.parts.get('glow');
   if (glow !== undefined) {

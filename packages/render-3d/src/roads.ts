@@ -21,6 +21,9 @@ import { coatLevel, coatRegion, slab } from '@neon-transit/roadlab/roads3d.ts';
 
 /** Chunk side, metres. */
 export const ROAD_CHUNK = 150;
+
+/** Road chunks drawn together, per side: a level of detail per block. */
+export const ROAD_BLOCK = 2;
 /** Flat coats (paint) sit this far above the coat before them. Road Lab uses 1 cm. */
 const FLAT_LIFT = 0.04;
 /**

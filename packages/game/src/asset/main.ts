@@ -137,8 +137,8 @@ const gridElement = element('#grid', HTMLDivElement);
 const info = element('#info', HTMLDivElement);
 const params = new URLSearchParams(window.location.search);
 const scripted = params.get('hud') === '0';
-/** Screen pixels from top to bottom that real-distance cells are judged against. */
-const SCREEN_HEIGHT = Number(params.get('screen') ?? '1080');
+/** Screen pixels from top to bottom that real-distance cells are judged against: a 4K screen. */
+const SCREEN_HEIGHT = Number(params.get('screen') ?? '2160');
 info.hidden = scripted;
 
 const renderer = new WebGPURenderer({ canvas, antialias: true });

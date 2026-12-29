@@ -3,6 +3,7 @@ import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
 import { centroid, edgeLength, inset } from '../kit/polygon.ts';
+import { shows, showsGlow } from '../kit/detail.ts';
 import { box, cap, extrude, loft, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -65,9 +66,15 @@ export function tenement(input: BuildingInput): AssetBuild {
     }),
   );
   // Ground floor: rusticated, open on the street side where the shop is.
-  const groundEdges = input.retail ? allBut(lot.length, front) : allBut(lot.length, -1);
+  // The shop stands 25 cm back between piers; past where that shows, the
+  // ground floor is a closed wall with the shop painted on it.
+  const recessed = input.retail && shows(0.25);
+  const groundEdges = recessed ? allBut(lot.length, front) : allBut(lot.length, -1);
   b.add('stone', walls(lot, 0, ground, rustic, { edges: groundEdges }));
-  b.add('stone', extrude(inset(lot, -0.12), 0.25, rustic), place(0, 0, ground - 0.25));
+  // The ledge over the ground floor: 12 cm proud, gone in the facade from far off.
+  if (shows(0.12)) {
+    b.add('stone', extrude(inset(lot, -0.12), 0.25, rustic), place(0, 0, ground - 0.25));
+  }
 
   if (input.retail) {
     const width = edgeLength(lot, front);
@@ -76,24 +83,30 @@ export function tenement(input: BuildingInput): AssetBuild {
     b.include(shopfront(random, shopW, ground - 0.25, signColor), edgeFrame(lot, front, 0.5, 0));
     // Piers either side of the shop and a back wall behind the glass.
     const pier = (width - shopW) / 2;
-    for (const t of [pier / 2 / width, 1 - pier / 2 / width]) {
-      b.add('stone', box(pier, 0.5, ground, rustic), edgeFrame(lot, front, t, 0, -0.25));
+    if (recessed) {
+      for (const t of [pier / 2 / width, 1 - pier / 2 / width]) {
+        b.add('stone', box(pier, 0.5, ground, rustic), edgeFrame(lot, front, t, 0, -0.25));
+      }
+      b.add(
+        'stone',
+        box(shopW, 0.1, ground, { color: scale(rustic.color, 0.5) }),
+        edgeFrame(lot, front, 0.5, 0, -1.6),
+      );
     }
-    b.add(
-      'stone',
-      box(shopW, 0.1, ground, { color: scale(rustic.color, 0.5) }),
-      edgeFrame(lot, front, 0.5, 0, -1.6),
-    );
   }
 
   // Cornice.
   const cornice = scale(plaster, 1.25);
-  b.add(
-    'stone',
-    extrude(inset(lot, -0.3), 0.4, { color: cornice }, { bevel: 0.12 }),
-    place(0, 0, wallTop),
-  );
-  const eaves = wallTop + 0.4;
+  // 30 cm proud: past that, the wall's top is all there is.
+  if (shows(0.3)) {
+    b.add(
+      'stone',
+      extrude(inset(lot, -0.3), 0.4, { color: cornice }, { bevel: 0.12 }),
+      place(0, 0, wallTop),
+    );
+  }
+  // Without the cornice, the roof sits on the walls.
+  const eaves = shows(0.3) ? wallTop + 0.4 : wallTop;
 
   // Mansard: a steep slope up to a small flat top.
   const slate: Paint = { color: scale(srgb(0x1e2128), random.range(0.8, 1.2)) };
@@ -120,20 +133,29 @@ export function tenement(input: BuildingInput): AssetBuild {
   for (let i = 0; i < dormers; i++) {
     const t = (i + 0.5) / dormers;
     const frame = edgeFrame(lot, front, t, eaves + rise * 0.25, -d * 0.45 - 0.2);
-    b.add(
-      'stone',
-      box(1.2, 1.3, 1.5, { color: cornice }),
-      frame.clone().multiply(place(0, -0.65, 0)),
-    );
-    b.add('roof', box(1.4, 1.5, 0.15, slate), frame.clone().multiply(place(0, -0.65, 1.5)));
+    const dormer = shows(1.2);
+    if (dormer) {
+      b.add(
+        'stone',
+        box(1.2, 1.3, 1.5, { color: cornice }),
+        frame.clone().multiply(place(0, -0.65, 0)),
+      );
+    }
+    // The roof overhangs the dormer by 10 cm.
+    if (dormer && shows(0.1)) {
+      b.add('roof', box(1.4, 1.5, 0.15, slate), frame.clone().multiply(place(0, -0.65, 1.5)));
+    }
     const glass: Paint = random.chance(litShare)
       ? { color: light(0xffa63d, random.range(1.5, 2.6)) }
       : { color: srgb(HEX.glass) };
-    b.add(
-      glass.color[0] > 0.5 ? 'glow' : 'glass',
-      box(0.7, 0.04, 0.9, glass),
-      frame.clone().multiply(place(0, 0.01, 0.3)),
-    );
+    const lit = glass.color[0] > 0.5;
+    if (lit ? showsGlow(0.7, 0.9) : dormer) {
+      b.add(
+        lit ? 'glow' : 'glass',
+        box(0.7, 0.04, 0.9, glass),
+        frame.clone().multiply(place(0, 0.01, 0.3)),
+      );
+    }
   }
 
   // Chimneys come up through the roof; plant and aerials sit on the flat top.

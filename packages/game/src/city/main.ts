@@ -333,6 +333,22 @@ async function start(): Promise<void> {
   applyPose(poseFor(city, firstView));
   await renderer.compileAsync(view3d.scene, camera);
 
+  /**
+   * Renders till every finer level of detail the camera wants is in (they are
+   * built on workers as it comes near), or 30 s, so a shot or timing sees
+   * what a player would once settled.
+   */
+  const settleDetail = async (): Promise<void> => {
+    const until = performance.now() + 30_000;
+    for (;;) {
+      view3d.render();
+      if (built.settled || performance.now() > until) {
+        break;
+      }
+      await nextFrame();
+    }
+  };
+
   const show = async (view: View): Promise<ShowResult> => {
     if (!VIEWS.includes(view)) {
       throw new Error(`Unknown view "${view}" (known: ${VIEWS.join(', ')})`);
@@ -341,8 +357,7 @@ async function start(): Promise<void> {
     applyPose(poseFor(city, view));
     hud(built.stats, view);
     settleTraffic();
-    view3d.render();
-    await nextFrame();
+    await settleDetail();
     view3d.render();
     await nextFrame();
     const current = pose ?? poseFor(city, view);
@@ -360,8 +375,7 @@ async function start(): Promise<void> {
     look: async (eye, target) => {
       applyPose({ eye, target });
       settleTraffic();
-      view3d.render();
-      await nextFrame();
+      await settleDetail();
       view3d.render();
       await nextFrame();
     },

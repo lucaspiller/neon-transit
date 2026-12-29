@@ -4,6 +4,7 @@ import type { Paint } from '../kit/mesh.ts';
 import type { Polygon } from '../kit/polygon.ts';
 import { chamferRect, edgeLength, inset } from '../kit/polygon.ts';
 import { edgeFrame } from '../kit/build.ts';
+import { shows, showsLine } from '../kit/detail.ts';
 import { box, cap, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -49,20 +50,23 @@ export function tower(input: BuildingInput): AssetBuild {
 
   // Lobby: tall lit glass behind a dark frame.
   const podium = inset(lot, safeInset(lot, 1.5, 3));
-  b.add(
-    'glow',
-    walls(podium, 0, lobby - 0.6, {
-      color: light(random.pick([0xfff1d6, HEX.led]), random.range(0.25, 0.45)),
-    }),
-  );
-  // Mullions in front of the lobby glass, every 2 m or so.
-  for (let i = 0; i < podium.length; i++) {
+  const lobbyGlow = light(random.pick([0xfff1d6, HEX.led]), random.range(0.25, 0.45));
+  // Past where its 1.5 m set-back shows, the lobby is the lit ground floor.
+  if (!shows(1.5)) {
+    b.add('glow', walls(lot, 0, lobby, { color: lobbyGlow }));
+  } else {
+    b.add('glow', walls(podium, 0, lobby - 0.6, { color: lobbyGlow }));
+  }
+  // Mullions in front of the lobby glass, every 2 m or so; from far off, just the glow.
+  for (let i = 0; i < (showsLine(0.15) ? podium.length : 0); i++) {
     const n = Math.max(1, Math.round(edgeLength(podium, i) / 2));
     for (let k = 0; k < n; k++) {
       b.add('metal', box(0.15, 0.15, lobby - 0.6, spandrel), edgeFrame(podium, i, k / n, 0, 0.08));
     }
   }
-  b.add('stone', walls(lot, lobby - 0.6, lobby, spandrel));
+  if (shows(1.5)) {
+    b.add('stone', walls(lot, lobby - 0.6, lobby, spandrel));
+  }
   b.add('roof', cap(lot, lobby, spandrel));
 
   // Tiers: each a curtain-wall prism, inset from the one below.
@@ -75,9 +79,14 @@ export function tower(input: BuildingInput): AssetBuild {
     left -= count;
     const top = z + count * floorH;
     const paint = facadePaint(tint, { ...grid, ground: 0 }, input, random.seed());
-    b.add('facade', walls(ring, z, top, paint, { vBase: z }));
-    // A dark band at each set-back.
-    b.add('stone', walls(inset(ring, -0.15), top, top + 0.5, spandrel));
+    // A dark band at each set-back, 15 cm proud; where a 50 cm band doesn't
+    // show, the curtain wall goes on up to the roof.
+    if (shows(0.5)) {
+      b.add('facade', walls(ring, z, top, paint, { vBase: z }));
+      b.add('stone', walls(shows(0.15) ? inset(ring, -0.15) : ring, top, top + 0.5, spandrel));
+    } else {
+      b.add('facade', walls(ring, z, top + 0.5, paint, { vBase: z }));
+    }
     z = top + 0.5;
     const next = safeInset(ring, random.range(2, 4), 4);
     if (t < tiers - 1) {
@@ -92,7 +101,10 @@ export function tower(input: BuildingInput): AssetBuild {
   // Crown: a lit band, the tower's one accent.
   const crownColor = light(random.pick(CROWN), random.range(3, 5));
   const crownH = random.range(0.4, 1.2);
-  b.add('glow', walls(inset(ring, -0.05), z, z + crownH, { color: crownColor }));
+  b.add(
+    'glow',
+    walls(shows(0.05) ? inset(ring, -0.05) : ring, z, z + crownH, { color: crownColor }),
+  );
   z += crownH;
   b.add('stone', walls(ring, z, z + 2.5, spandrel));
   flatRoof(b, ring, z + 2.5, spandrel, { color: srgb(0x15161a) }, 0.6);

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from 'vitest';
-import { polygon, triangleCount, withLowDetail, sizeOf, tenement } from '@neon-transit/assets';
+import { atDetail, polygon, triangleCount, sizeOf, tenement } from '@neon-transit/assets';
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
 import { polygonCount } from '@neon-transit/core';
@@ -65,7 +65,7 @@ describe('fitting lots', () => {
       return;
     }
     const full = tenement(input);
-    const low = withLowDetail(() => tenement(input));
+    const low = atDetail('medium', () => tenement(input));
     expect(triangleCount(low)).toBeLessThan(triangleCount(full));
     expect(sizeOf(low)).toEqual(sizeOf(full));
   });
@@ -81,7 +81,7 @@ describe('city geometry', () => {
       buildings += tile.buildings;
       expect(tile.ix).toBeLessThan(cols);
       expect(tile.iy).toBeLessThan(cols);
-      for (const mesh of tile.meshes.values()) {
+      for (const mesh of tile.levels.flatMap((level) => [...level.values()])) {
         expect(mesh.positions.length % 9).toBe(0);
         expect(mesh.positions.every(Number.isFinite)).toBe(true);
       }
@@ -93,21 +93,23 @@ describe('city geometry', () => {
   }, 30_000);
 
   test('roads and terrain are well-formed meshes', () => {
-    const terrain = buildTerrain(city);
-    expect(terrain.length).toBeGreaterThan(1);
-    for (const chunk of terrain) {
-      const vertices = chunk.positions.length / 3;
-      expect(chunk.levels.length).toBe(TERRAIN_STEPS.length);
-      for (const index of chunk.levels) {
-        expect(index.length % 3).toBe(0);
-        expect(index.every((i) => i < vertices)).toBe(true);
-      }
-      // Each coarser level has fewer triangles.
-      for (let level = 1; level < chunk.levels.length; level++) {
-        expect(chunk.levels[level]?.length).toBeLessThan(chunk.levels[level - 1]?.length ?? 0);
-      }
-      expect(chunk.positions.every(Number.isFinite)).toBe(true);
-    }
+    const levels = TERRAIN_STEPS.map((_, level) => buildTerrain(city, level));
+    expect(levels[0]?.length).toBeGreaterThan(1);
+    levels.forEach((terrain, level) => {
+      expect(terrain.length).toBe(levels[0]?.length);
+      terrain.forEach((chunk, c) => {
+        const vertices = chunk.positions.length / 3;
+        expect(chunk.index.length % 3).toBe(0);
+        expect(chunk.index.every((i) => i < vertices)).toBe(true);
+        expect(chunk.positions.every(Number.isFinite)).toBe(true);
+        // Each coarser level has fewer triangles and vertices.
+        const finer = levels[level - 1]?.[c];
+        if (finer !== undefined) {
+          expect(chunk.index.length).toBeLessThan(finer.index.length);
+          expect(chunk.positions.length).toBeLessThan(finer.positions.length);
+        }
+      });
+    });
   });
 
   test('every road coat is plain finite triangles at every level, fewer as they coarsen', () => {

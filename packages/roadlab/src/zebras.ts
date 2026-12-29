@@ -11,7 +11,7 @@ import type { Network } from './network.ts';
 /** Metres of road a crossing covers, along the road. */
 export const zebraDepth = 3;
 /** Metres from a junction's mouth (the end of its corners) to the near edge of its crossing. */
-const mouthGap = 1;
+const mouthGap = 5;
 /** From the mouth to the crossing's centre line. */
 const zebraInset = mouthGap + zebraDepth / 2;
 /** Between crossings along a run with no junctions: about this far... */

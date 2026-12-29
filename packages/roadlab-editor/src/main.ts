@@ -7,6 +7,8 @@ import {
   layers as levels,
 } from '@neon-transit/roadlab/draw.ts';
 import { layout, RoadClearanceError } from '@neon-transit/roadlab/geometry.ts';
+import { layoutMemo } from '@neon-transit/roadlab/memo.ts';
+import type { LayoutMemo } from '@neon-transit/roadlab/memo.ts';
 import type { Layout, Problem } from '@neon-transit/roadlab/geometry.ts';
 import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
 import { dot, label, line } from '@neon-transit/roadlab/marks.ts';
@@ -78,6 +80,9 @@ const earth = new GroundMesh();
 scene.scene.add(earth.group);
 const ink = scene.layer(10);
 const topology = scene.layer(1_000_000);
+// During a node drag, the graph marks the drag doesn't move, drawn once; `topology` has the rest.
+const still = scene.layer(999_000);
+let stillFor: { move: Move; zoom: number; layer: Layer; mode: Mode } | undefined;
 const overlay = scene.layer(2_000_000);
 // The rule breaks the network already has, outlined above the roads.
 const alerts = scene.layer(1_500_000);
@@ -108,6 +113,10 @@ interface Move {
   rejected?: Point;
   // The surfaces the node's position shapes. A drag redraws only these; the rest stay put.
   around?: Set<string>;
+  // Kept for the drag's layouts: the surfaces it doesn't reshape are tested once, not every frame.
+  memo: LayoutMemo;
+  // The pointer's latest position, laid out at the next frame.
+  pending?: Point;
 }
 let moving: Move | undefined;
 // The node the move tool last grabbed: the elevation buttons raise and lower it.
@@ -145,9 +154,9 @@ const isInspector = (view = layer): boolean => view === 'lanes' || view === 'tra
 const count = (n: number, noun: string): string => `${String(n)} ${noun}${n === 1 ? '' : 's'}`;
 
 /** The layout of a network that may break rules, with the rules it breaks. */
-function tolerant(g: Network): { layout: Layout; problems: Problem[] } {
+function tolerant(g: Network, memo?: LayoutMemo): { layout: Layout; problems: Problem[] } {
   const found: Problem[] = [];
-  const built = layout(g, { problems: found });
+  const built = layout(g, { problems: found, ...(memo !== undefined && { memo }) });
   problemsOf.set(built, found);
   return { layout: built, problems: found };
 }
@@ -166,8 +175,8 @@ function problemBox(g: Network, problem: Problem): Box {
  * network didn't already break. Edits renumber nodes and roads, so a problem counts as one the
  * network had when one with the same message was in the same place.
  */
-function checked(next: Network): { layout: Layout; problems: Problem[] } {
-  const built = tolerant(next);
+function checked(next: Network, memo?: LayoutMemo): { layout: Layout; problems: Problem[] } {
+  const built = tolerant(next, memo);
   const known = problems.map((problem) => ({
     message: problem.message,
     box: problemBox(graph, problem),
@@ -196,6 +205,22 @@ function paintGraph(): void {
     return;
   }
   const draft = moving?.draft;
+  const around = draft === undefined ? undefined : moving?.around;
+  const same =
+    stillFor !== undefined &&
+    stillFor.move === moving &&
+    stillFor.zoom === zoom &&
+    stillFor.layer === layer &&
+    stillFor.mode === mode;
+  if (moving === undefined || around === undefined) {
+    if (stillFor !== undefined) still.marks = [];
+    stillFor = undefined;
+  } else if (!same) {
+    still.height = topology.height;
+    const keep = (key: string): boolean => !around.has(key);
+    still.marks = drawGraph(graph, result, layer, zoom, mode === 'move', moving.id, keep);
+    stillFor = { move: moving, zoom, layer, mode };
+  }
   topology.marks = drawGraph(
     draft?.graph ?? graph,
     draft?.layout ?? result,
@@ -203,6 +228,7 @@ function paintGraph(): void {
     zoom,
     mode === 'move',
     moving?.id,
+    around === undefined ? undefined : (key) => around.has(key),
   );
 }
 
@@ -263,9 +289,7 @@ function paintRoads(): void {
       );
       scene.grid = visibleGraph.terrain === undefined;
     }
-    roads.build(
-      around === undefined ? [] : roadCoats(visibleGraph, visible, (key) => around.has(key)),
-    );
+    roads.build(around === undefined ? [] : roadCoats(visibleGraph, visible, around));
   }
   ink.height = topology.height = overlay.height = alerts.height = lift.raised ? lift.at : undefined;
   ink.marks = layer === 'graph' ? drawTrams(visibleGraph, visible) : [];
@@ -1101,7 +1125,7 @@ function beginMove(p: Point, touch: boolean): boolean {
   }
   // Drag on the node's own level, so it stays under the pointer at any height.
   const node = required(graph.nodes[id]);
-  moving = { id, anchor: sub(node, toWorld(p, nodeLevel(graph, id))) };
+  moving = { id, anchor: sub(node, toWorld(p, nodeLevel(graph, id))), memo: layoutMemo() };
   selectedNode = id;
   showHeight();
   message = undefined;
@@ -1111,12 +1135,25 @@ function beginMove(p: Point, touch: boolean): boolean {
   return true;
 }
 
+// Pointer moves can come faster than a big network lays out: each frame takes the latest.
 function updateMove(p: Point): void {
   const move = required(moving);
+  const queued = move.pending !== undefined;
+  move.pending = p;
+  if (queued) return;
+  requestAnimationFrame(() => {
+    if (moving === move) flushMove(move);
+  });
+}
+
+function flushMove(move: Move): void {
+  const p = move.pending;
+  if (p === undefined) return;
+  delete move.pending;
   const position = add(toWorld(p, nodeLevel(graph, move.id)), move.anchor);
   try {
     const next = moveNode(graph, move.id, position);
-    move.draft = { graph: next, layout: build(next) };
+    move.draft = { graph: next, layout: checked(next, move.memo).layout };
     move.around ??= movedSurfaces(graph, move.id);
     delete move.rejected;
     message = undefined;
@@ -1133,6 +1170,7 @@ function updateMove(p: Point): void {
 
 function finishMove(): void {
   const move = required(moving);
+  flushMove(move);
   const draft = move.draft;
   moving = undefined;
   map.classList.remove('moving-node');

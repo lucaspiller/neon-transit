@@ -92,24 +92,26 @@ function chunkCoats(
   chunk: Chunk,
   only: (key: string) => boolean,
 ): { coats: Coat[]; height: Elevation }[] {
-  const keys = new Set(chunk.keys.filter(only));
+  const keys: ReadonlySet<string> = new Set(chunk.keys.filter(only));
+  if (keys.size === 0) return [];
   // A tram link drawn with its road can reach a little past the chunk's surfaces.
   const near = grow(chunk.bounds, 20);
   return levels(l).flatMap((level) => {
     const own = l.layers.size > 0 ? level : undefined;
-    const coats = draw(g, l, own, (key) => keys.has(key));
+    const coats = draw(g, l, own, keys);
     if (coats.length === 0) return [];
     const height = elevation(g, l, own ?? -1);
     return [{ coats, height: { ...height, sloped: height.sloped.filter((b) => meets(b, near)) } }];
   });
 }
 
-// The coats of the surfaces `only` keeps, chunk by chunk: for the few a node drag reshapes.
+// The coats of the surfaces `keys` names, chunk by chunk: for the few a node drag reshapes.
 export function roadCoats(
   g: Network,
   l: Layout,
-  only: (key: string) => boolean,
+  keys: ReadonlySet<string>,
 ): { coats: Coat[]; height: Elevation }[] {
+  const only = (key: string): boolean => keys.has(key);
   return [...chunksFor(l).values()].flatMap((chunk) => chunkCoats(g, l, chunk, only));
 }
 

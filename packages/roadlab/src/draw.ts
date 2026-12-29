@@ -292,6 +292,10 @@ function transitionMarkings(transition: Transition): Stroke[] {
   return [...lanePaint(false), ...lanePaint(true), ...centers()];
 }
 
+/**
+ * The network's centre lines, junction outlines and nodes as marks. `keep`, given the key of a road
+ * or node (see elevation.ts), picks which of theirs to draw: a drag redraws only the few it moves.
+ */
 export function drawGraph(
   graph: Network,
   result: Layout,
@@ -299,27 +303,31 @@ export function drawGraph(
   zoom: number,
   moving: boolean,
   selected?: number,
+  keep: (key: string) => boolean = () => true,
 ): Mark[] {
   const raised = graph.terrain !== undefined || graph.nodes.some((node) => (node.h ?? 0) !== 0);
   const marks: Mark[] =
     mode === 'roads'
       ? []
-      : result.samples.map((rows, i) =>
-          line(
-            rows.map(({ p }) => p),
-            required(graph.roads[i]).type === 'rail' ? '#efb582' : '#55eac5',
-            1.6,
-            {
-              screen: true,
-              ...(mode === 'overlay' && { dash: [5, 4] as const }),
-              data: { edge: String(i) },
-              ...(raised && { lift: roadField(graph, result, i).at }),
-            },
-          ),
+      : result.samples.flatMap((rows, i) =>
+          !keep(roadKey(i))
+            ? []
+            : line(
+                rows.map(({ p }) => p),
+                required(graph.roads[i]).type === 'rail' ? '#efb582' : '#55eac5',
+                1.6,
+                {
+                  screen: true,
+                  ...(mode === 'overlay' && { dash: [5, 4] as const }),
+                  data: { edge: String(i) },
+                  ...(raised && { lift: roadField(graph, result, i).at }),
+                },
+              ),
         );
   if (mode === 'overlay') {
     marks.push(
       ...result.junctions.flatMap((j) => {
+        if (!keep(nodeKey(j.node))) return [];
         const lift = nodeField(graph, result, j.node).at;
         return j.corners.map((corner, i) =>
           line(
@@ -334,36 +342,42 @@ export function drawGraph(
   }
   if (mode !== 'roads') {
     marks.push(
-      ...result.crossings.map(({ p, road }) =>
-        dot(p, 6 / zoom, undefined, {
-          ...(raised && { lift: roadField(graph, result, road).at }),
-          stroke: '#efb582',
-          width: 2,
-          screen: true,
-          data: { crossing: '' },
-        }),
+      ...result.crossings.flatMap(({ p, road }) =>
+        !keep(roadKey(road))
+          ? []
+          : dot(p, 6 / zoom, undefined, {
+              ...(raised && { lift: roadField(graph, result, road).at }),
+              stroke: '#efb582',
+              width: 2,
+              screen: true,
+              data: { crossing: '' },
+            }),
       ),
     );
   }
   if (mode !== 'roads' || moving) {
     marks.push(
-      ...graph.nodes.flatMap((p, i) => [
-        {
-          ...dot(
-            p,
-            (moving ? 8 : 4.5) / zoom,
-            i === selected ? '#f6c877' : moving ? '#1e4a46' : '#55eac5',
-            {
-              stroke: moving ? '#a7ffe5' : '#10242a',
-              width: 2,
-              screen: true,
-              data: { node: String(i) },
-            },
-          ),
-          lift: () => nodeLevel(graph, i),
-        },
-        { ...label(p, `N${String(i + 1)}`, zoom), lift: () => nodeLevel(graph, i) },
-      ]),
+      ...graph.nodes.flatMap((p, i) =>
+        !keep(nodeKey(i))
+          ? []
+          : [
+              {
+                ...dot(
+                  p,
+                  (moving ? 8 : 4.5) / zoom,
+                  i === selected ? '#f6c877' : moving ? '#1e4a46' : '#55eac5',
+                  {
+                    stroke: moving ? '#a7ffe5' : '#10242a',
+                    width: 2,
+                    screen: true,
+                    data: { node: String(i) },
+                  },
+                ),
+                lift: () => nodeLevel(graph, i),
+              },
+              { ...label(p, `N${String(i + 1)}`, zoom), lift: () => nodeLevel(graph, i) },
+            ],
+      ),
     );
   }
   return marks;

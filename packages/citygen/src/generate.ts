@@ -22,7 +22,7 @@ import { fitRoadLab, matchBendKinds, settleKinds } from './fit.ts';
 import { Graph } from './graph.ts';
 import { closeDeadEnds, growStreets } from './growth.ts';
 import { createNoise } from './noise.ts';
-import { closeGaps, linkDistricts } from './network.ts';
+import { closeGaps, demoteStrayMainRoads, linkDistricts } from './network.ts';
 import { layMajorRoads } from './roads.ts';
 import { generateTerrain } from './terrain.ts';
 
@@ -165,6 +165,7 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
       banned[e] = 1;
     }
   }
+  demoteStrayMainRoads({ nodes, edges });
   const industryHubs = placeIndustry(
     rng,
     blockX,

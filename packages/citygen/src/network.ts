@@ -429,3 +429,21 @@ function pruneDangling(g: Graph, first: number): void {
     }
   }
 }
+
+/**
+ * Bits of main road cut off from the main network, where no street could be widened to join
+ * them, go back to being streets: a main road that leads nowhere misleads the player.
+ */
+export function demoteStrayMainRoads(streets: Streets): void {
+  const { nodes, edges } = streets;
+  const comp = majorComponents(streets, adjacency(edges, nodes.x.length));
+  if (comp.count <= 1) {
+    return;
+  }
+  for (let e = 0; e < edges.from.length; e++) {
+    const c = comp.id[edges.from[e] ?? 0] ?? -1;
+    if (isMajor(streets, e) && c !== comp.biggest) {
+      edges.kind[e] = StreetKind.street;
+    }
+  }
+}

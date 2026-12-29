@@ -527,9 +527,10 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
     }
   };
   // Meshes ask for the same corners many times, once per triangle and wall that shares them.
-  const memo = new Map<string, { top: number | undefined; near: number | undefined }>();
+  // Keyed by the point to the millimetre, as one number: exact within 67 km of the origin.
+  const memo = new Map<number, { top: number | undefined; near: number | undefined }>();
   const query = (p: Point): { top: number | undefined; near: number | undefined } => {
-    const key = `${String(Math.round(p.x * 1000))},${String(Math.round(p.y * 1000))}`;
+    const key = Math.round(p.x * 1000) * 134_217_728 + Math.round(p.y * 1000);
     const known = memo.get(key);
     if (known !== undefined) return known;
     if (memo.size > 1_000_000) memo.clear();

@@ -131,6 +131,52 @@ const boxOf = (points: readonly Point[], margin: number): Box => ({
   maxY: Math.max(...points.map((p) => p.y)) + margin,
 });
 
+// The zone's boxes by cell, so a lookup checks the few nearby rather than all of them.
+const boxCell = 16;
+const grids = new WeakMap<Zone, Map<number, Box[]>>();
+const cellKey = (x: number, y: number): number => x * 1_048_576 + y;
+
+function gridOf(zone: Zone): Map<number, Box[]> {
+  let grid = grids.get(zone);
+  if (grid !== undefined) return grid;
+  grid = new Map();
+  for (const box of zone.boxes) {
+    for (let x = Math.floor(box.minX / boxCell); x <= Math.floor(box.maxX / boxCell); x++) {
+      for (let y = Math.floor(box.minY / boxCell); y <= Math.floor(box.maxY / boxCell); y++) {
+        const list = grid.get(cellKey(x, y));
+        if (list === undefined) grid.set(cellKey(x, y), [box]);
+        else list.push(box);
+      }
+    }
+  }
+  grids.set(zone, grid);
+  return grid;
+}
+
+// The finest step of the zone's boxes that touch a bounding box, or Infinity outside them all.
+function stepIn(zone: Zone, minX: number, minY: number, maxX: number, maxY: number): number {
+  const [x0, x1] = [Math.floor(minX / boxCell), Math.floor(maxX / boxCell)];
+  const [y0, y1] = [Math.floor(minY / boxCell), Math.floor(maxY / boxCell)];
+  let step = Infinity;
+  const check = (boxes: readonly Box[]): void => {
+    for (const z of boxes) {
+      if (maxX >= z.minX && minX <= z.maxX && maxY >= z.minY && minY <= z.maxY) {
+        step = Math.min(step, z.step ?? zone.step);
+      }
+    }
+  };
+  // Few boxes or a big area: checking them all is quicker than the cells.
+  if (zone.boxes.length < 16 || (x1 - x0 + 1) * (y1 - y0 + 1) > zone.boxes.length) {
+    check(zone.boxes);
+    return step;
+  }
+  const grid = gridOf(zone);
+  for (let x = x0; x <= x1; x++) {
+    for (let y = y0; y <= y1; y++) check(grid.get(cellKey(x, y)) ?? []);
+  }
+  return step;
+}
+
 // The finest step of the zone's boxes the points touch, or Infinity outside them all.
 const stepAt = (zone: Zone, points: readonly Point[]): number => {
   let minX = Infinity;
@@ -143,32 +189,185 @@ const stepAt = (zone: Zone, points: readonly Point[]): number => {
     minY = Math.min(minY, y);
     maxY = Math.max(maxY, y);
   }
-  let step = Infinity;
-  for (const z of zone.boxes) {
-    if (maxX >= z.minX && minX <= z.maxX && maxY >= z.minY && minY <= z.maxY) {
-      step = Math.min(step, z.step ?? zone.step);
-    }
-  }
-  return step;
+  return stepIn(zone, minX, minY, maxX, maxY);
 };
 
-// Halves the longest edge until every edge in a triangle inside the zone is short.
-function refineTriangle(t: readonly [Point, Point, Point], zone: Zone, out: Point[]): void {
-  const lengths = [0, 1, 2].map((i) => {
-    const p = t[i] ?? t[0];
-    const q = t[(i + 1) % 3] ?? t[0];
-    return Math.hypot(q.x - p.x, q.y - p.y);
-  });
-  const longest = Math.max(...lengths);
-  if (longest <= stepAt(zone, t)) {
-    out.push(...t);
-    return;
+const orient = (a: Point, b: Point, c: Point): number =>
+  (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+
+// Whether d lies inside the circle through a, b and c, taken counter-clockwise. Points on the
+// circle are outside, so four corners of a rectangle never flip back and forth.
+function inCircle(a: Point, b: Point, c: Point, d: Point): boolean {
+  const [ax, ay, bx, by, cx, cy] = [
+    a.x - d.x,
+    a.y - d.y,
+    b.x - d.x,
+    b.y - d.y,
+    c.x - d.x,
+    c.y - d.y,
+  ];
+  const [aa, bb, cc] = [ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy];
+  const det = aa * (bx * cy - cx * by) - bb * (ax * cy - cx * ay) + cc * (ax * by - bx * ay);
+  return det > 1e-9 * (aa + bb + cc) * (aa + bb + cc);
+}
+
+// Most triangles one polygon's roof may refine to, so a bad input can't take the page down.
+const maxTriangles = 2_000_000;
+
+// Earcut's triangles of one polygon, refined until every edge inside the zone is shorter than the
+// zone's step there, as corner indices into `points`, which gains the new corners. Earcut fans
+// long slivers out of one corner, and halving a sliver only makes thinner ones, so the triangles
+// are first flipped to Delaunay (about as wide as they are long), then each edge that is too long
+// is halved on both sides, so no crack opens, and flipped again. Outline edges never flip and are
+// halved at the same points as the walls along them.
+function refine(points: Point[], faces: readonly number[][], zone: Zone): number[] {
+  const corners: number[] = []; // Three per triangle, counter-clockwise.
+  const twin: number[] = []; // The half-edge across each edge, -1 on the outline.
+  const done: number[] = []; // Per triangle, 1 once its edges are short enough.
+  const at = (i: number): Point => points[i] ?? { x: 0, y: 0 };
+  const corner = (e: number): number => corners[e] ?? 0;
+  const next = (e: number): number => e - (e % 3) + (((e % 3) + 1) % 3);
+  const prev = (e: number): number => e - (e % 3) + (((e % 3) + 2) % 3);
+  const link = (e: number, f: number): void => {
+    twin[e] = f;
+    if (f >= 0) twin[f] = e;
+  };
+  const set = (t: number, a: number, b: number, c: number): void => {
+    corners[t] = a;
+    corners[t + 1] = b;
+    corners[t + 2] = c;
+    done[t / 3] = 0;
+  };
+  const n = points.length;
+  const open = new Map<number, number>();
+  for (const [a = 0, b = 0, c = 0] of faces) {
+    const t = corners.length;
+    if (orient(at(a), at(b), at(c)) < 0) set(t, a, c, b);
+    else set(t, a, b, c);
+    for (let e = t; e < t + 3; e++) {
+      const from = corner(e);
+      const to = corner(next(e));
+      const other = open.get(to * n + from);
+      twin[e] = -1;
+      if (other === undefined) {
+        open.set(from * n + to, e);
+      } else {
+        link(e, other);
+        open.delete(to * n + from);
+      }
+    }
   }
-  const i = lengths.indexOf(longest);
-  const [p, q, r] = [t[i] ?? t[0], t[(i + 1) % 3] ?? t[0], t[(i + 2) % 3] ?? t[0]];
-  const m = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
-  refineTriangle([p, m, r], zone, out);
-  refineTriangle([m, q, r], zone, out);
+  const stack: number[] = [];
+  let flips = 0;
+  const legalise = (): void => {
+    while (stack.length > 0 && flips < maxTriangles) {
+      const e = stack.pop() ?? 0;
+      const f = twin[e] ?? -1;
+      if (f < 0) continue;
+      const [a, b, c, d] = [corner(e), corner(next(e)), corner(prev(e)), corner(prev(f))];
+      const [pa, pb, pc, pd] = [at(a), at(b), at(c), at(d)];
+      if (!inCircle(pa, pb, pc, pd) || orient(pa, pd, pc) <= 0 || orient(pd, pb, pc) <= 0) {
+        continue;
+      }
+      // Triangles abc and bad become dca and cdb.
+      flips++;
+      const [x1, x2] = [twin[next(e)] ?? -1, twin[prev(e)] ?? -1];
+      const [y1, y2] = [twin[next(f)] ?? -1, twin[prev(f)] ?? -1];
+      const t = e - (e % 3);
+      const u = f - (f % 3);
+      set(t, d, c, a);
+      set(u, c, d, b);
+      link(t, u);
+      link(t + 1, x2);
+      link(t + 2, y1);
+      link(u + 1, y2);
+      link(u + 2, x1);
+      stack.push(t + 1, t + 2, u + 1, u + 2);
+    }
+  };
+  // Halves edge e, and the triangle across it too.
+  const halve = (e: number): void => {
+    const f = twin[e] ?? -1;
+    const t = e - (e % 3);
+    const [a, b, c] = [corner(e), corner(next(e)), corner(prev(e))];
+    const [x1, x2] = [twin[next(e)] ?? -1, twin[prev(e)] ?? -1];
+    const m = points.length;
+    points.push({ x: (at(a).x + at(b).x) / 2, y: (at(a).y + at(b).y) / 2 });
+    // Triangle abc becomes amc and mbc.
+    const s = corners.length;
+    set(t, a, m, c);
+    set(s, m, b, c);
+    twin.push(-1, -1, -1);
+    link(t + 1, s + 2);
+    link(t + 2, x2);
+    link(s + 1, x1);
+    stack.push(t + 2, s + 1);
+    if (f < 0) {
+      twin[t] = -1;
+    } else {
+      // Triangle bad becomes bmd and mad.
+      const u = f - (f % 3);
+      const d = corner(prev(f));
+      const [y1, y2] = [twin[next(f)] ?? -1, twin[prev(f)] ?? -1];
+      const w = corners.length;
+      set(u, b, m, d);
+      set(w, m, a, d);
+      twin.push(-1, -1, -1);
+      link(t, w);
+      link(s, u);
+      link(u + 1, w + 2);
+      link(u + 2, y2);
+      link(w + 1, y1);
+      stack.push(w + 1, u + 2);
+    }
+    legalise();
+  };
+  for (let e = 0; e < corners.length; e++) stack.push(e);
+  legalise();
+  // The longest edge of triangle t that is longer than its step, or -1.
+  const tooLong = (t: number): number => {
+    const [p, q, r] = [at(corner(t)), at(corner(t + 1)), at(corner(t + 2))];
+    const lengths = [
+      Math.hypot(q.x - p.x, q.y - p.y),
+      Math.hypot(r.x - q.x, r.y - q.y),
+      Math.hypot(p.x - r.x, p.y - r.y),
+    ];
+    const longest = Math.max(...lengths);
+    // The triangle's step is the finest of its edges', so most triangles stop here.
+    const minX = Math.min(p.x, q.x, r.x);
+    const minY = Math.min(p.y, q.y, r.y);
+    if (longest <= stepIn(zone, minX, minY, Math.max(p.x, q.x, r.x), Math.max(p.y, q.y, r.y))) {
+      return -1;
+    }
+    const order = [0, 1, 2].sort((i, j) => (lengths[j] ?? 0) - (lengths[i] ?? 0));
+    for (const i of order) {
+      const a = at(corner(t + i));
+      const b = at(corner(t + ((i + 1) % 3)));
+      const step = stepIn(
+        zone,
+        Math.min(a.x, b.x),
+        Math.min(a.y, b.y),
+        Math.max(a.x, b.x),
+        Math.max(a.y, b.y),
+      );
+      if ((lengths[i] ?? 0) > step) return t + i;
+    }
+    return -1;
+  };
+  for (let changed = true; changed && corners.length < maxTriangles * 3;) {
+    changed = false;
+    for (let t = 0; t < corners.length && corners.length < maxTriangles * 3;) {
+      const e = done[t / 3] === 1 ? -1 : tooLong(t);
+      if (e < 0) {
+        done[t / 3] = 1;
+        t += 3;
+      } else {
+        halve(e);
+        changed = true;
+      }
+    }
+  }
+  return corners;
 }
 
 // A slab of the region: shaded walls along every outline, then the top. Shades are grey
@@ -187,29 +386,29 @@ export function slab(region: PathsD, level: Level, zone?: Zone): Solid {
       const shade = 0.6 + 0.25 * facing;
       const points = zone !== undefined ? split(p0, q0, zone) : [p0];
       points.push(q0);
+      // Each point's level once: it ends one piece and starts the next.
+      let [pb, pt] = level(p0);
       for (let k = 1; k < points.length; k++) {
         const p = points[k - 1] ?? p0;
         const q = points[k] ?? q0;
-        const [pb, pt] = level(p);
         const [qb, qt] = level(q);
-        if (pt - pb < 1e-3 && qt - qb < 1e-3) continue;
-        positions.push(
-          ...[p.x, pb, p.y, q.x, qb, q.y, q.x, qt, q.y],
-          ...[p.x, pb, p.y, q.x, qt, q.y, p.x, pt, p.y],
-        );
-        for (let n = 0; n < 18; n++) shades.push(shade);
+        if (pt - pb >= 1e-3 || qt - qb >= 1e-3) {
+          positions.push(
+            ...[p.x, pb, p.y, q.x, qb, q.y, q.x, qt, q.y],
+            ...[p.x, pb, p.y, q.x, qt, q.y, p.x, pt, p.y],
+          );
+          for (let n = 0; n < 18; n++) shades.push(shade);
+        }
+        [pb, pt] = [qb, qt];
       }
     }
   }
-  const roof = triangulate(region);
-  const points: Point[] = [];
-  for (let i = 0; i + 2 < roof.length; i += 3) {
-    const t = [roof[i], roof[i + 1], roof[i + 2]] as [Point, Point, Point];
-    if (zone !== undefined && stepAt(zone, t) < Infinity) refineTriangle(t, zone, points);
-    else points.push(...t);
-  }
-  for (const p of points) {
-    positions.push(p.x, level(p)[1], p.y);
+  // Each corner's height once, however many triangles share it.
+  const { points, index } = roof(region, zone);
+  const tops = points.map((p) => level(p)[1]);
+  for (const i of index) {
+    const p = points[i] ?? { x: 0, y: 0 };
+    positions.push(p.x, tops[i] ?? 0, p.y);
     shades.push(1, 1, 1);
   }
   return { positions, shades };
@@ -227,11 +426,13 @@ export function solidGeometry({ positions, shades }: Solid): THREE.BufferGeometr
   return geometry;
 }
 
-// Triangles of the region, three points each.
-export function triangulate(region: PathsD): Point[] {
+// The region's triangles as corners and three indices into them per triangle, refined inside
+// `zone`: see refine.
+function roof(region: PathsD, zone?: Zone): { points: Point[]; index: number[] } {
   const tree = new PolyTreeD();
   booleanOpDWithPolyTree(ClipType.Union, region, null, tree, FillRule.NonZero, precision);
-  const triangles: Point[] = [];
+  const all: Point[] = [];
+  const index: number[] = [];
   const visit = (node: PolyPathD): void => {
     for (let i = 0; i < node.count; i++) {
       const outer = node.child(i);
@@ -244,14 +445,26 @@ export function triangulate(region: PathsD): Point[] {
       }
       const points = [...contour, ...holes.flat()];
       const v = (path: PathD): THREE.Vector2[] => path.map((p) => new THREE.Vector2(p.x, p.y));
-      for (const face of THREE.ShapeUtils.triangulateShape(v(contour), holes.map(v))) {
-        const corners = face.map((index) => points[index]);
-        if (corners.every((p) => p !== undefined)) triangles.push(...corners);
+      const faces = THREE.ShapeUtils.triangulateShape(v(contour), holes.map(v));
+      const offset = all.length;
+      if (zone !== undefined) {
+        for (const k of refine(points, faces, zone)) index.push(offset + k);
+      } else {
+        for (const face of faces) {
+          if (face.every((k) => k < points.length)) index.push(...face.map((k) => offset + k));
+        }
       }
+      for (const p of points) all.push(p);
     }
   };
   visit(tree);
-  return triangles;
+  return { points: all, index };
+}
+
+// Triangles of the region, three points each, refined inside `zone`: see refine.
+export function triangulate(region: PathsD, zone?: Zone): Point[] {
+  const { points, index } = roof(region, zone);
+  return index.map((i) => points[i] ?? { x: 0, y: 0 });
 }
 
 const inside = (p: Point, polygon: PathD): boolean => {

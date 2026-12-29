@@ -60,6 +60,17 @@ export interface MapTransitState {
       /** The street centre line the buses drive, x, y, z triples. */
       readonly points: Float32Array;
     }[];
+    /** Depots: the lot taken, its centre, and the gate on the street it fronts. */
+    readonly depots?:
+      | readonly {
+          readonly id: number;
+          readonly lot: number;
+          readonly x: number;
+          readonly y: number;
+          readonly gateX: number;
+          readonly gateY: number;
+        }[]
+      | undefined;
   };
   /** Per stop, in transit.stops order: people waiting. */
   readonly stopWaiting: Uint16Array;
@@ -71,6 +82,22 @@ export interface MapTransitState {
   readonly busLine: Int32Array;
   readonly busLoad: Uint16Array;
   readonly busCapacity: Uint16Array;
+  /** The sim's BusMode: 1 driving out to its line, 2 on it, 3 back to its depot. On the line when missing. */
+  readonly busMode?: Uint8Array | undefined;
+  /** 1 fresh, 0 worn out. Fresh when missing. */
+  readonly busCondition?: Float32Array | undefined;
+}
+
+/** The lot the Depot tool would take. */
+export interface MapDepotGhost {
+  readonly lot: number;
+}
+
+/** What's picked: a line, a stop, a depot. */
+export interface MapSelection {
+  readonly line?: number | undefined;
+  readonly stop?: number | undefined;
+  readonly depot?: number | undefined;
 }
 
 /** A line being drawn with the line tool: the stops so far, dashed. */
@@ -118,8 +145,10 @@ export interface MapView {
   readonly metresPerPixel: number;
   /** Shows a line being drawn, or none. */
   setDraft(draft: MapDraft | undefined): void;
-  /** Brings one line forward and dims the others, or none; marks a stop, or none. */
-  setSelection(selection: { line?: number | undefined; stop?: number | undefined }): void;
+  /** Brings one line forward and dims the others, or none; marks a stop or a depot, or none. */
+  setSelection(selection: MapSelection): void;
+  /** Outlines the lot a depot would take, or none. */
+  setDepotGhost(ghost: MapDepotGhost | undefined): void;
   readonly backend: string;
   dispose(): void;
 }
@@ -218,7 +247,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
   const demand = createDemand(city);
   const traffic = createTraffic(city);
   const agents = createAgents();
-  const transit = createTransit();
+  const transit = createTransit(city);
   const layers = [
     ground,
     blocks,
@@ -322,6 +351,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
     },
     setDraft: transit.setDraft,
     setSelection: transit.setSelection,
+    setDepotGhost: transit.setDepotGhost,
     // three's WebGLRenderer is WebGL 2 only.
     backend: 'webgl2',
     dispose() {
@@ -1207,26 +1237,38 @@ function hex(color: number): string {
 
 const BUS_LENGTH = 12;
 const STOP_RING = 0xf4f8ff;
+/** Depots: white like the stops, the picked one pink, the Depot tool's lot dashed. */
+const DEPOT_COLOR = 0xf4f8ff;
+const DEPOT_MARKED = 0xff40d8;
+const DEPOT_GHOST = 0xffd400;
+/** A bus with no line (driving home from one removed). */
+const NO_LINE = 0x8a8fa3;
+/** Buses driving between their depot and their line, against ones on it. */
+const OFF_LINE_DIM = 0.45;
 
 /**
  * The player's network over the map: each line's route as a glowing
  * stroke in its colour, stops as rings that swell with the queue, buses as
  * small oriented bodies that fill up from the back as they load.
  */
-function createTransit(): {
+function createTransit(city: City): {
   group: Group;
   set: (state: MapTransitState) => void;
   setDraft: (draft: MapDraft | undefined) => void;
-  setSelection: (selection: { line?: number | undefined; stop?: number | undefined }) => void;
+  setSelection: (selection: MapSelection) => void;
+  setDepotGhost: (ghost: MapDepotGhost | undefined) => void;
   resize: (metresPerPixel: number, pixelRatio: number) => void;
   dispose: () => void;
 } {
   const group = new Group();
   let routes: Mesh<BufferGeometry, ShaderMaterial>[] = [];
   let draft: Mesh<BufferGeometry, ShaderMaterial> | undefined;
+  let depotGhost: Mesh<BufferGeometry, ShaderMaterial> | undefined;
+  let ghostLot: number | undefined;
   let version = -1;
   let selectedLine: number | undefined;
   let selectedStop: number | undefined;
+  let selectedDepot: number | undefined;
   let lastState: MapTransitState | undefined;
   let scale = { metresPerPixel: 1, pixelRatio: 1 };
 
@@ -1271,10 +1313,11 @@ function createTransit(): {
     vertexShader: /* glsl */ `
       uniform float pixelRatio, metresPerPixel;
       attribute vec3 tint;
-      attribute float heading, fill;
+      attribute float heading, fill, worn;
       varying vec3 vColor;
-      varying float vHeading, vFill;
+      varying float vHeading, vFill, vWorn;
       void main() {
+        vWorn = worn;
         // The sprite holds the bus at any heading: its length, never under 22 px.
         gl_PointSize = max(${BUS_LENGTH.toFixed(1)} * 1.3 / metresPerPixel, 22.0) * pixelRatio;
         vColor = tint;
@@ -1284,7 +1327,7 @@ function createTransit(): {
       }`,
     fragmentShader: /* glsl */ `
       varying vec3 vColor;
-      varying float vHeading, vFill;
+      varying float vHeading, vFill, vWorn;
       void main() {
         vec2 p = gl_PointCoord - 0.5;
         p.y = -p.y;
@@ -1301,7 +1344,9 @@ function createTransit(): {
         // Loaded from the back: the filled share burns white-hot.
         float loaded = step((q.x + extent.x) / (2.0 * extent.x), vFill);
         vec3 body = mix(mix(vColor, vec3(1.0), 0.25), vec3(1.0), loaded * 0.85);
-        gl_FragColor = vec4(mix(body, vec3(0.01, 0.01, 0.04), shell), edge);
+        // A worn bus's outline smoulders from dark to rust red.
+        vec3 outline = mix(vec3(0.01, 0.01, 0.04), vec3(0.85, 0.18, 0.05), vWorn);
+        gl_FragColor = vec4(mix(body, outline, shell), edge);
       }`,
     transparent: true,
     depthTest: false,
@@ -1309,18 +1354,142 @@ function createTransit(): {
   });
   const buses = new Points(busGeometry, busMaterial);
   buses.frustumCulled = false;
-  group.add(stops, buses);
+
+  // A depot's glyph: a rounded square with a garage door, on its lot.
+  const depotGeometry = new BufferGeometry();
+  const depotMaterial = new ShaderMaterial({
+    uniforms: { pixelRatio: { value: 1 }, metresPerPixel: { value: 1 } },
+    vertexShader: /* glsl */ `
+      uniform float pixelRatio, metresPerPixel;
+      attribute vec3 tint;
+      varying vec3 vColor;
+      void main() {
+        gl_PointSize = max(18.0 / metresPerPixel, 16.0) * pixelRatio;
+        vColor = tint;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      varying vec3 vColor;
+      void main() {
+        vec2 p = (gl_PointCoord - 0.5) * 2.0;
+        vec2 d = abs(p) - vec2(0.72);
+        float box = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - 0.18;
+        if (box > 0.06) discard;
+        float rim = smoothstep(-0.2, -0.12, box);
+        // Door slats across the lower part (point coordinates run downwards).
+        float door = step(abs(p.x), 0.5) * step(-0.25, p.y) * step(p.y, 0.62);
+        float slat = door * step(0.5, fract((p.y + 0.25) * 4.5));
+        vec3 dark = vec3(0.02, 0.02, 0.06);
+        vec3 c = mix(dark, vColor, max(rim, slat * 0.85));
+        gl_FragColor = vec4(c, 1.0 - smoothstep(0.0, 0.06, box));
+      }`,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const depotGlyphs = new Points(depotGeometry, depotMaterial);
+  depotGlyphs.frustumCulled = false;
+  let depotLines: Mesh<BufferGeometry, ShaderMaterial>[] = [];
+  group.add(stops, buses, depotGlyphs);
 
   function order(): void {
     let n = 0;
     for (const mesh of routes) {
       mesh.renderOrder = 100 + n++;
     }
+    for (const mesh of depotLines) {
+      mesh.renderOrder = 100 + n++;
+    }
+    if (depotGhost !== undefined) {
+      depotGhost.renderOrder = 100 + n++;
+    }
     if (draft !== undefined) {
       draft.renderOrder = 100 + n++;
     }
+    depotGlyphs.renderOrder = 100 + n++;
     stops.renderOrder = 100 + n++;
     buses.renderOrder = 100 + n;
+  }
+
+  /** The lot's outline as segments. */
+  function lotOutline(lot: number, color: Vector3, width: number, dashed: boolean): Segment[] {
+    const { polygons } = city.lots;
+    const [begin, end] = polygonRange(polygons, lot);
+    const out: Segment[] = [];
+    for (let k = begin; k < end; k++) {
+      const j = k + 1 < end ? k + 1 : begin;
+      out.push({
+        ax: polygons.x[k] ?? 0,
+        ay: polygons.y[k] ?? 0,
+        bx: polygons.x[j] ?? 0,
+        by: polygons.y[j] ?? 0,
+        width,
+        minPixels: 2,
+        color,
+        dashed,
+      });
+    }
+    return out;
+  }
+
+  /** Each depot's lot outlined, a drive to its gate, and its glyph. */
+  function buildDepots(state: MapTransitState): void {
+    for (const mesh of depotLines) {
+      group.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    depotLines = [];
+    const list = state.transit.depots ?? [];
+    const glows: Segment[] = [];
+    const cores: Segment[] = [];
+    const positions = new Float32Array(list.length * 3);
+    const tint = new Float32Array(list.length * 3);
+    list.forEach((depot, i) => {
+      const color = rgb(depot.id === selectedDepot ? DEPOT_MARKED : DEPOT_COLOR);
+      glows.push(...lotOutline(depot.lot, color.clone().multiplyScalar(0.45), 8, false));
+      cores.push(...lotOutline(depot.lot, color, 1.6, false));
+      // The drive out to the street, ending in a tick across it at the gate.
+      cores.push({
+        ax: depot.x,
+        ay: depot.y,
+        bx: depot.gateX,
+        by: depot.gateY,
+        width: 1.6,
+        minPixels: 1.5,
+        color: color.clone().multiplyScalar(0.8),
+        dashed: true,
+      });
+      const len = Math.hypot(depot.gateX - depot.x, depot.gateY - depot.y) || 1;
+      const nx = (depot.gateX - depot.x) / len;
+      const ny = (depot.gateY - depot.y) / len;
+      cores.push({
+        ax: depot.gateX - ny * 6,
+        ay: depot.gateY + nx * 6,
+        bx: depot.gateX + ny * 6,
+        by: depot.gateY - nx * 6,
+        width: 2.5,
+        minPixels: 2.5,
+        color,
+        dashed: false,
+      });
+      positions.set([depot.x, depot.y, 0], i * 3);
+      tint.set([color.x, color.y, color.z], i * 3);
+    });
+    if (list.length > 0) {
+      depotLines = [
+        createSegments(glows, { profile: 'glow', widthScale: 1, opacity: 0.8, cap: 1 }),
+        createSegments(cores, { profile: 'solid', widthScale: 1, opacity: 1, cap: 1 }),
+      ];
+      for (const mesh of depotLines) {
+        setUniform(mesh.material, 'metresPerPixel', scale.metresPerPixel);
+      }
+      group.add(...depotLines);
+    }
+    depotGeometry.setAttribute('position', new BufferAttribute(positions, 3));
+    depotGeometry.setAttribute('tint', new BufferAttribute(tint, 3));
+    depotGeometry.setDrawRange(0, list.length);
+    order();
   }
 
   function buildRoutes(state: MapTransitState): void {
@@ -1381,19 +1550,27 @@ function createTransit(): {
     const tint = new Float32Array(n * 3);
     const heading = new Float32Array(n);
     const fill = new Float32Array(n);
+    const worn = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       positions.set([state.busX[i] ?? 0, state.busY[i] ?? 0, 0], i * 3);
       const line = state.busLine[i] ?? -1;
       const dim = selectedLine !== undefined && selectedLine !== line;
-      const c = rgb(colours.get(line) ?? 0xffffff).multiplyScalar(dim ? 0.4 : 1);
+      const offLine = (state.busMode?.[i] ?? 2) !== 2;
+      const c = rgb(colours.get(line) ?? NO_LINE)
+        .multiplyScalar(dim ? 0.4 : 1)
+        .multiplyScalar(offLine ? OFF_LINE_DIM : 1);
       tint.set([c.x, c.y, c.z], i * 3);
       heading[i] = state.busHeading[i] ?? 0;
       fill[i] = (state.busLoad[i] ?? 0) / Math.max(state.busCapacity[i] ?? 1, 1);
+      // Nothing until it's due for the depot (0.6), full rust by 0.2.
+      const condition = state.busCondition?.[i] ?? 1;
+      worn[i] = Math.min(Math.max((0.6 - condition) / 0.4, 0), 1);
     }
     busGeometry.setAttribute('position', new BufferAttribute(positions, 3));
     busGeometry.setAttribute('tint', new BufferAttribute(tint, 3));
     busGeometry.setAttribute('heading', new BufferAttribute(heading, 1));
     busGeometry.setAttribute('fill', new BufferAttribute(fill, 1));
+    busGeometry.setAttribute('worn', new BufferAttribute(worn, 1));
     busGeometry.setDrawRange(0, n);
   }
 
@@ -1402,6 +1579,7 @@ function createTransit(): {
     if (state.transit.version !== version) {
       version = state.transit.version;
       buildRoutes(state);
+      buildDepots(state);
     }
     setStops(state);
     setBuses(state);
@@ -1445,23 +1623,57 @@ function createTransit(): {
     setSelection(selection) {
       selectedLine = selection.line;
       selectedStop = selection.stop;
+      selectedDepot = selection.depot;
       if (lastState !== undefined) {
         buildRoutes(lastState);
+        buildDepots(lastState);
         set(lastState);
       }
     },
+    setDepotGhost(ghost) {
+      if (ghost?.lot === ghostLot) {
+        return;
+      }
+      ghostLot = ghost?.lot;
+      if (depotGhost !== undefined) {
+        group.remove(depotGhost);
+        depotGhost.geometry.dispose();
+        depotGhost.material.dispose();
+        depotGhost = undefined;
+      }
+      if (ghost === undefined) {
+        return;
+      }
+      depotGhost = createSegments(lotOutline(ghost.lot, rgb(DEPOT_GHOST), 2.5, true), {
+        profile: 'solid',
+        widthScale: 1,
+        opacity: 1,
+        cap: 1,
+      });
+      setUniform(depotGhost.material, 'metresPerPixel', scale.metresPerPixel);
+      group.add(depotGhost);
+      order();
+    },
     resize(metresPerPixel, pixelRatio) {
       scale = { metresPerPixel, pixelRatio };
-      for (const mesh of [...routes, ...(draft === undefined ? [] : [draft])]) {
+      for (const mesh of [...routes, ...depotLines, ...(draft === undefined ? [] : [draft])]) {
         setUniform(mesh.material, 'metresPerPixel', metresPerPixel);
       }
-      for (const material of [stopMaterial, busMaterial]) {
+      if (depotGhost !== undefined) {
+        setUniform(depotGhost.material, 'metresPerPixel', metresPerPixel);
+      }
+      for (const material of [stopMaterial, busMaterial, depotMaterial]) {
         setUniform(material, 'metresPerPixel', metresPerPixel);
         setUniform(material, 'pixelRatio', pixelRatio);
       }
     },
     dispose() {
-      for (const mesh of [...routes, ...(draft === undefined ? [] : [draft])]) {
+      for (const mesh of [
+        ...routes,
+        ...depotLines,
+        ...(draft === undefined ? [] : [draft]),
+        ...(depotGhost === undefined ? [] : [depotGhost]),
+      ]) {
         mesh.geometry.dispose();
         mesh.material.dispose();
       }
@@ -1469,6 +1681,8 @@ function createTransit(): {
       stopMaterial.dispose();
       busGeometry.dispose();
       busMaterial.dispose();
+      depotGeometry.dispose();
+      depotMaterial.dispose();
     },
   };
 }

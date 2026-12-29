@@ -57,6 +57,9 @@ runMain(async (args) => {
     'stranded',
     'fares',
     'running',
+    'empty',
+    'serviced',
+    'cond',
     'money',
     'riding',
     'ms',
@@ -85,8 +88,14 @@ runMain(async (args) => {
     ['clock', formatClock(sim.tick)],
     ...lines.map((l): [string, string] => [
       `line ${String(l.id + 1)}`,
-      `${String(l.stops.length)} stops, ${String(l.buses)} buses, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min, round ${(l.roundTrip / 60).toFixed(1)} min`,
+      `${String(l.stops.length)} stops, has ${String(l.buses)} of ${String(l.needs)} buses, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min, round ${(l.roundTrip / 60).toFixed(1)} min`,
     ]),
+    ...sim.transit
+      .transitView()
+      .depots.map((d): [string, string] => [
+        `depot ${String(d.id + 1)}`,
+        `${String(d.buses)} buses, ${String(d.inDepot)} in, ${String(d.spares)} spare, ${String(d.spaces)} spaces`,
+      ]),
     ['hash', sim.hash()],
     ['wall', `${String(Math.round(performance.now() - began))} ms`],
   ];
@@ -119,6 +128,9 @@ function row(
     String(bus.stranded - lastBus.stranded),
     (bus.fareIncome - lastBus.fareIncome).toFixed(0),
     (bus.runningCosts - lastBus.runningCosts).toFixed(0),
+    `${((bus.emptySeconds - lastBus.emptySeconds) / 60).toFixed(0)}m`,
+    String(bus.serviced - lastBus.serviced),
+    `${(100 * sim.transit.meanCondition()).toFixed(0)}%`,
     sim.transit.economy().money.toFixed(0),
     String(sim.counts().riding),
     ms.toFixed(0),

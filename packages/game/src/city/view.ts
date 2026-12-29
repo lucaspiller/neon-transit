@@ -4,6 +4,7 @@ import { heightAt, SEA_LEVEL } from '@neon-transit/core';
 import type {
   CityOverlayName,
   CityScene,
+  DepotGhost,
   OverlayState,
   SkyGlow,
   StopGhost,
@@ -18,6 +19,7 @@ import {
   CityOverlay,
   createCityScene,
   groundTop,
+  HiddenLots,
   lightVehicles,
   rayToGround,
   tintBuildings,
@@ -70,6 +72,7 @@ export class CityView {
         agents: AgentLayer;
         overlay: CityOverlay;
         transit: TransitLayer;
+        cleared: HiddenLots;
         top: number;
       }
     | undefined;
@@ -147,6 +150,8 @@ export class CityView {
     const agents = new AgentLayer(city, moving, undefined, carLights);
     const overlay = new CityOverlay(city);
     tintBuildings(materials, overlay.nodes);
+    // Depots stand where a building was.
+    const cleared = new HiddenLots(materials);
     overlay.set(this.overlayName);
     const transit = new TransitLayer(city, moving, carLights);
     transit.setDraft(this.draft);
@@ -154,7 +159,7 @@ export class CityView {
     built.root.add(agents.root, overlay.ribbons, transit.root);
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
-    this.current = { city, built, agents, overlay, transit, top: groundTop(city) };
+    this.current = { city, built, agents, overlay, transit, cleared, top: groundTop(city) };
     return built;
   }
 
@@ -168,6 +173,7 @@ export class CityView {
   setSim(state: OverlayState & TransitFrame): void {
     this.current?.overlay.setSim(state);
     this.current?.transit.set(state, performance.now());
+    this.current?.cleared.set((state.transit.depots ?? []).map((d) => d.lot));
   }
 
   /** The line being drawn with the line tool, if any. */
@@ -179,6 +185,11 @@ export class CityView {
   /** The stop the Stop tool would place under the cursor, if any. */
   setGhost(ghost: StopGhost | undefined): void {
     this.current?.transit.setGhost(ghost);
+  }
+
+  /** The lot the Depot tool would take under the cursor, if any. */
+  setDepotGhost(ghost: DepotGhost | undefined): void {
+    this.current?.transit.setDepotGhost(ghost);
   }
 
   setSelection(selection: TransitSelection): void {

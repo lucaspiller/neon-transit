@@ -5,6 +5,22 @@
     {
       "tick": 0,
       "command": {
+        "type": "placeDepot",
+        "x": 1980,
+        "y": 662
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
+        "type": "buyBuses",
+        "depot": 0,
+        "count": 7
+      }
+    },
+    {
+      "tick": 0,
+      "command": {
         "type": "placeStop",
         "x": 1980,
         "y": 662,
@@ -120,9 +136,9 @@
     {
       "tick": 2,
       "command": {
-        "type": "setLineBuses",
+        "type": "setLineHeadway",
         "line": 0,
-        "count": 6
+        "headway": 120
       }
     }
   ]

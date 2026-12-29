@@ -1,4 +1,4 @@
-import type { Command, LineView, RouteStop, TransitView } from '@neon-transit/sim';
+import type { Command, DepotView, LineView, RouteStop, TransitView } from '@neon-transit/sim';
 
 /**
  * The player's tools. Pure: clicks and keys in, sim commands and what to
@@ -11,9 +11,12 @@ import type { Command, LineView, RouteStop, TransitView } from '@neon-transit/si
  *   order and come back round to the first, so stops for the way back go on
  *   the other kerb. Backspace takes the last stop off, Escape drops it.
  * - close: click a street to close it to cars, shift-click to open it.
+ * - depot: click to turn the eligible lot nearest the click into a depot
+ *   (the sim picks it, see depotSite); click a depot to look at it,
+ *   shift-click one to close it.
  */
-export type ToolName = 'select' | 'stop' | 'line' | 'close';
-export const TOOL_NAMES: readonly ToolName[] = ['select', 'stop', 'line', 'close'];
+export type ToolName = 'select' | 'stop' | 'line' | 'close' | 'depot';
+export const TOOL_NAMES: readonly ToolName[] = ['select', 'stop', 'line', 'close', 'depot'];
 
 /** A click on the ground: where, and the street point it snaps to (and which kerb), if any. */
 export interface ToolHit {
@@ -46,12 +49,15 @@ type DraftStop =
 export interface Selection {
   readonly line?: number | undefined;
   readonly stop?: number | undefined;
+  readonly depot?: number | undefined;
 }
 
 /** How near, metres, a new stop has to be to where it was asked for to count as it. */
 const PENDING_MATCH = 30;
 /** Outputs a placed stop may take to show before the draft gives up on it. */
 const PENDING_OUTPUTS = 3;
+/** A click this near a depot's lot centre, metres, is on it (lots are tens of metres across). */
+const DEPOT_RADIUS = 25;
 
 export class Tools {
   tool: ToolName = 'select';
@@ -60,7 +66,18 @@ export class Tools {
   private pendingAge = 0;
   /** A line asked for; selected once the sim has made it. */
   private madeLine: readonly number[] | undefined;
-  private view: TransitView = { version: -1, stops: [], lines: [], nextLineColour: 0xffffff };
+  /** Depot ids there were when one was asked for; the new one is selected once it shows. */
+  private madeDepot: ReadonlySet<number> | undefined;
+  private madeDepotAge = 0;
+  private view: TransitView = {
+    version: -1,
+    stops: [],
+    lines: [],
+    depots: [],
+    profile: [1, 1, 1, 1],
+    period: 1,
+    nextLineColour: 0xffffff,
+  };
 
   setTool(tool: ToolName): void {
     this.tool = tool;
@@ -76,13 +93,29 @@ export class Tools {
     const nearKerb = this.buildNear(hit, radius);
     switch (this.tool) {
       case 'select': {
+        const depot = this.depotNear(hit, radius);
         if (near !== undefined) {
           const lines = this.view.lines.filter((l) => l.stops.includes(near));
           this.selection = { stop: near, line: lines[0]?.id };
+        } else if (depot !== undefined) {
+          this.selection = { depot: depot.id };
         } else {
           this.selection = { line: this.lineNear(hit, radius)?.id };
         }
         return [];
+      }
+      case 'depot': {
+        const depot = this.depotNear(hit, radius);
+        if (shift) {
+          return depot === undefined ? [] : [{ type: 'removeDepot', depot: depot.id }];
+        }
+        if (depot !== undefined) {
+          this.selection = { depot: depot.id };
+          return [];
+        }
+        this.madeDepot = new Set(this.view.depots.map((d) => d.id));
+        this.madeDepotAge = 0;
+        return [{ type: 'placeDepot', x: hit.x, y: hit.y }];
       }
       case 'stop':
         if (shift) {
@@ -148,15 +181,23 @@ export class Tools {
         this.madeLine = undefined;
       }
     }
-    if (
-      this.selection.line !== undefined &&
-      !view.lines.some((l) => l.id === this.selection.line)
-    ) {
-      this.selection = { stop: this.selection.stop };
+    if (this.madeDepot !== undefined) {
+      const known = this.madeDepot;
+      const made = view.depots.find((d) => !known.has(d.id));
+      if (made !== undefined) {
+        this.selection = { depot: made.id };
+        this.madeDepot = undefined;
+      } else if (++this.madeDepotAge > PENDING_OUTPUTS) {
+        // Refused: no eligible lot there, or not enough money.
+        this.madeDepot = undefined;
+      }
     }
-    if (this.selection.stop !== undefined && !ids.has(this.selection.stop)) {
-      this.selection = { line: this.selection.line };
-    }
+    const { line, stop, depot } = this.selection;
+    this.selection = {
+      line: view.lines.some((l) => l.id === line) ? line : undefined,
+      stop: stop !== undefined && ids.has(stop) ? stop : undefined,
+      depot: view.depots.some((d) => d.id === depot) ? depot : undefined,
+    };
   }
 
   /** The line being drawn, for the map, or undefined. */
@@ -217,6 +258,29 @@ export class Tools {
 
   selectedLine(): LineView | undefined {
     return this.view.lines.find((l) => l.id === this.selection.line);
+  }
+
+  selectedDepot(): DepotView | undefined {
+    return this.view.depots.find((d) => d.id === this.selection.depot);
+  }
+
+  /** Lots already depots, for depotSite's hover preview. */
+  depotLots(): Set<number> {
+    return new Set(this.view.depots.map((d) => d.lot));
+  }
+
+  /** The depot a click at `p` is on, by its lot centre. */
+  depotNear(p: { x: number; y: number }, radius: number): DepotView | undefined {
+    let best: DepotView | undefined;
+    let bestD = Math.max(radius, DEPOT_RADIUS);
+    for (const d of this.view.depots) {
+      const dist = Math.hypot(d.x - p.x, d.y - p.y);
+      if (dist <= bestD) {
+        best = d;
+        bestD = dist;
+      }
+    }
+    return best;
   }
 
   private lineClick(hit: ToolHit, near: number | undefined): Command[] {

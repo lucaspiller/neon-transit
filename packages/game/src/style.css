@@ -21,7 +21,7 @@ body {
 }
 
 #hud,
-#line-panel {
+.panel {
   position: fixed;
   top: 12px;
   left: 12px;
@@ -38,30 +38,77 @@ body {
 }
 
 #hud[hidden],
-#line-panel[hidden],
+.panel[hidden],
+#line-periods[hidden],
 #map[hidden],
 #city[hidden],
 #error[hidden] {
   display: none;
 }
 
-#line-panel {
+#line-panel,
+#depot-panel {
   top: auto;
   bottom: 12px;
-  min-width: 220px;
+  min-width: 240px;
 }
 
-#line-panel .row {
+#profile-panel {
+  top: auto;
+  left: auto;
+  right: 12px;
+  bottom: 12px;
+}
+
+.panel .row {
   display: flex;
   gap: 6px;
   align-items: center;
 }
 
-#line-panel .label {
-  width: 48px;
+.panel .label {
+  width: 60px;
 }
 
-#line-panel button {
+.panel .value {
+  min-width: 40px;
+  text-align: center;
+}
+
+.panel .note,
+.panel .hint {
+  color: rgb(184 251 255 / 55%);
+  font-size: 11px;
+}
+
+.panel .title {
+  color: #ff2bd6;
+  letter-spacing: 0.1em;
+}
+
+#line-periods {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 8px;
+  border-left: 1px solid rgb(25 230 255 / 25%);
+}
+
+#line-fleet.short {
+  color: #ff3350;
+}
+
+#depot-glyph {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #f4f8ff;
+  border-radius: 3px;
+  box-shadow: 0 0 8px #f4f8ff;
+  box-sizing: border-box;
+}
+
+.panel button {
   font: inherit;
   color: inherit;
   background: transparent;
@@ -108,6 +155,18 @@ body {
   letter-spacing: 0.2em;
   text-transform: uppercase;
   text-shadow: 0 0 8px rgb(255 43 214 / 70%);
+}
+
+#hud #clock-row {
+  align-items: baseline;
+  gap: 8px;
+}
+
+#period {
+  color: #ffd400;
+  font-size: 11px;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
 }
 
 #clock {

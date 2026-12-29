@@ -1,6 +1,6 @@
 # Builds a bus line on the demo save the way a player would: line tool,
 # click streets in order (each places a stop on the kerb clicked), finish,
-# buy buses, watch.
+# place a depot beside it, buy buses into the depot, set the headway, watch.
 view 1500,1560,2400
 tool line
 # Out on the kerb heading south-west, then back on the other kerb: the bus
@@ -19,7 +19,18 @@ click 1690 1211
 click 1705 790
 shot drawn
 key Enter
-press #buses-up 6
+shot drawn-no-depot
+# A depot on the big lot by the line's middle; the new line takes it as home.
+tool depot
+click 1650 1400
+shot depot-placed
+press #depot-buy 6
+tool select
+click 1699 1207
+# Home it at the depot (does nothing if the sim already did).
+press #line-depot
+# Buses every 2:00 at the base (the profile stretches it off peak).
+press #headway-down 2
 shot bought
 wait 1h
 shot an-hour-on

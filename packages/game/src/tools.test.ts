@@ -1,4 +1,4 @@
-import type { LineView, StopView, TransitView } from '@neon-transit/sim';
+import type { DepotView, LineView, StopView, TransitView } from '@neon-transit/sim';
 import { describe, expect, test } from 'vitest';
 import type { ToolHit } from './tools.ts';
 import { Tools } from './tools.ts';
@@ -15,16 +15,53 @@ function line(id: number, stops: number[]): LineView {
     stops,
     fare: 2,
     buses: 0,
+    needs: 0,
+    depot: -1,
+    baseHeadway: 180,
+    periods: null,
+    targetHeadway: 180,
     headway: Infinity,
     roundTrip: Infinity,
+    condition: 1,
     points: Float32Array.of(0, 0, 0, 500, 0, 0),
     edges: new Int32Array(0),
     lanes: new Float32Array(0),
   };
 }
 
-function network(stops: StopView[], lines: LineView[] = [], version = 1): TransitView {
-  return { version, stops, lines, nextLineColour: 0x00ffff };
+function depot(id: number, x: number, y: number): DepotView {
+  return {
+    id,
+    lot: 100 + id,
+    x,
+    y,
+    z: 0,
+    edge: 0,
+    gateX: x,
+    gateY: y - 20,
+    spaces: 20,
+    buses: 0,
+    inDepot: 0,
+    spares: 0,
+    lines: [],
+  };
+}
+
+function network(
+  stops: StopView[],
+  lines: LineView[] = [],
+  version = 1,
+  depots: DepotView[] = [],
+): TransitView {
+  return {
+    version,
+    stops,
+    lines,
+    depots,
+    profile: [1, 1.5, 2, 3],
+    period: 0,
+    nextLineColour: 0x00ffff,
+  };
 }
 
 /** A click at (x, y) by street `edge`: south of the street (y < 0) is its right kerb. */
@@ -112,5 +149,36 @@ describe('the other tools', () => {
     expect(tools.selectedLine()?.id).toBe(3);
     tools.click(at(250, 40), false, 10);
     expect(tools.selectedLine()).toBeUndefined();
+  });
+});
+
+describe('the depot tool', () => {
+  test('a click asks for a depot there, and the new one is selected once it shows', () => {
+    const tools = new Tools();
+    tools.update(network([], [], 1, [depot(0, 0, 0)]));
+    tools.setTool('depot');
+    expect(tools.click(at(500, 500), false, 10)).toEqual([{ type: 'placeDepot', x: 500, y: 500 }]);
+    tools.update(network([], [], 2, [depot(0, 0, 0), depot(1, 510, 490)]));
+    expect(tools.selectedDepot()?.id).toBe(1);
+    expect(tools.depotLots()).toEqual(new Set([100, 101]));
+  });
+
+  test('a click on a depot selects it, and shift-click closes it', () => {
+    const tools = new Tools();
+    tools.update(network([], [], 1, [depot(4, 300, 300)]));
+    tools.setTool('depot');
+    expect(tools.click(at(310, 290), false, 10)).toEqual([]);
+    expect(tools.selectedDepot()?.id).toBe(4);
+    expect(tools.click(at(310, 290), true, 10)).toEqual([{ type: 'removeDepot', depot: 4 }]);
+    expect(tools.click(at(900, 900), true, 10)).toEqual([]);
+    tools.update(network([], [], 2, []));
+    expect(tools.selectedDepot()).toBeUndefined();
+  });
+
+  test('looking at a depot selects it', () => {
+    const tools = new Tools();
+    tools.update(network([], [], 1, [depot(2, 300, 300)]));
+    tools.click(at(305, 300), false, 10);
+    expect(tools.selection).toEqual({ depot: 2 });
   });
 });

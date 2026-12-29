@@ -11,7 +11,12 @@
     <canvas id="city" hidden></canvas>
     <div id="hud">
       <div class="title">Neon Transit</div>
-      <div id="clock">--</div>
+      <div class="row" id="clock-row">
+        <div id="clock">--</div>
+        <span id="period" title="Service period: the city's profile sets how often buses run"
+          >--</span
+        >
+      </div>
       <div id="people">--</div>
       <div id="money">--</div>
       <div class="row" id="speeds">
@@ -25,6 +30,7 @@
         <button type="button" data-tool="stop" title="Stops (2)">Stop</button>
         <button type="button" data-tool="line" title="Lines (3)">Line</button>
         <button type="button" data-tool="close" title="Close streets (4)">Close</button>
+        <button type="button" data-tool="depot" title="Depots (5)">Depot</button>
       </div>
       <div class="row" id="modes">
         <button type="button" data-mode="map" class="active">Map</button>
@@ -43,6 +49,9 @@
         </button>
       </div>
       <div class="row">
+        <button type="button" id="service" title="How often buses run through the day">
+          Service
+        </button>
         <button type="button" id="save">Save</button>
         <button type="button" id="load">Load</button>
         <input type="file" id="load-file" accept=".json,application/json" hidden />
@@ -50,23 +59,89 @@
       <div id="cursor" class="hint">--</div>
       <div class="hint" id="hint">--</div>
     </div>
-    <div id="line-panel" hidden>
+    <div id="line-panel" class="panel" hidden>
       <div class="row"><span id="line-swatch"></span><span id="line-name">Line</span></div>
       <div id="line-route">--</div>
       <div class="row">
-        <span class="label">Buses</span>
-        <button type="button" id="buses-down">−</button>
-        <span id="line-buses">0</span>
-        <button type="button" id="buses-up">+</button>
+        <span class="label">Every</span>
+        <button type="button" id="headway-down" title="Buses more often">−</button>
+        <span id="line-headway" class="value">--</span>
+        <button type="button" id="headway-up" title="Buses less often">+</button>
+        <span id="line-now" class="note">--</span>
+      </div>
+      <div class="row">
+        <span class="label">Periods</span>
+        <button
+          type="button"
+          id="line-own"
+          title="Follow the city's service profile, or set each period"
+        >
+          City profile
+        </button>
+      </div>
+      <div id="line-periods" hidden>
+        <div class="row" data-period="0">
+          <span class="label">peak</span><button type="button" class="down">−</button
+          ><span class="value">--</span><button type="button" class="up">+</button>
+        </div>
+        <div class="row" data-period="1">
+          <span class="label">day</span><button type="button" class="down">−</button
+          ><span class="value">--</span><button type="button" class="up">+</button>
+        </div>
+        <div class="row" data-period="2">
+          <span class="label">evening</span><button type="button" class="down">−</button
+          ><span class="value">--</span><button type="button" class="up">+</button>
+        </div>
+        <div class="row" data-period="3">
+          <span class="label">night</span><button type="button" class="down">−</button
+          ><span class="value">--</span><button type="button" class="up">+</button>
+        </div>
+      </div>
+      <div id="line-fleet">--</div>
+      <div class="row">
+        <span class="label">Depot</span>
+        <button type="button" id="line-depot" title="Home depot: click for the next one">--</button>
       </div>
       <div class="row">
         <span class="label">Fare</span>
         <button type="button" id="fare-down">−</button>
-        <span id="line-fare">0</span>
+        <span id="line-fare" class="value">0</span>
         <button type="button" id="fare-up">+</button>
       </div>
       <div id="line-timing">--</div>
       <div class="row"><button type="button" id="line-remove">Remove line</button></div>
+    </div>
+    <div id="depot-panel" class="panel" hidden>
+      <div class="row"><span id="depot-glyph"></span><span id="depot-name">Depot</span></div>
+      <div id="depot-stats">--</div>
+      <div id="depot-lines">--</div>
+      <div class="row">
+        <span class="label">Buses</span>
+        <button type="button" id="depot-sell" title="Sell a spare for half its price">−</button>
+        <span id="depot-buses" class="value">0</span>
+        <button type="button" id="depot-buy" title="Buy a bus (§6,000)">+</button>
+      </div>
+      <div class="row"><button type="button" id="depot-remove">Close depot</button></div>
+    </div>
+    <div id="profile-panel" class="panel" hidden>
+      <div class="row"><span class="title">Service profile</span></div>
+      <div class="hint">Each line's headway × this; 0 is no buses</div>
+      <div class="row" data-period="0">
+        <span class="label">peak</span><button type="button" class="down">−</button
+        ><span class="value">--</span><button type="button" class="up">+</button>
+      </div>
+      <div class="row" data-period="1">
+        <span class="label">day</span><button type="button" class="down">−</button
+        ><span class="value">--</span><button type="button" class="up">+</button>
+      </div>
+      <div class="row" data-period="2">
+        <span class="label">evening</span><button type="button" class="down">−</button
+        ><span class="value">--</span><button type="button" class="up">+</button>
+      </div>
+      <div class="row" data-period="3">
+        <span class="label">night</span><button type="button" class="down">−</button
+        ><span class="value">--</span><button type="button" class="up">+</button>
+      </div>
     </div>
     <div id="notices"></div>
     <div id="error" hidden></div>

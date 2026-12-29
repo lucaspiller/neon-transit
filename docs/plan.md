@@ -147,7 +147,7 @@ The transit toolset is small on purpose, and each part earns its place by creati
 - **Per line** you set how often a bus comes (the headway) and the fare. The bus count follows from the headway and the round trip. (G3 shipped the other way round, see below.)
 - **Depots** hold the buses. Every line has a home depot, buses start and end their day there, and they go back to it for servicing. See Depots and service below.
 
-### Depots and service (G3.5, planned)
+### Depots and service (G3.5)
 
 This turns G3's bus count into a service you set, and gives the buses somewhere to live. The idea comes from Cities in Motion, where buses start and end their run at a depot and the time they spend there is their maintenance. I've dropped its timetable screen, which mostly meant copying the same pattern onto every line by hand.
 
@@ -359,7 +359,7 @@ Every line is a loop: it calls at its stops in order, then drives from the last 
 
 - `yarn replay one-line --days 5` plays `saves/fixtures/one-line.recipe.json` (7 stops down the demo city, 5 more coming back on the other kerb, 6 buses) and prints a row a day: trips by mode, boardings, stranded, fares, running costs and money. Use `--every 2` for 2-hour rows. On 2026-12-28, with sided stops, the line carried about 860 boardings a day, about 2% of trips, with an 11.6-minute round trip. It earned about §1,700 in fares against §1,440 running costs, and stranded 80 to 115 a day (about 30 before stops had sides).
 - `yarn shot play saves/demo.json saves/plays/first-line.play` builds the same line through the line tool and the panel buttons, then screenshots named moments into `shots/play/`. The step list is at the top of `packages/shot/src/play.ts`.
-- Recipes accept every sim command: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineBuses and setLineFare.
+- Recipes accept every sim command: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineHeadway, setLineFare, setLineDepot, placeDepot, removeDepot, buyBuses, sellBuses and setServiceProfile.
 
 On the M3 Pro, 20,000 agents (14,021 cars and 5,979 walkers) add about 0.2 ms of CPU and 0.3 ms of GPU to a district-view frame, and it stays at 60 fps. `yarn golden` adds `asset-car` and `city3d-traffic`, which is the street preset with the same 20,000 agents, captured without the glide so it's stable.
 

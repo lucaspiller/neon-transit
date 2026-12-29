@@ -73,6 +73,9 @@ function postOutput(): void {
     message.busLoad.buffer,
     message.busCapacity.buffer,
     message.busDwelling.buffer,
+    message.busCondition.buffer,
+    message.busMode.buffer,
+    message.busDepot.buffer,
   ]);
   // The bus arrays in scratch are now detached; output() never reuses them.
 }

@@ -11,6 +11,7 @@ import {
   KERB_FILE_SHIFT,
   LANES,
   DWELL_BASE,
+  DEFAULT_PROFILE,
   COVERAGE_GOOD_HEADWAY,
   MAX_STOP_WALK,
   SECONDS_PER_CREDIT,
@@ -42,7 +43,56 @@ export interface LineState {
   /** Credits per boarding. */
   readonly fare: number;
   readonly path: LinePath;
+  /** Home depot id: where its buses come from. -1 with none (no new buses go out). */
+  readonly depot: number;
+  /** Base headway, real seconds between buses, before the service profile stretches it. */
+  readonly headway: number;
+  /** This line's own headway per period (ServicePeriod order, 0 for none), or null to follow the profile. */
+  readonly periods: readonly [number, number, number, number] | null;
+  /** The tick the home depot may next send a bus out. */
+  readonly nextDispatch: number;
 }
+
+/** A bus depot: a lot taken over as a garage, fronting `edge`, where buses come and go at its middle. */
+export interface DepotState {
+  readonly id: number;
+  readonly lot: number;
+  readonly edge: number;
+  /** Buses it can hold, out or in. */
+  readonly spaces: number;
+}
+
+/** Where a bus is in its day. */
+export const BusMode = {
+  /** Parked at its depot: a spare, being serviced. Not on the road. */
+  depot: 0,
+  /** Driving from its depot to join its line, along its trip. */
+  out: 1,
+  /** Going round its line. */
+  line: 2,
+  /** Driving back to its depot, along its trip. */
+  back: 3,
+} as const;
+export type BusMode = (typeof BusMode)[keyof typeof BusMode];
+
+/**
+ * A bus off its line: the directed edges it drives (the first from where it
+ * set off). Driving back, it parks `endAlong` metres into the last edge, at
+ * the depot's gate; driving out, it joins its line on entering the last
+ * edge, which is the line's path edge `seg`.
+ */
+export interface BusTrip {
+  readonly bus: number;
+  readonly edges: Int32Array;
+  readonly endAlong: number;
+  /** Out: the line path segment it joins at. Back: -1. */
+  readonly seg: number;
+}
+
+/** Periods of the service day, in the order profile factors and line periods list them. */
+export const ServicePeriod = { peak: 0, day: 1, evening: 2, night: 3 } as const;
+export type ServicePeriod = (typeof ServicePeriod)[keyof typeof ServicePeriod];
+export const SERVICE_PERIOD_NAMES = ['peak', 'day', 'evening', 'night'] as const;
 
 /** Where a line's buses drive: a cycle of directed edges and the stop visits along it. */
 export interface LinePath {
@@ -58,9 +108,15 @@ export interface LinePath {
 export const BUS_FIELDS = {
   /** Never reused; what matches a bus across outputs and what riders hold. */
   id: Int32Array,
-  /** Line id. */
+  /** Line id; -1 in the depot. */
   line: Int32Array,
-  /** Index into its line's path edges, and metres along that edge. */
+  /** The depot that owns it. */
+  depot: Int32Array,
+  /** A BusMode. */
+  mode: Uint8Array,
+  /** 1 fresh from servicing, wearing down towards 0 with distance. */
+  condition: Float32Array,
+  /** On its line: index into the line's path edges; out or back: into its trip's. Then metres along that edge. */
   seg: Int32Array,
   along: Float64Array,
   /** The visit it's driving to, or standing at while `dwell` > 0. */
@@ -82,6 +138,12 @@ export const BusFlag = {
   signalServed: 1,
   /** Has stopped at `visit` and is pulling away. */
   served: 2,
+  /** Not needed on its line: goes in at the line's stop nearest the depot. */
+  release: 4,
+  /** Worn past URGENT_CONDITION: goes in from the next stop. */
+  urgent: 8,
+  /** Parked after coming in worn: counts as serviced once back to full. */
+  servicing: 16,
 } as const;
 
 type BusFieldName = keyof typeof BUS_FIELDS;
@@ -118,17 +180,27 @@ export interface TransitStats {
   stranded: number;
   fareIncome: number;
   runningCosts: number;
-  /** Stops and buses bought, less buses sold. */
+  /** Stops, depots and buses bought, less buses sold. */
   capitalSpent: number;
+  /** Bus-seconds driven between a depot and a line, empty. */
+  emptySeconds: number;
+  /** Buses that came in worn and were serviced back to full. */
+  serviced: number;
 }
 
 /** The player's network and money: everything G3 adds to a snapshot. */
 export interface TransitSnapshot {
   readonly stops: readonly StopState[];
   readonly lines: readonly LineState[];
+  readonly depots: readonly DepotState[];
   readonly buses: Buses;
+  /** Trips of buses driving out to or back from their lines. */
+  readonly trips: readonly BusTrip[];
+  /** Per period (ServicePeriod order): the factor base headways are stretched by, 0 for no service. */
+  readonly profile: readonly [number, number, number, number];
   readonly nextStopId: number;
   readonly nextLineId: number;
+  readonly nextDepotId: number;
   readonly nextBusId: number;
   readonly money: number;
   /** Always false for now: kept in saves for the credit limit that comes later. */
@@ -140,9 +212,13 @@ export function emptyTransit(money: number): TransitSnapshot {
   return {
     stops: [],
     lines: [],
+    depots: [],
     buses: allocateBuses(0),
+    trips: [],
+    profile: [...DEFAULT_PROFILE],
     nextStopId: 0,
     nextLineId: 0,
+    nextDepotId: 0,
     nextBusId: 0,
     money,
     locked: false,
@@ -153,6 +229,8 @@ export function emptyTransit(money: number): TransitSnapshot {
       fareIncome: 0,
       runningCosts: 0,
       capitalSpent: 0,
+      emptySeconds: 0,
+      serviced: 0,
     },
   };
 }
@@ -271,7 +349,7 @@ export function canTurn(
  * `to` (neither included), turning only as canTurn allows. Searched over
  * edges, not nodes, so "no U-turn" can depend on how a node was reached.
  */
-function edgesBetween(
+export function edgesBetween(
   network: RoadNetwork,
   from: number,
   to: number,

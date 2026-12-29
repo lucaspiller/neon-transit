@@ -17,7 +17,7 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
  *   click 1980 662 [shift]    a click with the tool at a map point, metres
  *   tap 800 600 [shift]       a real mouse click at a screen point, CSS pixels
  *   key Enter                 Enter, Escape, Backspace, or 1-4 for the tools
- *   press #buses-up [3]       clicks a page button, optionally several times
+ *   press #depot-buy [3]      clicks a page button, optionally several times
  *   wait 2h | 30m | 90s       runs the sim on by game time
  *   until 17:30               runs on to the next time of day
  *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
@@ -39,7 +39,7 @@ export type PlayStep =
   | { readonly kind: 'mode'; readonly mode: 'map' | 'city' }
   | { readonly kind: 'shot'; readonly name: string | undefined };
 
-const TOOLS = ['select', 'stop', 'line', 'close'];
+const TOOLS = ['select', 'stop', 'line', 'close', 'depot'];
 const DURATION = /^(\d+(?:\.\d+)?)(h|m|s)$/;
 const GAME_SECONDS = { h: 3600, m: 60, s: 1 } as const;
 
@@ -47,7 +47,7 @@ const GAME_SECONDS = { h: 3600, m: 60, s: 1 } as const;
 export function parsePlayScript(text: string, file: string): PlayStep[] {
   const steps: PlayStep[] = [];
   text.split('\n').forEach((raw, i) => {
-    // A comment is # and a space (or the line's end); #buses-up is a selector.
+    // A comment is # and a space (or the line's end); #depot-buy is a selector.
     const line = raw.replace(/(^|\s)#(\s.*)?$/, '').trim();
     if (line === '') {
       return;
@@ -146,9 +146,12 @@ interface TransitState {
     id: number;
     stops: number[];
     buses: number;
+    needs: number;
+    depot: number;
     fare: number;
     headway: number;
   }[];
+  depots: { id: number; buses: number; spares: number; lines: number[] }[];
   boardings: number;
   riding: number;
   waiting: number;
@@ -270,7 +273,11 @@ export async function play(args: string[]): Promise<void> {
     `money    ${result.end.transit.money.toFixed(0)}`,
     ...result.end.transit.lines.map(
       (l) =>
-        `line ${String(l.id + 1)}   ${String(l.stops.length)} stops, ${String(l.buses)} buses, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min`,
+        `line ${String(l.id + 1)}   ${String(l.stops.length)} stops, ${String(l.buses)} of ${String(l.needs)} buses, depot ${String(l.depot + 1)}, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min`,
+    ),
+    ...result.end.transit.depots.map(
+      (d) =>
+        `depot ${String(d.id + 1)}  ${String(d.buses)} buses, ${String(d.spares)} spare, lines ${d.lines.map((l) => String(l + 1)).join(' ') || 'none'}`,
     ),
     `hash     ${result.hash}`,
     `errors   ${String(result.errors.length)}`,

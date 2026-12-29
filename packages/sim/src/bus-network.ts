@@ -14,6 +14,8 @@ import type { RoadNetwork } from './network.ts';
 import type { RouteTable } from './router.ts';
 import type {
   Buses,
+  BusTrip,
+  DepotState,
   LinePath,
   LineState,
   StopState,
@@ -25,9 +27,13 @@ import type {
 import {
   BUS_FIELD_NAMES,
   BusFlag,
+  BusMode,
   busFreeSpeed,
+  busTime,
   climbShare,
   copyBuses,
+  edgesBetween,
+  kerbLane,
   legSeconds,
   busLanes,
   pathStarts,
@@ -35,6 +41,7 @@ import {
   PLANNED_DWELL,
   stopNode,
 } from './transit.ts';
+import { depotDistances, depotSite, servicePeriod, targetHeadway } from './depots.ts';
 import {
   BUS_CAPACITY,
   BUS_CAR_EQUIVALENT,
@@ -45,10 +52,23 @@ import {
   BUS_HOLD_SHARE,
   BUS_TOP_SPEED,
   DEFAULT_FARE,
+  DEFAULT_HEADWAY,
+  DEPOT_SPACES,
+  DUE_CONDITION,
+  DUE_DETOUR,
   DWELL_BASE,
   DWELL_PER_PASSENGER,
-  FLEET_LIMIT,
   LINE_COLOURS,
+  MAX_HEADWAY,
+  MIN_DISPATCH_SHARE,
+  MIN_HEADWAY,
+  PARKED_COST_SHARE,
+  SERVICE_PER_HOUR,
+  URGENT_CONDITION,
+  WEAR_FULL_LOAD,
+  WEAR_PER_KM,
+  WORN_RIDE_PENALTY,
+  WORN_SPEED_SHARE,
   MAX_FARE,
   MAX_STOP_WAIT,
   SIGNAL_DELAY,
@@ -111,11 +131,24 @@ export interface LineView {
   readonly colour: number;
   readonly stops: readonly number[];
   readonly fare: number;
+  /** Buses out on the line now, or driving out to it ("has"). */
   readonly buses: number;
-  /** Seconds between buses at the last route rebuild; Infinity with none. */
+  /** Buses the line needs now: round trip over the target headway, rounded up. 0 with no service. */
+  readonly needs: number;
+  /** Home depot id, -1 with none. */
+  readonly depot: number;
+  /** Base headway, real seconds, before the service profile stretches it. */
+  readonly baseHeadway: number;
+  /** The line's own headway per period (ServicePeriod order, 0 for none), or null when it follows the profile. */
+  readonly periods: readonly [number, number, number, number] | null;
+  /** Headway the line runs at in the current period, real seconds; 0 when it has no service now. */
+  readonly targetHeadway: number;
+  /** Seconds between buses with the buses it has, at the last route rebuild; Infinity with none. */
   readonly headway: number;
   /** Seconds for one bus to go round, at the last route rebuild. */
   readonly roundTrip: number;
+  /** Mean condition of its buses (1 fresh, 0 worn out); 1 with none. */
+  readonly condition: number;
   /** The street centre line the buses drive, as x, y, z triples, closed back to the start. */
   readonly points: Float32Array;
   /** Directed edges in order (2e runs from → to); the last runs into the first. */
@@ -128,11 +161,39 @@ export interface LineView {
   readonly lanes: Float32Array;
 }
 
+/** A depot as the views draw it. */
+export interface DepotView {
+  readonly id: number;
+  readonly lot: number;
+  /** The lot's centre, and its height. */
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  /** The street edge it fronts, and the gate: the middle of that edge's centre line. */
+  readonly edge: number;
+  readonly gateX: number;
+  readonly gateY: number;
+  readonly spaces: number;
+  /** Buses it owns, wherever they are. */
+  readonly buses: number;
+  /** Buses standing in it now. */
+  readonly inDepot: number;
+  /** Of those, ones fit to go out (condition at least DUE_CONDITION). */
+  readonly spares: number;
+  /** Line ids that have it as home. */
+  readonly lines: readonly number[];
+}
+
 /** The player's network as plain data; `version` changes whenever any of it does. */
 export interface TransitView {
   readonly version: number;
   readonly stops: readonly StopView[];
   readonly lines: readonly LineView[];
+  readonly depots: readonly DepotView[];
+  /** The city's service profile: per period (ServicePeriod order), the headway factor, 0 for none. */
+  readonly profile: readonly [number, number, number, number];
+  /** The service period now (a ServicePeriod). */
+  readonly period: number;
   /** The colour the next line made will get, for drawing it before it exists. */
   readonly nextLineColour: number;
 }
@@ -142,6 +203,14 @@ export interface Economy {
   /** Always false: kept for the credit limit that comes later (none for now). */
   readonly locked: boolean;
   readonly stats: Readonly<TransitStats>;
+}
+
+/** Where a line and a depot meet: the visits buses join and leave by, and the drive each way, seconds. */
+interface Meet {
+  joinVisit: number;
+  leaveVisit: number;
+  outSeconds: number;
+  backSeconds: number;
 }
 
 const seconds = (s: number): number => Math.max(1, Math.round(s * TICKS_PER_SECOND));
@@ -158,9 +227,14 @@ export class BusNetwork {
   private readonly host: TransitHost;
   private stops: StopState[];
   private lines: LineState[];
+  private depots: DepotState[];
   private buses: Buses;
+  /** Trips of buses driving out or back, by bus id. */
+  private readonly trips = new Map<number, BusTrip>();
+  private profile: [number, number, number, number];
   private nextStopId: number;
   private nextLineId: number;
+  private nextDepotId: number;
   private nextBusId: number;
   private moneyNow: number;
   /** No credit limit for now, so never locked; a save made while locked loads unlocked. */
@@ -173,6 +247,13 @@ export class BusNetwork {
   /** Per line: metres to the start of each path edge, and its lanes (busLanes). */
   private readonly paths = new Map<number, { starts: Float64Array; lanes: Float32Array }>();
   private headways = new Map<number, { headway: number; roundTrip: number }>();
+  /** Per depot: free-flow seconds from its gate to each node, and from each node to it. Dropped when streets change. */
+  private readonly reach = new Map<number, { from: Float64Array; to: Float64Array }>();
+  /** Per line and depot ("line:depot"): where buses join the line and leave it. Dropped when either changes. */
+  private readonly meets = new Map<string, Meet>();
+  /** Buses each line needs now, from the last dispatch. */
+  private readonly needs = new Map<number, number>();
+  private period: number;
   private notices: string[] = [];
   private version = 1;
   private view: TransitView | undefined;
@@ -181,12 +262,19 @@ export class BusNetwork {
     this.host = host;
     this.stops = snapshot.stops.map((s) => ({ ...s }));
     this.lines = snapshot.lines.map((l) => ({ ...l, stops: [...l.stops] }));
+    this.depots = snapshot.depots.map((d) => ({ ...d }));
     this.buses = copyBuses(snapshot.buses, Math.max(8, snapshot.buses.count));
+    for (const trip of snapshot.trips) {
+      this.trips.set(trip.bus, { ...trip, edges: Int32Array.from(trip.edges) });
+    }
+    this.profile = [...snapshot.profile];
     this.nextStopId = snapshot.nextStopId;
     this.nextLineId = snapshot.nextLineId;
+    this.nextDepotId = snapshot.nextDepotId;
     this.nextBusId = snapshot.nextBusId;
     this.moneyNow = snapshot.money;
     this.statsNow = { ...snapshot.stats };
+    this.period = servicePeriod(host.tick);
     for (const line of this.lines) {
       this.paths.set(line.id, this.pathInfo(line.path));
     }
@@ -199,11 +287,9 @@ export class BusNetwork {
       }
     }
     // Buses are on the roads: count them into the load.
-    const b = this.buses;
-    for (let i = 0; i < b.count; i++) {
-      const path = this.lineById(b.line[i] ?? -1)?.path;
-      const d = path?.edges[b.seg[i] ?? 0];
-      if (d !== undefined) {
+    for (let i = 0; i < this.buses.count; i++) {
+      const d = this.edgeOf(i);
+      if (d >= 0) {
         host.load[d] = (host.load[d] ?? 0) + BUS_CAR_EQUIVALENT;
       }
     }
@@ -213,6 +299,57 @@ export class BusNetwork {
         this.removeLine(line.id);
       }
     }
+    // A save from before depots: give it one, and turn its bus counts into headways.
+    if (this.lines.some((l) => l.headway <= 0)) {
+      this.addFirstDepot();
+    }
+  }
+
+  /**
+   * Lines from a version 5 save had buses and no depot. A free depot goes on
+   * the eligible lot nearest the first line's first stop, every bus joins
+   * it (still out on its line), and each line runs at its old headway.
+   */
+  private addFirstDepot(): void {
+    const first = this.lines[0];
+    const [x, y] = this.stopPosition(first?.stops[0] ?? -1);
+    let site: ReturnType<typeof depotSite>;
+    for (let r = 1; r <= 64 && site === undefined; r *= 2) {
+      // Search outwards: depotSite only looks within DEPOT_SNAP of the point.
+      for (let k = 0; k < 8 && site === undefined; k++) {
+        const a = (k / 8) * 2 * Math.PI;
+        site = depotSite(this.host.city, x + Math.cos(a) * r * 60, y + Math.sin(a) * r * 60);
+      }
+    }
+    const id = site === undefined ? -1 : this.nextDepotId++;
+    if (site !== undefined) {
+      this.depots.push({
+        id,
+        lot: site.lot,
+        edge: site.edge,
+        spaces: Math.max(DEPOT_SPACES, this.buses.count),
+      });
+    }
+    for (let i = 0; i < this.buses.count; i++) {
+      this.buses.depot[i] = id;
+    }
+    const time = this.freeTime();
+    this.lines = this.lines.map((line) => {
+      if (line.headway > 0) {
+        return line;
+      }
+      const count = this.busesOn(line.id).length;
+      let roundTrip = 0;
+      for (const leg of legSeconds(this.host.network, line.path, time)) {
+        roundTrip += leg + PLANNED_DWELL;
+      }
+      const headway =
+        count > 0 && Number.isFinite(roundTrip)
+          ? Math.min(Math.max(Math.round(roundTrip / count / 30) * 30, MIN_HEADWAY), MAX_HEADWAY)
+          : DEFAULT_HEADWAY;
+      return { ...line, depot: id, headway };
+    });
+    this.changed();
   }
 
   /** Whether a line's path calls at each of its stops once, in order, driving past its kerb. */
@@ -244,6 +381,15 @@ export class BusNetwork {
     return this.buses.count;
   }
 
+  /** Mean condition of every bus, parked or out; 1 with none. */
+  meanCondition(): number {
+    let sum = 0;
+    for (let i = 0; i < this.buses.count; i++) {
+      sum += this.buses.condition[i] ?? 1;
+    }
+    return this.buses.count > 0 ? sum / this.buses.count : 1;
+  }
+
   get stats(): Readonly<TransitStats> {
     return this.statsNow;
   }
@@ -265,7 +411,10 @@ export class BusNetwork {
   apply(command: Command): boolean {
     switch (command.type) {
       case 'closeStreet':
+        this.reach.clear();
+        this.meets.clear();
         this.replanAll();
+        this.replanTrips();
         return true;
       case 'placeStop':
         return this.placeStop(command.x, command.y, command.side);
@@ -277,10 +426,22 @@ export class BusNetwork {
         return this.editLine(command.line, command.stops);
       case 'removeLine':
         return this.removeLine(command.line);
-      case 'setLineBuses':
-        return this.setLineBuses(command.line, command.count);
+      case 'setLineHeadway':
+        return this.setLineHeadway(command.line, command.headway, command.periods ?? null);
       case 'setLineFare':
         return this.setLineFare(command.line, command.fare);
+      case 'setLineDepot':
+        return this.setLineDepot(command.line, command.depot);
+      case 'placeDepot':
+        return this.placeDepot(command.x, command.y);
+      case 'removeDepot':
+        return this.removeDepot(command.depot);
+      case 'buyBuses':
+        return this.buyBuses(command.depot, command.count);
+      case 'sellBuses':
+        return this.sellBuses(command.depot, command.count);
+      case 'setServiceProfile':
+        return this.setServiceProfile(command.factors);
     }
   }
 
@@ -361,7 +522,14 @@ export class BusNetwork {
       stops: withoutRepeats(stopIds),
       fare: DEFAULT_FARE,
       path,
+      depot: this.nearestDepot(path),
+      headway: DEFAULT_HEADWAY,
+      periods: null,
+      nextDispatch: this.host.tick,
     };
+    if (line.depot < 0) {
+      this.notices.push('Place a depot so this line can run');
+    }
     this.lines.push(line);
     this.paths.set(id, this.pathInfo(path));
     this.changed();
@@ -387,12 +555,24 @@ export class BusNetwork {
     if (path === undefined) {
       return false;
     }
-    const count = this.busesOn(line.id).length;
-    this.dropBuses(line.id, count, false);
+    const onLine = this.busesOn(line.id);
+    for (const i of onLine) {
+      this.offRoad(i);
+    }
     const updated: LineState = { ...line, stops: withoutRepeats(stopIds), path };
     this.lines = this.lines.map((l) => (l.id === line.id ? updated : l));
     this.paths.set(line.id, this.pathInfo(path));
-    this.addBuses(updated, count, false);
+    this.forgetMeets(line.id);
+    const taken: number[] = [];
+    for (const i of onLine) {
+      this.spreadOnto(i, updated, taken);
+    }
+    // Buses still driving out head for the new path's meeting point.
+    for (let i = 0; i < this.buses.count; i++) {
+      if (this.buses.line[i] === line.id && this.buses.mode[i] === BusMode.out) {
+        this.sendTowardsLine(i, updated);
+      }
+    }
     return true;
   }
 
@@ -400,34 +580,162 @@ export class BusNetwork {
     if (this.lineById(id) === undefined) {
       return this.refuse(`No line ${String(id)}`);
     }
-    this.dropBuses(id, this.busesOn(id).length, true);
+    for (let i = 0; i < this.buses.count; i++) {
+      if (this.buses.line[i] === id && this.buses.mode[i] !== BusMode.depot) {
+        this.goBack(i);
+        this.buses.line[i] = -1;
+      }
+    }
     this.lines = this.lines.filter((l) => l.id !== id);
     this.paths.delete(id);
+    this.forgetMeets(id);
     this.revalidate();
     this.changed();
     return true;
   }
 
-  private setLineBuses(id: number, wanted: number): boolean {
+  private setLineHeadway(
+    id: number,
+    headway: number,
+    periods: readonly [number, number, number, number] | null,
+  ): boolean {
     const line = this.lineById(id);
     if (line === undefined) {
       return this.refuse(`No line ${String(id)}`);
     }
-    const count = Math.max(0, Math.floor(wanted));
-    const have = this.busesOn(id).length;
-    if (count > have) {
-      const room = FLEET_LIMIT - this.buses.count;
-      if (room <= 0) {
-        return this.refuse(`The depot holds ${String(FLEET_LIMIT)} buses`);
-      }
-      this.addBuses(line, Math.min(count - have, room), true);
-    } else if (count < have) {
-      this.dropBuses(id, have - count, true);
-    } else {
-      return false;
-    }
+    const base = Math.min(Math.max(Math.round(headway), MIN_HEADWAY), MAX_HEADWAY);
+    const own =
+      periods === null
+        ? null
+        : (periods.map((h) =>
+            h > 0 ? Math.min(Math.max(Math.round(h), MIN_HEADWAY), MAX_HEADWAY) : 0,
+          ) as [number, number, number, number]);
+    this.lines = this.lines.map((l) => (l.id === id ? { ...l, headway: base, periods: own } : l));
     this.changed();
     return true;
+  }
+
+  private setLineDepot(id: number, depot: number): boolean {
+    const line = this.lineById(id);
+    if (line === undefined) {
+      return this.refuse(`No line ${String(id)}`);
+    }
+    if (!this.depots.some((d) => d.id === depot)) {
+      return this.refuse(`No depot ${String(depot)}`);
+    }
+    this.lines = this.lines.map((l) => (l.id === id ? { ...l, depot } : l));
+    this.changed();
+    return true;
+  }
+
+  private placeDepot(x: number, y: number): boolean {
+    const site = depotSite(this.host.city, x, y, new Set(this.depots.map((d) => d.lot)));
+    if (site === undefined) {
+      return this.refuse('No lot for a depot there');
+    }
+    if (!this.spend(site.cost)) {
+      return false;
+    }
+    const id = this.nextDepotId++;
+    this.depots.push({ id, lot: site.lot, edge: site.edge, spaces: DEPOT_SPACES });
+    this.lines = this.lines.map((l) => (l.depot < 0 ? { ...l, depot: id } : l));
+    this.changed();
+    return true;
+  }
+
+  private removeDepot(id: number): boolean {
+    if (!this.depots.some((d) => d.id === id)) {
+      return this.refuse(`No depot ${String(id)}`);
+    }
+    const gone = new Set<number>();
+    for (let i = 0; i < this.buses.count; i++) {
+      if (this.buses.depot[i] === id) {
+        gone.add(i);
+      }
+    }
+    this.removeBuses(gone, true);
+    this.depots = this.depots.filter((d) => d.id !== id);
+    this.reach.delete(id);
+    this.meets.clear();
+    this.lines = this.lines.map((l) =>
+      l.depot === id ? { ...l, depot: this.nearestDepot(l.path) } : l,
+    );
+    this.revalidate();
+    this.changed();
+    return true;
+  }
+
+  private buyBuses(id: number, wanted: number): boolean {
+    const depot = this.depotById(id);
+    if (depot === undefined) {
+      return this.refuse(`No depot ${String(id)}`);
+    }
+    const room = depot.spaces - this.ownedBy(id);
+    if (room <= 0) {
+      return this.refuse(`The depot holds ${String(depot.spaces)} buses`);
+    }
+    const count = Math.min(Math.max(0, Math.floor(wanted)), room);
+    for (let n = 0; n < count; n++) {
+      if (!this.spend(BUS_COST)) {
+        break;
+      }
+      const i = this.growBuses();
+      const b = this.buses;
+      for (const name of BUS_FIELD_NAMES) {
+        b[name][i] = 0;
+      }
+      b.id[i] = this.nextBusId++;
+      b.line[i] = -1;
+      b.depot[i] = id;
+      b.mode[i] = BusMode.depot;
+      b.condition[i] = 1;
+    }
+    this.changed();
+    return count > 0;
+  }
+
+  private sellBuses(id: number, wanted: number): boolean {
+    if (this.depotById(id) === undefined) {
+      return this.refuse(`No depot ${String(id)}`);
+    }
+    const parked: number[] = [];
+    for (let i = 0; i < this.buses.count; i++) {
+      if (this.buses.depot[i] === id && this.buses.mode[i] === BusMode.depot) {
+        parked.push(i);
+      }
+    }
+    if (parked.length === 0) {
+      return this.refuse('No buses in the depot to sell');
+    }
+    parked.sort((a, z) => (this.buses.condition[a] ?? 0) - (this.buses.condition[z] ?? 0) || a - z);
+    this.removeBuses(new Set(parked.slice(0, Math.max(0, Math.floor(wanted)))), true);
+    this.changed();
+    return true;
+  }
+
+  private setServiceProfile(factors: readonly number[]): boolean {
+    this.profile = [0, 1, 2, 3].map((k) =>
+      Math.min(Math.max(Math.round((factors[k] ?? 1) * 4) / 4, 0), 4),
+    ) as [number, number, number, number];
+    this.changed();
+    return true;
+  }
+
+  /** The depot nearest a path's first edge, as the crow flies; -1 with none. */
+  private nearestDepot(path: LinePath): number {
+    const net = this.host.network;
+    const n = net.tail[path.edges[0] ?? 0] ?? 0;
+    let best = -1;
+    let bestD = Infinity;
+    for (const depot of this.depots) {
+      const [gx, gy] = this.gate(depot);
+      const d = Math.hypot(gx - net.x(n), gy - net.y(n));
+      if (d < bestD) {
+        bestD = d;
+        best = depot.id;
+      }
+    }
+    return best;
   }
 
   private setLineFare(id: number, fare: number): boolean {
@@ -439,6 +747,19 @@ export class BusNetwork {
     this.lines = this.lines.map((l) => (l.id === id ? { ...l, fare: clamped } : l));
     this.changed();
     return true;
+  }
+
+  /** After streets change: buses driving out or back find their way again from where they are. */
+  private replanTrips(): void {
+    const b = this.buses;
+    for (let i = 0; i < b.count; i++) {
+      const line = this.lineById(b.line[i] ?? -1);
+      if (b.mode[i] === BusMode.out && line !== undefined) {
+        this.sendTowardsLine(i, line);
+      } else if (b.mode[i] === BusMode.back) {
+        this.goBack(i);
+      }
+    }
   }
 
   /** Plans a path through stop ids, refusing with a notice when it can't. */
@@ -495,87 +816,384 @@ export class BusNetwork {
     this.view = undefined;
   }
 
+  // --- Depots ---
+
+  private depotById(id: number): DepotState | undefined {
+    return this.depots.find((d) => d.id === id);
+  }
+
+  /** Buses a depot owns, wherever they are. */
+  private ownedBy(depot: number): number {
+    let n = 0;
+    for (let i = 0; i < this.buses.count; i++) {
+      if (this.buses.depot[i] === depot) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** Parked buses at a depot fit to go out, best first. */
+  private sparesAt(depot: number): number[] {
+    const b = this.buses;
+    const out: number[] = [];
+    for (let i = 0; i < b.count; i++) {
+      if (
+        b.depot[i] === depot &&
+        b.mode[i] === BusMode.depot &&
+        (b.condition[i] ?? 0) >= DUE_CONDITION
+      ) {
+        out.push(i);
+      }
+    }
+    return out.sort((a, z) => (b.condition[z] ?? 0) - (b.condition[a] ?? 0) || a - z);
+  }
+
+  /** The middle of a depot's front street, on the centre line. */
+  private gate(depot: DepotState): [number, number] {
+    const net = this.host.network;
+    const a = net.tail[2 * depot.edge] ?? 0;
+    const b = net.head[2 * depot.edge] ?? 0;
+    return [(net.x(a) + net.x(b)) / 2, (net.y(a) + net.y(b)) / 2];
+  }
+
+  private freeTime(): (d: number) => number {
+    return busTime(this.host.network, this.host.closed);
+  }
+
+  /**
+   * Where a line meets a depot: the visit whose segment is quickest to reach
+   * from the gate (buses join there) and the one quickest to drive in from
+   * (buses leave from it), with those times.
+   */
+  private meet(line: LineState, depotId: number): Meet | undefined {
+    const key = `${String(line.id)}:${String(depotId)}`;
+    const known = this.meets.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const depot = this.depotById(depotId);
+    if (depot === undefined) {
+      return undefined;
+    }
+    const net = this.host.network;
+    let reach = this.reach.get(depotId);
+    if (reach === undefined) {
+      const time = this.freeTime();
+      reach = {
+        from: depotDistances(net, depot.edge, time, false),
+        to: depotDistances(net, depot.edge, time, true),
+      };
+      this.reach.set(depotId, reach);
+    }
+    const { path } = line;
+    const meet: Meet = { joinVisit: 0, leaveVisit: 0, outSeconds: Infinity, backSeconds: Infinity };
+    for (let k = 0; k < path.visitStop.length; k++) {
+      const d = path.edges[path.visitSeg[k] ?? 0] ?? 0;
+      const out = reach.from[net.tail[d] ?? 0] ?? Infinity;
+      const back = reach.to[net.head[d] ?? 0] ?? Infinity;
+      if (out < meet.outSeconds) {
+        meet.joinVisit = k;
+        meet.outSeconds = out;
+      }
+      if (back < meet.backSeconds) {
+        meet.leaveVisit = k;
+        meet.backSeconds = back;
+      }
+    }
+    this.meets.set(key, meet);
+    return meet;
+  }
+
+  private forgetMeets(line: number): void {
+    const prefix = `${String(line)}:`;
+    for (const key of [...this.meets.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.meets.delete(key);
+      }
+    }
+  }
+
   // --- Buses ---
 
+  /** Slots of the buses going round a line now. */
   private busesOn(line: number): number[] {
     const slots: number[] = [];
     for (let i = 0; i < this.buses.count; i++) {
-      if (this.buses.line[i] === line) {
+      if (this.buses.line[i] === line && this.buses.mode[i] === BusMode.line) {
         slots.push(i);
       }
     }
     return slots;
   }
 
-  /** New buses go to the stops furthest from the line's other buses, so they start spread out. */
-  private addBuses(line: LineState, count: number, buy: boolean): void {
-    const net = this.host.network;
-    const { path } = line;
-    const starts = this.paths.get(line.id)?.starts ?? pathStarts(net, path);
-    const total = starts[path.edges.length] ?? 1;
-    const K = path.visitStop.length;
-    const taken = this.busesOn(line.id).map(
-      (i) => (starts[this.buses.seg[i] ?? 0] ?? 0) + (this.buses.along[i] ?? 0),
+  /** Whether a bus counts towards its line's "has": out to it or on it, and not on its way in. */
+  private serving(i: number): boolean {
+    const mode = this.buses.mode[i];
+    const flags = this.buses.flags[i] ?? 0;
+    return (
+      (mode === BusMode.out || mode === BusMode.line) &&
+      (flags & (BusFlag.release | BusFlag.urgent)) === 0
     );
-    for (let n = 0; n < count; n++) {
-      if (buy && !this.spend(BUS_COST)) {
-        return;
-      }
-      let bestVisit = 0;
-      let bestGap = -1;
-      for (let k = 0; k < K; k++) {
-        const pos = (starts[path.visitSeg[k] ?? 0] ?? 0) + (path.visitAlong[k] ?? 0);
-        let gap = Infinity;
-        for (const other of taken) {
-          const d = Math.abs(pos - other);
-          gap = Math.min(gap, d, total - d);
-        }
-        if (gap > bestGap + 1e-6) {
-          bestGap = gap;
-          bestVisit = k;
-        }
-      }
-      const seg = path.visitSeg[bestVisit] ?? 0;
-      const along = path.visitAlong[bestVisit] ?? 0;
-      taken.push((starts[seg] ?? 0) + along);
-      const i = this.growBuses();
-      const b = this.buses;
-      b.id[i] = this.nextBusId++;
-      b.line[i] = line.id;
-      b.seg[i] = seg;
-      b.along[i] = along;
-      b.visit[i] = bestVisit;
-      b.dwell[i] = 0;
-      b.hold[i] = 0;
-      b.wait[i] = 0;
-      b.flags[i] = 0;
-      b.load[i] = 0;
-      const d = path.edges[seg] ?? 0;
-      this.host.load[d] = (this.host.load[d] ?? 0) + BUS_CAR_EQUIVALENT;
+  }
+
+  /** The directed edge a bus is on, or -1 parked. */
+  private edgeOf(i: number): number {
+    const b = this.buses;
+    const mode = b.mode[i];
+    if (mode === BusMode.line) {
+      return this.lineById(b.line[i] ?? -1)?.path.edges[b.seg[i] ?? 0] ?? -1;
+    }
+    if (mode === BusMode.out || mode === BusMode.back) {
+      return this.trips.get(b.id[i] ?? -1)?.edges[b.seg[i] ?? 0] ?? -1;
+    }
+    return -1;
+  }
+
+  private moveLoad(from: number, to: number): void {
+    if (from === to) {
+      return;
+    }
+    const load = this.host.load;
+    if (from >= 0) {
+      load[from] = (load[from] ?? 0) - BUS_CAR_EQUIVALENT;
+    }
+    if (to >= 0) {
+      load[to] = (load[to] ?? 0) + BUS_CAR_EQUIVALENT;
     }
   }
 
-  /** Takes the line's newest buses off the road; their riders step off and walk on. */
-  private dropBuses(line: number, count: number, sell: boolean): void {
-    const slots = this.busesOn(line).sort(
-      (a, b) => (this.buses.id[b] ?? 0) - (this.buses.id[a] ?? 0),
-    );
-    const gone = new Set(slots.slice(0, count));
+  /** Riders step off where the bus is and walk on. */
+  private dropRiders(i: number): void {
+    const id = this.buses.id[i] ?? -1;
+    const riders = this.riders.get(id);
+    if (riders === undefined) {
+      return;
+    }
+    const net = this.host.network;
+    const d = Math.max(this.edgeOf(i), 0);
+    const near =
+      (this.buses.along[i] ?? 0) < net.lengthOf(d) / 2 ? (net.tail[d] ?? 0) : (net.head[d] ?? 0);
+    for (const c of riders) {
+      this.host.walkOn(c, near);
+    }
+    this.riders.delete(id);
+    this.buses.load[i] = 0;
+  }
+
+  /** Takes a line bus off the road for a reroute: riders walk on. */
+  private offRoad(i: number): void {
+    this.dropRiders(i);
+    this.moveLoad(this.edgeOf(i), -1);
+  }
+
+  /** Puts a bus on a line at the stop furthest from `taken` (positions along the path), so they start spread out. */
+  private spreadOnto(i: number, line: LineState, taken: number[]): void {
+    const { path } = line;
+    const starts = this.paths.get(line.id)?.starts ?? pathStarts(this.host.network, path);
+    const total = starts[path.edges.length] ?? 1;
+    let bestVisit = 0;
+    let bestGap = -1;
+    for (let k = 0; k < path.visitStop.length; k++) {
+      const pos = (starts[path.visitSeg[k] ?? 0] ?? 0) + (path.visitAlong[k] ?? 0);
+      let gap = Infinity;
+      for (const other of taken) {
+        const d = Math.abs(pos - other);
+        gap = Math.min(gap, d, total - d);
+      }
+      if (gap > bestGap + 1e-6) {
+        bestGap = gap;
+        bestVisit = k;
+      }
+    }
+    const b = this.buses;
+    b.seg[i] = path.visitSeg[bestVisit] ?? 0;
+    b.along[i] = path.visitAlong[bestVisit] ?? 0;
+    b.visit[i] = bestVisit;
+    b.dwell[i] = 0;
+    b.hold[i] = 0;
+    b.wait[i] = 0;
+    b.flags[i] = (b.flags[i] ?? 0) & (BusFlag.release | BusFlag.urgent);
+    taken.push((starts[b.seg[i] ?? 0] ?? 0) + (b.along[i] ?? 0));
+    this.moveLoad(-1, this.edgeOf(i));
+  }
+
+  /**
+   * The quickest way from directed edge `from` (from `along` on it) onto
+   * `to`, from the first edge to the last; undefined with none.
+   */
+  private wayTo(
+    from: number,
+    along: number,
+    to: number,
+  ): { edges: Int32Array; seconds: number } | undefined {
+    const net = this.host.network;
+    const time = this.freeTime();
+    if (from === to && along <= net.lengthOf(from) / 2) {
+      return { edges: Int32Array.of(from), seconds: 0 };
+    }
+    const between = edgesBetween(net, from, to, time);
+    if (between === undefined) {
+      return undefined;
+    }
+    let seconds = time(to);
+    for (const d of between) {
+      seconds += time(d);
+    }
+    return { edges: Int32Array.from([from, ...between, to]), seconds };
+  }
+
+  /**
+   * Sends a bus to join its line where it meets the bus's depot: from the
+   * depot's gate when parked, else from where it is. With no way there it
+   * appears on the line.
+   */
+  private sendTowardsLine(i: number, line: LineState): void {
+    const b = this.buses;
+    const net = this.host.network;
+    const before = this.edgeOf(i);
+    const depot = this.depotById(b.depot[i] ?? -1);
+    const meet = depot === undefined ? undefined : this.meet(line, depot.id);
+    const joinSeg = line.path.visitSeg[meet?.joinVisit ?? 0] ?? 0;
+    const target = line.path.edges[joinSeg] ?? 0;
+    let best: { edges: Int32Array; seconds: number; along: number } | undefined;
+    if (b.mode[i] === BusMode.depot && depot !== undefined) {
+      for (const g of [2 * depot.edge, 2 * depot.edge + 1]) {
+        const along = net.lengthOf(g) / 2;
+        const way = this.wayTo(g, along, target);
+        if (way !== undefined && (best === undefined || way.seconds < best.seconds)) {
+          best = { ...way, along };
+        }
+      }
+    } else if (before >= 0) {
+      const along = b.along[i] ?? 0;
+      const way = this.wayTo(before, along, target);
+      best = way === undefined ? undefined : { ...way, along };
+    }
+    b.line[i] = line.id;
+    b.dwell[i] = 0;
+    b.hold[i] = 0;
+    b.wait[i] = 0;
+    b.flags[i] = 0;
+    if (best === undefined) {
+      this.trips.delete(b.id[i] ?? -1);
+      b.mode[i] = BusMode.line;
+      b.seg[i] = joinSeg;
+      b.along[i] = 0;
+      b.visit[i] = meet?.joinVisit ?? 0;
+      this.moveLoad(before, this.edgeOf(i));
+      return;
+    }
+    this.trips.set(b.id[i] ?? -1, {
+      bus: b.id[i] ?? -1,
+      edges: best.edges,
+      endAlong: 0,
+      seg: joinSeg,
+    });
+    b.mode[i] = BusMode.out;
+    b.seg[i] = 0;
+    b.along[i] = best.along;
+    this.moveLoad(before, this.edgeOf(i));
+    if (best.edges.length === 1) {
+      this.join(i);
+    }
+  }
+
+  /** A bus driving out reaches its trip's last edge: it's on the line now. */
+  private join(i: number): void {
+    const b = this.buses;
+    const id = b.id[i] ?? -1;
+    const trip = this.trips.get(id);
+    const line = this.lineById(b.line[i] ?? -1);
+    if (trip === undefined || line === undefined) {
+      this.goBack(i);
+      return;
+    }
+    const { path } = line;
+    const seg = trip.seg;
+    const along = b.along[i] ?? 0;
+    // The next visit on from here, round the loop.
+    const starts = this.paths.get(line.id)?.starts ?? pathStarts(this.host.network, path);
+    const total = starts[path.edges.length] ?? 1;
+    const here = (starts[seg] ?? 0) + along;
+    let visit = 0;
+    let bestAhead = Infinity;
+    for (let k = 0; k < path.visitStop.length; k++) {
+      const pos = (starts[path.visitSeg[k] ?? 0] ?? 0) + (path.visitAlong[k] ?? 0);
+      const ahead = (((pos - here) % total) + total) % total;
+      if (ahead < bestAhead) {
+        bestAhead = ahead;
+        visit = k;
+      }
+    }
+    this.trips.delete(id);
+    b.mode[i] = BusMode.line;
+    b.seg[i] = seg;
+    b.visit[i] = visit;
+    b.flags[i] = 0;
+  }
+
+  /** Sends a bus back to its depot from where it is; riders still on walk on. */
+  private goBack(i: number): void {
+    const b = this.buses;
+    const depot = this.depotById(b.depot[i] ?? -1);
+    const before = this.edgeOf(i);
+    this.dropRiders(i);
+    if (depot === undefined || before < 0) {
+      this.park(i);
+      return;
+    }
+    const net = this.host.network;
+    const along = b.along[i] ?? 0;
+    let best: { edges: Int32Array; seconds: number; g: number } | undefined;
+    for (const g of [2 * depot.edge, 2 * depot.edge + 1]) {
+      const way = this.wayTo(before, along, g);
+      if (way !== undefined && (best === undefined || way.seconds < best.seconds)) {
+        best = { ...way, g };
+      }
+    }
+    if (best === undefined) {
+      this.park(i);
+      return;
+    }
+    const id = b.id[i] ?? -1;
+    this.trips.set(id, { bus: id, edges: best.edges, endAlong: net.lengthOf(best.g) / 2, seg: -1 });
+    b.mode[i] = BusMode.back;
+    b.seg[i] = 0;
+    b.hold[i] = 0;
+    b.wait[i] = 0;
+    b.flags[i] = 0;
+    this.changed();
+  }
+
+  /** Into the depot: off the road, on no line, servicing from now. */
+  private park(i: number): void {
+    const b = this.buses;
+    this.dropRiders(i);
+    this.moveLoad(this.edgeOf(i), -1);
+    this.trips.delete(b.id[i] ?? -1);
+    b.mode[i] = BusMode.depot;
+    b.line[i] = -1;
+    b.seg[i] = 0;
+    b.along[i] = 0;
+    b.visit[i] = 0;
+    b.dwell[i] = 0;
+    b.hold[i] = 0;
+    b.wait[i] = 0;
+    b.load[i] = 0;
+    b.flags[i] = (b.condition[i] ?? 1) < DUE_CONDITION ? BusFlag.servicing : 0;
+    this.changed();
+  }
+
+  /** Takes buses away for good (sold, or their depot closed); riders walk on. */
+  private removeBuses(gone: ReadonlySet<number>, sell: boolean): void {
     if (gone.size === 0) {
       return;
     }
-    const path = this.lineById(line)?.path;
-    const net = this.host.network;
     for (const i of gone) {
-      const id = this.buses.id[i] ?? -1;
-      const d = path?.edges[this.buses.seg[i] ?? 0] ?? 0;
-      this.host.load[d] = (this.host.load[d] ?? 0) - BUS_CAR_EQUIVALENT;
-      const near =
-        (this.buses.along[i] ?? 0) < net.lengthOf(d) / 2 ? (net.tail[d] ?? 0) : (net.head[d] ?? 0);
-      for (const c of this.riders.get(id) ?? []) {
-        this.host.walkOn(c, near);
-      }
-      this.riders.delete(id);
+      this.dropRiders(i);
+      this.moveLoad(this.edgeOf(i), -1);
+      this.trips.delete(this.buses.id[i] ?? -1);
       if (sell) {
         this.moneyNow += BUS_COST * BUS_RESALE;
         this.statsNow.capitalSpent -= BUS_COST * BUS_RESALE;
@@ -605,16 +1223,138 @@ export class BusNetwork {
     return this.buses.count++;
   }
 
-  /** Steps every bus one tick, and charges their running costs. */
-  step(): void {
+  /** Seconds for one bus to go round a line: from the last route rebuild, else at free flow. */
+  private roundTripOf(line: LineState): number {
+    const known = this.headways.get(line.id)?.roundTrip;
+    if (known !== undefined) {
+      return known;
+    }
+    let total = 0;
+    for (const leg of legSeconds(this.host.network, line.path, this.freeTime())) {
+      total += leg + PLANNED_DWELL;
+    }
+    this.headways.set(line.id, { headway: Infinity, roundTrip: total });
+    return total;
+  }
+
+  /** Buses a line needs now for its headway, and that headway (0 with no service). */
+  private demand(line: LineState): { needs: number; target: number } {
+    const target = targetHeadway(line, this.profile, this.period);
+    const roundTrip = this.roundTripOf(line);
+    const needs =
+      target > 0 && Number.isFinite(roundTrip) && line.depot >= 0
+        ? Math.ceil(roundTrip / target)
+        : 0;
+    return { needs, target };
+  }
+
+  /**
+   * Matches each line's buses to its headway: sends a spare from the home
+   * depot when it's short (a headway apart, sooner the shorter it is), takes
+   * back a bus it was letting go, or lets the most worn go when it has too
+   * many. Released buses go in from the stop nearest their depot.
+   */
+  private dispatch(): void {
+    const tick = this.host.tick;
+    const period = servicePeriod(tick);
+    if (period !== this.period) {
+      this.period = period;
+      this.changed();
+    }
     const b = this.buses;
+    for (const line of [...this.lines]) {
+      const { needs, target } = this.demand(line);
+      if (this.needs.get(line.id) !== needs) {
+        this.needs.set(line.id, needs);
+        this.changed();
+      }
+      let has = 0;
+      const released: number[] = [];
+      const serving: number[] = [];
+      for (let i = 0; i < b.count; i++) {
+        if (b.line[i] !== line.id) {
+          continue;
+        }
+        if (this.serving(i)) {
+          has++;
+          serving.push(i);
+        } else if (b.mode[i] === BusMode.line && ((b.flags[i] ?? 0) & BusFlag.release) !== 0) {
+          released.push(i);
+        }
+      }
+      if (has > needs) {
+        serving.sort((x, z) => (b.condition[x] ?? 0) - (b.condition[z] ?? 0) || z - x);
+        for (const i of serving.slice(0, has - needs)) {
+          if (b.mode[i] === BusMode.out) {
+            this.goBack(i);
+          } else {
+            b.flags[i] = (b.flags[i] ?? 0) | BusFlag.release;
+          }
+        }
+        this.changed();
+      } else if (has < needs && released.length > 0) {
+        const i = released[0] ?? 0;
+        b.flags[i] = (b.flags[i] ?? 0) & ~BusFlag.release;
+        this.changed();
+      } else if (has < needs && tick >= line.nextDispatch) {
+        const spare = this.sparesAt(line.depot)[0];
+        if (spare !== undefined) {
+          b.line[spare] = line.id;
+          this.sendTowardsLine(spare, line);
+          // Well short, they go out closer together and holding at stops spreads them.
+          const next = tick + seconds(target * Math.max(has / needs, MIN_DISPATCH_SHARE));
+          this.lines = this.lines.map((l) => (l.id === line.id ? { ...l, nextDispatch: next } : l));
+          this.changed();
+        }
+      }
+    }
+  }
+
+  /** Steps every bus one tick, sends and takes back buses, and charges running costs. */
+  step(): void {
+    this.dispatch();
+    const b = this.buses;
+    let parked = 0;
     for (let i = 0; i < b.count; i++) {
+      if (b.mode[i] === BusMode.depot) {
+        parked++;
+      }
       this.stepBus(i);
     }
     if (b.count > 0) {
-      const cost = (b.count * BUS_HOURLY_COST) / TICKS_PER_HOUR;
+      const cost =
+        ((b.count - parked + parked * PARKED_COST_SHARE) * BUS_HOURLY_COST) / TICKS_PER_HOUR;
       this.moneyNow -= cost;
       this.statsNow.runningCosts += cost;
+    }
+  }
+
+  /** Condition back while parked; counts the bus serviced once it's full again after coming in worn. */
+  private service(i: number): void {
+    const b = this.buses;
+    const condition = (b.condition[i] ?? 0) + SERVICE_PER_HOUR / TICKS_PER_HOUR;
+    if (condition < 1) {
+      b.condition[i] = condition;
+      return;
+    }
+    b.condition[i] = 1;
+    if (((b.flags[i] ?? 0) & BusFlag.servicing) !== 0) {
+      b.flags[i] = (b.flags[i] ?? 0) & ~BusFlag.servicing;
+      this.statsNow.serviced++;
+    }
+  }
+
+  /** Wear for `metres` driven on d: more uphill and fuller. Past URGENT_CONDITION the bus heads in. */
+  private wear(i: number, metres: number, d: number): void {
+    const b = this.buses;
+    const fill = (b.load[i] ?? 0) / BUS_CAPACITY;
+    const loss =
+      (((WEAR_PER_KM * metres) / 1000) * (1 + WEAR_FULL_LOAD * fill)) /
+      climbShare(this.host.network, d);
+    const condition = Math.max((b.condition[i] ?? 0) - loss, 0);
+    b.condition[i] = condition;
+    if (condition < URGENT_CONDITION && b.mode[i] === BusMode.line) {
+      b.flags[i] = (b.flags[i] ?? 0) | BusFlag.urgent;
     }
   }
 
@@ -622,11 +1362,11 @@ export class BusNetwork {
     const b = this.buses;
     const host = this.host;
     const net = host.network;
-    const line = this.lineById(b.line[i] ?? -1);
-    if (line === undefined) {
+    const mode = b.mode[i];
+    if (mode === BusMode.depot) {
+      this.service(i);
       return;
     }
-    const { path } = line;
     const dwell = b.dwell[i] ?? 0;
     if (dwell > 0) {
       b.dwell[i] = dwell - 1;
@@ -637,24 +1377,63 @@ export class BusNetwork {
       b.hold[i] = hold - 1;
       return;
     }
-    const P = path.edges.length;
+    const line = this.lineById(b.line[i] ?? -1);
+    let edges: Int32Array;
+    let trip: BusTrip | undefined;
+    if (mode === BusMode.line) {
+      if (line === undefined) {
+        this.goBack(i);
+        return;
+      }
+      edges = line.path.edges;
+    } else {
+      trip = this.trips.get(b.id[i] ?? -1);
+      if (trip === undefined || (mode === BusMode.out && line === undefined)) {
+        this.park(i);
+        return;
+      }
+      edges = trip.edges;
+      this.statsNow.emptySeconds += SECONDS_PER_TICK;
+    }
+    const path = line?.path;
+    const P = edges.length;
     const seg = b.seg[i] ?? 0;
-    const d = path.edges[seg] ?? 0;
+    const d = edges[seg] ?? 0;
     const length = net.lengthOf(d);
     let along = b.along[i] ?? 0;
     const v = b.visit[i] ?? 0;
-    const due = (b.flags[i] ?? 0) & BusFlag.served ? false : (path.visitSeg[v] ?? -1) === seg;
-    if (due && along >= (path.visitAlong[v] ?? 0)) {
+    const due =
+      mode !== BusMode.line || path === undefined || ((b.flags[i] ?? 0) & BusFlag.served) !== 0
+        ? false
+        : (path.visitSeg[v] ?? -1) === seg;
+    const stopAt = due ? (path?.visitAlong[v] ?? 0) : Infinity;
+    const end =
+      trip !== undefined && mode === BusMode.back && seg === P - 1 ? trip.endAlong : Infinity;
+    if (line !== undefined && along >= stopAt) {
       this.atStop(i, line);
       return;
     }
+    if (along >= end) {
+      this.park(i);
+      return;
+    }
     if (along < length) {
-      const speed = Math.min(host.carSpeedOn(d), BUS_TOP_SPEED) * climbShare(net, d);
-      along += speed * SECONDS_PER_TICK;
-      const stopAt = path.visitAlong[v] ?? 0;
-      if (due && along >= stopAt) {
+      const condition = b.condition[i] ?? 1;
+      const speed =
+        Math.min(host.carSpeedOn(d), BUS_TOP_SPEED) *
+        climbShare(net, d) *
+        (WORN_SPEED_SHARE + (1 - WORN_SPEED_SHARE) * condition);
+      const step = speed * SECONDS_PER_TICK;
+      this.wear(i, step, d);
+      along += step;
+      if (line !== undefined && along >= stopAt) {
         b.along[i] = stopAt;
         this.atStop(i, line);
+        return;
+      }
+      if (along >= end) {
+        b.along[i] = end;
+        this.park(i);
         return;
       }
       if (along < length) {
@@ -670,8 +1449,17 @@ export class BusNetwork {
         return;
       }
     }
-    const nextSeg = (seg + 1) % P;
-    const next = path.edges[nextSeg] ?? 0;
+    const nextSeg = mode === BusMode.line ? (seg + 1) % P : seg + 1;
+    if (nextSeg >= P) {
+      // A trip ran out without parking or joining: settle it now.
+      if (mode === BusMode.out) {
+        this.join(i);
+      } else {
+        this.park(i);
+      }
+      return;
+    }
+    const next = edges[nextSeg] ?? 0;
     if ((host.load[next] ?? 0) >= (net.capacity[next] ?? 0) && next !== d) {
       const waited = (b.wait[i] ?? 0) + 1;
       b.wait[i] = waited;
@@ -679,13 +1467,51 @@ export class BusNetwork {
         return;
       }
     }
-    host.load[d] = (host.load[d] ?? 0) - BUS_CAR_EQUIVALENT;
-    host.load[next] = (host.load[next] ?? 0) + BUS_CAR_EQUIVALENT;
+    this.moveLoad(d, next);
     b.seg[i] = nextSeg;
     b.along[i] = 0;
     b.wait[i] = 0;
     // A new segment: the signal at its end is ahead, and the stop just served is behind.
     b.flags[i] = (b.flags[i] ?? 0) & ~(BusFlag.signalServed | BusFlag.served);
+    if (mode === BusMode.out && nextSeg === P - 1) {
+      this.join(i);
+    }
+  }
+
+  /**
+   * Whether a bus at visit v of its line goes in from here: urgent always;
+   * released at the stop nearest its depot; due there too when the drive
+   * in is short and a spare (or a bus the line can spare) covers it.
+   */
+  private goesIn(i: number, line: LineState, v: number): boolean {
+    const b = this.buses;
+    const flags = b.flags[i] ?? 0;
+    if ((flags & BusFlag.urgent) !== 0) {
+      return true;
+    }
+    const meet = this.meet(line, b.depot[i] ?? -1);
+    if (meet === undefined) {
+      return (flags & BusFlag.release) !== 0;
+    }
+    if (v !== meet.leaveVisit) {
+      return false;
+    }
+    if ((flags & BusFlag.release) !== 0) {
+      return true;
+    }
+    if ((b.condition[i] ?? 1) >= DUE_CONDITION || meet.backSeconds >= DUE_DETOUR) {
+      return false;
+    }
+    if (this.sparesAt(line.depot).length > 0) {
+      return true;
+    }
+    let has = 0;
+    for (let j = 0; j < b.count; j++) {
+      if (b.line[j] === line.id && this.serving(j)) {
+        has++;
+      }
+    }
+    return has > (this.needs.get(line.id) ?? 0);
   }
 
   /** At a stop: riders for it get off, waiting passengers for the line get on, then the doors take time. */
@@ -708,6 +1534,18 @@ export class BusNetwork {
       } else {
         staying.push(c);
       }
+    }
+    if (this.goesIn(i, line, v)) {
+      // Everyone off here: they wait on for the line (or walk), and the bus heads in.
+      for (const c of staying) {
+        moved++;
+        this.alight(c, stopId);
+      }
+      this.riders.delete(busId);
+      b.load[i] = 0;
+      b.dwell[i] = moved > 0 ? seconds(DWELL_BASE + DWELL_PER_PASSENGER * moved) : 0;
+      this.goBack(i);
+      return;
     }
     const queue = this.queues.get(stopId) ?? [];
     const left: number[] = [];
@@ -758,7 +1596,7 @@ export class BusNetwork {
     let ahead = Infinity;
     let count = 0;
     for (let j = 0; j < b.count; j++) {
-      if (b.line[j] !== line.id) {
+      if (b.line[j] !== line.id || b.mode[j] !== BusMode.line) {
         continue;
       }
       count++;
@@ -917,7 +1755,7 @@ export class BusNetwork {
     const b = this.buses;
     for (let i = 0; i < b.count; i++) {
       const path = this.lineById(b.line[i] ?? -1)?.path;
-      if (path === undefined) {
+      if (path === undefined || b.mode[i] !== BusMode.line) {
         continue;
       }
       const nextStop = path.visitStop[b.visit[i] ?? 0] ?? -1;
@@ -989,6 +1827,7 @@ export class BusNetwork {
     const index = new Map(this.stops.map((s, i) => [s.id, i]));
     const lines: TransitLineInput[] = [];
     const headways = new Map<number, { headway: number; roundTrip: number }>();
+    const legsBy = new Map<number, Float64Array>();
     for (const line of this.lines) {
       const legs = legSeconds(net, line.path, (d) => {
         const free = busFreeSpeed(net, closed, d);
@@ -1000,9 +1839,35 @@ export class BusNetwork {
         legs[k] = (legs[k] ?? 0) + PLANNED_DWELL;
         roundTrip += legs[k] ?? 0;
       }
-      const count = this.busesOn(line.id).length;
-      const headway = count > 0 && Number.isFinite(roundTrip) ? roundTrip / count : Infinity;
-      headways.set(line.id, { headway, roundTrip });
+      headways.set(line.id, { headway: Infinity, roundTrip });
+      legsBy.set(line.id, legs);
+    }
+    // Headways from the round trips just measured: the target, or wider when the depot can't supply enough buses.
+    this.headways = headways;
+    for (const line of this.lines) {
+      const timing = headways.get(line.id) ?? { headway: Infinity, roundTrip: Infinity };
+      const { needs, target } = this.demand(line);
+      let has = 0;
+      let condition = 0;
+      let on = 0;
+      for (let i = 0; i < this.buses.count; i++) {
+        if (this.buses.line[i] === line.id) {
+          has += this.serving(i) ? 1 : 0;
+          if (this.buses.mode[i] === BusMode.line) {
+            condition += this.buses.condition[i] ?? 1;
+            on++;
+          }
+        }
+      }
+      const supply = Math.min(needs, has + this.sparesAt(line.depot).length);
+      const headway =
+        supply > 0 && Number.isFinite(timing.roundTrip)
+          ? Math.max(timing.roundTrip / supply, target)
+          : Infinity;
+      headways.set(line.id, { headway, roundTrip: timing.roundTrip });
+      // Worn buses ride rougher: legs feel longer.
+      const rough = 1 + WORN_RIDE_PENALTY * (1 - (on > 0 ? condition / on : 1));
+      const legs = (legsBy.get(line.id) ?? new Float64Array(0)).map((leg) => leg * rough);
       lines.push({
         id: line.id,
         visits: Int32Array.from(line.path.visitStop, (id) => index.get(id) ?? 0),
@@ -1011,7 +1876,6 @@ export class BusNetwork {
         fare: line.fare,
       });
     }
-    this.headways = headways;
     this.view = undefined;
     return {
       stopIds: Int32Array.from(this.stops, (s) => s.id),
@@ -1065,12 +1929,30 @@ export class BusNetwork {
         points[3 * i + 2] = z[node] ?? 0;
       }
       const timing = this.headways.get(l.id);
+      let has = 0;
+      let condition = 0;
+      let on = 0;
+      for (let i = 0; i < this.buses.count; i++) {
+        if (this.buses.line[i] === l.id) {
+          has += this.serving(i) ? 1 : 0;
+          if (this.buses.mode[i] === BusMode.line) {
+            condition += this.buses.condition[i] ?? 1;
+            on++;
+          }
+        }
+      }
       return {
         id: l.id,
         colour: l.colour,
         stops: [...l.stops],
         fare: l.fare,
-        buses: this.busesOn(l.id).length,
+        buses: has,
+        needs: this.needs.get(l.id) ?? this.demand(l).needs,
+        depot: l.depot,
+        baseHeadway: l.headway,
+        periods: l.periods === null ? null : [...l.periods],
+        targetHeadway: targetHeadway(l, this.profile, this.period),
+        condition: on > 0 ? condition / on : 1,
         headway: timing?.headway ?? Infinity,
         roundTrip: timing?.roundTrip ?? Infinity,
         points,
@@ -1080,10 +1962,55 @@ export class BusNetwork {
         ).slice(),
       };
     });
+    const lots = this.host.city.lots.polygons;
+    const depots = this.depots.map((d): DepotView => {
+      let x = 0;
+      let y = 0;
+      const a = lots.start[d.lot] ?? 0;
+      const e = lots.start[d.lot + 1] ?? 0;
+      for (let k = a; k < e; k++) {
+        x += lots.x[k] ?? 0;
+        y += lots.y[k] ?? 0;
+      }
+      const corners = Math.max(e - a, 1);
+      const [gateX, gateY] = this.gate(d);
+      const ends = [net.tail[2 * d.edge] ?? 0, net.head[2 * d.edge] ?? 0];
+      let buses = 0;
+      let inDepot = 0;
+      let spares = 0;
+      for (let i = 0; i < this.buses.count; i++) {
+        if (this.buses.depot[i] !== d.id) {
+          continue;
+        }
+        buses++;
+        if (this.buses.mode[i] === BusMode.depot) {
+          inDepot++;
+          spares += (this.buses.condition[i] ?? 0) >= DUE_CONDITION ? 1 : 0;
+        }
+      }
+      return {
+        id: d.id,
+        lot: d.lot,
+        x: x / corners,
+        y: y / corners,
+        z: ((z[ends[0] ?? 0] ?? 0) + (z[ends[1] ?? 0] ?? 0)) / 2,
+        edge: d.edge,
+        gateX,
+        gateY,
+        spaces: d.spaces,
+        buses,
+        inDepot,
+        spares,
+        lines: this.lines.filter((l) => l.depot === d.id).map((l) => l.id),
+      };
+    });
     this.view = {
       version: this.version,
       stops,
       lines,
+      depots,
+      profile: [...this.profile],
+      period: this.period,
       nextLineColour: LINE_COLOURS[this.nextLineId % LINE_COLOURS.length] ?? 0xffffff,
     };
     return this.view;
@@ -1098,42 +2025,51 @@ export class BusNetwork {
     return counts;
   }
 
-  /** Bus positions and loads for the views. */
+  /** Positions and loads of the buses on the roads, for the views; parked ones aren't listed. */
   busOutput(): BusOutput {
     const b = this.buses;
-    const n = b.count;
+    const slots: number[] = [];
+    for (let i = 0; i < b.count; i++) {
+      if (b.mode[i] !== BusMode.depot) {
+        slots.push(i);
+      }
+    }
+    const n = slots.length;
     const out: BusOutput = {
       busCount: n,
-      busId: b.id.slice(0, n),
+      busId: Int32Array.from(slots, (i) => b.id[i] ?? 0),
       busX: new Float32Array(n),
       busY: new Float32Array(n),
       busZ: new Float32Array(n),
       busHeading: new Float32Array(n),
-      busLine: b.line.slice(0, n),
-      busLoad: Uint16Array.from(b.load.subarray(0, n)),
+      busLine: Int32Array.from(slots, (i) => b.line[i] ?? -1),
+      busLoad: Uint16Array.from(slots, (i) => b.load[i] ?? 0),
       busCapacity: new Uint16Array(n).fill(BUS_CAPACITY),
       busDwelling: new Uint8Array(n),
+      busCondition: Float32Array.from(slots, (i) => b.condition[i] ?? 1),
+      busMode: Uint8Array.from(slots, (i) => b.mode[i] ?? 0),
+      busDepot: Int32Array.from(slots, (i) => b.depot[i] ?? -1),
     };
-    for (let i = 0; i < n; i++) {
-      const line = b.line[i] ?? -1;
-      const path = this.lineById(line)?.path;
+    const net = this.host.network;
+    const kinds = this.host.city.edges.kind;
+    slots.forEach((i, k) => {
       const seg = b.seg[i] ?? 0;
-      const d = path?.edges[seg] ?? 0;
+      const d = Math.max(this.edgeOf(i), 0);
       const along = b.along[i] ?? 0;
-      const lanes = this.paths.get(line)?.lanes;
-      const offset = laneAt(
-        lanes?.[2 * seg] ?? 0,
-        lanes?.[2 * seg + 1] ?? 0,
-        along,
-        this.host.network.lengthOf(d),
-      );
+      let offset: number;
+      if (b.mode[i] === BusMode.line) {
+        const lanes = this.paths.get(b.line[i] ?? -1)?.lanes;
+        offset = laneAt(lanes?.[2 * seg] ?? 0, lanes?.[2 * seg + 1] ?? 0, along, net.lengthOf(d));
+      } else {
+        offset = kerbLane((kinds[d >> 1] ?? 0) as StreetKind);
+      }
       const place = this.host.place(d, along, offset);
-      out.busX[i] = place.x;
-      out.busY[i] = place.y;
-      out.busZ[i] = place.z;
-      out.busHeading[i] = place.heading;
-      out.busDwelling[i] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
-    }
+      out.busX[k] = place.x;
+      out.busY[k] = place.y;
+      out.busZ[k] = place.z;
+      out.busHeading[k] = place.heading;
+      out.busDwelling[k] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
+    });
     return out;
   }
 
@@ -1143,9 +2079,15 @@ export class BusNetwork {
     return {
       stops: this.stops.map((s) => ({ ...s })),
       lines: this.lines.map((l) => ({ ...l, stops: [...l.stops] })),
+      depots: this.depots.map((d) => ({ ...d })),
       buses: copyBuses(this.buses),
+      trips: [...this.trips.values()]
+        .sort((a, z) => a.bus - z.bus)
+        .map((t) => ({ ...t, edges: Int32Array.from(t.edges) })),
+      profile: [...this.profile],
       nextStopId: this.nextStopId,
       nextLineId: this.nextLineId,
+      nextDepotId: this.nextDepotId,
       nextBusId: this.nextBusId,
       money: this.moneyNow,
       locked: this.lockedNow,
@@ -1165,12 +2107,31 @@ export class BusNetwork {
         h.number(s);
       }
       h.bytes(l.path.edges).bytes(l.path.visitStop).bytes(l.path.visitSeg).bytes(l.path.visitAlong);
+      h.number(l.depot).number(l.headway).number(l.nextDispatch);
+      for (const p of l.periods ?? [-1]) {
+        h.number(p);
+      }
+    }
+    h.number(this.depots.length);
+    for (const d of this.depots) {
+      h.number(d.id).number(d.lot).number(d.edge).number(d.spaces);
+    }
+    for (const f of this.profile) {
+      h.number(f);
+    }
+    const trips = [...this.trips.values()].sort((a, z) => a.bus - z.bus);
+    h.number(trips.length);
+    for (const t of trips) {
+      h.number(t.bus).number(t.endAlong).number(t.seg).bytes(t.edges);
     }
     h.number(this.buses.count);
     for (const name of BUS_FIELD_NAMES) {
       h.bytes(this.buses[name].subarray(0, this.buses.count));
     }
-    h.number(this.nextStopId).number(this.nextLineId).number(this.nextBusId);
+    h.number(this.nextStopId)
+      .number(this.nextLineId)
+      .number(this.nextDepotId)
+      .number(this.nextBusId);
     h.number(this.moneyNow).number(0); // the locked flag, always 0 until there is a credit limit
     for (const value of Object.values(this.statsNow) as number[]) {
       h.number(value);
@@ -1188,12 +2149,18 @@ export interface BusOutput {
   readonly busZ: Float32Array;
   /** Radians, atan2 of the travel direction. */
   readonly busHeading: Float32Array;
-  /** Line id. */
+  /** Line id; -1 for a bus driving back to its depot from a line that's gone. */
   readonly busLine: Int32Array;
   readonly busLoad: Uint16Array;
   readonly busCapacity: Uint16Array;
   /** 1 while standing at a stop with the doors open. */
   readonly busDwelling: Uint8Array;
+  /** 1 fresh, 0 worn out. */
+  readonly busCondition: Float32Array;
+  /** A BusMode: out (to its line), line, or back (to its depot). Buses in a depot aren't listed. */
+  readonly busMode: Uint8Array;
+  /** Owning depot id. */
+  readonly busDepot: Int32Array;
 }
 
 /** Keeps a list sorted by `compare`, then by value. */

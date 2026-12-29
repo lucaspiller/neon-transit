@@ -1,10 +1,12 @@
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { bus, busStop, srgb, toGeometry } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import { heightAt, LANE_CHANGE, laneAt, SEA_LEVEL } from '@neon-transit/core';
+import { heightAt, LANE_CHANGE, laneAt, polygonRange, SEA_LEVEL } from '@neon-transit/core';
 import {
+  BoxGeometry,
   BufferAttribute,
   BufferGeometry,
+  CanvasTexture,
   Color,
   DoubleSide,
   DynamicDrawUsage,
@@ -13,6 +15,8 @@ import {
   Matrix4,
   Mesh,
   MeshBasicNodeMaterial,
+  Sprite,
+  SpriteNodeMaterial,
   Quaternion,
   RingGeometry,
   Vector3,
@@ -57,6 +61,18 @@ export interface TransitFrame {
       /** Directed edges in order: 2e runs from → to, 2e + 1 back. */
       readonly edges: Int32Array;
     }[];
+    /** Depots: the lot taken, its centre, the street it fronts and the gate on it. */
+    readonly depots?:
+      | readonly {
+          readonly id: number;
+          readonly lot: number;
+          readonly x: number;
+          readonly y: number;
+          readonly edge: number;
+          readonly gateX: number;
+          readonly gateY: number;
+        }[]
+      | undefined;
   };
   /** Per stop in transit.stops order: people waiting. */
   readonly stopWaiting: Uint16Array;
@@ -98,9 +114,15 @@ export interface StopGhost {
   readonly side: 1 | -1;
 }
 
+/** The lot the Depot tool would take. */
+export interface DepotGhost {
+  readonly lot: number;
+}
+
 export interface TransitSelection {
   readonly line?: number | undefined;
   readonly stop?: number | undefined;
+  readonly depot?: number | undefined;
 }
 
 /** The map's stop ring, and the selected one. */
@@ -133,6 +155,18 @@ const SNAP_DISTANCE = 60;
 const BUS_LENGTH = 12;
 /** The shelter stands this far back from the street edge, metres. */
 const SHELTER_SETBACK = 0.4;
+/** Depots: white like the stop rings, the picked one pink, the Depot tool's lot yellow. */
+const DEPOT_COLOUR = 0xf4f8ff;
+const DEPOT_GHOST = 0xffd400;
+const DEPOT_GLOW = 1.3;
+/** The sign pylon by a depot's gate: height to the sign's foot, and the sign's size, metres. */
+const PYLON_HEIGHT = 18;
+const SIGN_WIDTH = 32;
+const SIGN_HEIGHT = 8;
+/** Over 1 so the sign's letters catch the bloom. */
+const SIGN_GLOW = 1.6;
+/** A bus with no line (driving home from one removed). */
+const NO_LINE = 0x8a8fa3;
 
 interface Glide {
   fx: number;
@@ -171,6 +205,15 @@ export class TransitLayer {
   private ghost: Group | undefined;
   private readonly ghostMeshes: Mesh[] = [];
   private shelters: InstancedMesh[] = [];
+  private depots: Mesh | undefined;
+  private depotGhost: Mesh | undefined;
+  private ghostLot: number | undefined;
+  private readonly signs = new Group();
+  private readonly depotMaterial: MeshBasicNodeMaterial;
+  private readonly signMaterial: SpriteNodeMaterial;
+  private readonly signMarked: SpriteNodeMaterial;
+  private readonly poleMaterial: MeshBasicNodeMaterial;
+  private readonly poleGeometry = new BoxGeometry(0.6, 0.6, PYLON_HEIGHT);
   private readonly fleets = new Map<number, Fleet>();
   private readonly glides = new Map<number, Glide>();
   private version = -1;
@@ -207,6 +250,20 @@ export class TransitLayer {
     this.ringMaterial.polygonOffset = true;
     this.ringMaterial.polygonOffsetFactor = -3;
     this.ringMaterial.polygonOffsetUnits = -6;
+    this.depotMaterial = glowMaterial(DEPOT_GLOW);
+    const texture = signTexture();
+    // Sprites, so the sign turns to face the camera from wherever it looks.
+    this.signMaterial = new SpriteNodeMaterial({
+      map: texture,
+      color: new Color(SIGN_GLOW, SIGN_GLOW, SIGN_GLOW),
+    });
+    this.signMarked = new SpriteNodeMaterial({
+      map: texture,
+      color: new Color(SIGN_GLOW, 0.45 * SIGN_GLOW, 0.9 * SIGN_GLOW),
+    });
+    this.poleMaterial = new MeshBasicNodeMaterial({ color: 0x15161f });
+    this.signs.name = 'depot-signs';
+    this.root.add(this.signs);
   }
 
   /** Takes a sim output, `now` in milliseconds (performance.now()). */
@@ -216,6 +273,7 @@ export class TransitLayer {
       this.version = frame.transit.version;
       this.buildRoutes(frame);
       this.buildStops(frame);
+      this.buildDepots(frame);
     }
     this.paintRings(frame);
     this.setBuses(frame, now);
@@ -285,13 +343,18 @@ export class TransitLayer {
   }
 
   setSelection(selection: TransitSelection): void {
-    if (selection.line === this.selection.line && selection.stop === this.selection.stop) {
+    if (
+      selection.line === this.selection.line &&
+      selection.stop === this.selection.stop &&
+      selection.depot === this.selection.depot
+    ) {
       return;
     }
     this.selection = selection;
     if (this.last !== undefined) {
       this.buildRoutes(this.last);
       this.paintRings(this.last);
+      this.buildDepots(this.last);
     }
   }
 
@@ -330,6 +393,18 @@ export class TransitLayer {
   dispose(): void {
     this.clearStops();
     this.clearFleets();
+    this.clearDepots();
+    this.setDepotGhost(undefined);
+    for (const thing of [
+      this.depotMaterial,
+      this.signMaterial,
+      this.signMarked,
+      this.poleMaterial,
+      this.poleGeometry,
+    ]) {
+      thing.dispose();
+    }
+    this.signMaterial.map?.dispose();
     for (const mesh of this.ghostMeshes) {
       mesh.geometry.dispose();
     }
@@ -480,6 +555,112 @@ export class TransitLayer {
       points.push(first);
     }
     return { points, half: legs[0]?.half ?? ROUTE_WIDTH / 2 };
+  }
+
+  // --- Depots ---
+
+  private clearDepots(): void {
+    if (this.depots !== undefined) {
+      this.root.remove(this.depots);
+      this.depots.geometry.dispose();
+      this.depots = undefined;
+    }
+    this.signs.clear();
+  }
+
+  /** A glowing band round the lot, `half` either side of its edge, just over the ground. */
+  private lotBand(out: RibbonWriter, lot: number, half: number, colour: readonly number[]): void {
+    const { polygons } = this.city.lots;
+    const [begin, end] = polygonRange(polygons, lot);
+    const ring: [number, number][] = [];
+    for (let k = begin; k <= end; k++) {
+      const i = k < end ? k : begin;
+      ring.push([polygons.x[i] ?? 0, polygons.y[i] ?? 0]);
+    }
+    // Cut each side every few metres so the band follows the ground.
+    for (let k = 0; k + 1 < ring.length; k++) {
+      const [ax, ay] = ring[k] ?? [0, 0];
+      const [bx, by] = ring[k + 1] ?? [0, 0];
+      const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / ROUTE_STEP));
+      const points: [number, number][] = [];
+      for (let s = 0; s <= steps; s++) {
+        points.push([ax + ((bx - ax) * s) / steps, ay + ((by - ay) * s) / steps]);
+      }
+      out.strip(
+        points,
+        half,
+        0,
+        (x, y) => ground(this.city, x, y) + 0.5,
+        colour as [number, number, number],
+      );
+    }
+  }
+
+  /**
+   * Each depot: its lot ringed in light, a drive down to the gate, and a
+   * sign on a pylon by the street, the picked one pink.
+   */
+  private buildDepots(frame: TransitFrame): void {
+    this.clearDepots();
+    const list = frame.transit.depots ?? [];
+    if (list.length === 0) {
+      return;
+    }
+    const out = new RibbonWriter();
+    for (const depot of list) {
+      const marked = depot.id === this.selection.depot;
+      const colour = srgb(marked ? STOP_MARKED : DEPOT_COLOUR);
+      this.lotBand(out, depot.lot, 0.6, colour);
+      const len = Math.hypot(depot.gateX - depot.x, depot.gateY - depot.y) || 1;
+      const ux = (depot.gateX - depot.x) / len;
+      const uy = (depot.gateY - depot.y) / len;
+      // The pylon stands just off the street, on the lot side of the gate.
+      const back = halfWidth(this.city, depot.edge) + 2;
+      const px = depot.gateX - ux * back;
+      const py = depot.gateY - uy * back;
+      out.strip(
+        [
+          [depot.x, depot.y],
+          [px, py],
+        ],
+        1.2,
+        0,
+        (x, y) => ground(this.city, x, y) + 0.5,
+        colour.map((c) => c * 0.5) as [number, number, number],
+      );
+      const z = ground(this.city, px, py);
+      const pole = new Mesh(this.poleGeometry, this.poleMaterial);
+      pole.position.set(px, py, z + PYLON_HEIGHT / 2);
+      const sign = new Sprite(marked ? this.signMarked : this.signMaterial);
+      sign.position.set(px, py, z + PYLON_HEIGHT + SIGN_HEIGHT / 2);
+      sign.scale.set(SIGN_WIDTH, SIGN_HEIGHT, 1);
+      this.signs.add(pole, sign);
+    }
+    this.depots = out.mesh(this.depotMaterial);
+    this.depots.name = 'depot-lots';
+    this.root.add(this.depots);
+  }
+
+  /** Rings the lot the Depot tool would take; undefined hides it. */
+  setDepotGhost(ghost: DepotGhost | undefined): void {
+    if (ghost?.lot === this.ghostLot) {
+      return;
+    }
+    this.ghostLot = ghost?.lot;
+    if (this.depotGhost !== undefined) {
+      this.root.remove(this.depotGhost);
+      this.depotGhost.geometry.dispose();
+      this.depotGhost = undefined;
+    }
+    if (ghost === undefined) {
+      return;
+    }
+    const out = new RibbonWriter();
+    this.lotBand(out, ghost.lot, 0.9, srgb(DEPOT_GHOST));
+    this.depotGhost = out.mesh(this.draftMaterial);
+    this.depotGhost.name = 'depot-ghost';
+    this.depotGhost.renderOrder = 10;
+    this.root.add(this.depotGhost);
   }
 
   // --- Stops ---
@@ -701,6 +882,7 @@ export class TransitLayer {
       perLine.set(line, (perLine.get(line) ?? 0) + 1);
     }
     const colours = new Map(frame.transit.lines.map((l) => [l.id, l.colour]));
+    colours.set(-1, NO_LINE);
     for (const [line, count] of perLine) {
       this.fleetFor(line, colours.get(line) ?? 0xffffff, count);
     }
@@ -929,6 +1111,35 @@ function glowMaterial(glow: number): MeshBasicNodeMaterial {
   material.polygonOffsetFactor = -3;
   material.polygonOffsetUnits = -6;
   return material;
+}
+
+/** "DEPOT" in neon on a dark panel, for the signs. */
+function signTexture(): CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const g = canvas.getContext('2d');
+  if (g === null) {
+    return null;
+  }
+  g.fillStyle = '#05060c';
+  g.fillRect(0, 0, 512, 128);
+  g.strokeStyle = '#f4f8ff';
+  g.lineWidth = 8;
+  g.strokeRect(8, 8, 496, 112);
+  g.font = 'bold 84px ui-monospace, Menlo, monospace';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.shadowColor = '#7fe9ff';
+  g.shadowBlur = 16;
+  g.fillStyle = '#f4f8ff';
+  g.fillText('DEPOT', 256, 68);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = 'srgb';
+  return texture;
 }
 
 function ground(city: City, x: number, y: number): number {

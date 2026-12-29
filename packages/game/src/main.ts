@@ -15,8 +15,19 @@ import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
 import { CityView, ground } from './city/view.ts';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
-import type { Command, LineView } from '@neon-transit/sim';
+import type { Command, DepotView, LineView } from '@neon-transit/sim';
+import { depotSite, SERVICE_PERIOD_NAMES } from '@neon-transit/sim';
 import { DraftPlanner } from './draft-route.ts';
+import type { Periods } from './service.ts';
+import {
+  fleetText,
+  formatHeadway,
+  nextDepot,
+  stepBaseHeadway,
+  stepPeriodHeadway,
+  stepProfile,
+  toggleOwnPeriods,
+} from './service.ts';
 import type { ToolName } from './tools.ts';
 import { TOOL_NAMES, Tools } from './tools.ts';
 
@@ -53,17 +64,37 @@ interface NeonTransitApi {
   look(eye: CityPoint, target: CityPoint): Promise<void>;
   /** What's under a point of the screen (CSS pixels) in the current view. */
   pick(px: number, py: number): CursorHit | undefined;
-  /** The bus network: money, stops, lines and buses on each. */
+  /** The bus network: money, stops, lines and buses on each, depots and the service profile. */
   readonly transit: {
     money: number;
     stops: number;
     lines: {
       id: number;
       stops: number[];
+      /** Out on the line or driving to it ("has"). */
       buses: number;
+      needs: number;
+      depot: number;
       fare: number;
+      /** Real seconds between buses with the buses it has. */
       headway: number;
+      /** Real seconds it's meant to run at now; 0 with no service. */
+      targetHeadway: number;
+      condition: number;
     }[];
+    depots: {
+      id: number;
+      lot: number;
+      x: number;
+      y: number;
+      buses: number;
+      inDepot: number;
+      spares: number;
+      lines: number[];
+    }[];
+    profile: number[];
+    /** The service period now: peak, day, evening or night. */
+    period: string;
     boardings: number;
     riding: number;
     waiting: number;
@@ -86,8 +117,16 @@ interface NeonTransitApi {
   setView(focus?: { x: number; y: number; span: number }): void;
   /** Moving agents the 3D view drew last frame; null before it's built. */
   readonly agents: AgentStats | null;
-  /** Where the buses are, from the latest output, city space. */
-  readonly buses: { x: number; y: number; z: number; line: number }[];
+  /** Where the buses are, from the latest output, city space; mode 1 out to its line, 2 on it, 3 back. */
+  readonly buses: {
+    x: number;
+    y: number;
+    z: number;
+    line: number;
+    depot: number;
+    mode: number;
+    condition: number;
+  }[];
   hash(): Promise<string>;
 }
 
@@ -140,9 +179,23 @@ const linePanel = element('#line-panel', HTMLDivElement);
 const lineSwatch = element('#line-swatch', HTMLSpanElement);
 const lineName = element('#line-name', HTMLSpanElement);
 const lineRoute = element('#line-route', HTMLDivElement);
-const lineBuses = element('#line-buses', HTMLSpanElement);
+const lineHeadway = element('#line-headway', HTMLSpanElement);
+const lineNow = element('#line-now', HTMLSpanElement);
+const lineOwn = element('#line-own', HTMLButtonElement);
+const linePeriods = element('#line-periods', HTMLDivElement);
+const lineFleet = element('#line-fleet', HTMLDivElement);
+const lineDepot = element('#line-depot', HTMLButtonElement);
 const lineFare = element('#line-fare', HTMLSpanElement);
 const lineTiming = element('#line-timing', HTMLDivElement);
+const depotPanel = element('#depot-panel', HTMLDivElement);
+const depotName = element('#depot-name', HTMLSpanElement);
+const depotStats = element('#depot-stats', HTMLDivElement);
+const depotLines = element('#depot-lines', HTMLDivElement);
+const depotBuses = element('#depot-buses', HTMLSpanElement);
+const profilePanel = element('#profile-panel', HTMLDivElement);
+const serviceButton = element('#service', HTMLButtonElement);
+const periodText = element('#period', HTMLSpanElement);
+let profileOpen = false;
 
 // --- Worker calls ---
 
@@ -203,6 +256,7 @@ const TOOL_HINTS: Readonly<Record<ToolName, string>> = {
   stop: 'Click a street to put a stop on it (300) · shift-click a stop to remove it',
   line: 'Click stops in order · Enter or the last again to finish; buses come back round · Esc drops it',
   close: 'Click a street to close it to cars, shift-click to open it',
+  depot: 'Click a big lot on a main street to make it a depot · shift-click a depot to close it',
 };
 
 window.neonTransit = {
@@ -245,9 +299,25 @@ window.neonTransit = {
         id: l.id,
         stops: [...l.stops],
         buses: l.buses,
+        needs: l.needs,
+        depot: l.depot,
         fare: l.fare,
         headway: l.headway,
+        targetHeadway: l.targetHeadway,
+        condition: l.condition,
       })),
+      depots: (o?.transit.depots ?? []).map((d) => ({
+        id: d.id,
+        lot: d.lot,
+        x: d.x,
+        y: d.y,
+        buses: d.buses,
+        inDepot: d.inDepot,
+        spares: d.spares,
+        lines: [...d.lines],
+      })),
+      profile: [...(o?.transit.profile ?? [])],
+      period: SERVICE_PERIOD_NAMES[o?.transit.period ?? 1] ?? 'day',
       boardings: o?.economy.stats.boardings ?? 0,
       riding: o?.counts.riding ?? 0,
       waiting: o?.counts.waiting ?? 0,
@@ -299,6 +369,9 @@ window.neonTransit = {
       y: o?.busY[i] ?? 0,
       z: o?.busZ[i] ?? 0,
       line: o?.busLine[i] ?? -1,
+      depot: o?.busDepot[i] ?? -1,
+      mode: o?.busMode[i] ?? 0,
+      condition: o?.busCondition[i] ?? 1,
     }));
   },
   hash: async () => call('hash', {}),
@@ -322,6 +395,7 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
       showAgents(message);
       showTransit(message);
       clockText.textContent = formatClock(tick);
+      periodText.textContent = SERVICE_PERIOD_NAMES[message.transit.period] ?? '--';
       peopleText.textContent = `${String(moving.walking)} walking · ${String(moving.driving)} driving · ${String(moving.stuck)} stuck`;
       dirty = true;
       return;
@@ -393,20 +467,89 @@ function showToolState(): void {
   const line = tools.selectedLine();
   linePanel.hidden = line === undefined;
   if (line !== undefined) {
-    const colour = `#${line.colour.toString(16).padStart(6, '0')}`;
-    lineSwatch.style.background = colour;
-    lineSwatch.style.color = colour;
-    lineName.textContent = `Line ${String(line.id + 1)}`;
-    lineRoute.textContent = `${String(line.stops.length)} stops · loop`;
-    lineBuses.textContent = String(line.buses);
-    lineFare.textContent = money(line.fare);
-    lineTiming.textContent = `Every ${minutes(line.headway)} · round trip ${minutes(line.roundTrip)}`;
+    showLine(line);
   }
+  const depot = tools.selectedDepot();
+  depotPanel.hidden = depot === undefined || line !== undefined;
+  if (depot !== undefined) {
+    showDepot(depot);
+  }
+  showProfile();
   for (const button of toolButtons) {
     button.classList.toggle('active', button.dataset['tool'] === tools.tool);
   }
   hintText.textContent = TOOL_HINTS[tools.tool];
   dirty = true;
+}
+
+/** A depot's name: its number and the district it's in. */
+function depotLabel(depot: DepotView | undefined): string {
+  if (depot === undefined) {
+    return 'none';
+  }
+  const district = currentCity?.lots.district[depot.lot] ?? -1;
+  const name = currentCity?.districts.name[district];
+  return `Depot ${String(depot.id + 1)}${name === undefined ? '' : ` · ${name}`}`;
+}
+
+function showLine(line: LineView): void {
+  const transit = lastOutput?.transit;
+  const depots = transit?.depots ?? [];
+  const depot = depots.find((d) => d.id === line.depot);
+  const colour = `#${line.colour.toString(16).padStart(6, '0')}`;
+  lineSwatch.style.background = colour;
+  lineSwatch.style.color = colour;
+  lineName.textContent = `Line ${String(line.id + 1)}`;
+  lineRoute.textContent = `${String(line.stops.length)} stops · loop · buses ${String(Math.round(line.condition * 100))}% condition`;
+  const own = line.periods !== null;
+  lineHeadway.textContent = formatHeadway(line.baseHeadway);
+  const period = SERVICE_PERIOD_NAMES[transit?.period ?? 1] ?? 'day';
+  lineNow.textContent = `${period}: ${formatHeadway(line.targetHeadway)}`;
+  lineOwn.textContent = own ? 'Own' : 'City profile';
+  lineOwn.classList.toggle('active', own);
+  linePeriods.hidden = !own;
+  for (const row of linePeriods.querySelectorAll<HTMLElement>('[data-period]')) {
+    const value = row.querySelector('.value');
+    if (value !== null) {
+      value.textContent = formatHeadway(line.periods?.[Number(row.dataset['period'])] ?? 0);
+    }
+  }
+  // The base headway only matters while the profile stretches it.
+  for (const id of ['#headway-down', '#headway-up']) {
+    element(id, HTMLButtonElement).disabled = own;
+  }
+  lineFleet.textContent = fleetText(line, depot);
+  lineFleet.classList.toggle(
+    'short',
+    depot === undefined || (line.buses < line.needs && depot.spares === 0),
+  );
+  lineDepot.textContent = depots.length === 0 ? 'Place one (5)' : depotLabel(depot);
+  lineFare.textContent = money(line.fare);
+  lineTiming.textContent = `Running every ${minutes(line.headway)} · round trip ${minutes(line.roundTrip)}`;
+}
+
+function showDepot(depot: DepotView): void {
+  depotName.textContent = depotLabel(depot);
+  depotStats.textContent = `${String(depot.inDepot)} in · ${String(depot.spares)} spare · ${String(depot.buses - depot.inDepot)} out · ${String(depot.spaces)} spaces`;
+  depotLines.textContent =
+    depot.lines.length === 0
+      ? 'Serves no lines yet'
+      : `Serves ${depot.lines.map((l) => `line ${String(l + 1)}`).join(', ')}`;
+  depotBuses.textContent = String(depot.buses);
+}
+
+function showProfile(): void {
+  const profile = lastOutput?.transit.profile;
+  if (!profileOpen || profile === undefined) {
+    return;
+  }
+  for (const row of profilePanel.querySelectorAll<HTMLElement>('[data-period]')) {
+    const value = row.querySelector('.value');
+    const factor = profile[Number(row.dataset['period'])] ?? 1;
+    if (value !== null) {
+      value.textContent = factor === 0 ? 'off' : `×${String(factor)}`;
+    }
+  }
 }
 
 function setTool(tool: ToolName): void {
@@ -776,12 +919,39 @@ function hover(target: HTMLCanvasElement, event: MouseEvent): void {
   const hit = pick(event.clientX - rect.left, event.clientY - rect.top);
   lastHover = hit;
   showCursor(hit);
+  showDepotGhost(hit);
   if (mode === 'city') {
     city3d?.setGhost(stopGhost(hit));
     if (tools.tool === 'line') {
       city3d?.setDraft(plannedDraft());
     }
   }
+}
+
+/** With the Depot tool: outlines the lot a click would take, and says what it costs. */
+function showDepotGhost(hit: CursorHit | undefined): void {
+  if (tools.tool !== 'depot' || hit === undefined || currentCity === undefined) {
+    view?.setDepotGhost(undefined);
+    city3d?.setDepotGhost(undefined);
+    if (tools.tool === 'depot') {
+      hintText.textContent = TOOL_HINTS.depot;
+    }
+    return;
+  }
+  const onDepot = tools.depotNear(hit, pickRadius());
+  const site =
+    onDepot === undefined ? depotSite(currentCity, hit.x, hit.y, tools.depotLots()) : undefined;
+  const ghost = site === undefined ? undefined : { lot: site.lot };
+  view?.setDepotGhost(ghost);
+  city3d?.setDepotGhost(ghost);
+  dirty = true;
+  const afford = site !== undefined && (lastOutput?.economy.money ?? 0) >= site.cost;
+  hintText.textContent =
+    onDepot !== undefined
+      ? `${depotLabel(onDepot)} · click to look, shift-click to close it`
+      : site === undefined
+        ? 'No lot for a depot here: it needs a big lot on a street buses can use, outside the old lanes'
+        : `Depot here: ${money(site.cost)}${afford ? '' : ' (more than you have)'}`;
 }
 
 /** With the Stop or Line tool over a street: the stop a click would place, on the kerb the cursor is nearer. */
@@ -868,12 +1038,73 @@ function lineButton(selector: string, change: (line: LineView) => Command): void
     }
   });
 }
-lineButton('#buses-down', (l) => ({
-  type: 'setLineBuses',
-  line: l.id,
-  count: Math.max(l.buses - 1, 0),
-}));
-lineButton('#buses-up', (l) => ({ type: 'setLineBuses', line: l.id, count: l.buses + 1 }));
+lineButton('#headway-down', (l) => stepBaseHeadway(l, -1));
+lineButton('#headway-up', (l) => stepBaseHeadway(l, 1));
+lineButton('#line-own', (l) => toggleOwnPeriods(l, currentProfile()));
+for (const row of linePeriods.querySelectorAll<HTMLElement>('[data-period]')) {
+  const period = Number(row.dataset['period']);
+  for (const [cls, steps] of [
+    ['.down', -1],
+    ['.up', 1],
+  ] as const) {
+    row.querySelector(cls)?.addEventListener('click', () => {
+      const line = tools.selectedLine();
+      if (line !== undefined) {
+        sendCommands([stepPeriodHeadway(line, period, steps)]);
+      }
+    });
+  }
+}
+lineDepot.addEventListener('click', () => {
+  const line = tools.selectedLine();
+  const depots = lastOutput?.transit.depots ?? [];
+  if (line === undefined) {
+    return;
+  }
+  if (depots.length === 0) {
+    setTool('depot');
+    return;
+  }
+  const command = nextDepot(line, depots);
+  if (command !== undefined) {
+    sendCommands([command]);
+  }
+});
+
+function currentProfile(): Periods {
+  return lastOutput?.transit.profile ?? [1, 1, 1, 1];
+}
+
+/** Acts on the selected depot. */
+function depotButton(selector: string, change: (depot: DepotView) => Command): void {
+  element(selector, HTMLButtonElement).addEventListener('click', () => {
+    const depot = tools.selectedDepot();
+    if (depot !== undefined) {
+      sendCommands([change(depot)]);
+    }
+  });
+}
+depotButton('#depot-buy', (d) => ({ type: 'buyBuses', depot: d.id, count: 1 }));
+depotButton('#depot-sell', (d) => ({ type: 'sellBuses', depot: d.id, count: 1 }));
+depotButton('#depot-remove', (d) => ({ type: 'removeDepot', depot: d.id }));
+
+serviceButton.addEventListener('click', () => {
+  profileOpen = !profileOpen;
+  profilePanel.hidden = !profileOpen;
+  serviceButton.classList.toggle('active', profileOpen);
+  showProfile();
+});
+for (const row of profilePanel.querySelectorAll<HTMLElement>('[data-period]')) {
+  const period = Number(row.dataset['period']);
+  for (const [cls, steps] of [
+    ['.down', -1],
+    ['.up', 1],
+  ] as const) {
+    row.querySelector(cls)?.addEventListener('click', () => {
+      sendCommands([stepProfile(currentProfile(), period, steps)]);
+    });
+  }
+}
 lineButton('#fare-down', (l) => ({ type: 'setLineFare', line: l.id, fare: l.fare - 0.5 }));
 lineButton('#fare-up', (l) => ({ type: 'setLineFare', line: l.id, fare: l.fare + 0.5 }));
 lineButton('#line-remove', (l) => ({ type: 'removeLine', line: l.id }));

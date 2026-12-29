@@ -223,6 +223,14 @@ function untangle(
   if (candidates.length === 0) {
     return false;
   }
+  // Or a bend at the end of a street involved.
+  for (const e of candidates) {
+    for (const n of [g.a[e] ?? 0, g.b[e] ?? 0]) {
+      if (g.degree(n) === 2 && dissolve(g, f, n)) {
+        return true;
+      }
+    }
+  }
   const rank = (e: number): number => (g.kind[e] ?? 0) * 1e6 + g.length(e);
   const weakest = candidates.reduce((a, b) => (rank(b) < rank(a) ? b : a));
   const a = g.a[weakest] ?? 0;

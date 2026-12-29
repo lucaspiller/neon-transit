@@ -689,7 +689,7 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
   const grid = new Map<number, number[]>();
   const cellKey = (x: number, y: number): number => x * 65_536 + y;
   const sloped: Box[] = [];
-  const pads: { surface: Surface; box: Box; layer: number }[] = [];
+  const pads: { surface: Surface; box: Box; tight: Box; layer: number }[] = [];
   // The pads whose boxes touch each cell, so a lookup checks a few rather than every junction.
   const padGrid = new Map<number, number[]>();
   if (raised) {
@@ -707,7 +707,7 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
             else found.push(pads.length);
           }
         }
-        pads.push({ surface, box, layer: own });
+        pads.push({ surface, box, tight: boxOf(surface.pavement, 0), layer: own });
         // A tilted junction curves near its seams; slabs follow it every couple of metres.
         if (!surface.flat) sloped.push({ ...boxOf(surface.pavement, 1), step: 2 });
         continue;
@@ -811,15 +811,7 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
   const lookup = (p: Point): { top: number | undefined; near: number | undefined } => {
     bestD.fill(Infinity);
     bestOn.fill(0);
-    // A junction counts on its outline too, and reaches out like a street does: its corners are
-    // often farther from the streets' sweeps than they reach, and must not fall to the ground.
     const cellAt = cellKey(Math.floor(p.x / cell), Math.floor(p.y / cell));
-    for (const index of padGrid.get(cellAt) ?? []) {
-      const { surface, box, layer: own } = required(pads[index]);
-      if (!inBox(p, box)) continue;
-      const d = inside(p, surface.pavement) ? 0 : edgeDistance(p, surface.pavement);
-      consider(own, d, d <= 0.05, -index - 1, 0);
-    }
     const found = grid.get(cellAt);
     if (found !== undefined) {
       const { x, y } = p;
@@ -834,6 +826,31 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
         // A road the point is on beats a nearer one it is only beside: the edge of a wide avenue
         // can sit closer to a narrow slip's centre line than to its own.
         consider(pieces[at + 6] ?? 0, d, d <= (pieces[at + 5] ?? 0), index, u);
+      }
+    }
+    // A junction counts on its outline too, and reaches out like a street does: its corners are
+    // often farther from the streets' sweeps than they reach, and must not fall to the ground.
+    // Junctions come after the streets but win ties with them, as if they came first. One whose
+    // outline's box is already too far to beat the best so far skips the outline.
+    for (const index of padGrid.get(cellAt) ?? []) {
+      const { surface, box, tight, layer: own } = required(pads[index]);
+      if (!inBox(p, box)) continue;
+      const gx = Math.max(tight.minX - p.x, 0, p.x - tight.maxX);
+      const gy = Math.max(tight.minY - p.y, 0, p.y - tight.maxY);
+      const least = Math.hypot(gx, gy);
+      if (least > 0.05 && (bestOn[own] === 1 || least > (bestD[own] ?? 0))) continue;
+      const d = inside(p, surface.pavement) ? 0 : edgeDistance(p, surface.pavement);
+      const on = d <= 0.05;
+      const was = bestOn[own] === 1;
+      const current = bestD[own] ?? 0;
+      if (
+        (on && !was) ||
+        (on === was && (d < current || (d === current && (bestWho[own] ?? 0) >= 0)))
+      ) {
+        bestD[own] = d;
+        bestWho[own] = -index - 1;
+        bestU[own] = 0;
+        bestOn[own] = on ? 1 : 0;
       }
     }
     let top: number | undefined;

@@ -29,7 +29,7 @@ export function streetKind(tags: Readonly<Record<string, string>>): StreetKind {
     case 'motorway':
     case 'trunk':
     case 'primary':
-      return isRing(tags) ? StreetKind.boulevard : StreetKind.arterial;
+      return isRing(tags) ? StreetKind.boulevard : StreetKind.sixLane;
     case 'secondary':
     case 'tertiary':
       return isRing(tags) ? StreetKind.boulevard : StreetKind.avenue;

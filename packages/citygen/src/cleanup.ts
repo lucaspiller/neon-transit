@@ -38,7 +38,7 @@ const BRIDGE_REACH = 6;
  * A bridge whose far side was trimmed away (or never grew) goes, with the
  * dead-end road that led to it: a bridge to nowhere is no use to anyone.
  */
-function dropDeadBridges(g: Graph): void {
+export function dropDeadBridges(g: Graph): void {
   for (let e = 0; e < g.edgeCount; e++) {
     if (g.alive[e] !== true || ((g.flags[e] ?? 0) & StreetFlag.bridge) === 0) {
       continue;
@@ -122,41 +122,57 @@ function mergeShortEdges(g: Graph, f: Fields, keepEdge: (e: number) => boolean):
     if (g.alive[e] !== true || g.length(e) >= MIN_EDGE) {
       continue;
     }
-    const a = g.a[e] ?? 0;
-    const b = g.b[e] ?? 0;
-    // Keep the busier node where it is; fold the other into it.
-    let [keep, drop] = g.degree(a) >= g.degree(b) ? [a, b] : [b, a];
-    if (!canFold(g, f, keep, drop)) {
-      [keep, drop] = [drop, keep];
-      if (!canFold(g, f, keep, drop)) {
-        if (keepEdge(e)) {
-          continue;
-        }
-        // Neither end can move: lose the stub; components are fixed after.
-        g.removeEdge(e);
-        count++;
-        continue;
-      }
+    if (foldEdge(g, f, e, keepEdge)) {
+      count++;
     }
-    g.removeEdge(e);
-    for (const d of [...(g.adj[drop] ?? [])]) {
-      const o = g.other(d, drop);
-      const kind = g.kind[d] ?? 0;
-      const flags = g.flags[d] ?? 0;
-      g.removeEdge(d);
-      if (o === keep) {
-        continue;
-      }
-      const twin = g.edgeBetween(keep, o);
-      if (twin >= 0) {
-        g.kind[twin] = Math.max(g.kind[twin] ?? 0, kind);
-      } else {
-        g.addEdge(keep, o, kind, flags);
-      }
-    }
-    count++;
   }
   return count;
+}
+
+/**
+ * Folds edge e away by moving one end onto the other, the busier end staying put. If neither end
+ * can move, the edge goes instead, unless `keepEdge` holds it. True when the graph changed.
+ */
+export function foldEdge(
+  g: Graph,
+  f: Fields,
+  e: number,
+  keepEdge: (e: number) => boolean = () => false,
+): boolean {
+  const a = g.a[e] ?? 0;
+  const b = g.b[e] ?? 0;
+  // A node with kept streets stays where it is.
+  const fixed = (n: number): boolean => (g.adj[n] ?? []).some((d) => d !== e && keepEdge(d));
+  const can = (k: number, d: number): boolean => !fixed(d) && canFold(g, f, k, d);
+  let [keep, drop] = g.degree(a) >= g.degree(b) ? [a, b] : [b, a];
+  if (!can(keep, drop)) {
+    [keep, drop] = [drop, keep];
+    if (!can(keep, drop)) {
+      if (keepEdge(e)) {
+        return false;
+      }
+      // Neither end can move: lose the stub; components are fixed after.
+      g.removeEdge(e);
+      return true;
+    }
+  }
+  g.removeEdge(e);
+  for (const d of [...(g.adj[drop] ?? [])]) {
+    const o = g.other(d, drop);
+    const kind = g.kind[d] ?? 0;
+    const flags = g.flags[d] ?? 0;
+    g.removeEdge(d);
+    if (o === keep) {
+      continue;
+    }
+    const twin = g.edgeBetween(keep, o);
+    if (twin >= 0) {
+      g.kind[twin] = Math.max(g.kind[twin] ?? 0, kind);
+    } else {
+      g.addEdge(keep, o, kind, flags);
+    }
+  }
+  return true;
 }
 
 /** True when moving drop's streets onto keep crosses nothing and stays dry. */
@@ -228,7 +244,7 @@ function onlyWayOn(g: Graph, e: number, n: number): boolean {
 }
 
 /** Removes everything not in the largest car-reachable component. */
-function keepMainComponent(g: Graph): void {
+export function keepMainComponent(g: Graph): void {
   const comp = new Int32Array(g.nodeCount).fill(-1);
   const sizes: number[] = [];
   for (let s = 0; s < g.nodeCount; s++) {

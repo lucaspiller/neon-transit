@@ -22,13 +22,15 @@ import { compose } from './compose.ts';
 import { startHarness } from './harness.ts';
 
 export const CITY_VIEWS = ['overview', 'district', 'street', 'river'] as const;
-const READY_TIMEOUT_MS = 90_000;
+// Generating the city and building Road Lab's roads for all of it takes a minute or two.
+const READY_TIMEOUT_MS = 300_000;
 const SHOT_SAVE = 'shot-city.json';
 
 const USAGE = [
   'usage: yarn shot city <save> | --seed N [--view overview|district|street|river|all]',
   '                                        [--size 1600x1000] [--scale 1] [--frames 120]',
-  '                                        [--traffic N] [--car-lights 0|1] [--out <png>]',
+  '                                        [--traffic N] [--car-lights 0|1] [--night] [--solid]',
+  '                                        [--out <png>]',
 ].join('\n');
 
 /** What the page reports (see packages/game/src/city/main.ts). */
@@ -66,6 +68,10 @@ export interface CitySource {
   readonly traffic?: number;
   /** False turns car light on the road off (city.html?carlights=0). */
   readonly carLights?: boolean;
+  /** At night rather than by day (city.html?night=1). */
+  readonly night?: boolean;
+  /** Solid buildings rather than see-through ones (city.html?solid=1). */
+  readonly solid?: boolean;
 }
 
 /**
@@ -84,6 +90,12 @@ export async function openCityPage(
   }
   if (source.carLights === false) {
     query.set('carlights', '0');
+  }
+  if (source.night === true) {
+    query.set('night', '1');
+  }
+  if (source.solid === true) {
+    query.set('solid', '1');
   }
   if (source.saveText !== undefined) {
     const { saveText } = source;
@@ -134,6 +146,8 @@ export async function city(args: string[]): Promise<void> {
       scale: { type: 'string', default: '1' },
       traffic: { type: 'string', default: '0' },
       'car-lights': { type: 'string', default: '1' },
+      night: { type: 'boolean', default: false },
+      solid: { type: 'boolean', default: false },
       out: { type: 'string' },
     },
   });
@@ -163,12 +177,13 @@ export async function city(args: string[]): Promise<void> {
   }
 
   const carLights = values['car-lights'] !== '0';
+  const { night, solid } = values;
   let source: CitySource;
   let name: string;
   let sourceLine: string;
   if (saveArg === undefined) {
     const seed = parseSeed(values.seed ?? '');
-    source = { seed, traffic, carLights };
+    source = { seed, traffic, carLights, night, solid };
     name = `seed-${String(seed)}`;
     sourceLine = `seed     ${String(seed)}`;
   } else {
@@ -179,6 +194,8 @@ export async function city(args: string[]): Promise<void> {
       }),
       traffic,
       carLights,
+      night,
+      solid,
     };
     name = basename(savePath).replace(/\.json$/, '');
     sourceLine = `save     ${displayPath(savePath)}`;

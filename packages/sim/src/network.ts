@@ -1,5 +1,7 @@
 import type { City, StreetKind } from '@neon-transit/core';
 import { StreetFlag } from '@neon-transit/core';
+import type { StreetLanes } from './lanes.ts';
+import { streetLanes } from './lanes.ts';
 import {
   CAR_SPEED,
   JAM_SPACING,
@@ -7,10 +9,10 @@ import {
   KERB_JUNCTION_CLEAR,
   KERB_PER_CAR,
   KERB_SHARE,
-  LANES,
   STAIRS_MIN_SPEED,
   WALK_SPEED,
 } from './tuning.ts';
+import { exp } from './exp.ts';
 
 /**
  * The street graph as the simulation sees it, derived from the city on load.
@@ -20,7 +22,7 @@ import {
 export class RoadNetwork {
   readonly nodeCount: number;
   readonly edgeCount: number;
-  /** Per street edge: 3D length in metres (at least 1). */
+  /** Per street edge: 3D length in metres along its Road Lab road, node to node (at least 1). */
   readonly length: Float64Array;
   /** Per street edge: kerb spaces for parked cars. */
   readonly kerbSpaces: Int32Array;
@@ -45,10 +47,13 @@ export class RoadNetwork {
   /** Directed edges out of each node, CSR. */
   readonly outStart: Int32Array;
   readonly outEdges: Int32Array;
+  /** Where vehicles drive: the Road Lab lanes and the connectors through junctions. */
+  readonly lanes: StreetLanes;
   private readonly city: City;
 
   constructor(city: City) {
     this.city = city;
+    this.lanes = streetLanes(city);
     const { from, to, kind, flags } = city.edges;
     const { x, y, z } = city.nodes;
     const n = x.length;
@@ -76,7 +81,9 @@ export class RoadNetwork {
       const f = flags[e] ?? 0;
       const stairs = (f & StreetFlag.stairs) !== 0;
       const bridge = (f & StreetFlag.bridge) !== 0;
-      const horizontal = Math.hypot((x[b] ?? 0) - (x[a] ?? 0), (y[b] ?? 0) - (y[a] ?? 0));
+      const horizontal =
+        this.lanes.roadLength[e] ??
+        Math.hypot((x[b] ?? 0) - (x[a] ?? 0), (y[b] ?? 0) - (y[a] ?? 0));
       const rise = (z[b] ?? 0) - (z[a] ?? 0);
       const length = Math.max(Math.hypot(horizontal, rise), 1);
       this.length[e] = length;
@@ -93,7 +100,8 @@ export class RoadNetwork {
         }
         this.walkTime[d] = length / speed;
         this.carSpeed[d] = stairs ? 0 : CAR_SPEED[k];
-        this.capacity[d] = stairs ? 0 : Math.max(1, Math.floor((length * LANES[k]) / JAM_SPACING));
+        const lanes = this.lanes.lanes(d);
+        this.capacity[d] = stairs ? 0 : Math.max(1, Math.floor((length * lanes) / JAM_SPACING));
       }
       if (!stairs && !bridge) {
         const kerb = Math.max(0, length - 2 * KERB_JUNCTION_CLEAR) * 2;
@@ -208,7 +216,7 @@ export class RoadNetwork {
  * slightly downhill, slower uphill and on steep descents.
  */
 export function tobler(slope: number): number {
-  return Math.exp(-3.5 * Math.abs(slope + 0.05)) / Math.exp(-3.5 * 0.05);
+  return exp(-3.5 * Math.abs(slope + 0.05)) / exp(-3.5 * 0.05);
 }
 
 /** Mean density of the lots fronting each edge; 0 for edges with none. */

@@ -171,7 +171,7 @@ export function assignLandUse(
         Math.exp(-Math.hypot(c.x - ce.x, c.y - ce.y) / (ce.radius * 0.9)),
       );
     }
-    access[i] = Math.min(Math.max(0.35 * (kind / StreetKind.arterial) + 0.65 * centrality, 0), 1);
+    access[i] = Math.min(Math.max(0.35 * (kind / StreetKind.sixLane) + 0.65 * centrality, 0), 1);
   }
 
   // Hubs.

@@ -1,5 +1,7 @@
 import type { City } from '@neon-transit/core';
-import { heightAt, SEA_LEVEL } from '@neon-transit/core';
+import { cityRoads, heightAt, SEA_LEVEL } from '@neon-transit/core';
+import { elevation } from '@neon-transit/roadlab/elevation.ts';
+import { roadSurface } from './roads.ts';
 
 type Vec3 = readonly [number, number, number];
 
@@ -7,13 +9,13 @@ type Vec3 = readonly [number, number, number];
 const STEP = 3;
 
 /**
- * Where a ray first meets the ground or the water, city space (x east, y
- * north, z up), or undefined if it never does (it points at the sky, or
- * leaves the city). `top` is the highest ground there is; pass it in so the
- * march starts where the ray comes down to it.
+ * Where a ray first meets the ground, a road (bridges too) or the water,
+ * city space (x east, y north, z up), or undefined if it never does (it
+ * points at the sky, or leaves the city). `top` is the highest ground or
+ * road there is; pass it in so the march starts where the ray comes down to it.
  */
 export function rayToGround(
-  city: Pick<City, 'size' | 'terrain'>,
+  city: City,
   origin: Vec3,
   direction: Vec3,
   top: number,
@@ -28,7 +30,8 @@ export function rayToGround(
   const above = (t: number): number => {
     const x = origin[0] + dx * t;
     const y = origin[1] + dy * t;
-    return origin[2] + dz * t - Math.max(heightAt(city, x, y), SEA_LEVEL);
+    const ground = Math.max(heightAt(city, x, y), SEA_LEVEL);
+    return origin[2] + dz * t - Math.max(ground, roadSurface(city, x, y) ?? ground);
   };
   // Skip down to the highest ground level: nothing can be hit above it.
   let t = 0;
@@ -66,9 +69,10 @@ export function rayToGround(
   return undefined;
 }
 
-/** The highest ground in the city, for rayToGround. */
-export function groundTop(city: Pick<City, 'terrain'>): number {
-  let top = SEA_LEVEL;
+/** The highest ground or road in the city, for rayToGround. */
+export function groundTop(city: City): number {
+  const { network, layout } = cityRoads(city);
+  let top = Math.max(SEA_LEVEL, elevation(network, layout).top);
   for (const h of city.terrain.heights) {
     top = Math.max(top, h);
   }

@@ -1,5 +1,12 @@
 import type { AssetBuild, AssetMaterial, LampStyle, MaterialName } from '@neon-transit/assets';
-import { HEX, light, streetLamp, withLowDetail } from '@neon-transit/assets';
+import {
+  createMaterials,
+  HEX,
+  light,
+  MATERIALS,
+  streetLamp,
+  withLowDetail,
+} from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import type { Node } from 'three/webgpu';
 import { SEA_LEVEL } from '@neon-transit/core';
@@ -25,19 +32,21 @@ import type { Lamp, Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
 import { buildLightMap } from './lightmap.ts';
-import { buildBridges, buildStreets } from './streets.ts';
+import type { RoadPiece } from './roads.ts';
+import { buildRoads, ROAD_CHUNK } from './roads.ts';
+import type { MeshStandardNodeMaterial } from 'three/webgpu';
 import {
   groundMaterial,
   lightBuildings,
+  roadMaterial,
   streetLight,
-  streetMaterial,
   waterMaterial,
 } from './surfaces.ts';
 import { buildTerrain } from './terrain.ts';
 
 /**
- * The whole city as a Three.js group: terrain, water, streets, bridges,
- * buildings merged by tile, instanced street lamps.
+ * The whole city as a Three.js group: terrain, water, Road Lab's roads
+ * (bridges and piers too), buildings merged by tile, instanced street lamps.
  * Lamp light is baked into a light map the ground, streets and walls read.
  * Built in city space (z up) under one group turned into Three's y-up, the
  * same turn toObject3D does: x stays east, north becomes -z.
@@ -57,8 +66,18 @@ export interface CitySceneStats {
 export interface CityScene {
   readonly root: Group;
   readonly stats: CitySceneStats;
+  /** Day: no lamp or car light on the ground and roads, daytime colours. */
+  setDay(on: boolean): void;
+  /** See-through buildings, to look at the roads behind them. */
+  setSeeThrough(on: boolean): void;
   dispose(): void;
 }
+
+/** Road chunks drawn together, per side: see roads.ts's ROAD_CHUNK. */
+const ROAD_BLOCK = 2;
+
+/** How much of a see-through building shows. */
+const SEE_THROUGH = 0.18;
 
 /** Extra water beyond the city edge, so the overview doesn't end in a cliff. */
 const WATER_MARGIN = 4000;
@@ -78,21 +97,6 @@ function geometryOf(packed: PackedMesh): BufferGeometry {
   }
   geometry.computeBoundingSphere();
   return geometry;
-}
-
-/** Plain triangles in one colour, for the bridge stonework. */
-function solidGeometry(
-  positions: Float32Array,
-  normals: Float32Array,
-  color: number,
-): BufferGeometry {
-  const n = positions.length / 3;
-  const colors = new Float32Array(n * 3);
-  const [r, g, b] = light(color, 1);
-  for (let i = 0; i < n; i++) {
-    colors.set([r, g, b], i * 3);
-  }
-  return geometryOf({ positions, normals, uvs: new Float32Array(n * 2), colors });
 }
 
 function countTriangles(geometry: BufferGeometry, instances = 1): number {
@@ -189,37 +193,46 @@ export function createCityScene(
   waterMesh.position.set(city.size / 2, city.size / 2, SEA_LEVEL - 0.15);
   add(waterMesh, 2);
 
-  // Streets and bridges.
-  const streets = buildStreets(city);
-  const streetGeometry = new BufferGeometry();
-  streetGeometry.setAttribute('position', new BufferAttribute(streets.positions, 3));
-  streetGeometry.setAttribute('uv', new BufferAttribute(streets.uvs, 2));
-  streetGeometry.setAttribute('street', new BufferAttribute(streets.street, 3));
-  streetGeometry.setIndex(new BufferAttribute(streets.index, 1));
-  streetGeometry.computeVertexNormals();
-  streetGeometry.computeBoundingSphere();
-  const road = streetMaterial(lit);
-  owned.push(road);
-  const streetMesh = new Mesh(streetGeometry, road);
-  streetMesh.name = 'streets';
-  add(streetMesh, countTriangles(streetGeometry));
-
-  const bridges = buildBridges(city);
-  if (bridges.positions.length > 0) {
-    const geometry = solidGeometry(bridges.positions, bridges.normals, 0x2a2826);
-    const mesh = new Mesh(geometry, materials.stone.material);
-    mesh.name = 'bridges';
-    add(mesh, countTriangles(geometry));
-    const n = bridges.glow.length / 3;
-    const glowGeometry = solidGeometry(bridges.glow, new Float32Array(n * 3).fill(0), 0xffffff);
-    const colors = glowGeometry.getAttribute('color');
-    const [r, g, b] = light(HEX.led, 2.5);
-    for (let i = 0; i < n; i++) {
-      colors.setXYZ(i, r, g, b);
+  // Roads: one mesh per Road Lab coat per block of chunks. Built in small
+  // chunks (quick), drawn in bigger blocks (fewer draws over the whole city).
+  const roadMaterials = new Map<string, MeshStandardNodeMaterial>();
+  const blocks = new Map<string, RoadPiece[]>();
+  const side = Math.ceil(city.size / ROAD_CHUNK);
+  for (const piece of buildRoads(city)) {
+    const i = Math.floor((piece.chunk % side) / ROAD_BLOCK);
+    const j = Math.floor(Math.floor(piece.chunk / side) / ROAD_BLOCK);
+    const key = `${piece.coat}-${String(i)}-${String(j)}`;
+    const list = blocks.get(key);
+    if (list === undefined) {
+      blocks.set(key, [piece]);
+    } else {
+      list.push(piece);
     }
-    const glowMesh = new Mesh(glowGeometry, materials.glow.material);
-    glowMesh.name = 'bridge-lights';
-    add(glowMesh, countTriangles(glowGeometry));
+  }
+  for (const [key, list] of blocks) {
+    const coat = list[0]?.coat ?? 'pavement';
+    const positions = new Float32Array(list.reduce((n, p) => n + p.positions.length, 0));
+    const shades = new Float32Array(positions.length / 3);
+    let at = 0;
+    for (const piece of list) {
+      positions.set(piece.positions, at * 3);
+      shades.set(piece.shades, at);
+      at += piece.shades.length;
+    }
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(positions, 3));
+    geometry.setAttribute('shade', new BufferAttribute(shades, 1));
+    geometry.computeVertexNormals();
+    geometry.computeBoundingSphere();
+    let material = roadMaterials.get(coat);
+    if (material === undefined) {
+      material = roadMaterial(lit, coat);
+      roadMaterials.set(coat, material);
+      owned.push(material);
+    }
+    const mesh = new Mesh(geometry, material);
+    mesh.name = `road-${key}`;
+    add(mesh, countTriangles(geometry));
   }
 
   // Buildings, one mesh per material per tile.
@@ -242,7 +255,10 @@ export function createCityScene(
     pools.push(...lightPools(tile.lights));
   });
 
-  // Street lamps: one instanced mesh per style, colour and material.
+  // Street lamps: one instanced mesh per style, colour and material. Their
+  // own materials, so they stay solid when the buildings go see-through.
+  const lampMaterials = createMaterials();
+  lightBuildings(lampMaterials, lit);
   const lamps = placeLamps(city);
   const groups = new Map<string, Lamp[]>();
   for (const lamp of lamps) {
@@ -271,7 +287,7 @@ export function createCityScene(
         continue;
       }
       const geometry = geometryOf(packed);
-      const mesh = new InstancedMesh(geometry, materials[name].material, list.length);
+      const mesh = new InstancedMesh(geometry, lampMaterials[name].material, list.length);
       mesh.name = `lamp-${key}-${name}`;
       list.forEach((lamp, i) => {
         turn.setFromAxisAngle(zAxis, lamp.rotation);
@@ -306,10 +322,35 @@ export function createCityScene(
     drawables,
     buildMs: Math.round(performance.now() - started),
   };
+  const solid = new Map(
+    MATERIALS.map((name) => {
+      const { transparent, opacity, depthWrite } = materials[name].material;
+      return [name, { transparent, opacity, depthWrite }];
+    }),
+  );
   return {
     root,
     stats,
+    setDay(on) {
+      lit.day.value = on ? 1 : 0;
+    },
+    setSeeThrough(on) {
+      for (const name of MATERIALS) {
+        const { material } = materials[name];
+        const own = solid.get(name);
+        if (own === undefined) {
+          continue;
+        }
+        material.transparent = on || own.transparent;
+        material.opacity = on ? Math.min(own.opacity, SEE_THROUGH) : own.opacity;
+        material.depthWrite = on ? false : own.depthWrite;
+        material.needsUpdate = true;
+      }
+    },
     dispose() {
+      for (const name of MATERIALS) {
+        lampMaterials[name].material.dispose();
+      }
       for (const item of owned) {
         item.dispose();
       }

@@ -1,0 +1,482 @@
+import type { City } from '@neon-transit/core';
+import { cityRoads, LANE_CHANGE, laneAt } from '@neon-transit/core';
+import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
+import { isReservationLane, laneOffset, types } from '@neon-transit/roadlab/network.ts';
+
+/**
+ * Where vehicles drive, from the city's Road Lab layout: each street's lanes
+ * along its trimmed rows, and through every node a connector from one
+ * street's lane to the next street's, picked from Road Lab's lane links.
+ *
+ * A directed edge's lane runs between the lane-link ports at either end of
+ * its street, `laneLength(d)` metres. `along` counts metres from the start
+ * of that lane; a negative `along` is on the connector into it from the
+ * edge before. The sim, the bus network and the 3D view all place vehicles
+ * through this, so they agree.
+ *
+ * Road Lab draws y down the screen (see core's roads.ts): a city point
+ * (x, y) is (x, -y) there. Offsets here are metres right of the way of
+ * travel, and traffic keeps right.
+ */
+
+/** A spot on a lane or connector, in city space. */
+export interface LanePlace {
+  readonly x: number;
+  readonly y: number;
+  /** Way of travel: a unit vector, and atan2 of it. */
+  readonly dx: number;
+  readonly dy: number;
+  readonly heading: number;
+  /** The street under it and the share along it from `from` to `to`, for its height. */
+  readonly edge: number;
+  readonly t: number;
+}
+
+/** A path through a node from the end of one lane to the start of the next. */
+export interface Connector {
+  /** Metres. */
+  readonly length: number;
+  /** Points in city space, and metres from the start to each. */
+  readonly x: Float64Array;
+  readonly y: Float64Array;
+  readonly s: Float64Array;
+}
+
+/** Lanes by rank, 0 the inside one: which a vehicle leaves an edge in, and which it enters the next in. */
+export interface LaneTurn {
+  readonly leave: number;
+  readonly enter: number;
+}
+
+/** Lane links' ports sit this far in from a street's ends, or a quarter of it when short (as lanes.ts). */
+const PORT_INSET = 2.4;
+/** Points on a connector. */
+const CONNECTOR_STEPS = 12;
+const NO_CONNECTOR: Connector = {
+  length: 0,
+  x: new Float64Array(0),
+  y: new Float64Array(0),
+  s: new Float64Array(0),
+};
+
+const cache = new WeakMap<City, StreetLanes>();
+
+/** The city's lanes, worked out once per city. */
+export function streetLanes(city: City): StreetLanes {
+  let lanes = cache.get(city);
+  if (lanes === undefined) {
+    lanes = new StreetLanes(city);
+    cache.set(city, lanes);
+  }
+  return lanes;
+}
+
+export class StreetLanes {
+  readonly edgeCount: number;
+  /** Per street edge: the Road Lab road's length, node to node, metres. */
+  readonly roadLength: Float64Array;
+  /** Per street edge: metres from its `from` node, along the road, where the lanes start and end. */
+  readonly laneStart: Float64Array;
+  readonly laneEnd: Float64Array;
+  /** Per street edge, CSR: the trimmed street's rows, in Road Lab space. */
+  private readonly rowStart: Int32Array;
+  private readonly rowS: Float64Array;
+  private readonly rowX: Float64Array;
+  private readonly rowY: Float64Array;
+  private readonly rowDX: Float64Array;
+  private readonly rowDY: Float64Array;
+  /** Per directed edge, CSR: each lane's metres right of travel, inside lane first. */
+  private readonly rankStart: Int32Array;
+  private readonly rankRight: Float64Array;
+  /** Per (directed edge in, directed edge out): the lane links between them, as leave, enter pairs. */
+  private readonly turns = new Map<number, Int32Array>();
+  private readonly connectors = new Map<string, Connector>();
+
+  constructor(city: City) {
+    const { network, layout } = cityRoads(city);
+    const { from, to } = city.edges;
+    const m = from.length;
+    this.edgeCount = m;
+    this.roadLength = new Float64Array(m);
+    this.laneStart = new Float64Array(m);
+    this.laneEnd = new Float64Array(m);
+    this.rowStart = new Int32Array(m + 1);
+    this.rankStart = new Int32Array(2 * m + 1);
+    const rows: { s: number; x: number; y: number; dx: number; dy: number }[] = [];
+    const rights: number[] = [];
+    for (let e = 0; e < m; e++) {
+      const street = layout.streets[e]?.rows ?? [];
+      const roadLength = layout.samples[e]?.at(-1)?.s ?? 0;
+      const start = street[0]?.s ?? 0;
+      const end = street.at(-1)?.s ?? roadLength;
+      const inset = Math.min(PORT_INSET, (end - start) / 4);
+      this.roadLength[e] = snap(roadLength);
+      this.laneStart[e] = snap(start + inset);
+      this.laneEnd[e] = snap(Math.max(start + inset, end - inset));
+      for (const row of street) {
+        rows.push({ s: row.s, x: row.p.x, y: row.p.y, dx: row.dir.x, dy: row.dir.y });
+      }
+      this.rowStart[e + 1] = rows.length;
+      // The lanes each way, as Road Lab's lane links number them: inside first, tram slots left out.
+      const type = network.roads[e]?.type ?? 'street';
+      const spec = types[type];
+      const each = spec.oneWay ? spec.lanes : spec.lanes / 2;
+      for (const forward of [true, false]) {
+        if (!forward && spec.oneWay) {
+          continue;
+        }
+        for (let rank = 0; rank < each; rank++) {
+          const lane = forward ? spec.lanes - each + rank : each - 1 - rank;
+          if (!isReservationLane(type, lane)) {
+            rights.push(forward ? laneOffset(type, lane) : -laneOffset(type, lane));
+          }
+        }
+        this.rankStart[2 * e + (forward ? 1 : 2)] = rights.length;
+      }
+      this.rankStart[2 * e + 2] = rights.length;
+    }
+    this.rowS = Float64Array.from(rows, (r) => r.s);
+    this.rowX = Float64Array.from(rows, (r) => r.x);
+    this.rowY = Float64Array.from(rows, (r) => r.y);
+    this.rowDX = Float64Array.from(rows, (r) => r.dx);
+    this.rowDY = Float64Array.from(rows, (r) => r.dy);
+    this.rankRight = Float64Array.from(rights);
+
+    // Lane links: an incoming port is a lane arriving at a node, its exits the lanes it may go on in.
+    const links = laneLinks(network, layout);
+    const into = (road: number, node: number): number =>
+      to[road] === node ? 2 * road : 2 * road + 1;
+    const outOf = (road: number, node: number): number =>
+      from[road] === node ? 2 * road : 2 * road + 1;
+    const pairs = new Map<number, number[]>();
+    for (const port of links.incoming) {
+      const d = into(port.road, port.node);
+      for (const move of links.exits.get(port.id) ?? []) {
+        const key = this.turnKey(d, outOf(move.to.road, move.to.node));
+        const list = pairs.get(key) ?? [];
+        list.push(port.rank, move.to.rank);
+        pairs.set(key, list);
+      }
+    }
+    for (const [key, list] of pairs) {
+      this.turns.set(key, Int32Array.from(list));
+    }
+  }
+
+  /** Car lanes each way on directed edge d. */
+  lanes(d: number): number {
+    return Math.max(0, (this.rankStart[d + 1] ?? 0) - (this.rankStart[d] ?? 0));
+  }
+
+  /** Metres right of travel of lane `rank` (0 the inside one) on directed edge d; clamped to its lanes. */
+  right(d: number, rank: number): number {
+    const count = this.lanes(d);
+    if (count === 0) {
+      return 0;
+    }
+    const r = Math.min(Math.max(Math.round(rank), 0), count - 1);
+    return this.rankRight[(this.rankStart[d] ?? 0) + r] ?? 0;
+  }
+
+  /** The kerb lane of directed edge d, metres right of travel. */
+  kerb(d: number): number {
+    return this.right(d, this.lanes(d) - 1);
+  }
+
+  /** Metres of lane on directed edge d, between the junctions. */
+  laneLength(d: number): number {
+    const e = d >> 1;
+    return Math.max(0, (this.laneEnd[e] ?? 0) - (this.laneStart[e] ?? 0));
+  }
+
+  /** Metres along directed edge d's lane level with share `t` of its street, from → to. */
+  alongOf(d: number, t: number): number {
+    const e = d >> 1;
+    const s = t * (this.roadLength[e] ?? 0);
+    const along = (d & 1) === 0 ? s - (this.laneStart[e] ?? 0) : (this.laneEnd[e] ?? 0) - s;
+    return Math.min(Math.max(along, 0), this.laneLength(d));
+  }
+
+  /**
+   * The lanes a vehicle takes from directed edge d onto n: one of Road Lab's
+   * lane links between them, `choice` picking among them (a citizen, say).
+   * With no link (straight back, or a dead end) the inside lanes for a turn
+   * back, else the kerb lanes.
+   */
+  turn(d: number, n: number, choice: number): LaneTurn {
+    const pairs = this.turns.get(this.turnKey(d, n));
+    if (pairs !== undefined && pairs.length >= 2) {
+      const k = Math.abs(Math.trunc(choice)) % (pairs.length / 2);
+      return { leave: pairs[2 * k] ?? 0, enter: pairs[2 * k + 1] ?? 0 };
+    }
+    return n === (d ^ 1)
+      ? { leave: 0, enter: 0 }
+      : { leave: this.lanes(d) - 1, enter: this.lanes(n) - 1 };
+  }
+
+  /** Every lane link from d onto n, as leave, enter pairs; empty when there is none. */
+  links(d: number, n: number): Int32Array {
+    return this.turns.get(this.turnKey(d, n)) ?? new Int32Array(0);
+  }
+
+  /**
+   * A spot `along` metres into directed edge d's lane, `right` metres right
+   * of travel. Before the lane's start or past its end it carries on
+   * straight, for a queue that overflows.
+   */
+  onLane(d: number, along: number, right: number): LanePlace {
+    const e = d >> 1;
+    const forward = (d & 1) === 0;
+    const s = forward ? (this.laneStart[e] ?? 0) + along : (this.laneEnd[e] ?? 0) - along;
+    const first = this.rowStart[e] ?? 0;
+    const last = (this.rowStart[e + 1] ?? 0) - 1;
+    let px = 0;
+    let py = 0;
+    let ux = 1;
+    let uy = 0;
+    if (last >= first) {
+      // The row piece holding s, by bisection; past either end, the end piece.
+      let lo = first;
+      let hi = last;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if ((this.rowS[mid] ?? 0) <= s) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      const s0 = this.rowS[lo] ?? 0;
+      const s1 = this.rowS[hi] ?? 0;
+      const f = hi > lo && s1 > s0 ? (s - s0) / (s1 - s0) : 0;
+      const inside = Math.min(Math.max(f, 0), 1);
+      const dx = lerp(this.rowDX[lo] ?? 1, this.rowDX[hi] ?? 1, inside);
+      const dy = lerp(this.rowDY[lo] ?? 0, this.rowDY[hi] ?? 0, inside);
+      const norm = Math.sqrt(dx * dx + dy * dy);
+      ux = norm > 0 ? dx / norm : 1;
+      uy = norm > 0 ? dy / norm : 0;
+      const ax = this.rowX[lo] ?? 0;
+      const ay = this.rowY[lo] ?? 0;
+      if (hi > lo && f >= 0 && f <= 1) {
+        px = lerp(ax, this.rowX[hi] ?? 0, f);
+        py = lerp(ay, this.rowY[hi] ?? 0, f);
+      } else {
+        // Off the rows: straight on from the nearer end.
+        const end = f > 1 || hi === lo ? hi : lo;
+        const over = s - (this.rowS[end] ?? 0);
+        px = (this.rowX[end] ?? 0) + ux * over;
+        py = (this.rowY[end] ?? 0) + uy * over;
+      }
+    }
+    // Road Lab's offset: right of its forward direction is (-dy, dx), with y down.
+    const w = forward ? right : -right;
+    const rx = px - uy * w;
+    const ry = py + ux * w;
+    const dx = forward ? ux : -ux;
+    const dy = forward ? -uy : uy;
+    const length = this.roadLength[e] ?? 0;
+    return {
+      x: rx,
+      y: -ry,
+      dx,
+      dy,
+      heading: Math.atan2(dy, dx),
+      edge: e,
+      t: length > 0 ? Math.min(Math.max(s / length, 0), 1) : 0,
+    };
+  }
+
+  /** The spot on street e's centre line at share `t` of it from `from` to `to`, facing that way. */
+  centre(e: number, t: number): LanePlace {
+    const along = t * (this.roadLength[e] ?? 0) - (this.laneStart[e] ?? 0);
+    return this.onLane(2 * e, along, 0);
+  }
+
+  /**
+   * The path through the node between `from` and d: from `from`'s lane end,
+   * `leave` metres right of travel, to the start of d's lane, `enter` metres
+   * right. A cubic that leaves and arrives along the lanes, sized to round a
+   * corner like a circle would. Empty with no edge before, or the same edge.
+   */
+  connector(from: number, leave: number, d: number, enter: number): Connector {
+    if (from < 0 || from === d) {
+      return NO_CONNECTOR;
+    }
+    const key = `${String(from)}>${String(d)}:${String(leave)}:${String(enter)}`;
+    const cached = this.connectors.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const a = this.onLane(from, this.laneLength(from), leave);
+    const b = this.onLane(d, 0, enter);
+    const chord = Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2);
+    // A circular arc turning through theta has handles (4/3)·tan(theta/4)·r, with chord
+    // 2r·sin(theta/2): (2/3)·chord / (1 + cos(theta/2)).
+    const cos = Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1);
+    const handle = (2 * chord) / (3 * (1 + Math.sqrt((1 + cos) / 2)));
+    const x1 = a.x + a.dx * handle;
+    const y1 = a.y + a.dy * handle;
+    const x2 = b.x - b.dx * handle;
+    const y2 = b.y - b.dy * handle;
+    const x = new Float64Array(CONNECTOR_STEPS + 1);
+    const y = new Float64Array(CONNECTOR_STEPS + 1);
+    const s = new Float64Array(CONNECTOR_STEPS + 1);
+    for (let i = 0; i <= CONNECTOR_STEPS; i++) {
+      const u = i / CONNECTOR_STEPS;
+      const v = 1 - u;
+      x[i] = v * v * v * a.x + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u * b.x;
+      y[i] = v * v * v * a.y + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u * u * u * b.y;
+      if (i > 0) {
+        const dx = (x[i] ?? 0) - (x[i - 1] ?? 0);
+        const dy = (y[i] ?? 0) - (y[i - 1] ?? 0);
+        s[i] = (s[i - 1] ?? 0) + Math.sqrt(dx * dx + dy * dy);
+      }
+    }
+    const connector = { length: snap(s[CONNECTOR_STEPS] ?? 0), x, y, s };
+    this.connectors.set(key, connector);
+    return connector;
+  }
+
+  /** A spot `u` metres into a connector onto directed edge d (at its tail node, for the height). */
+  onConnector(connector: Connector, u: number, d: number): LanePlace {
+    const { x, y, s } = connector;
+    const last = s.length - 1;
+    let lo = 0;
+    let hi = last;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if ((s[mid] ?? 0) <= u) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    const s0 = s[lo] ?? 0;
+    const s1 = s[hi] ?? 0;
+    const f = s1 > s0 ? Math.min(Math.max((u - s0) / (s1 - s0), 0), 1) : 0;
+    const dx = (x[hi] ?? 0) - (x[lo] ?? 0);
+    const dy = (y[hi] ?? 0) - (y[lo] ?? 0);
+    const chord = Math.sqrt(dx * dx + dy * dy);
+    const norm = chord > 0 ? chord : 1;
+    return {
+      x: lerp(x[lo] ?? 0, x[hi] ?? 0, f),
+      y: lerp(y[lo] ?? 0, y[hi] ?? 0, f),
+      dx: dx / norm,
+      dy: dy / norm,
+      heading: Math.atan2(dy, dx),
+      edge: d >> 1,
+      t: (d & 1) === 0 ? 0 : 1,
+    };
+  }
+
+  /**
+   * Where a vehicle is `along` metres into directed edge d: on the connector
+   * in from `from` (left `leave` metres right of travel) while negative,
+   * then on the lane, moving from `enter` to `exit` metres right of travel
+   * over the last LANE_CHANGE metres (core's laneAt).
+   */
+  place(
+    from: number,
+    leave: number,
+    d: number,
+    enter: number,
+    exit: number,
+    along: number,
+  ): LanePlace {
+    if (along < 0 && from >= 0 && from !== d) {
+      const connector = this.connector(from, leave, d, enter);
+      return this.onConnector(connector, connector.length + along, d);
+    }
+    const length = this.laneLength(d);
+    return this.onLane(d, along, laneAt(enter, exit, along, length));
+  }
+
+  private turnKey(d: number, n: number): number {
+    return d * 2 * this.edgeCount + n;
+  }
+}
+
+/** A point of a route's line, with the street under it for the height (see LanePlace). */
+export interface RoutePoint {
+  readonly x: number;
+  readonly y: number;
+  readonly edge: number;
+  readonly t: number;
+}
+
+/**
+ * The line vehicles take along a route of directed edges: each lane, cut
+ * every `step` metres and where its lane change starts, and the connectors
+ * between them; back into the first when `closed`. `lanes` holds 2 offsets
+ * per edge (entering and leaving, metres right of travel; the kerb lane
+ * when missing), and `shift(k)` moves edge k's line that far left.
+ */
+export function routeLine(
+  lanes: StreetLanes,
+  edges: ArrayLike<number>,
+  offsets: ArrayLike<number> | undefined,
+  shift: (k: number) => number,
+  closed: boolean,
+  step: number,
+): RoutePoint[] {
+  const P = edges.length;
+  const enter = (k: number): number => (offsets?.[2 * k] ?? lanes.kerb(edges[k] ?? 0)) - shift(k);
+  const leave = (k: number): number =>
+    (offsets?.[2 * k + 1] ?? lanes.kerb(edges[k] ?? 0)) - shift(k);
+  const points: RoutePoint[] = [];
+  const join = (k: number, next: number): void => {
+    const connector = lanes.connector(edges[k] ?? 0, leave(k), edges[next] ?? 0, enter(next));
+    const d = edges[next] ?? 0;
+    for (let i = 1; i + 1 < connector.s.length; i++) {
+      points.push({
+        x: connector.x[i] ?? 0,
+        y: connector.y[i] ?? 0,
+        edge: d >> 1,
+        t: (d & 1) === 0 ? 0 : 1,
+      });
+    }
+  };
+  for (let k = 0; k < P; k++) {
+    const d = edges[k] ?? 0;
+    const length = lanes.laneLength(d);
+    const steps = Math.max(1, Math.ceil(length / step));
+    const alongs: number[] = [];
+    for (let i = 0; i <= steps; i++) {
+      alongs.push((length * i) / steps);
+    }
+    const a = enter(k);
+    const b = leave(k);
+    const turn = length - Math.min(LANE_CHANGE, length);
+    if (a !== b && turn > 0 && turn < length) {
+      alongs.push(turn);
+      alongs.sort((p, q) => p - q);
+    }
+    for (const along of alongs) {
+      const place = lanes.onLane(d, along, laneAt(a, b, along, length));
+      points.push({ x: place.x, y: place.y, edge: place.edge, t: place.t });
+    }
+    if (k + 1 < P) {
+      join(k, k + 1);
+    } else if (closed && P > 1) {
+      join(k, 0);
+    }
+  }
+  const first = points[0];
+  if (closed && first !== undefined) {
+    points.push(first);
+  }
+  return points;
+}
+
+/**
+ * Rounds metres to a 1/1024 m grid. Road Lab's layout uses trigonometry, which
+ * can differ in the last bit between JavaScript engines; lengths that become
+ * sim state are snapped so Node and the browser's worker agree.
+ */
+function snap(metres: number): number {
+  return Math.round(metres * 1024) / 1024;
+}
+
+function lerp(a: number, b: number, f: number): number {
+  return a + (b - a) * f;
+}

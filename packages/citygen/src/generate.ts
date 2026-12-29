@@ -1,5 +1,6 @@
 import type { City, Polygons } from '@neon-transit/core';
-import { BlockKind, createRng, nextFloat } from '@neon-transit/core';
+import { BlockKind, createRng, nextFloat, roadTerrain, streetNetwork } from '@neon-transit/core';
+import { layout } from '@neon-transit/roadlab/geometry.ts';
 import { findFaces, withoutSpikes } from './blocks.ts';
 import { makeDistricts } from './districts.ts';
 import type { Ring } from './geometry.ts';
@@ -13,14 +14,15 @@ import {
   siteDistance,
 } from './airport.ts';
 import type { LotDraft } from './lots.ts';
-import { cutLots } from './lots.ts';
+import { cutLots, pavementPieces } from './lots.ts';
 import { createDensity, placeCentres } from './centres.ts';
 import { createFields, MAX_BUILD_SLOPE } from './fields.ts';
 import { cleanupGraph } from './cleanup.ts';
+import { fitRoadLab, matchBendKinds, settleKinds } from './fit.ts';
 import { Graph } from './graph.ts';
 import { closeDeadEnds, growStreets } from './growth.ts';
 import { createNoise } from './noise.ts';
-import { closeGaps, linkDistricts } from './network.ts';
+import { closeGaps, demoteStrayMainRoads, linkDistricts } from './network.ts';
 import { layMajorRoads } from './roads.ts';
 import { generateTerrain } from './terrain.ts';
 
@@ -74,7 +76,7 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   growStreets(rng, g, fields, centres, density);
   closeDeadEnds(g, fields);
   closeGaps(g, fields, noise);
-  cleanupGraph(g, fields, (e) => {
+  const onAirport = (e: number): boolean => {
     const a = g.a[e] ?? 0;
     const b = g.b[e] ?? 0;
     const ax = g.x[a] ?? 0;
@@ -86,7 +88,9 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
       Math.abs(airportDistance(bx, by)) < 1 &&
       Math.abs(airportDistance((ax + bx) / 2, (ay + by) / 2)) < 1
     );
-  });
+  };
+  cleanupGraph(g, fields, onAirport);
+  fitRoadLab(g, fields, terrain, CITY_SIZE, onAirport);
   const { nodes, edges } = compactGraph(g, (x, y) => fields.height(x, y));
 
   // Blocks: faces of the street graph.
@@ -139,9 +143,29 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   // Districts come before lots: main roads are filled in between them, and
   // lot frontage depends on street kind.
   const districts = makeDistricts(rng, blockX, blockY, blockArea, centres, fields);
-  linkDistricts({ nodes, edges }, districts.labelX, districts.labelY, (x, y) =>
-    fields.height(x, y),
-  );
+  // Main roads join the districts, on streets Road Lab will take wider: a street that had to step
+  // back down is avoided on the next try.
+  const kindsBefore = Uint8Array.from(edges.kind);
+  const banned = new Uint8Array(edges.kind.length);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    edges.kind.set(kindsBefore);
+    linkDistricts(
+      { nodes, edges },
+      districts.labelX,
+      districts.labelY,
+      (x, y) => fields.height(x, y),
+      banned,
+    );
+    matchBendKinds(nodes, edges);
+    const reverted = settleKinds(nodes, edges, kindsBefore, terrain, CITY_SIZE);
+    if (reverted.size === 0) {
+      break;
+    }
+    for (const e of reverted) {
+      banned[e] = 1;
+    }
+  }
+  demoteStrayMainRoads({ nodes, edges });
   const industryHubs = placeIndustry(
     rng,
     blockX,
@@ -154,9 +178,13 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
     airportDistance,
   );
 
-  // Frontage scales so every city lands in the target lot count.
+  // Lots keep off Road Lab's pavements. Frontage scales so every city lands
+  // in the target lot count.
+  const pavements = pavementPieces(
+    layout(streetNetwork(nodes, edges, roadTerrain(terrain, CITY_SIZE)), { problems: [] }),
+  );
   const cut = (scale: number): LotDraft[] =>
-    cutLots(rng, { nodes, edges, size: CITY_SIZE }, faces, built, fields, {
+    cutLots(rng, { nodes, edges, size: CITY_SIZE }, pavements, faces, built, fields, {
       shape: (x, y, block) => {
         const kind = blockKind[block];
         if (kind === BlockKind.park) {

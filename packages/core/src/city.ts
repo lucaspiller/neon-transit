@@ -4,6 +4,9 @@
  * Everything is flat typed arrays, one per field, so a save is mostly bytes
  * and a later port to another language is mechanical.
  */
+
+import type { RoadType } from '@neon-transit/roadlab/network.ts';
+import { types, verge } from '@neon-transit/roadlab/network.ts';
 export interface Terrain {
   /** Samples per side; the grid covers the whole city. */
   readonly samples: number;
@@ -21,24 +24,30 @@ export interface StreetNodes {
   readonly z: Float64Array;
 }
 
-/** Street kinds, smallest first. Stored in StreetEdges.kind. */
+/**
+ * Street kinds, stored in StreetEdges.kind. Each is a Road Lab road type, named the same, and
+ * Road Lab's table says how wide it is and how many lanes it has.
+ */
 export const StreetKind = {
   lane: 0,
   street: 1,
   avenue: 2,
   boulevard: 3,
-  arterial: 4,
+  sixLane: 4,
 } as const;
 export type StreetKind = (typeof StreetKind)[keyof typeof StreetKind];
-export const STREET_KIND_NAMES = ['lane', 'street', 'avenue', 'boulevard', 'arterial'] as const;
+export const STREET_KIND_NAMES = ['lane', 'street', 'avenue', 'boulevard', 'sixLane'] as const;
+/** The Road Lab road type of each street kind. */
+export const ROAD_TYPE: Readonly<Record<StreetKind, RoadType>> = STREET_KIND_NAMES;
 
-/** Carriageway width in metres by kind, kerb to kerb plus pavements. */
+/** Width in metres by kind, kerb to kerb plus the pavements either side. */
+const fullWidth = (type: RoadType): number => 2 * (types[type].half + verge(type));
 export const STREET_WIDTH: Readonly<Record<StreetKind, number>> = {
-  0: 6,
-  1: 10,
-  2: 16,
-  3: 24,
-  4: 18,
+  0: fullWidth('lane'),
+  1: fullWidth('street'),
+  2: fullWidth('avenue'),
+  3: fullWidth('boulevard'),
+  4: fullWidth('sixLane'),
 };
 
 /** Bit flags in StreetEdges.flags. */

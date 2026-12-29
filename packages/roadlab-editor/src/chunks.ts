@@ -1,0 +1,243 @@
+import * as THREE from 'three';
+import { draw, layers as levels } from '@neon-transit/roadlab/draw.ts';
+import type { Coat } from '@neon-transit/roadlab/draw.ts';
+import { elevation, nodeKey, roadKey } from '@neon-transit/roadlab/elevation.ts';
+import type { Elevation } from '@neon-transit/roadlab/elevation.ts';
+import type { Layout } from '@neon-transit/roadlab/geometry.ts';
+import type { Point, Station } from '@neon-transit/roadlab/math.ts';
+import type { Network } from '@neon-transit/roadlab/network.ts';
+import { RoadMeshes } from '@neon-transit/roadlab/roads3d.ts';
+
+// A city's roads are built in square chunks. A mesh checks every sloped stretch of its height
+// field for every triangle, so each chunk is handed only the stretches that touch it, and an edit
+// only rebuilds the chunks whose surfaces it changed.
+
+export interface Box {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+export const boxOf = (points: readonly Point[]): Box => {
+  const box = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+  for (const { x, y } of points) {
+    box.minX = Math.min(box.minX, x);
+    box.maxX = Math.max(box.maxX, x);
+    box.minY = Math.min(box.minY, y);
+    box.maxY = Math.max(box.maxY, y);
+  }
+  return box;
+};
+export const meets = (a: Box, b: Box): boolean =>
+  a.maxX >= b.minX && a.minX <= b.maxX && a.maxY >= b.minY && a.minY <= b.maxY;
+const grow = (box: Box, by: number): Box => ({
+  minX: box.minX - by,
+  maxX: box.maxX + by,
+  minY: box.minY - by,
+  maxY: box.maxY + by,
+});
+
+// Metres a side.
+const chunkSize = 150;
+
+interface Chunk {
+  // Its surfaces, by key (see elevation.ts).
+  keys: string[];
+  bounds: Box;
+}
+// The surfaces of a layout by chunk: each in the chunk its outline's middle falls in.
+function chunks(l: Layout): Map<string, Chunk> {
+  const found = new Map<string, Chunk>();
+  const seen = new Set<string>();
+  const put = (key: string, outline: readonly Point[]): void => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    const box = boxOf(outline);
+    const cell = `${String(Math.floor((box.minX + box.maxX) / 2 / chunkSize))},${String(Math.floor((box.minY + box.maxY) / 2 / chunkSize))}`;
+    const chunk = found.get(cell);
+    if (chunk === undefined) {
+      found.set(cell, { keys: [key], bounds: box });
+      return;
+    }
+    chunk.keys.push(key);
+    chunk.bounds = {
+      minX: Math.min(chunk.bounds.minX, box.minX),
+      maxX: Math.max(chunk.bounds.maxX, box.maxX),
+      minY: Math.min(chunk.bounds.minY, box.minY),
+      maxY: Math.max(chunk.bounds.maxY, box.maxY),
+    };
+  };
+  l.streets.forEach((street, road) => {
+    put(roadKey(road), street.pavement);
+  });
+  for (const surface of [...l.junctions, ...l.bends, ...l.transitions]) {
+    put(nodeKey(surface.node), surface.pavement);
+  }
+  return found;
+}
+const chunksOf = new WeakMap<Layout, Map<string, Chunk>>();
+function chunksFor(l: Layout): Map<string, Chunk> {
+  let found = chunksOf.get(l);
+  if (found === undefined) {
+    found = chunks(l);
+    chunksOf.set(l, found);
+  }
+  return found;
+}
+
+// A chunk's coats on each layer, with the sloped stretches of that layer's heights near it.
+function chunkCoats(
+  g: Network,
+  l: Layout,
+  chunk: Chunk,
+  only: (key: string) => boolean,
+): { coats: Coat[]; height: Elevation }[] {
+  const keys = new Set(chunk.keys.filter(only));
+  // A tram link drawn with its road can reach a little past the chunk's surfaces.
+  const near = grow(chunk.bounds, 20);
+  return levels(l).flatMap((level) => {
+    const own = l.layers.size > 0 ? level : undefined;
+    const coats = draw(g, l, own, (key) => keys.has(key));
+    if (coats.length === 0) return [];
+    const height = elevation(g, l, own ?? -1);
+    return [{ coats, height: { ...height, sloped: height.sloped.filter((b) => meets(b, near)) } }];
+  });
+}
+
+// The coats of the surfaces `only` keeps, chunk by chunk: for the few a node drag reshapes.
+export function roadCoats(
+  g: Network,
+  l: Layout,
+  only: (key: string) => boolean,
+): { coats: Coat[]; height: Elevation }[] {
+  return [...chunksFor(l).values()].flatMap((chunk) => chunkCoats(g, l, chunk, only));
+}
+
+// A 53-bit hash of numbers, rounded to the centimetre.
+class Hash {
+  private a = 0x811c9dc5;
+  private b = 0x01000193;
+  add(n: number): void {
+    const v = Math.round(n * 100) | 0;
+    this.a = Math.imul(this.a ^ v, 0x01000193);
+    this.b = Math.imul(this.b ^ v, 0x5bd1e995) ^ (this.b >>> 13);
+  }
+  text(s: string): void {
+    for (let i = 0; i < s.length; i++) this.add(s.charCodeAt(i) / 100);
+  }
+  get value(): string {
+    return `${(this.a >>> 0).toString(36)}${(this.b >>> 0).toString(36)}`;
+  }
+}
+
+// Everything that shapes a chunk's meshes: its surfaces' outlines, lanes and paint, their heights,
+// layers and track, but not road or node numbers, which an edit elsewhere can change.
+function signature(g: Network, l: Layout, chunk: Chunk, only: (key: string) => boolean): string {
+  const hash = new Hash();
+  const fields = new Map<number, Elevation>();
+  const field = (layer: number): Elevation => {
+    let found = fields.get(layer);
+    if (found === undefined) {
+      found = elevation(g, l, l.layers.size > 0 ? layer : -1);
+      fields.set(layer, found);
+    }
+    return found;
+  };
+  const byNode = <T extends { node: number }>(list: readonly T[]): Map<string, T> =>
+    new Map(list.map((surface) => [nodeKey(surface.node), surface]));
+  const junctions = byNode(l.junctions);
+  const bends = byNode(l.bends);
+  const transitions = byNode(l.transitions);
+  const points = (list: readonly Point[]): void => {
+    hash.add(list.length);
+    for (const { x, y } of list) {
+      hash.add(x);
+      hash.add(y);
+    }
+  };
+  const rows = (list: readonly Station[]): void => {
+    hash.add(list.length);
+    for (const { p, dir } of list) {
+      hash.add(p.x);
+      hash.add(p.y);
+      hash.add(dir.x);
+      hash.add(dir.y);
+    }
+  };
+  for (const key of chunk.keys) {
+    if (!only(key)) continue;
+    const layer = l.layers.get(key) ?? 0;
+    hash.add(layer);
+    const road = key.startsWith('road:') ? Number(key.slice(5)) : undefined;
+    const bend = bends.get(key);
+    const transition = transitions.get(key);
+    const surface =
+      road === undefined ? (bend ?? transition ?? junctions.get(key)) : l.streets[road];
+    if (surface === undefined) continue;
+    points(surface.pavement);
+    points(surface.asphalt);
+    for (const kerb of surface.kerbs) points(kerb);
+    const lanes = road === undefined ? (bend ?? transition) : l.streets[road];
+    if (lanes !== undefined) {
+      rows(lanes.rows);
+      hash.add(lanes.phase);
+      hash.add(lanes.reverse ? 1 : 0);
+    }
+    if (bend !== undefined) hash.text(bend.type);
+    if (transition !== undefined) {
+      hash.text(transition.types.join());
+    }
+    const lift = field(layer);
+    if (lift.raised) for (const p of surface.pavement) hash.add(lift.at(p));
+    if (road === undefined) continue;
+    const info = g.roads[road];
+    if (info !== undefined) hash.text(info.type);
+    for (const lane of g.tramLanes) if (lane.road === road) hash.add(lane.lane);
+    for (const crossing of l.crossings) {
+      if (crossing.road === road) points([crossing.p]);
+    }
+    for (const link of g.tramLinks) {
+      if (link.a.road !== road) continue;
+      const connection = l.trackConnections.get(link);
+      if (connection !== undefined) rows(connection.rows);
+    }
+  }
+  return hash.value;
+}
+
+// The road meshes of a network, chunk by chunk. A rebuild keeps every chunk whose signature is
+// the same as before, so an edit costs the chunks it touches, not the whole map.
+export class ChunkedRoads {
+  readonly group = new THREE.Group();
+  private built = new Map<string, RoadMeshes>();
+  private dim = 0;
+  private last: { g: Network; l: Layout; only: unknown } | undefined;
+
+  set fade(amount: number) {
+    this.dim = amount;
+    for (const meshes of this.built.values()) meshes.fade = amount;
+  }
+
+  // `token` names the filter, so building the same network with the same filter again is free.
+  build(g: Network, l: Layout, only: (key: string) => boolean = () => true, token?: unknown): void {
+    if (this.last?.g === g && this.last.l === l && this.last.only === token) return;
+    this.last = { g, l, only: token };
+    const next = new Map<string, RoadMeshes>();
+    for (const [cell, chunk] of chunksFor(l)) {
+      const key = `${cell}|${g.terrain === undefined ? 'flat' : 'hills'}|${signature(g, l, chunk, only)}`;
+      let meshes = this.built.get(key);
+      if (meshes === undefined) {
+        meshes = new RoadMeshes();
+        meshes.build(chunkCoats(g, l, chunk, only));
+        meshes.fade = this.dim;
+      }
+      next.set(key, meshes);
+    }
+    for (const [key, meshes] of this.built) {
+      if (!next.has(key)) meshes.build([]);
+    }
+    this.built = next;
+    this.group.clear();
+    for (const meshes of next.values()) this.group.add(meshes.group);
+  }
+}

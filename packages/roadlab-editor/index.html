@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#10171e" />
+    <title>Road Lab · Neon Transit</title>
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">↳</span>
+        <div>
+          <span class="eyebrow">NEON TRANSIT / PROTOTYPE</span>
+          <h1>Road Lab</h1>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="undo" title="Undo (Ctrl/⌘ Z)">Undo</button>
+        <button id="terrain" aria-pressed="false" title="Hills to build on">Terrain</button>
+        <button id="example">Load example</button>
+        <button id="clear">Clear</button>
+      </div>
+    </header>
+    <main>
+      <aside class="panel" aria-label="Road editor tools">
+        <section>
+          <h2>01 <span>Build type</span></h2>
+          <div class="types" role="group" aria-label="Build type">
+            <button data-type="lane" aria-pressed="false">
+              <i class="swatch lane" aria-hidden="true"></i
+              ><span>Lane<small>6 m · two-way</small></span>
+            </button>
+            <button data-type="street" aria-pressed="true">
+              <i class="swatch street" aria-hidden="true"></i
+              ><span>Street<small>12 m · two-way, parking</small></span>
+            </button>
+            <button data-type="avenue" aria-pressed="false">
+              <i class="swatch avenue" aria-hidden="true"></i
+              ><span>4 lane<small>14 m · two-way</small></span>
+            </button>
+            <button data-type="sixLane" aria-pressed="false">
+              <i class="swatch six-lane" aria-hidden="true"></i
+              ><span>6 lane<small>21 m · two-way</small></span>
+            </button>
+            <button data-type="boulevard" aria-pressed="false">
+              <i class="swatch boulevard" aria-hidden="true"></i
+              ><span>Boulevard<small>21 m · four lanes + tram reservation</small></span>
+            </button>
+            <button data-type="oneWay" aria-pressed="false">
+              <i class="swatch one-way" aria-hidden="true"></i
+              ><span>One way<small>7 m · two lanes</small></span>
+            </button>
+            <button data-type="slip" aria-pressed="false">
+              <i class="swatch slip" aria-hidden="true"></i
+              ><span>Slip road<small>3.5 m · one lane, one way</small></span>
+            </button>
+            <button data-type="rail" aria-pressed="false">
+              <i class="swatch rail" aria-hidden="true"></i
+              ><span>Railway<small>Single track</small></span>
+            </button>
+          </div>
+        </section>
+        <section>
+          <h2>02 <span>Tool</span></h2>
+          <div class="modes" role="group" aria-label="Tool">
+            <button data-mode="straight" aria-pressed="true">Straight</button>
+            <button data-mode="curve" aria-pressed="false">Curve</button>
+            <button data-mode="tram" aria-pressed="false">Tram</button>
+            <button data-mode="move" aria-pressed="false">Move</button>
+            <button data-mode="delete" aria-pressed="false">Delete</button>
+          </div>
+          <div
+            class="modes tram-modes"
+            id="tram-modes"
+            role="group"
+            aria-label="Tram editing"
+            hidden
+          >
+            <button data-tram-mode="lay" aria-pressed="true">Lay track</button>
+            <button data-tram-mode="link" aria-pressed="false">Link tracks</button>
+          </div>
+          <div class="modes elevation" role="group" aria-label="Elevation of new points">
+            <button data-elevation="-1" aria-label="Lower" title="Lower (Page Down or [)">−</button>
+            <output id="elevation" aria-live="polite">Ground</output>
+            <button data-elevation="1" aria-label="Raise" title="Raise (Page Up or ])">+</button>
+          </div>
+        </section>
+        <section>
+          <h2>03 <span>View</span></h2>
+          <div class="modes" role="group" aria-label="Map layers">
+            <button data-view="roads" aria-pressed="true">Roads</button>
+            <button data-view="graph" aria-pressed="false">Graph</button>
+            <button data-view="overlay" aria-pressed="false">Overlay</button>
+            <button data-view="lanes" aria-pressed="false">Lane links</button>
+            <button data-view="tracks" aria-pressed="false">Track links</button>
+          </div>
+        </section>
+        <section id="problems" hidden>
+          <h2>04 <span>Rule breaks</span></h2>
+          <ol class="problems" id="problem-list"></ol>
+        </section>
+        <section class="guide">
+          <h2>FIELD NOTES</h2>
+          <p>
+            Snap to a road to split it and build a junction. Curves use three points: start, handle,
+            end.
+          </p>
+          <p>
+            Use Move to drag junctions and endpoints. Drag the empty map to pan; middle-drag or
+            swipe with two fingers to tilt and turn the view.
+          </p>
+        </section>
+      </aside>
+      <section class="stage" aria-label="Road drawing area">
+        <div
+          id="map"
+          tabindex="0"
+          role="application"
+          aria-label="Road canvas. Use arrow keys to move the cursor and Enter to place a point."
+        ></div>
+        <div class="map-top">
+          <div class="map-label">
+            <b id="step"></b>
+            <span id="status" role="status" aria-live="polite"></span>
+          </div>
+          <button id="cancel" hidden>Cancel</button>
+        </div>
+        <div class="map-bottom">
+          <div class="readout">
+            <div class="gestures">
+              Drag or right-drag to pan · Middle-drag or two fingers to rotate · Scroll or pinch to
+              zoom
+            </div>
+            <small id="counts"></small>
+          </div>
+          <div class="camera" role="group" aria-label="Map view">
+            <button id="zoom-out" aria-label="Zoom out">−</button
+            ><button id="zoom-in" aria-label="Zoom in">+</button><button id="top-view">Top</button
+            ><button id="fit">Fit</button>
+          </div>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

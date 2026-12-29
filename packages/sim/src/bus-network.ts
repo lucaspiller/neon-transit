@@ -2,7 +2,6 @@ import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
   SECONDS_PER_TICK,
   STREET_WIDTH,
-  laneAt,
   stopDirected,
   TICKS_PER_DAY,
   TICKS_PER_HOUR,
@@ -37,12 +36,12 @@ import {
   climbShare,
   copyBuses,
   edgesBetween,
-  kerbLane,
   legSeconds,
   busLanes,
   pathStarts,
   planLinePath,
   PLANNED_DWELL,
+  stopAlong,
   stopNode,
 } from './transit.ts';
 import { depotDistances, depotSite, servicePeriod, targetHeadway } from './depots.ts';
@@ -96,9 +95,18 @@ export interface TransitHost {
   readonly routes: RouteTable;
   /** Current car speed on a directed edge for its load, m/s. */
   carSpeedOn(d: number): number;
-  /** Where a vehicle this far into a directed edge is drawn. */
-  /** Where a vehicle is drawn `along` metres into d, `offset` metres right of the centre line. */
-  place(d: number, along: number, offset: number): VehiclePlace;
+  /**
+   * Where a vehicle is drawn `along` metres into d's lane, come off `from`
+   * (see StreetLanes.place): offsets are metres right of travel.
+   */
+  place(
+    from: number,
+    leave: number,
+    d: number,
+    enter: number,
+    exit: number,
+    along: number,
+  ): VehiclePlace;
   /** Wake a citizen at a tick (they're also woken early only if rescheduled). */
   schedule(c: number, tick: number): void;
   /** Send a citizen walking from a street node to their destination. */
@@ -303,6 +311,16 @@ export class BusNetwork {
     this.moneyNow = snapshot.money;
     this.statsNow = { ...snapshot.stats };
     this.period = servicePeriod(host.tick);
+    // Calls in metres into each lane: a save from before Road Lab's lanes had them along the street.
+    this.lines = this.lines.map((line) => {
+      const { path } = line;
+      const visitAlong = Float64Array.from(path.visitStop, (id, k) => {
+        const stop = this.stopById(id);
+        const d = path.edges[path.visitSeg[k] ?? 0] ?? 0;
+        return stop === undefined ? (path.visitAlong[k] ?? 0) : stopAlong(host.network, stop, d);
+      });
+      return { ...line, path: { ...path, visitAlong } };
+    });
     for (const line of this.lines) {
       this.paths.set(line.id, this.pathInfo(line.path));
     }
@@ -398,7 +416,8 @@ export class BusNetwork {
 
   private pathInfo(path: LinePath): { starts: Float64Array; lanes: Float32Array } {
     const net = this.host.network;
-    return { starts: pathStarts(net, path), lanes: busLanes(net, this.host.city.edges.kind, path) };
+    const lanes = busLanes(net, path);
+    return { starts: pathStarts(net, path, lanes), lanes };
   }
 
   get money(): number {
@@ -1067,7 +1086,9 @@ export class BusNetwork {
     const net = this.host.network;
     const d = Math.max(this.edgeOf(i), 0);
     const near =
-      (this.buses.along[i] ?? 0) < net.lengthOf(d) / 2 ? (net.tail[d] ?? 0) : (net.head[d] ?? 0);
+      (this.buses.along[i] ?? 0) < net.lanes.laneLength(d) / 2
+        ? (net.tail[d] ?? 0)
+        : (net.head[d] ?? 0);
     for (const c of riders) {
       this.host.walkOn(c, near);
     }
@@ -1123,7 +1144,7 @@ export class BusNetwork {
   ): { edges: Int32Array; seconds: number } | undefined {
     const net = this.host.network;
     const time = this.freeTime();
-    if (from === to && along <= net.lengthOf(from) / 2) {
+    if (from === to && along <= net.lanes.laneLength(from) / 2) {
       return { edges: Int32Array.of(from), seconds: 0 };
     }
     const between = edgesBetween(net, from, to, time);
@@ -1153,7 +1174,7 @@ export class BusNetwork {
     let best: { edges: Int32Array; seconds: number; along: number } | undefined;
     if (b.mode[i] === BusMode.depot && depot !== undefined) {
       for (const g of [2 * depot.edge, 2 * depot.edge + 1]) {
-        const along = net.lengthOf(g) / 2;
+        const along = net.lanes.alongOf(g, 0.5);
         const way = this.wayTo(g, along, target);
         if (way !== undefined && (best === undefined || way.seconds < best.seconds)) {
           best = { ...way, along };
@@ -1268,7 +1289,12 @@ export class BusNetwork {
       return;
     }
     const id = b.id[i] ?? -1;
-    this.trips.set(id, { bus: id, edges: best.edges, endAlong: net.lengthOf(best.g) / 2, seg: -1 });
+    this.trips.set(id, {
+      bus: id,
+      edges: best.edges,
+      endAlong: net.lanes.alongOf(best.g, 0.5),
+      seg: -1,
+    });
     b.mode[i] = BusMode.back;
     b.seg[i] = 0;
     b.hold[i] = 0;
@@ -1565,7 +1591,7 @@ export class BusNetwork {
     const P = edges.length;
     const seg = b.seg[i] ?? 0;
     const d = edges[seg] ?? 0;
-    const length = net.lengthOf(d);
+    const length = net.lanes.laneLength(d);
     let along = b.along[i] ?? 0;
     const v = b.visit[i] ?? 0;
     const due =
@@ -1635,7 +1661,15 @@ export class BusNetwork {
     }
     this.moveLoad(d, next);
     b.seg[i] = nextSeg;
-    b.along[i] = 0;
+    // Through the junction first: the connector's metres count down to the next lane's start.
+    // Trips out and back keep to the kerb lane.
+    const lanes = mode === BusMode.line ? this.paths.get(b.line[i] ?? -1)?.lanes : undefined;
+    b.along[i] = -net.lanes.connector(
+      d,
+      lanes?.[2 * seg + 1] ?? net.lanes.kerb(d),
+      next,
+      lanes?.[2 * nextSeg] ?? net.lanes.kerb(next),
+    ).length;
     b.wait[i] = 0;
     // A new segment: the signal at its end is ahead, and the stop just served is behind.
     b.flags[i] = (b.flags[i] ?? 0) & ~(BusFlag.signalServed | BusFlag.served);
@@ -1989,10 +2023,8 @@ export class BusNetwork {
     if (stop === undefined) {
       return [0, 0];
     }
-    const net = this.host.network;
-    const a = net.tail[2 * stop.edge] ?? 0;
-    const b = net.head[2 * stop.edge] ?? 0;
-    return [net.x(a) + (net.x(b) - net.x(a)) * stop.t, net.y(a) + (net.y(b) - net.y(a)) * stop.t];
+    const at = this.host.network.lanes.centre(stop.edge, stop.t);
+    return [at.x, at.y];
   }
 
   // --- Routes ---
@@ -2071,13 +2103,10 @@ export class BusNetwork {
     const net = this.host.network;
     const z = this.host.city.nodes.z;
     const stops = this.stops.map((s): StopView => {
-      const [x, y] = this.stopPosition(s.id);
+      const { x, y, dx, dy } = net.lanes.centre(s.edge, s.t);
       const a = net.tail[2 * s.edge] ?? 0;
       const b = net.head[2 * s.edge] ?? 0;
       const za = z[a] ?? 0;
-      const dx = net.x(b) - net.x(a);
-      const dy = net.y(b) - net.y(a);
-      const len = Math.hypot(dx, dy) || 1;
       const out =
         s.side *
         (STREET_WIDTH[(this.host.city.edges.kind[s.edge] ?? 0) as StreetKind] / 2 + KERB_OFFSET);
@@ -2091,8 +2120,8 @@ export class BusNetwork {
         side: s.side,
         dir: stopDirected(s.edge, s.side),
         // Right of from → to is (dy, -dx) with y pointing north.
-        kerbX: x + (dy / len) * out,
-        kerbY: y - (dx / len) * out,
+        kerbX: x + dy * out,
+        kerbY: y - dx * out,
       };
     });
     const lines = this.lines.map((l): LineView => {
@@ -2141,9 +2170,7 @@ export class BusNetwork {
         })),
         points,
         edges: Int32Array.from(edges),
-        lanes: (
-          this.paths.get(l.id)?.lanes ?? busLanes(net, this.host.city.edges.kind, l.path)
-        ).slice(),
+        lanes: (this.paths.get(l.id)?.lanes ?? busLanes(net, l.path)).slice(),
       };
     });
     const depots = this.depots.map((d): DepotView => {
@@ -2304,8 +2331,6 @@ export class BusNetwork {
       busMode: Uint8Array.from(slots, (i) => b.mode[i] ?? 0),
       busDepot: Int32Array.from(slots, (i) => b.depot[i] ?? -1),
     };
-    const net = this.host.network;
-    const kinds = this.host.city.edges.kind;
     const sheds = new Map<number, { x: number; y: number; z: number }>();
     if (slots.some((i) => (b.yard[i] ?? 0) !== 0)) {
       for (const d of this.depots) {
@@ -2314,16 +2339,37 @@ export class BusNetwork {
     }
     slots.forEach((i, k) => {
       const seg = b.seg[i] ?? 0;
-      const d = Math.max(this.edgeOf(i), 0);
       const along = b.along[i] ?? 0;
-      let offset: number;
+      let place: VehiclePlace;
       if (b.mode[i] === BusMode.line) {
-        const lanes = this.paths.get(b.line[i] ?? -1)?.lanes;
-        offset = laneAt(lanes?.[2 * seg] ?? 0, lanes?.[2 * seg + 1] ?? 0, along, net.lengthOf(d));
+        const line = b.line[i] ?? -1;
+        const edges = this.lineById(line)?.path.edges ?? new Int32Array(1);
+        const lanes = this.paths.get(line)?.lanes;
+        const P = edges.length;
+        const prev = (seg + P - 1) % P;
+        place = this.host.place(
+          edges[prev] ?? -1,
+          lanes?.[2 * prev + 1] ?? 0,
+          edges[seg] ?? 0,
+          lanes?.[2 * seg] ?? 0,
+          lanes?.[2 * seg + 1] ?? 0,
+          along,
+        );
       } else {
-        offset = kerbLane((kinds[d >> 1] ?? 0) as StreetKind);
+        // Trips out and back keep to the kerb lane.
+        const edges = this.trips.get(b.id[i] ?? -1)?.edges ?? new Int32Array(1);
+        const d = edges[seg] ?? 0;
+        const prev = seg > 0 ? (edges[seg - 1] ?? -1) : -1;
+        const kerb = this.host.network.lanes.kerb(d);
+        place = this.host.place(
+          prev,
+          prev >= 0 ? this.host.network.lanes.kerb(prev) : 0,
+          d,
+          kerb,
+          kerb,
+          along,
+        );
       }
-      const place = this.host.place(d, along, offset);
       out.busX[k] = place.x;
       out.busY[k] = place.y;
       out.busZ[k] = place.z;

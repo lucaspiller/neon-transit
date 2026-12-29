@@ -27,6 +27,7 @@ import {
 } from './tuning.ts';
 import type { ZoneUse, Zones } from './zones.ts';
 import { pickLot } from './zones.ts';
+import { exp } from './exp.ts';
 
 /** How many days ahead someone with nothing to do looks for something. */
 const LOOKAHEAD_DAYS = 3;
@@ -231,7 +232,7 @@ export class Planner {
           WALK_WEIGHT * (routes.walk[pair] ?? Infinity),
           (routes.drive[pair] ?? Infinity) + CAR_FIXED_COST,
         );
-        sum += cost === Infinity ? 0 : size * Math.exp(-cost / ERRAND_COST_SCALE);
+        sum += cost === Infinity ? 0 : size * exp(-cost / ERRAND_COST_SCALE);
       }
       cumulative[z] = sum;
     }

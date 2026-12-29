@@ -1,0 +1,24 @@
+{
+  "name": "@neon-transit/roadlab-editor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build --base ./",
+    "preview": "vite preview",
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@types/three": "^0.188.0",
+    "typescript7": "npm:typescript@7.1.2",
+    "vite": "^8.4.6"
+  },
+  "dependencies": {
+    "@countertype/clipper2-ts": "1.5.4-3.9a869ba",
+    "@neon-transit/citygen": "workspace:*",
+    "@neon-transit/core": "workspace:*",
+    "@neon-transit/roadlab": "workspace:*",
+    "three": "^0.188.0"
+  }
+}

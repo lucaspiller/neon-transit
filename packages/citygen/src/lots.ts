@@ -1,19 +1,26 @@
-import type { City } from '@neon-transit/core';
-import { STREET_WIDTH, StreetKind } from '@neon-transit/core';
+import type { City, RngState } from '@neon-transit/core';
+import { STREET_WIDTH, StreetKind, fromRoadLab, nextRange } from '@neon-transit/core';
+import type { Layout } from '@neon-transit/roadlab/geometry.ts';
 import type { Face } from './blocks.ts';
 import type { Fields } from './fields.ts';
 import { MAX_BUILD_SLOPE } from './fields.ts';
 import type { Ring } from './geometry.ts';
-import { centroid, clipHalfPlane, convexOverlap, ringBounds, signedArea } from './geometry.ts';
-import type { RngState } from '@neon-transit/core';
-import { nextRange } from '@neon-transit/core';
+import {
+  centroid,
+  clipHalfPlane,
+  convexOverlap,
+  projectToSegment,
+  ringBounds,
+  signedArea,
+} from './geometry.ts';
 
 /**
  * Lots: convex plots cut along each street side of a block, front on the
- * street at its half width, depth into the block. Each candidate is clipped
- * against the streets (as convex strips and junction caps) and against lots
- * already placed, keeping the side its front is on, so no lot overlaps a
- * street or another lot. Major streets are cut first and get the corners.
+ * back of the pavement, depth into the block. Each candidate is clipped
+ * against Road Lab's pavements (streets, bends, transitions and junctions,
+ * split into convex pieces) and against lots already placed, keeping the
+ * side its front is on, so no lot overlaps a road or another lot. Major
+ * streets are cut first and get the corners.
  */
 
 export interface LotDraft {
@@ -24,8 +31,17 @@ export interface LotDraft {
 
 const MIN_AREA = 60;
 const MIN_WIDTH = 5;
-/** Gap kept between a lot and the street's edge. */
-const KERB = 0.4;
+/** How far a lot may sit from the pavement of the street it fronts. */
+const FRONT_REACH = 1;
+
+/** A convex piece of a Road Lab pavement and what it belongs to. */
+export interface PavementPiece {
+  readonly ring: Ring;
+  /** The road (street edge) whose strip it is, or -1. */
+  readonly road: number;
+  /** The node whose junction, bend or transition it is, or -1. */
+  readonly node: number;
+}
 
 /** Convex obstacles in a bucket grid. */
 class Obstacles {
@@ -33,6 +49,8 @@ class Obstacles {
   private readonly cols: number;
   private readonly cells: number[][];
   readonly rings: Ring[] = [];
+  /** The pavement piece behind each ring; undefined for lots. */
+  readonly pieces: (PavementPiece | undefined)[] = [];
   private readonly bounds: { minX: number; minY: number; maxX: number; maxY: number }[] = [];
   private stamp = 0;
   private readonly seen: number[] = [];
@@ -48,10 +66,11 @@ class Obstacles {
     return [c(b.minX), c(b.maxX), c(b.minY), c(b.maxY)];
   }
 
-  add(ring: Ring): void {
+  add(ring: Ring, piece?: PavementPiece): void {
     const id = this.rings.length;
     const b = ringBounds(ring);
     this.rings.push(ring);
+    this.pieces.push(piece);
     this.bounds.push(b);
     const [i0 = 0, i1 = 0, j0 = 0, j1 = 0] = this.range(b);
     for (let j = j0; j <= j1; j++) {
@@ -61,9 +80,16 @@ class Obstacles {
     }
   }
 
-  near(ring: Ring, visit: (id: number) => void): void {
+  /** Visits the obstacles whose bounds come within `slack` of the ring's. */
+  near(ring: Ring, visit: (id: number) => void, slack = 0): void {
     this.stamp++;
-    const b = ringBounds(ring);
+    const r = ringBounds(ring);
+    const b = {
+      minX: r.minX - slack,
+      minY: r.minY - slack,
+      maxX: r.maxX + slack,
+      maxY: r.maxY + slack,
+    };
     const [i0 = 0, i1 = 0, j0 = 0, j1 = 0] = this.range(b);
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
@@ -88,43 +114,234 @@ class Obstacles {
   }
 }
 
+/** Half the street's full width: centre line to the back of the pavement. */
 function halfWidth(edges: City['edges'], e: number): number {
   return STREET_WIDTH[(edges.kind[e] ?? 0) as StreetKind] / 2;
 }
 
-/** The streets as convex obstacles: a strip per edge and an octagon cap per node. */
-function streetObstacles(nodes: City['nodes'], edges: City['edges'], size: number): Obstacles {
-  const obs = new Obstacles(size);
-  const cap = new Float64Array(nodes.x.length);
-  for (let e = 0; e < edges.from.length; e++) {
-    const a = edges.from[e] ?? 0;
-    const b = edges.to[e] ?? 0;
-    const w = halfWidth(edges, e) + KERB;
-    cap[a] = Math.max(cap[a] ?? 0, w);
-    cap[b] = Math.max(cap[b] ?? 0, w);
-    const ax = nodes.x[a] ?? 0;
-    const ay = nodes.y[a] ?? 0;
-    const bx = nodes.x[b] ?? 0;
-    const by = nodes.y[b] ?? 0;
-    const len = Math.hypot(bx - ax, by - ay) || 1;
-    const nx = (-(by - ay) / len) * w;
-    const ny = ((bx - ax) / len) * w;
-    obs.add([ax - nx, ay - ny, bx - nx, by - ny, bx + nx, by + ny, ax + nx, ay + ny]);
-  }
-  const r = 1 / Math.cos(Math.PI / 8);
-  for (let n = 0; n < nodes.x.length; n++) {
-    const w = (cap[n] ?? 0) * r;
-    if (w === 0) {
-      continue;
+/** Twice the signed area of triangle abc in `ring`'s vertices; positive when CCW. */
+function turn(ring: Ring, a: number, b: number, c: number): number {
+  const ax = ring[a * 2] ?? 0;
+  const ay = ring[a * 2 + 1] ?? 0;
+  return (
+    ((ring[b * 2] ?? 0) - ax) * ((ring[c * 2 + 1] ?? 0) - ay) -
+    ((ring[b * 2 + 1] ?? 0) - ay) * ((ring[c * 2] ?? 0) - ax)
+  );
+}
+
+/** Drops repeated vertices and vertices within 1 cm of the line through their neighbours. */
+function trim(ring: Ring): Ring {
+  let out = ring;
+  for (let changed = true; changed && out.length >= 6;) {
+    changed = false;
+    const n = out.length / 2;
+    const next: Ring = [];
+    for (let i = 0; i < n; i++) {
+      const h = (i - 1 + n) % n;
+      const j = (i + 1) % n;
+      const chord = Math.hypot(
+        (out[j * 2] ?? 0) - (out[h * 2] ?? 0),
+        (out[j * 2 + 1] ?? 0) - (out[h * 2 + 1] ?? 0),
+      );
+      const near = Math.hypot(
+        (out[i * 2] ?? 0) - (out[h * 2] ?? 0),
+        (out[i * 2 + 1] ?? 0) - (out[h * 2 + 1] ?? 0),
+      );
+      if (near < 0.01 || (chord > 0.01 && Math.abs(turn(out, h, i, j)) / chord < 0.01)) {
+        changed = true;
+        // Drop one vertex per pass round so neighbours are judged against kept points.
+        for (let k = i + 1; k < n; k++) {
+          next.push(out[k * 2] ?? 0, out[k * 2 + 1] ?? 0);
+        }
+        break;
+      }
+      next.push(out[i * 2] ?? 0, out[i * 2 + 1] ?? 0);
     }
-    const ring: Ring = [];
-    for (let k = 0; k < 8; k++) {
-      const a = ((k + 0.5) / 8) * Math.PI * 2;
-      ring.push((nodes.x[n] ?? 0) + Math.cos(a) * w, (nodes.y[n] ?? 0) + Math.sin(a) * w);
-    }
-    obs.add(ring);
+    out = next;
   }
-  return obs;
+  return out;
+}
+
+/** True when the index loop `loop` of `ring`'s vertices turns left (or goes straight) at every vertex. */
+function convexLoop(ring: Ring, loop: readonly number[]): boolean {
+  const n = loop.length;
+  for (let k = 0; k < n; k++) {
+    if (turn(ring, loop[(k - 1 + n) % n] ?? 0, loop[k] ?? 0, loop[(k + 1) % n] ?? 0) < -1e-6) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function strictlyInside(ring: Ring, v: number, a: number, b: number, c: number): boolean {
+  return turn(ring, a, b, v) > 1e-9 && turn(ring, b, c, v) > 1e-9 && turn(ring, c, a, v) > 1e-9;
+}
+
+/** Ear clipping: triangles of a simple CCW ring, as vertex index triples, plus any loop it got stuck on. */
+function triangulate(ring: Ring): { triangles: number[][]; rest: number[] } {
+  const loop = Array.from({ length: ring.length / 2 }, (_, i) => i);
+  const triangles: number[][] = [];
+  let k = 0;
+  let misses = 0;
+  while (loop.length > 3 && misses < loop.length) {
+    const m = loop.length;
+    k %= m;
+    const a = loop[(k - 1 + m) % m] ?? 0;
+    const b = loop[k] ?? 0;
+    const c = loop[(k + 1) % m] ?? 0;
+    const ear =
+      turn(ring, a, b, c) > 1e-9 &&
+      loop.every((v) => v === a || v === b || v === c || !strictlyInside(ring, v, a, b, c));
+    if (ear) {
+      triangles.push([a, b, c]);
+      loop.splice(k, 1);
+      misses = 0;
+    } else {
+      k++;
+      misses++;
+    }
+  }
+  if (loop.length === 3) {
+    triangles.push(loop);
+    return { triangles, rest: [] };
+  }
+  return { triangles, rest: loop };
+}
+
+/** Points of `ring` at `indices`, as a ring. */
+function pick(ring: Ring, indices: readonly number[]): Ring {
+  return indices.flatMap((i) => [ring[i * 2] ?? 0, ring[i * 2 + 1] ?? 0]);
+}
+
+/** Convex hull of a ring's points, CCW (monotone chain). */
+function hull(ring: Ring): Ring {
+  const points = Array.from({ length: ring.length / 2 }, (_, i) => i).sort(
+    (p, q) =>
+      (ring[p * 2] ?? 0) - (ring[q * 2] ?? 0) || (ring[p * 2 + 1] ?? 0) - (ring[q * 2 + 1] ?? 0),
+  );
+  const chain = (list: number[]): number[] => {
+    const out: number[] = [];
+    for (const p of list) {
+      while (
+        out.length >= 2 &&
+        turn(ring, out[out.length - 2] ?? 0, out[out.length - 1] ?? 0, p) <= 0
+      ) {
+        out.pop();
+      }
+      out.push(p);
+    }
+    out.pop();
+    return out;
+  };
+  return pick(ring, [...chain(points), ...chain(points.toReversed())]);
+}
+
+/**
+ * A simple polygon as convex pieces: ear clipping, then neighbouring
+ * triangles merged while the union stays convex (Hertel–Mehlhorn). A ring
+ * that won't clip (it crosses itself) gives its convex hull for what's left.
+ */
+export function convexPieces(input: Ring): Ring[] {
+  let ring = trim(input);
+  if (ring.length < 6) {
+    return [];
+  }
+  if (signedArea(ring) < 0) {
+    ring = pick(
+      ring,
+      Array.from({ length: ring.length / 2 }, (_, i) => ring.length / 2 - 1 - i),
+    );
+  }
+  const n = ring.length / 2;
+  const all = Array.from({ length: n }, (_, i) => i);
+  if (convexLoop(ring, all)) {
+    return [ring];
+  }
+  const { triangles, rest } = triangulate(ring);
+  const pieces = triangles;
+  const owner = new Map<number, number>();
+  const own = (p: number): void => {
+    const loop = pieces[p] ?? [];
+    loop.forEach((a, k) => owner.set(a * n + (loop[(k + 1) % loop.length] ?? 0), p));
+  };
+  pieces.forEach((_, p) => {
+    own(p);
+  });
+  for (let merged = true; merged;) {
+    merged = false;
+    for (let p = 0; p < pieces.length; p++) {
+      const loop = pieces[p] ?? [];
+      for (let k = 0; k < loop.length && !merged; k++) {
+        const a = loop[k] ?? 0;
+        const b = loop[(k + 1) % loop.length] ?? 0;
+        const q = owner.get(b * n + a);
+        if (q === undefined || q === p) {
+          continue;
+        }
+        const other = pieces[q] ?? [];
+        const at = other.indexOf(b);
+        // p from b round to a, then q's vertices strictly between a and b.
+        const fromB = [...loop.slice(k + 1), ...loop.slice(0, k + 1)];
+        const between = [...other.slice(at + 1), ...other.slice(0, at)].slice(1);
+        const union = [...fromB, ...between];
+        if (convexLoop(ring, union)) {
+          pieces[p] = union;
+          pieces[q] = [];
+          owner.delete(a * n + b);
+          owner.delete(b * n + a);
+          own(p);
+          merged = true;
+        }
+      }
+    }
+  }
+  const out = pieces.filter((loop) => loop.length >= 3).map((loop) => pick(ring, loop));
+  if (rest.length >= 3) {
+    out.push(hull(pick(ring, rest)));
+  }
+  return out;
+}
+
+/** Road Lab's pavements (streets, bends, transitions and junctions) as convex pieces in city coordinates. */
+export function pavementPieces(roads: Layout): PavementPiece[] {
+  const city = (pavement: readonly { x: number; y: number }[]): Ring =>
+    pavement.flatMap((p) => {
+      const q = fromRoadLab(p);
+      return [q.x, q.y];
+    });
+  return [
+    ...roads.streets.flatMap((street, road) =>
+      convexPieces(city(street.pavement)).map((ring) => ({ ring, road, node: -1 })),
+    ),
+    ...[...roads.bends, ...roads.transitions, ...roads.junctions].flatMap(({ node, pavement }) =>
+      convexPieces(city(pavement)).map((ring) => ({ ring, road: -1, node })),
+    ),
+  ];
+}
+
+/** Shortest distance between two rings that don't overlap. */
+function ringGap(p: Ring, q: Ring): number {
+  let d2 = Infinity;
+  const one = (a: Ring, b: Ring): void => {
+    const n = b.length / 2;
+    for (let k = 0; k < a.length; k += 2) {
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        const hit = projectToSegment(
+          a[k] ?? 0,
+          a[k + 1] ?? 0,
+          b[i * 2] ?? 0,
+          b[i * 2 + 1] ?? 0,
+          b[j * 2] ?? 0,
+          b[j * 2 + 1] ?? 0,
+        );
+        d2 = Math.min(d2, hit.d2);
+      }
+    }
+  };
+  one(p, q);
+  one(q, p);
+  return Math.sqrt(d2);
 }
 
 /** Cuts `ring` so it no longer overlaps convex `other`, keeping the anchor's side. */
@@ -200,19 +417,24 @@ export interface LotOptions {
 }
 
 /**
- * Cuts lots for the blocks in `built` (face indices). Returns them in a
- * fixed order: by street kind, then edge, then position.
+ * Cuts lots for the blocks in `built` (face indices), clear of `pavements`
+ * (convex pieces, see pavementPieces). Returns them in a fixed order: by
+ * street kind, then edge, then position.
  */
 export function cutLots(
   rng: RngState,
   city: Pick<City, 'nodes' | 'edges' | 'size'>,
+  pavements: readonly PavementPiece[],
   faces: readonly Face[],
   built: readonly number[],
   f: Fields,
   options: LotOptions,
 ): LotDraft[] {
   const { nodes, edges } = city;
-  const obstacles = streetObstacles(nodes, edges, city.size);
+  const obstacles = new Obstacles(city.size);
+  for (const piece of pavements) {
+    obstacles.add(piece.ring, piece);
+  }
   const sides: { h: number; block: number }[] = [];
   for (const b of built) {
     for (const h of faces[b]?.halfEdges ?? []) {
@@ -240,7 +462,7 @@ export function cutLots(
     // The block is on the left of the half-edge.
     const nx = -uy;
     const ny = ux;
-    const w = halfWidth(edges, e) + KERB;
+    const w = halfWidth(edges, e);
     const mid = options.shape(ax + (bx - ax) / 2, ay + (by - ay) / 2, block);
     const count = Math.max(1, Math.round(len / mid.frontage));
     // Uneven cuts so a street isn't a row of equal plots.
@@ -256,19 +478,23 @@ export function cutLots(
       const px = ax + ux * sm;
       const py = ay + uy * sm;
       const depth = options.shape(px, py, block).depth * nextRange(rng, 0.85, 1.15);
-      const f0x = ax + ux * s0 + nx * w;
-      const f0y = ay + uy * s0 + ny * w;
-      const f1x = ax + ux * s1 + nx * w;
-      const f1y = ay + uy * s1 + ny * w;
+      // The front starts past the centre line and the road's pavement cuts
+      // it back, so it lands on the pavement wherever a bend or junction
+      // moved the road off the straight line.
+      const f0x = ax + ux * s0 - nx * w;
+      const f0y = ay + uy * s0 - ny * w;
+      const f1x = ax + ux * s1 - nx * w;
+      const f1y = ay + uy * s1 - ny * w;
+      const back = 2 * w + depth;
       let ring: Ring | undefined = [
         f0x,
         f0y,
         f1x,
         f1y,
-        f1x + nx * depth,
-        f1y + ny * depth,
-        f0x + nx * depth,
-        f0y + ny * depth,
+        f1x + nx * back,
+        f1y + ny * back,
+        f0x + nx * back,
+        f0y + ny * back,
       ];
       const anchorX = px + nx * (w + 0.6);
       const anchorY = py + ny * (w + 0.6);
@@ -287,7 +513,7 @@ export function cutLots(
       if (ring.length < 6 || signedArea(ring) < MIN_AREA || width(ring) < MIN_WIDTH) {
         continue;
       }
-      if (!onBuildableLand(ring, f)) {
+      if (!onBuildableLand(ring, f) || !fronts(obstacles, ring, e, a, b)) {
         continue;
       }
       obstacles.add(ring);
@@ -295,6 +521,31 @@ export function cutLots(
     }
   }
   return lots;
+}
+
+/**
+ * True when the lot comes up to the pavement of edge `e` (from node `a` to
+ * `b`): its strip, or what Road Lab built at either end. A lot cut along
+ * the straight line near a wide bend can end up behind other lots instead.
+ */
+function fronts(obstacles: Obstacles, ring: Ring, e: number, a: number, b: number): boolean {
+  let found = false;
+  obstacles.near(
+    ring,
+    (id) => {
+      const piece = obstacles.pieces[id];
+      if (
+        !found &&
+        piece !== undefined &&
+        (piece.road === e || piece.node === a || piece.node === b) &&
+        ringGap(ring, piece.ring) <= FRONT_REACH
+      ) {
+        found = true;
+      }
+    },
+    FRONT_REACH,
+  );
+  return found;
 }
 
 function onBuildableLand(ring: Ring, f: Fields): boolean {

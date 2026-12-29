@@ -3,6 +3,7 @@ export * from './citizens.ts';
 export * from './bus-network.ts';
 export * from './commands.ts';
 export * from './depots.ts';
+export * from './lanes.ts';
 export * from './network.ts';
 export * from './router.ts';
 export * from './save.ts';

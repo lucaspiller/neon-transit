@@ -270,7 +270,7 @@ export function layAirportAccess(
     return;
   }
   // Through, not a bare edge: a major road may pass this close to the fence.
-  gate = through(g, f, fence, sx, sy, StreetKind.arterial);
+  gate = through(g, f, fence, sx, sy, StreetKind.sixLane);
   const onLoop = new Set(loop);
   // Only streets joined to the core count: a radial stub across the water
   // may be cut off and dropped later.
@@ -312,17 +312,17 @@ export function layAirportAccess(
       continue;
     }
     const nodes = drawRoad(g, f, line, {
-      kind: StreetKind.arterial,
+      kind: StreetKind.sixLane,
       maxBridge: MAX_BRIDGE,
       spacing: 50,
     });
     const first = nodes.find((v) => v >= 0);
     if (first !== undefined && first !== gate) {
-      through(g, f, first, g.x[gate] ?? 0, g.y[gate] ?? 0, StreetKind.arterial);
+      through(g, f, first, g.x[gate] ?? 0, g.y[gate] ?? 0, StreetKind.sixLane);
     }
     const last = [...nodes].reverse().find((v) => v >= 0);
     if (last !== undefined && last !== target) {
-      through(g, f, last, g.x[target] ?? 0, g.y[target] ?? 0, StreetKind.arterial);
+      through(g, f, last, g.x[target] ?? 0, g.y[target] ?? 0, StreetKind.sixLane);
     }
     // A road can stop short (a crossing it can't junction with); then try
     // the next street. Stubs left behind are cleared with the other strays.

@@ -1,5 +1,7 @@
 // yarn citycheck [--seeds 200] [--from 1] [--jobs N] [--check <id>] [--verbose]
 // Generates and validates many seeds in parallel: the plan's "test over 200 seeds".
+// Road Lab's rule breaks are listed by seed and by message, with the nodes and
+// roads they name in city coordinates; any one fails its seed.
 import { availableParallelism } from 'node:os';
 import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
@@ -12,6 +14,8 @@ const USAGE = 'yarn citycheck [--seeds 200] [--from 1] [--jobs N] [--check <id>]
 const PROBLEM_LIMIT = 5;
 const VERBOSE_PROBLEMS = 5;
 const FIRST_SEEDS = 5;
+/** Seeds shown per Road Lab message. */
+const EXAMPLES = 3;
 
 interface Job {
   readonly checks: readonly CityCheck[] | undefined;
@@ -119,6 +123,46 @@ function stats(values: readonly number[]): {
   };
 }
 
+/** "node 938 (1444, 1614), road 12 (1460, 1600)". */
+function formatPlaces(problem: CityProblem): string {
+  return (problem.places ?? [])
+    .map((p) => `${p.kind} ${String(p.id)} (${p.x.toFixed(0)}, ${p.y.toFixed(0)})`)
+    .join(', ');
+}
+
+const roadLabProblems = (result: SeedResult): CityProblem[] =>
+  result.problems.filter((p) => p.check === 'roadlab');
+
+/** Road Lab problems by seed, then by message with a few places each, most common first. */
+function roadLabReport(results: readonly SeedResult[]): string[] {
+  const counts = results.map((r) => `${String(r.seed)}:${String(roadLabProblems(r).length)}`);
+  const total = results.reduce((sum, r) => sum + roadLabProblems(r).length, 0);
+  const lines = [`Road Lab problems per seed (${String(total)} in all)`, `  ${counts.join(' ')}`];
+  const byMessage = new Map<string, { seed: number; problem: CityProblem }[]>();
+  for (const result of results) {
+    for (const problem of roadLabProblems(result)) {
+      const list = byMessage.get(problem.message) ?? [];
+      list.push({ seed: result.seed, problem });
+      byMessage.set(problem.message, list);
+    }
+  }
+  if (byMessage.size > 0) {
+    lines.push('Road Lab problems by message');
+  }
+  for (const [message, list] of [...byMessage].sort((a, b) => b[1].length - a[1].length)) {
+    const seeds = new Set(list.map((item) => item.seed));
+    lines.push(`  ${String(list.length)} in ${String(seeds.size)} seeds: ${message}`);
+    const shown = new Set<number>();
+    for (const { seed, problem } of list) {
+      if (!shown.has(seed) && shown.size < EXAMPLES) {
+        shown.add(seed);
+        lines.push(`    seed ${String(seed)}: ${formatPlaces(problem)}`);
+      }
+    }
+  }
+  return lines;
+}
+
 function formatProblem(problem: CityProblem): string {
   const at =
     problem.x === undefined || problem.y === undefined
@@ -197,14 +241,21 @@ async function main(args: string[]): Promise<void> {
     ['wall', `${(wall / 1000).toFixed(1)} s`],
   );
   const lines = [formatTable(rows)];
+  if (checks === undefined || checks.includes('roadlab')) {
+    lines.push(...roadLabReport(ran));
+  }
   if (values.verbose) {
     for (const result of failing) {
       lines.push(`seed ${String(result.seed)}`);
       if (result.crash !== undefined) {
         lines.push(`  crash: ${result.crash}`);
       }
-      lines.push(...result.problems.slice(0, VERBOSE_PROBLEMS).map(formatProblem));
-      if (result.problems.length > VERBOSE_PROBLEMS) {
+      // Every Road Lab problem, then the first few of the rest.
+      const roadLab = roadLabProblems(result).sort((a, b) => a.message.localeCompare(b.message));
+      lines.push(...roadLab.map((p) => `  roadlab: ${p.message} ${formatPlaces(p)}`));
+      const others = result.problems.filter((p) => p.check !== 'roadlab');
+      lines.push(...others.slice(0, VERBOSE_PROBLEMS).map(formatProblem));
+      if (others.length > VERBOSE_PROBLEMS) {
         lines.push(`  ...`);
       }
     }

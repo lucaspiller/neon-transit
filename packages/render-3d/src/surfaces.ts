@@ -1,23 +1,20 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
-import type { Node, Texture } from 'three/webgpu';
-import { MeshStandardNodeMaterial } from 'three/webgpu';
+import type { Node, Texture, UniformNode } from 'three/webgpu';
+import { DoubleSide, MeshStandardNodeMaterial } from 'three/webgpu';
 import {
-  abs,
   attribute,
   float,
-  fract,
-  max,
   mix,
   mx_noise_float,
   positionWorld,
   smoothstep,
   step,
   texture,
-  uv,
+  uniform,
   vec2,
   vec3,
 } from 'three/tsl';
-import { srgb } from '@neon-transit/assets';
+import { MATERIALS, srgb } from '@neon-transit/assets';
 
 /**
  * Materials for the parts of the city that aren't assets: the ground, the
@@ -44,6 +41,11 @@ export interface StreetLight {
   readonly cars: Vec3Node;
   /** Metres above the ground under this point. */
   readonly aboveGround: Float;
+  /**
+   * 1 by day, for looking at the roads: no lamp or car light, dry roads,
+   * and plain daytime colours. 0 at night.
+   */
+  readonly day: UniformNode<'float', number>;
 }
 
 /**
@@ -58,8 +60,17 @@ export function streetLight(
   const p = vec2(positionWorld.x, positionWorld.z.negate()).div(citySize);
   const sample = texture(map, p);
   const inside = step(0, p.x).mul(step(p.x, 1)).mul(step(0, p.y)).mul(step(p.y, 1));
-  const lamps = sample.rgb.mul(inside);
-  return { light: lamps.add(cars), lamps, cars, aboveGround: positionWorld.y.sub(sample.a) };
+  const day = uniform(0);
+  const night = float(1).sub(day);
+  const lamps = sample.rgb.mul(inside).mul(night);
+  const carLight = cars.mul(night);
+  return {
+    light: lamps.add(carLight),
+    lamps,
+    cars: carLight,
+    aboveGround: positionWorld.y.sub(sample.a),
+    day,
+  };
 }
 
 /**
@@ -83,7 +94,7 @@ export function groundMaterial(lit: StreetLight): MeshStandardNodeMaterial {
   const patch = groundNoise(0.02, 1.7).mul(0.5).add(0.5);
   const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
   const base: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
-  material.colorNode = base.mul(grit);
+  material.colorNode = mix(base, vec3(...srgb(0x6f7a5c)), lit.day).mul(grit);
   material.emissiveNode = base
     .mul(grit)
     .mul(GROUND_GAIN)
@@ -107,52 +118,48 @@ export function waterMaterial(): MeshStandardNodeMaterial {
   return material;
 }
 
+/** Each of Road Lab's coats by night (dark and wet) and by day; others draw as pavement. */
+const COATS: Readonly<Record<string, { night: number; day: number }>> = {
+  deck: { night: 0x2a2826, day: 0x8a8782 },
+  piers: { night: 0x24221f, day: 0x7a7670 },
+  pavement: { night: 0x24242a, day: 0x9a9a94 },
+  asphalt: { night: 0x0f1013, day: 0x45484e },
+  reservation: { night: 0x141c12, day: 0x5f7a4a },
+  kerbs: { night: 0x3a3a40, day: 0xc4c4bc },
+  markings: { night: 0x8a8a80, day: 0xf2f2ea },
+};
+
 /**
- * Wet asphalt with markings, from the street attribute (half width, kind,
- * bridge) and uv (metres along, -1 to 1 across). Junctions (kind -1) stay plain.
+ * One of Road Lab's road coats (see roads.ts): its colour, darkened on walls
+ * by the `shade` attribute, lit by lamps and car lights like the ground.
+ * Asphalt and paint get puddles at night.
  */
-export function streetMaterial(lit: StreetLight): MeshStandardNodeMaterial {
+export function roadMaterial(lit: StreetLight, coat: string): MeshStandardNodeMaterial {
   const material = new MeshStandardNodeMaterial();
-  const s = attribute('street', 'vec3');
-  const halfWidth = s.x;
-  const kind = s.y;
-  const p = uv();
-  const across = p.y.mul(halfWidth);
-  const fromEdge = halfWidth.sub(abs(across));
-  const isRoad = step(-0.5, kind);
-  const marked = step(0.5, kind).mul(isRoad);
-
-  const puddles = smoothstep(0.15, 0.55, groundNoise(0.09, 2.2));
-  const asphalt = vec3(...srgb(0x0f1013)).mul(groundNoise(1.3, 5.5).mul(0.12).add(1));
-  // A pale kerb line and a strip of pavement-coloured gutter.
-  const kerb = step(fromEdge, 0.25).mul(isRoad);
-  const gutter = step(fromEdge, 1.2).mul(isRoad).sub(kerb).max(0);
-  // Dashed centre line on streets and up; avenues and wider get edge lines too.
-  const dash = step(fract(p.x.div(7)), 0.45);
-  const centre = step(abs(across), 0.09).mul(dash).mul(marked);
-  const edgeLine = step(abs(fromEdge.sub(1.5)), 0.08)
-    .mul(step(1.5, kind))
-    .mul(isRoad);
-  const paint = max(centre, edgeLine).mul(float(1).sub(puddles.mul(0.4)));
-
-  let color: Vec3Node = asphalt;
-  color = mix(color, vec3(...srgb(0x24242a)), gutter);
-  color = mix(color, vec3(...srgb(0x3a3a40)), kerb);
-  color = mix(color, vec3(...srgb(0x8a8a80)), paint);
-  const albedo = color.mul(float(1).sub(puddles.mul(0.35)));
+  const colors = COATS[coat] ?? COATS['pavement'] ?? { night: 0, day: 0 };
+  const shade = attribute('shade', 'float');
+  const wet = coat === 'asphalt' || coat === 'markings' ? 1 : 0;
+  const puddles = smoothstep(0.15, 0.55, groundNoise(0.09, 2.2))
+    .mul(float(1).sub(lit.day))
+    .mul(wet);
+  const grain = groundNoise(1.3, 5.5).mul(0.12).add(1);
+  const color = mix(vec3(...srgb(colors.night)), vec3(...srgb(colors.day)), lit.day).mul(grain);
+  const albedo = color.mul(shade).mul(float(1).sub(puddles.mul(0.35)));
   material.colorNode = albedo;
   // Puddles throw a little more of the lamp back, as a sheen.
   material.emissiveNode = albedo
     .mul(GROUND_GAIN)
     .add(puddles.mul(0.15).add(GROUND_FLOOR))
     .mul(lit.light);
-  material.roughnessNode = mix(float(0.42), float(0.05), puddles).add(paint.mul(0.2));
+  material.roughnessNode = mix(float(coat === 'markings' ? 0.6 : 0.42), float(0.05), puddles);
   material.metalnessNode = mix(float(0.05), float(0.35), puddles);
-  material.polygonOffset = true;
-  material.polygonOffsetFactor = -1;
-  material.polygonOffsetUnits = -2;
+  // Road Lab's slabs don't keep one winding, so both sides draw and light.
+  material.side = DoubleSide;
   return material;
 }
+
+/** How much of their own glow buildings keep by day. */
+const DAY_GLOW = 0.15;
 
 /** Materials whose surfaces stand in the street and catch lamp light near the ground. */
 const WALLS: readonly MaterialName[] = [
@@ -177,9 +184,14 @@ export function lightBuildings(
   const fade = smoothstep(WALL_REACH, 0, lit.aboveGround);
   const carFade = smoothstep(CAR_WALL_REACH, 0, lit.aboveGround);
   const light = lit.lamps.mul(fade).add(lit.cars.mul(carFade));
-  for (const name of WALLS) {
+  // By day lit windows and signs fade to a hint, as they would in sunlight.
+  const glow = mix(float(1), float(DAY_GLOW), lit.day);
+  for (const name of MATERIALS) {
     const { material, nodes } = materials[name];
-    material.emissiveNode = nodes.emissive.add(nodes.color.mul(light).mul(WALL_GAIN));
+    const own = nodes.emissive.mul(glow);
+    material.emissiveNode = WALLS.includes(name)
+      ? own.add(nodes.color.mul(light).mul(WALL_GAIN))
+      : own;
   }
 }
 

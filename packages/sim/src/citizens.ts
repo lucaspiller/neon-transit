@@ -8,6 +8,7 @@ import {
 } from './tuning.ts';
 import type { ZoneUse, Zones } from './zones.ts';
 import { pickLot } from './zones.ts';
+import { exp } from './exp.ts';
 
 /** What a citizen is doing. Stored in Citizens.phase. */
 export const Phase = {
@@ -98,8 +99,13 @@ export const CITIZEN_FIELDS = {
   node: Int32Array,
   /** Directed edge they're on, or -1. */
   edge: Int32Array,
-  /** Metres along it. */
+  /**
+   * Metres along it. Driving, metres into its lane (see lanes.ts): negative
+   * while still on the connector through the junction from `from`.
+   */
   along: Float64Array,
+  /** Driving: the directed edge they came off onto `edge`, or -1 from the kerb. */
+  from: Int32Array,
   /** Ticks waited to get onto a full segment. */
   wait: Int32Array,
   /** Ticks left at a signal. */
@@ -187,7 +193,7 @@ export function populate(city: City, zones: Zones, rng: RngState, population: nu
       for (let z = 0; z < zones.count; z++) {
         const to = zones.centre(z);
         const d = Math.hypot(to.x - from.x, to.y - from.y);
-        sum += (use.total[z] ?? 0) * Math.exp(-d / scale);
+        sum += (use.total[z] ?? 0) * exp(-d / scale);
         cumulative[z] = sum;
       }
       gravity.set(key, cumulative);
@@ -202,6 +208,7 @@ export function populate(city: City, zones: Zones, rng: RngState, population: nu
     citizens.dest[c] = home;
     citizens.after[c] = home;
     citizens.edge[c] = -1;
+    citizens.from[c] = -1;
     citizens.work[c] = -1;
     citizens.workDay[c] = -1;
     citizens.errandDay[c] = -1;

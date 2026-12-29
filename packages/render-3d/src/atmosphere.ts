@@ -30,6 +30,11 @@ import {
 const ZENITH = new Color(0x0e1222).multiplyScalar(1.5);
 /** At the horizon, where the glow piles up: lighter cool grey. */
 const HORIZON = new Color(0x3a4258).multiplyScalar(1.5);
+/** By day: a pale blue sky, whiter at the horizon. */
+const DAY_ZENITH = new Color(0x6f9fd8);
+const DAY_HORIZON = new Color(0xd4dee8);
+/** Day haze, as a share of the night's: the distance stays clear. */
+const DAY_HAZE = 0.25;
 /** Hemisphere fill: cool grey from the sky, a dimmer bounce off the streets. */
 const FILL_SKY = new Color(0x7480a0);
 const FILL_GROUND = new Color(0x2a2e3a);
@@ -48,6 +53,8 @@ export interface SkyGlow {
   readonly fill: HemisphereLight;
   /** 0 is a black sky and no fill; 1 the tuned look. */
   setStrength(strength: number): void;
+  /** A daytime sky and haze instead of the night's glow. */
+  setDay(on: boolean): void;
 }
 
 function vec3Of(color: Color): Node<'vec3'> {
@@ -57,10 +64,14 @@ function vec3Of(color: Color): Node<'vec3'> {
 /** Sets the scene's background and fog, and returns the fill light to add. */
 export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const glow = uniform(strength);
+  const day = uniform(0);
   const zenith = vec3Of(ZENITH);
   const horizon = vec3Of(HORIZON);
-  const skyAt = (up: Node<'float'>): Node<'vec3'> =>
-    mix(horizon, zenith, smoothstep(0, 0.55, up)).mul(glow);
+  const skyAt = (up: Node<'float'>): Node<'vec3'> => {
+    const blend = smoothstep(0, 0.55, up);
+    const night = mix(horizon, zenith, blend).mul(glow);
+    return mix(night, mix(vec3Of(DAY_HORIZON), vec3Of(DAY_ZENITH), blend), day);
+  };
 
   scene.backgroundNode = skyAt(positionWorldDirection.y);
 
@@ -77,16 +88,29 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const rise = b.sub(a);
   const level = abs(rise).lessThan(1);
   const mean = select(level, ea, ea.sub(eb).mul(FOG_SCALE_HEIGHT).div(rise));
-  const depth = mean.mul(FOG_GROUND).add(FOG_THIN).mul(distance).mul(glow.sqrt());
+  const haze = mix(glow.sqrt(), float(DAY_HAZE), day);
+  const depth = mean.mul(FOG_GROUND).add(FOG_THIN).mul(distance).mul(haze);
   const amount = float(1).sub(exp(depth.negate()));
   scene.fogNode = fog(skyAt(toFragment.normalize().y), amount);
 
   const fill = new HemisphereLight(FILL_SKY, FILL_GROUND, FILL_INTENSITY * strength);
+  let shown = strength;
+  let daytime = false;
+  const update = (): void => {
+    // By day the view's sun and sky light take over the fill.
+    fill.intensity = daytime ? 0 : FILL_INTENSITY * shown;
+  };
   return {
     fill,
     setStrength(next) {
+      shown = next;
       glow.value = next;
-      fill.intensity = FILL_INTENSITY * next;
+      update();
+    },
+    setDay(on) {
+      daytime = on;
+      day.value = on ? 1 : 0;
+      update();
     },
   };
 }

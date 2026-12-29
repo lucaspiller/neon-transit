@@ -34,15 +34,6 @@ export const CAR_SPEED: Readonly<Record<StreetKind, number>> = {
   3: 12.5 * MOVEMENT_SPEED,
   4: 15.3 * MOVEMENT_SPEED,
 };
-/** Lanes in each direction by street kind. */
-export const LANES: Readonly<Record<StreetKind, number>> = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 2 };
-/** Cars drive this far right of the centre line, or half the half-width on narrow streets. */
-export const CAR_LANE_OFFSET = 1.8;
-/**
- * On two-lane streets the second file of drawn cars is this much further
- * toward the kerb than the first: a car's width (1.85 m at most) plus a gap.
- */
-export const KERB_FILE_SHIFT = 2.8;
 /** Metres of lane one queued car takes. Segment capacity = length × lanes / this. */
 export const JAM_SPACING = 7.5;
 /**

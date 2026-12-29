@@ -111,8 +111,17 @@ function wallsOnly(solid: { positions: number[]; shades: number[] }): void {
   solid.shades = shades;
 }
 
-/** Every chunk's coats, built. */
-export function buildRoads(city: City): RoadPiece[] {
+/**
+ * The city's roads as separate jobs, one per layer and chunk, so they can be
+ * built in any order or on other threads. Their pieces, put together in job
+ * order, are exactly what `buildRoads` gives.
+ */
+export interface RoadJobs {
+  readonly count: number;
+  build(job: number): RoadPiece[];
+}
+
+export function roadJobs(city: City): RoadJobs {
   const { network, layout } = cityRoads(city);
   // Each surface goes in the chunk its outline's middle falls in.
   const chunkOf = new Map<string, number>();
@@ -135,54 +144,67 @@ export function buildRoads(city: City): RoadPiece[] {
     }
   }
   const layered = layout.layers.size > 0;
-  const pieces: RoadPiece[] = [];
-  for (const level of layers(layout)) {
+  const levels = layers(layout);
+  const chunks = side * side;
+  const build = (job: number): RoadPiece[] => {
+    const level = levels[Math.floor(job / chunks)] ?? 0;
+    const chunk = job % chunks;
     const field = elevation(network, layout, layered ? level : -1);
-    for (let chunk = 0; chunk < side * side; chunk++) {
-      const coats = draw(network, layout, layered ? level : undefined, (key) => {
-        return chunkOf.get(key) === chunk;
-      });
-      let flats = 0;
-      for (const coat of coats) {
-        const flat = (coat.top ?? 0) - (coat.base ?? 0) <= 1e-3;
-        if (flat) {
-          flats++;
-        }
-        const deck = coat.id === 'deck';
-        const fills = deck
-          ? coat.fills.filter((polygon) =>
-              polygon.some((p) => field.at(p) - field.ground(p) > DECK_GAP),
-            )
-          : coat.fills;
-        if (fills.length === 0 && coat.strokes.length === 0) {
-          continue;
-        }
-        const region = coatRegion({ ...coat, fills });
-        if (region.length === 0) {
-          continue;
-        }
-        const area = boundsOf(region.flat());
-        const { level: at, zone } = lifted(coat, flat ? flats * FLAT_LIFT : 0, field, area);
-        const solid = slab(region, at, zone);
-        if (deck) {
-          wallsOnly(solid);
-        }
-        const count = solid.positions.length / 3;
-        if (count === 0) {
-          continue;
-        }
-        const positions = new Float32Array(count * 3);
-        const shades = new Float32Array(count);
-        for (let v = 0; v < count; v++) {
-          // Road Lab (x, height, -north) to city (x, north, height).
-          positions[v * 3] = solid.positions[v * 3] ?? 0;
-          positions[v * 3 + 1] = -(solid.positions[v * 3 + 2] ?? 0);
-          positions[v * 3 + 2] = solid.positions[v * 3 + 1] ?? 0;
-          shades[v] = solid.shades[v * 3] ?? 1;
-        }
-        pieces.push({ coat: coat.id, chunk, positions, shades });
+    const pieces: RoadPiece[] = [];
+    const coats = draw(network, layout, layered ? level : undefined, (key) => {
+      return chunkOf.get(key) === chunk;
+    });
+    let flats = 0;
+    for (const coat of coats) {
+      const flat = (coat.top ?? 0) - (coat.base ?? 0) <= 1e-3;
+      if (flat) {
+        flats++;
       }
+      const deck = coat.id === 'deck';
+      const fills = deck
+        ? coat.fills.filter((polygon) =>
+            polygon.some((p) => field.at(p) - field.ground(p) > DECK_GAP),
+          )
+        : coat.fills;
+      if (fills.length === 0 && coat.strokes.length === 0) {
+        continue;
+      }
+      const region = coatRegion({ ...coat, fills });
+      if (region.length === 0) {
+        continue;
+      }
+      const area = boundsOf(region.flat());
+      const { level: at, zone } = lifted(coat, flat ? flats * FLAT_LIFT : 0, field, area);
+      const solid = slab(region, at, zone);
+      if (deck) {
+        wallsOnly(solid);
+      }
+      const count = solid.positions.length / 3;
+      if (count === 0) {
+        continue;
+      }
+      const positions = new Float32Array(count * 3);
+      const shades = new Float32Array(count);
+      for (let v = 0; v < count; v++) {
+        // Road Lab (x, height, -north) to city (x, north, height).
+        positions[v * 3] = solid.positions[v * 3] ?? 0;
+        positions[v * 3 + 1] = -(solid.positions[v * 3 + 2] ?? 0);
+        positions[v * 3 + 2] = solid.positions[v * 3 + 1] ?? 0;
+        shades[v] = solid.shades[v * 3] ?? 1;
+      }
+      pieces.push({ coat: coat.id, chunk, positions, shades });
     }
+    return pieces;
+  };
+  return { count: levels.length * chunks, build };
+}
+
+/** Every chunk's coats, built. */
+export function buildRoads(city: City): RoadPiece[] {
+  const jobs = roadJobs(city);
+  const pieces: RoadPiece[] = [];
+  for (let job = 0; job < jobs.count; job++) {
+    pieces.push(...jobs.build(job));
   }
   return pieces;
 }

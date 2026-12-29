@@ -505,8 +505,12 @@ export interface Surface {
 }
 
 type Surfaced = Pick<Layout, 'samples' | 'streets' | 'bends' | 'transitions' | 'junctions'>;
-export const roadKey = (road: number): string => `road:${String(road)}`;
-export const nodeKey = (node: number): string => `node:${String(node)}`;
+// Made once per number: drawing a city in chunks asks for every key once per chunk, and a
+// string seen before is quicker to look up.
+const roadKeys: string[] = [];
+const nodeKeys: string[] = [];
+export const roadKey = (road: number): string => (roadKeys[road] ??= `road:${String(road)}`);
+export const nodeKey = (node: number): string => (nodeKeys[node] ??= `node:${String(node)}`);
 
 interface Surfaces {
   lines: Profile[];
@@ -717,18 +721,35 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
   }
   // Per layer, the nearest sweep decides; across layers the top surface wins.
   // The best sweep per layer, reused by every lookup: a map per lookup cost more than the lookup.
+  // Each layer keeps its winner (a piece and where along it, or a pad) and only the winners'
+  // heights are worked out, once the lookup has seen every candidate.
   const count = 1 + Math.max(0, ...list.map((surface) => layerOf(surface.key)));
   const bestD = new Float64Array(count);
-  const bestH = new Float64Array(count);
   const bestOn = new Uint8Array(count);
-  const consider = (own: number, d: number, on: boolean, h: () => number): void => {
+  const bestWho = new Int32Array(count);
+  const bestU = new Float64Array(count);
+  // The pieces as plain numbers: start, direction, squared length, reach and layer.
+  const pieces = new Float64Array(segments.length * 7);
+  for (const [i, { a, b, surface, layer: own }] of segments.entries()) {
+    const dx = b.p.x - a.p.x;
+    const dy = b.p.y - a.p.y;
+    pieces.set([a.p.x, a.p.y, dx, dy, dx * dx + dy * dy || 1, surface.limit + 0.05, own], i * 7);
+  }
+  const consider = (own: number, d: number, on: boolean, who: number, u: number): void => {
     const was = bestOn[own] === 1;
-    const current = required(bestD[own]);
+    const current = bestD[own] ?? 0;
     if ((on && !was) || (on === was && d < current)) {
       bestD[own] = d;
-      bestH[own] = h();
+      bestWho[own] = who;
+      bestU[own] = u;
       bestOn[own] = on ? 1 : 0;
     }
+  };
+  const heightOf = (own: number, p: Point): number => {
+    const who = bestWho[own] ?? 0;
+    if (who < 0) return heightOn(required(pads[-who - 1]).surface, p);
+    const { a, b, surface } = required(segments[who]);
+    return surface.height(a.s + (b.s - a.s) * (bestU[own] ?? 0));
   };
   // Meshes ask for the same corners many times, once per triangle and wall that shares them.
   // Keyed by the point to the millimetre, as one number: exact within 67 km of the origin.
@@ -752,21 +773,23 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
       const { surface, box, layer: own } = required(pads[index]);
       if (!inBox(p, box)) continue;
       const d = inside(p, surface.pavement) ? 0 : edgeDistance(p, surface.pavement);
-      consider(own, d, d <= 0.05, () => heightOn(surface, p));
+      consider(own, d, d <= 0.05, -index - 1, 0);
     }
-    const found = grid.get(cellKey(Math.floor(p.x / cell), Math.floor(p.y / cell)));
-    for (const index of found ?? []) {
-      const { a, b, surface, layer: own } = required(segments[index]);
-      const dx = b.p.x - a.p.x;
-      const dy = b.p.y - a.p.y;
-      const u = Math.max(
-        0,
-        Math.min(1, ((p.x - a.p.x) * dx + (p.y - a.p.y) * dy) / (dx * dx + dy * dy || 1)),
-      );
-      const d = Math.hypot(p.x - a.p.x - dx * u, p.y - a.p.y - dy * u);
-      // A road the point is on beats a nearer one it is only beside: the edge of a wide avenue
-      // can sit closer to a narrow slip's centre line than to its own.
-      consider(own, d, d <= surface.limit + 0.05, () => surface.height(a.s + (b.s - a.s) * u));
+    const found = grid.get(cellAt);
+    if (found !== undefined) {
+      const { x, y } = p;
+      for (const index of found) {
+        const at = index * 7;
+        const ax = pieces[at] ?? 0;
+        const ay = pieces[at + 1] ?? 0;
+        const dx = pieces[at + 2] ?? 0;
+        const dy = pieces[at + 3] ?? 0;
+        const u = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (pieces[at + 4] ?? 1)));
+        const d = Math.hypot(x - ax - dx * u, y - ay - dy * u);
+        // A road the point is on beats a nearer one it is only beside: the edge of a wide avenue
+        // can sit closer to a narrow slip's centre line than to its own.
+        consider(pieces[at + 6] ?? 0, d, d <= (pieces[at + 5] ?? 0), index, u);
+      }
     }
     let top: number | undefined;
     let near: number | undefined;
@@ -774,7 +797,7 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
     for (let own = 0; own < count; own++) {
       const d = required(bestD[own]);
       if (d === Infinity) continue;
-      const h = required(bestH[own]);
+      const h = heightOf(own, p);
       if (bestOn[own] === 1 && (top === undefined || h > top)) top = h;
       if (d < nearest) {
         nearest = d;
@@ -940,8 +963,9 @@ export function piers(graph: Network, layout: Layout, keep: (road: number) => bo
 // Distance from a point to a polygon's outline.
 function edgeDistance(p: Point, poly: readonly Point[]): number {
   let best = Infinity;
-  for (const [i, a] of poly.entries()) {
-    const b = required(poly[(i + 1) % poly.length]);
+  for (let i = 0; i < poly.length; i++) {
+    const a = required(poly[i]);
+    const b = required(poly[i + 1 === poly.length ? 0 : i + 1]);
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const u = Math.max(

@@ -27,13 +27,13 @@ import {
   Vector3,
 } from 'three/webgpu';
 import type { BuildingStats } from './buildings.ts';
-import { buildTiles } from './buildings.ts';
 import type { Lamp, Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
 import { buildLightMap } from './lightmap.ts';
 import type { RoadPiece } from './roads.ts';
-import { buildRoads, ROAD_CHUNK, roadNormals } from './roads.ts';
+import { ROAD_CHUNK, roadNormals } from './roads.ts';
+import { buildPartsInWorkers } from './parts.ts';
 import type { MeshStandardNodeMaterial } from 'three/webgpu';
 import {
   groundMaterial,
@@ -42,7 +42,6 @@ import {
   streetLight,
   waterMaterial,
 } from './surfaces.ts';
-import { buildTerrain } from './terrain.ts';
 
 /**
  * The whole city as a Three.js group: terrain, water, Road Lab's roads
@@ -146,12 +145,14 @@ function packMesh(build: AssetBuild, material: MaterialName): PackedMesh | undef
  * so pass a set made for this city with createMaterials(). `carLight` is
  * CarLights' node, for headlights on the road and walls.
  */
-export function createCityScene(
+export async function createCityScene(
   city: City,
   materials: Readonly<Record<MaterialName, AssetMaterial>>,
   carLight?: Node<'vec3'>,
-): CityScene {
+): Promise<CityScene> {
   const started = performance.now();
+  // The ground, buildings and roads take longest: other threads build them.
+  const parts = await buildPartsInWorkers(city);
   // Filled in once the lamps and buildings are placed; materials read it from the start.
   const lightTexture = new DataTexture(null, 1, 1, RGBAFormat, HalfFloatType);
   lightTexture.magFilter = LinearFilter;
@@ -172,7 +173,7 @@ export function createCityScene(
   };
 
   // Ground and water.
-  const terrain = buildTerrain(city);
+  const { terrain } = parts;
   const terrainGeometry = new BufferGeometry();
   terrainGeometry.setAttribute('position', new BufferAttribute(terrain.positions, 3));
   terrainGeometry.setAttribute('normal', new BufferAttribute(terrain.normals, 3));
@@ -198,7 +199,7 @@ export function createCityScene(
   const roadMaterials = new Map<string, MeshStandardNodeMaterial>();
   const blocks = new Map<string, RoadPiece[]>();
   const side = Math.ceil(city.size / ROAD_CHUNK);
-  for (const piece of buildRoads(city)) {
+  for (const piece of parts.roads) {
     const i = Math.floor((piece.chunk % side) / ROAD_BLOCK);
     const j = Math.floor(Math.floor(piece.chunk / side) / ROAD_BLOCK);
     const key = `${piece.coat}-${String(i)}-${String(j)}`;
@@ -237,9 +238,8 @@ export function createCityScene(
 
   // Buildings, one mesh per material per tile.
   const pools: Pool[] = [];
-  let tiles = 0;
-  const buildings = buildTiles(city, (tile) => {
-    tiles++;
+  const { buildings } = parts;
+  for (const tile of parts.tiles) {
     const group = new Group();
     group.name = `tile-${String(tile.ix)}-${String(tile.iy)}`;
     for (const [name, packed] of tile.meshes) {
@@ -253,7 +253,7 @@ export function createCityScene(
     }
     root.add(group);
     pools.push(...lightPools(tile.lights));
-  });
+  }
 
   // Street lamps: one instanced mesh per style, colour and material. Their
   // own materials, so they stay solid when the buildings go see-through.
@@ -314,7 +314,7 @@ export function createCityScene(
 
   const stats: CitySceneStats = {
     buildings,
-    tiles,
+    tiles: parts.tiles.length,
     lamps: lamps.length,
     pools: pools.length,
     lightMapMs,

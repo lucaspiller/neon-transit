@@ -305,7 +305,7 @@ async function start(): Promise<void> {
   await view3d.init();
   const loadStarted = performance.now();
   const { city, generateMs } = await loadCity();
-  const built = view3d.setCity(city);
+  const built = await view3d.setCity(city);
   const loadMs = Math.round(performance.now() - loadStarted);
   if (trafficParam > 0) {
     traffic = new FakeTraffic(city, trafficParam, city.seed);

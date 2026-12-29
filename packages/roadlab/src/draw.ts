@@ -500,39 +500,146 @@ export function layers(result: Layout): number[] {
   return [0, ...new Set(result.layers.values())].sort((a, b) => a - b);
 }
 
-// `only` keeps some surfaces, by key: a node drag redraws just the ones the node moves.
+// Where each road's and node's pieces sit in the layout's and network's lists, so drawing a few
+// keys finds them without walking the whole city.
+interface Members {
+  readonly graph: Network;
+  readonly bends: ReadonlyMap<number, number[]>;
+  readonly transitions: ReadonlyMap<number, number[]>;
+  readonly junctions: ReadonlyMap<number, number[]>;
+  readonly lanes: ReadonlyMap<number, number[]>;
+  readonly crossings: ReadonlyMap<number, number[]>;
+  readonly links: ReadonlyMap<number, number[]>;
+}
+
+const memberCache = new WeakMap<Layout, Members>();
+
+function membersOf(graph: Network, result: Layout): Members {
+  const cached = memberCache.get(result);
+  if (cached?.graph === graph) return cached;
+  const byKey = <T>(list: readonly T[], key: (item: T) => number): Map<number, number[]> => {
+    const map = new Map<number, number[]>();
+    for (const [i, item] of list.entries()) {
+      const k = key(item);
+      const found = map.get(k);
+      if (found === undefined) map.set(k, [i]);
+      else found.push(i);
+    }
+    return map;
+  };
+  const members: Members = {
+    graph,
+    bends: byKey(result.bends, ({ node }) => node),
+    transitions: byKey(result.transitions, ({ node }) => node),
+    junctions: byKey(result.junctions, ({ node }) => node),
+    lanes: byKey(graph.tramLanes, ({ road }) => road),
+    crossings: byKey(result.crossings, ({ road }) => road),
+    links: byKey(graph.tramLinks, ({ a }) => a.road),
+  };
+  memberCache.set(result, members);
+  return members;
+}
+
+// The items of `list` at the positions `map` gives for each of `ids`, in list order.
+function picked<T>(list: readonly T[], map: ReadonlyMap<number, number[]>, ids: number[]): T[] {
+  return ids
+    .flatMap((id) => map.get(id) ?? [])
+    .sort((a, b) => a - b)
+    .map((i) => required(list[i]));
+}
+
+// The number in a key made by `roadKey` or `nodeKey`, or undefined for another kind.
+function keyNumber(key: string, kind: 'road:' | 'node:'): number | undefined {
+  if (!key.startsWith(kind)) return undefined;
+  const n = Number(key.slice(kind.length));
+  return Number.isInteger(n) ? n : undefined;
+}
+
+// `only` keeps some surfaces, by key: a node drag redraws just the ones the node moves. Given as
+// a set, only those keys are looked at, so a few surfaces of a big city draw quickly.
 export function draw(
   graph: Network,
   result: Layout,
   layer?: number,
-  only?: (key: string) => boolean,
+  only?: ((key: string) => boolean) | ReadonlySet<string>,
 ): Coat[] {
+  const keep =
+    only === undefined || typeof only === 'function'
+      ? only
+      : (key: string): boolean => only.has(key);
   const inLayer = (key: string): boolean =>
-    (layer === undefined || (result.layers.get(key) ?? 0) === layer) && (only?.(key) ?? true);
+    (layer === undefined || (result.layers.get(key) ?? 0) === layer) && (keep?.(key) ?? true);
   const onRoad = (road: number): boolean => inLayer(roadKey(road));
   const atNode = ({ node }: { node: number }): boolean => inLayer(nodeKey(node));
-  const roads = result.streets.filter(
-    (_, i) => required(graph.roads[i]).type !== 'rail' && onRoad(i),
-  );
-  const bendsHere = result.bends.filter(atNode);
-  const transitionsHere = result.transitions.filter(atNode);
+  // The roads and nodes drawn, each in order.
+  const roadIds: number[] = [];
+  let nodeIds: number[] | undefined;
+  if (only !== undefined && typeof only !== 'function') {
+    nodeIds = [];
+    for (const key of only) {
+      const road = keyNumber(key, 'road:');
+      if (road !== undefined && road < result.streets.length && onRoad(road)) roadIds.push(road);
+      const node = keyNumber(key, 'node:');
+      if (node !== undefined && inLayer(key)) nodeIds.push(node);
+    }
+    roadIds.sort((a, b) => a - b);
+  } else {
+    for (let i = 0; i < result.streets.length; i++) if (onRoad(i)) roadIds.push(i);
+  }
+  const members = nodeIds === undefined ? undefined : membersOf(graph, result);
+  const atNodes = <T extends { node: number }>(
+    list: readonly T[],
+    pick: (m: Members) => ReadonlyMap<number, number[]>,
+  ): T[] =>
+    members === undefined || nodeIds === undefined
+      ? list.filter(atNode)
+      : picked(list, pick(members), nodeIds);
+  const onRoads = <T>(
+    list: readonly T[],
+    pick: (m: Members) => ReadonlyMap<number, number[]>,
+    road: (item: T) => number,
+  ): T[] =>
+    members === undefined
+      ? list.filter((item) => onRoad(road(item)))
+      : picked(list, pick(members), roadIds);
+  const roads = roadIds
+    .filter((i) => required(graph.roads[i]).type !== 'rail')
+    .map((i) => required(result.streets[i]));
+  const bendsHere = atNodes(result.bends, (m) => m.bends);
+  const transitionsHere = atNodes(result.transitions, (m) => m.transitions);
   const roadBends = bendsHere.filter((bend) => bend.type !== 'rail');
-  const areas = [...roads, ...roadBends, ...transitionsHere, ...result.junctions.filter(atNode)];
-  const tracks = result.streets
-    .filter((_, i) => required(graph.roads[i]).type === 'rail' && onRoad(i))
+  const areas = [
+    ...roads,
+    ...roadBends,
+    ...transitionsHere,
+    ...atNodes(result.junctions, (m) => m.junctions),
+  ];
+  const tracks = roadIds
+    .filter((i) => required(graph.roads[i]).type === 'rail')
+    .map((i) => required(result.streets[i]))
     .concat(bendsHere.filter((bend) => bend.type === 'rail'));
-  const lanesHere = graph.tramLanes.filter((lane) => onRoad(lane.road));
-  const crossingsHere = result.crossings.filter((crossing) => onRoad(crossing.road));
+  const lanesHere = onRoads(
+    graph.tramLanes,
+    (m) => m.lanes,
+    ({ road }) => road,
+  );
+  const crossingsHere = onRoads(
+    result.crossings,
+    (m) => m.crossings,
+    ({ road }) => road,
+  );
   if (areas.length === 0 && tracks.length === 0) {
     return [];
   }
   const pavement = areas.map((a) => a.pavement);
-  const links = graph.tramLinks
-    .filter(({ a }) => onRoad(a.road))
-    .map((link) => ({
-      link,
-      geometry: trackConnection(graph, result, link),
-    }));
+  const links = onRoads(
+    graph.tramLinks,
+    (m) => m.links,
+    ({ a }) => a.road,
+  ).map((link) => ({
+    link,
+    geometry: trackConnection(graph, result, link),
+  }));
   // Orient the bed from lane to railway so the concrete always starts on the road side.
   const exits = links.flatMap(({ link: { a, b }, geometry: { rows } }) =>
     (a.lane === null) === (b.lane === null) ? [] : [a.lane === null ? reverseTrack(rows) : rows],
@@ -552,8 +659,8 @@ export function draw(
   });
   const laneRows = lanesHere.map((lane) => visibleLaneTrack(graph, result, lane));
   const reservation = [
-    ...graph.roads.flatMap(({ type }, i) =>
-      type === 'boulevard' && onRoad(i) ? [required(result.streets[i]).rows] : [],
+    ...roadIds.flatMap((i) =>
+      required(graph.roads[i]).type === 'boulevard' ? [required(result.streets[i]).rows] : [],
     ),
     ...roadBends.flatMap((bend) => (bend.type === 'boulevard' ? [bend.rows] : [])),
   ]
@@ -595,14 +702,15 @@ export function draw(
   const detailCuts = crossingsHere.length > 0 ? [...ballast, ...exitBeds] : exitBeds;
   const crossingBeds = crossingsHere.length > 0 ? ballast : [];
   const marks: Stroke[] = [
-    ...graph.roads.flatMap((road, i) =>
-      road.type === 'rail' || !onRoad(i)
+    ...roadIds.flatMap((i) => {
+      const road = required(graph.roads[i]);
+      return road.type === 'rail'
         ? []
         : markings(required(result.streets[i]), road.type, {
             curve: road.curve,
             samples: required(result.samples[i]),
-          }),
-    ),
+          });
+    }),
     ...roadBends.flatMap((bend, i) =>
       markings(bend, bend.type).map((stroke) => ({ ...stroke, group: `bend:${String(i)}` })),
     ),
@@ -694,7 +802,7 @@ export function draw(
     : [];
   return [
     coat('deck', '#7b8187', decks, [], undefined, [], { base: -deckDepth, top: 0 }),
-    coat('piers', '#6c7278', piers(graph, result, onRoad), [], undefined, [], {
+    coat('piers', '#6c7278', piers(graph, result, roadIds), [], undefined, [], {
       base: -1000,
       top: -deckDepth,
     }),

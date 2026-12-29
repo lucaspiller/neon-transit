@@ -922,12 +922,21 @@ export function layers(
 
 // Pier footprints under raised roads: a row every span or so, where there is room underneath and
 // nothing else in the way.
-export function piers(graph: Network, layout: Layout, keep: (road: number) => boolean): Point[][] {
+// `keep` picks the roads: a test for each, or the list of them in order.
+export function piers(
+  graph: Network,
+  layout: Layout,
+  keep: ((road: number) => boolean) | readonly number[],
+): Point[][] {
   const lift = elevation(graph, layout);
   if (!lift.raised) return [];
   const { list } = surfaces(graph, layout);
-  return layout.streets.flatMap((street, road) => {
-    if (!keep(road)) return [];
+  const roads =
+    typeof keep === 'function'
+      ? layout.streets.flatMap((_, road) => (keep(road) ? [road] : []))
+      : keep;
+  return roads.flatMap((road) => {
+    const street = required(layout.streets[road]);
     const type = required(graph.roads[road]).type;
     const rows = street.rows;
     const first = required(rows[0]);

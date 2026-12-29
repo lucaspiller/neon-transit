@@ -23,6 +23,14 @@ export interface Ground {
   heights: Float32Array;
 }
 
+// The ground mesh's size: its columns and rows of vertices.
+export function groundSize(terrain: Terrain): { cols: number; rows: number } {
+  return {
+    cols: Math.floor(((terrain.cols - 1) * terrain.spacing) / spacing) + 1,
+    rows: Math.floor(((terrain.rows - 1) * terrain.spacing) / spacing) + 1,
+  };
+}
+
 // The earthworked heights. `roads` are the height fields of each road layer, `paved` the outlines
 // of everything paved, so only the ground near them is looked at.
 export function earthworks(
@@ -30,16 +38,33 @@ export function earthworks(
   roads: readonly Elevation[],
   paved: readonly (readonly Point[])[],
 ): Ground {
+  const { cols, rows } = groundSize(terrain);
+  const heights = earthworkRows(terrain, roads, paved, 0, rows);
+  return { cols, rows, x0: terrain.x0, y0: terrain.y0, heights };
+}
+
+// The earthworked heights of rows `from` to `to` (not included) alone, row by row, the same as
+// `earthworks` gives for them: each row only looks a few rows either way, so the ground can be
+// worked out in bands side by side.
+export function earthworkRows(
+  terrain: Terrain,
+  roads: readonly Elevation[],
+  paved: readonly (readonly Point[])[],
+  from: number,
+  to: number,
+): Float32Array {
   const x0 = terrain.x0;
   const y0 = terrain.y0;
-  const cols = Math.floor(((terrain.cols - 1) * terrain.spacing) / spacing) + 1;
-  const rows = Math.floor(((terrain.rows - 1) * terrain.spacing) / spacing) + 1;
-  const natural = new Float32Array(cols * rows);
-  // How far each vertex is moved, and whether a road decided it (NaN: no road on it).
-  const shift = new Float32Array(cols * rows).fill(Number.NaN);
-  // 1 under a paved outline's box, 2 within the band of one: the rest is left as it is.
-  const near = new Uint8Array(cols * rows);
+  const { cols, rows } = groundSize(terrain);
   const reach = Math.ceil(band / spacing) + 2;
+  // The rows looked at: the band and as far as a bank reaches either side. `k` counts from `r0`.
+  const r0 = Math.max(0, from - reach);
+  const r1 = Math.min(rows, to + reach);
+  const natural = new Float32Array(cols * (r1 - r0));
+  // How far each vertex is moved, and whether a road decided it (NaN: no road on it).
+  const shift = new Float32Array(cols * (r1 - r0)).fill(Number.NaN);
+  // 1 under a paved outline's box, 2 within the band of one: the rest is left as it is.
+  const near = new Uint8Array(cols * (r1 - r0));
   for (const outline of paved) {
     let [minX, maxX, minY, maxY] = [Infinity, -Infinity, Infinity, -Infinity];
     for (const q of outline) {
@@ -52,46 +77,48 @@ export function earthworks(
     const i1 = Math.ceil((maxX - x0) / spacing);
     const j0 = Math.floor((minY - y0) / spacing);
     const j1 = Math.ceil((maxY - y0) / spacing);
-    for (let j = Math.max(0, j0 - reach); j <= Math.min(rows - 1, j1 + reach); j++) {
+    for (let j = Math.max(r0, j0 - reach); j <= Math.min(r1 - 1, j1 + reach); j++) {
       for (let i = Math.max(0, i0 - reach); i <= Math.min(cols - 1, i1 + reach); i++) {
-        const k = j * cols + i;
+        const k = (j - r0) * cols + i;
         const inside = i >= i0 && i <= i1 && j >= j0 && j <= j1;
         if (inside) near[k] = 1;
         else if (near[k] === 0) near[k] = 2;
       }
     }
   }
-  for (let j = 0; j < rows; j++) {
+  for (let j = r0; j < r1; j++) {
     for (let i = 0; i < cols; i++) {
+      const k = (j - r0) * cols + i;
       const p = { x: x0 + i * spacing, y: y0 + j * spacing };
       const h = groundAt(terrain, p);
-      natural[j * cols + i] = h;
-      if (near[j * cols + i] !== 1) continue;
+      natural[k] = h;
+      if (near[k] !== 1) continue;
       let road = Infinity;
       for (const field of roads) road = Math.min(road, field.surface(p) ?? Infinity);
       if (road === Infinity) continue;
       const gap = road - h;
       const weight =
         gap <= fillUp ? 1 : gap >= bridgeAt ? 0 : (bridgeAt - gap) / (bridgeAt - fillUp);
-      shift[j * cols + i] = weight * (road - under - h);
+      shift[k] = weight * (road - under - h);
     }
   }
   // Off the roads, the nearest road vertex's shift, fading out across the band.
-  const heights = Float32Array.from(natural);
-  for (let j = 0; j < rows; j++) {
+  const heights = natural.slice((from - r0) * cols, (to - r0) * cols);
+  for (let j = from; j < to; j++) {
     for (let i = 0; i < cols; i++) {
-      const k = j * cols + i;
+      const k = (j - r0) * cols + i;
+      const out = (j - from) * cols + i;
       if (near[k] === 0) continue;
       const own = required(shift[k]);
       if (!Number.isNaN(own)) {
-        heights[k] = required(natural[k]) + own;
+        heights[out] = required(natural[k]) + own;
         continue;
       }
       let best = Infinity;
       let moved = 0;
       for (let b = Math.max(0, j - reach); b <= Math.min(rows - 1, j + reach); b++) {
         for (let a = Math.max(0, i - reach); a <= Math.min(cols - 1, i + reach); a++) {
-          const s = required(shift[b * cols + a]);
+          const s = required(shift[(b - r0) * cols + a]);
           if (Number.isNaN(s)) continue;
           const d = Math.hypot(a - i, b - j) * spacing;
           if (d < best) {
@@ -102,11 +129,11 @@ export function earthworks(
       }
       // Vertices a cell from a road take its full shift, so no ground triangle spans a road edge
       // above the asphalt; then the bank slopes back.
-      const out = Math.max(0, best - 1.5 * spacing);
-      if (out < band) heights[k] = required(natural[k]) + moved * (1 - out / band);
+      const gone = Math.max(0, best - 1.5 * spacing);
+      if (gone < band) heights[out] = required(natural[k]) + moved * (1 - gone / band);
     }
   }
-  return { cols, rows, x0, y0, heights };
+  return heights;
 }
 
 const low = new THREE.Color('#1a2925');

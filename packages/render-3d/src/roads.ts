@@ -67,6 +67,51 @@ const boundsOf = (points: readonly Point[]): Bounds => {
 const meets = (a: Bounds, b: Bounds): boolean =>
   a.maxX >= b.minX && a.minX <= b.maxX && a.maxY >= b.minY && a.minY <= b.maxY;
 
+/** A field's sloped boxes by chunk-sized cell, so a coat checks the few near it. */
+type SlopedGrid = (area: Bounds) => Elevation['sloped'];
+
+function slopedGrid(field: Elevation): SlopedGrid {
+  const cells = new Map<number, number[]>();
+  const key = (x: number, y: number): number => x * 65_536 + y;
+  const range = (min: number, max: number): [number, number] => [
+    Math.floor(min / ROAD_CHUNK),
+    Math.floor(max / ROAD_CHUNK),
+  ];
+  for (const [i, box] of field.sloped.entries()) {
+    const [x0, x1] = range(box.minX, box.maxX);
+    const [y0, y1] = range(box.minY, box.maxY);
+    for (let x = x0; x <= x1; x++) {
+      for (let y = y0; y <= y1; y++) {
+        const found = cells.get(key(x, y));
+        if (found === undefined) {
+          cells.set(key(x, y), [i]);
+        } else {
+          found.push(i);
+        }
+      }
+    }
+  }
+  return (area) => {
+    const [x0, x1] = range(area.minX, area.maxX);
+    const [y0, y1] = range(area.minY, area.maxY);
+    const found = new Set<number>();
+    for (let x = x0; x <= x1; x++) {
+      for (let y = y0; y <= y1; y++) {
+        for (const i of cells.get(key(x, y)) ?? []) {
+          found.add(i);
+        }
+      }
+    }
+    // In the field's order, as a plain filter of them all would give.
+    return [...found]
+      .sort((a, b) => a - b)
+      .flatMap((i) => {
+        const box = field.sloped[i];
+        return box !== undefined && meets(box, area) ? [box] : [];
+      });
+  };
+}
+
 /**
  * A coat's level lifted onto the road heights, as Road Lab's `elevated` does,
  * but keeping only the sloped boxes that touch `area`.
@@ -75,6 +120,7 @@ function lifted(
   coat: Coat,
   lift: number,
   field: Elevation,
+  near: SlopedGrid,
   area: Bounds,
 ): { level: (p: Point) => readonly [number, number]; zone?: Zone } {
   const own = coatLevel(coat, lift);
@@ -83,9 +129,7 @@ function lifted(
   }
   const boxes = [
     ...(own.zone?.boxes.map((box) => ({ ...box, step: box.step ?? own.zone?.step ?? 2 })) ?? []),
-    ...field.sloped
-      .filter((box) => meets(box, area))
-      .map((box) => ({ ...box, step: Math.max(MIN_STEP, box.step ?? 6) })),
+    ...near(area).map((box) => ({ ...box, step: Math.max(MIN_STEP, box.step ?? 6) })),
   ];
   const level = (p: Point): readonly [number, number] => {
     const [base, top] = own.level(p);
@@ -146,14 +190,22 @@ export function roadJobs(city: City): RoadJobs {
   const layered = layout.layers.size > 0;
   const levels = layers(layout);
   const chunks = side * side;
+  const grids = new Map<number, SlopedGrid>();
+  const keysIn = Array.from({ length: chunks }, () => new Set<string>());
+  for (const [key, chunk] of chunkOf) {
+    keysIn[chunk]?.add(key);
+  }
   const build = (job: number): RoadPiece[] => {
     const level = levels[Math.floor(job / chunks)] ?? 0;
     const chunk = job % chunks;
     const field = elevation(network, layout, layered ? level : -1);
+    let near = grids.get(level);
+    if (near === undefined) {
+      near = slopedGrid(field);
+      grids.set(level, near);
+    }
     const pieces: RoadPiece[] = [];
-    const coats = draw(network, layout, layered ? level : undefined, (key) => {
-      return chunkOf.get(key) === chunk;
-    });
+    const coats = draw(network, layout, layered ? level : undefined, keysIn[chunk] ?? new Set());
     let flats = 0;
     for (const coat of coats) {
       const flat = (coat.top ?? 0) - (coat.base ?? 0) <= 1e-3;
@@ -174,7 +226,7 @@ export function roadJobs(city: City): RoadJobs {
         continue;
       }
       const area = boundsOf(region.flat());
-      const { level: at, zone } = lifted(coat, flat ? flats * FLAT_LIFT : 0, field, area);
+      const { level: at, zone } = lifted(coat, flat ? flats * FLAT_LIFT : 0, field, near, area);
       const solid = slab(region, at, zone);
       if (deck) {
         wallsOnly(solid);

@@ -26,7 +26,7 @@ scope.onmessage = ({ data }) => {
 function buffersOf(part: PartDone): ArrayBuffer[] {
   const views: ArrayBufferView[] = [];
   if (part.kind === 'terrain') {
-    const { positions, normals, uvs, index } = part.terrain;
+    const { positions, normals, uvs, index } = part.band;
     views.push(positions, normals, uvs, index);
   } else if (part.kind === 'tile') {
     for (const mesh of part.done.tile?.meshes.values() ?? []) {

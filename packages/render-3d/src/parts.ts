@@ -4,7 +4,7 @@ import { tileJobs, tileStats } from './buildings.ts';
 import type { RoadPiece } from './roads.ts';
 import { roadJobs } from './roads.ts';
 import type { TerrainMesh } from './terrain.ts';
-import { buildTerrain } from './terrain.ts';
+import { joinTerrain, terrainJobs } from './terrain.ts';
 
 /**
  * The slow parts of a city scene as plain data: the ground, the buildings and
@@ -21,8 +21,8 @@ export interface SceneParts {
 }
 
 /**
- * The jobs, numbered: the terrain first, as it is the longest, then each
- * building tile, then each road chunk.
+ * The jobs, numbered: each band of the terrain, then each building tile, then
+ * each road chunk.
  */
 export interface PartJobs {
   readonly count: number;
@@ -30,44 +30,46 @@ export interface PartJobs {
 }
 
 export type PartDone =
-  | { readonly kind: 'terrain'; readonly terrain: TerrainMesh }
+  | { readonly kind: 'terrain'; readonly band: TerrainMesh }
   | { readonly kind: 'tile'; readonly done: TileDone }
   | { readonly kind: 'roads'; readonly pieces: readonly RoadPiece[] };
 
 export function partJobs(city: City): PartJobs & { readonly buildings: number } {
+  const terrain = terrainJobs(city);
   const tiles = tileJobs(city);
   const roads = roadJobs(city);
   const build = (job: number): PartDone => {
-    if (job === 0) {
-      return { kind: 'terrain', terrain: buildTerrain(city) };
+    if (job < terrain.count) {
+      return { kind: 'terrain', band: terrain.build(job) };
     }
-    if (job <= tiles.count) {
-      return { kind: 'tile', done: tiles.build(job - 1) };
+    if (job < terrain.count + tiles.count) {
+      return { kind: 'tile', done: tiles.build(job - terrain.count) };
     }
-    return { kind: 'roads', pieces: roads.build(job - 1 - tiles.count) };
+    return { kind: 'roads', pieces: roads.build(job - terrain.count - tiles.count) };
   };
-  return { count: 1 + tiles.count + roads.count, buildings: tiles.buildings, build };
+  return {
+    count: terrain.count + tiles.count + roads.count,
+    buildings: tiles.buildings,
+    build,
+  };
 }
 
 /** Puts finished jobs, in job order, together into the scene's parts. */
 function assemble(buildings: number, done: readonly PartDone[]): SceneParts {
-  let terrain: TerrainMesh | undefined;
+  const bands: TerrainMesh[] = [];
   const tiles: TileDone[] = [];
   const roads: RoadPiece[] = [];
   for (const part of done) {
     if (part.kind === 'terrain') {
-      terrain = part.terrain;
+      bands.push(part.band);
     } else if (part.kind === 'tile') {
       tiles.push(part.done);
     } else {
       roads.push(...part.pieces);
     }
   }
-  if (terrain === undefined) {
-    throw new Error('The scene parts have no terrain');
-  }
   return {
-    terrain,
+    terrain: joinTerrain(bands),
     tiles: tiles.flatMap(({ tile }) => (tile === undefined ? [] : [tile])),
     buildings: tileStats(buildings, tiles),
     roads,
@@ -106,10 +108,7 @@ export async function buildPartsInWorkers(
     return buildParts(city);
   }
   // The workers first: they load and set up while the page counts the jobs.
-  const workers = Array.from(
-    { length: threads },
-    () => new Worker(new URL('./parts.worker.ts', import.meta.url), { type: 'module' }),
-  );
+  const workers = Array.from({ length: threads }, newWorker);
   for (const worker of workers) {
     worker.postMessage({ city } satisfies ToPartWorker);
   }
@@ -148,6 +147,9 @@ export async function buildPartsInWorkers(
   }
   return assemble(jobs.buildings, done);
 }
+
+const newWorker = (): Worker =>
+  new Worker(new URL('./parts.worker.ts', import.meta.url), { type: 'module' });
 
 function defaultThreads(): number {
   const cores = typeof navigator === 'undefined' ? 4 : navigator.hardwareConcurrency;

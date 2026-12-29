@@ -12,7 +12,7 @@ export { tower } from './generators/tower.ts';
 export { house } from './generators/house.ts';
 export { shed } from './generators/shed.ts';
 export { bus } from './generators/bus.ts';
-export { tram, tramCar } from './generators/tram.ts';
+export { tram, tramCar, tramJoint } from './generators/tram.ts';
 export type { TramEnd } from './generators/tram.ts';
 export { car } from './generators/car.ts';
 export { busStop } from './generators/stop.ts';

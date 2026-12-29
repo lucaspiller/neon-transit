@@ -177,9 +177,51 @@ export function tramCar(options: TramCarOptions): AssetBuild {
   return b.build();
 }
 
+export interface TramJointOptions {
+  /** Metres along the tram; a little more than the gap so it tucks into both cars. */
+  readonly length?: number;
+  /** The neon ring round its middle, 0xRRGGBB. */
+  readonly neon?: number;
+}
+
+/** Blue, so the joints read apart from the line colour on the cars. */
+const JOINT_NEON = 0x2f8bff;
+
+/**
+ * The bellows between 2 tram cars, centred on the origin at rail level,
+ * facing +x: dark pleated rubber with a blue neon ring round its middle.
+ * The game draws one per joint, halfway between the cars and turned
+ * halfway between them, so it bends with the tram.
+ */
+export function tramJoint(options: TramJointOptions = {}): AssetBuild {
+  const b = new AssetBuilder();
+  const length = options.length ?? 0.9;
+  const width = WIDTH - 0.3;
+  const height = HEIGHT - CLEARANCE - 0.3;
+  const base = CLEARANCE + 0.15;
+  const rubber: Paint = { color: srgb(HEX.rubber) };
+  b.add('rubber', box(length, width, height, rubber), place(0, 0, base));
+  // Pleats: thin ribs standing a little proud.
+  for (const x of [-0.3, 0.3].map((f) => f * length)) {
+    b.add(
+      'rubber',
+      box(0.06, width + 0.06, height + 0.03, { color: scale(srgb(HEX.rubber), 1.6) }),
+      place(x, 0, base - 0.015),
+    );
+  }
+  // The ring: up both sides and over the top.
+  const neon: Paint = { color: light(options.neon ?? JOINT_NEON, 5) };
+  const t = 0.08;
+  for (const side of [-1, 1]) {
+    b.add('glow', box(t, t, height, neon), place(0, side * (width / 2 + t / 2), base));
+  }
+  b.add('glow', box(t, width + 2 * t, t, neon), place(0, 0, base + height));
+  return b.build();
+}
+
 /**
  * A whole articulated tram, straight, facing +x and centred on the
- * origin: `cars` cars with dark bellows at the joints. For pictures; the
+ * origin: `cars` cars with bellows (tramJoint) at the joints. For pictures; the
  * game draws the cars one by one.
  */
 export function tram(options: TramOptions): AssetBuild {
@@ -198,15 +240,10 @@ export function tram(options: TramOptions): AssetBuild {
       place(first - c * spacing, 0, 0),
     );
   }
-  // Bellows between cars.
+  // Bellows between cars, as the game draws them.
+  const joint = tramJoint({ length: spacing - carLength + 0.3 });
   for (let c = 0; c < cars - 1; c++) {
-    b.add(
-      'rubber',
-      box(spacing - carLength + 0.1, WIDTH - 0.3, HEIGHT - CLEARANCE - 0.3, {
-        color: srgb(HEX.rubber),
-      }),
-      place(first - (c + 0.5) * spacing, 0, CLEARANCE + 0.15),
-    );
+    b.include(joint, place(first - (c + 0.5) * spacing, 0, 0));
   }
   return b.build();
 }

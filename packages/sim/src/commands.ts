@@ -12,8 +12,16 @@ export type Command =
   | CreateLine
   | EditLine
   | RemoveLine
-  | SetLineBuses
-  | SetLineFare;
+  | SetLineHeadway
+  | SetLineFare
+  | SetLineDepot
+  | PlaceDepot
+  | RemoveDepot
+  | BuyBuses
+  | SellBuses
+  | SetServiceProfile
+  | SendBusToDepot
+  | SellBus;
 
 /**
  * Closes the street nearest a map position to vehicles, or opens it again.
@@ -69,11 +77,77 @@ export interface RemoveLine {
   readonly line: number;
 }
 
-/** Buys or sells buses until the line has `count`. */
-export interface SetLineBuses {
-  readonly type: 'setLineBuses';
+/**
+ * How often a line's buses come, in real seconds between buses. `headway`
+ * is the base the city's service profile stretches through the day;
+ * `periods`, when given, overrides the profile for this line with a headway
+ * per period (peak, day, evening, night; 0 for no service then). The home
+ * depot sends buses out at the headway, as many as the round trip needs.
+ */
+export interface SetLineHeadway {
+  readonly type: 'setLineHeadway';
   readonly line: number;
+  readonly headway: number;
+  readonly periods?: readonly [number, number, number, number] | null;
+}
+
+/** Which depot a line takes its buses from. Buses already out finish and go home to their own depot. */
+export interface SetLineDepot {
+  readonly type: 'setLineDepot';
+  readonly line: number;
+  readonly depot: number;
+}
+
+/**
+ * Turns the eligible lot nearest a map position into a bus depot (see
+ * depotSite). Depot ids count up from 0 like stop ids. Lines without a
+ * depot take this one.
+ */
+export interface PlaceDepot {
+  readonly type: 'placeDepot';
+  readonly x: number;
+  readonly y: number;
+}
+
+/** Closes a depot: its buses are sold (riders on them walk on), and its lines move to the nearest other depot. */
+export interface RemoveDepot {
+  readonly type: 'removeDepot';
+  readonly depot: number;
+}
+
+/** Buys buses into a depot, up to its spaces. They wait there as spares until a line needs them. */
+export interface BuyBuses {
+  readonly type: 'buyBuses';
+  readonly depot: number;
   readonly count: number;
+}
+
+/** Sells spares standing in a depot, most worn first. Buses out on lines can't be sold. */
+/** Sends one bus (by id) to its depot to be serviced back to full; a spare takes its place. */
+export interface SendBusToDepot {
+  readonly type: 'sendBusToDepot';
+  readonly bus: number;
+}
+
+/** Sells one bus (by id) wherever it is; riders on it walk on. */
+export interface SellBus {
+  readonly type: 'sellBus';
+  readonly bus: number;
+}
+
+export interface SellBuses {
+  readonly type: 'sellBuses';
+  readonly depot: number;
+  readonly count: number;
+}
+
+/**
+ * The city's service profile: per period (peak, day, evening, night), the
+ * factor every line's base headway is stretched by. 0 runs no service then.
+ */
+export interface SetServiceProfile {
+  readonly type: 'setServiceProfile';
+  readonly factors: readonly [number, number, number, number];
 }
 
 /** Credits per boarding. */
@@ -95,8 +169,16 @@ export const COMMAND_TYPES = [
   'createLine',
   'editLine',
   'removeLine',
-  'setLineBuses',
+  'setLineHeadway',
   'setLineFare',
+  'setLineDepot',
+  'placeDepot',
+  'removeDepot',
+  'buyBuses',
+  'sellBuses',
+  'setServiceProfile',
+  'sendBusToDepot',
+  'sellBus',
 ] as const satisfies readonly Command['type'][];
 
 /** A command as numbers, for state hashes. */
@@ -115,9 +197,23 @@ export function commandNumbers({ tick, command }: StampedCommand): number[] {
       return [tick, code, command.line, command.stops.length, ...command.stops];
     case 'removeLine':
       return [tick, code, command.line];
-    case 'setLineBuses':
-      return [tick, code, command.line, command.count];
+    case 'setLineHeadway':
+      return [tick, code, command.line, command.headway, ...(command.periods ?? [-1])];
     case 'setLineFare':
       return [tick, code, command.line, command.fare];
+    case 'setLineDepot':
+      return [tick, code, command.line, command.depot];
+    case 'placeDepot':
+      return [tick, code, command.x, command.y];
+    case 'removeDepot':
+      return [tick, code, command.depot];
+    case 'buyBuses':
+    case 'sellBuses':
+      return [tick, code, command.depot, command.count];
+    case 'setServiceProfile':
+      return [tick, code, ...command.factors];
+    case 'sendBusToDepot':
+    case 'sellBus':
+      return [tick, code, command.bus];
   }
 }

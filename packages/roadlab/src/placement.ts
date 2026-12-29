@@ -2,7 +2,7 @@ import { layout, RoadClearanceError } from './geometry.ts';
 import type { Layout } from './geometry.ts';
 import { frame, inside, length, nearest, required, sub } from './math.ts';
 import type { Point } from './math.ts';
-import { elevation } from './elevation.ts';
+import { elevation, nodeField } from './elevation.ts';
 import { addRoad, nodeLevel, sameNetwork, types } from './network.ts';
 import type { Network, RoadType, Target } from './network.ts';
 
@@ -26,7 +26,9 @@ export function snapRoadTarget(
   // The paved junction is already one connection, including the hidden parts of its approaches.
   if (type !== 'rail') {
     const junction = [...result.junctions, ...result.transitions].find(
-      ({ pavement, node }) => inside(p, pavement) && level(nodeLevel(graph, node)),
+      ({ pavement, node }) =>
+        inside(p, pavement) &&
+        (height === undefined || level(nodeField(graph, result, node).at(p))),
     );
     if (junction !== undefined) {
       return nodeTarget(graph, junction.node);

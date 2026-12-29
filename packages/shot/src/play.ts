@@ -2,7 +2,12 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { nextTickAtTimeOfDay, parseTimeOfDay, TICKS_PER_HOUR } from '@neon-transit/core';
+import {
+  formatGameDuration,
+  nextTickAtTimeOfDay,
+  parseTimeOfDay,
+  TICKS_PER_HOUR,
+} from '@neon-transit/core';
 import { displayPath, parseSize, REPO_ROOT, resolveFromCaller } from './args.ts';
 import { withGamePage } from './harness.ts';
 
@@ -13,23 +18,36 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
  * through its tools, so they exercise the same path a click does:
  *
  *   # comment               a # then a space; #id stays a selector
- *   tool line                 select | stop | line | close
+ *   tool line                 select | stop | line | close | depot
  *   click 1980 662 [shift]    a click with the tool at a map point, metres
+ *   click bus 0               a click on the first bus out on its line, wherever it is by now
  *   tap 800 600 [shift]       a real mouse click at a screen point, CSS pixels
  *   key Enter                 Enter, Escape, Backspace, or 1-4 for the tools
- *   press #buses-up [3]       clicks a page button, optionally several times
+ *   press #depot-buy [3]      clicks a page button, optionally several times
+ *   press #panel-line-0 [data-act=openBus]   a selector may have spaces
+ *   hover #line-remove        rests the mouse on it until its tooltip shows
+ *   drag .card>header 300 -200     drags it by its middle, CSS pixels
  *   wait 2h | 30m | 90s       runs the sim on by game time
  *   until 17:30               runs on to the next time of day
  *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
  *   mode map | city
+ *   look 1590,1370,20 1630,1396,8   (city mode) camera eye and target, city metres, z up
  *   shot [name]               a screenshot, and a line of the state
  */
 export type PlayStep =
   | { readonly kind: 'tool'; readonly tool: string }
   | { readonly kind: 'click'; readonly x: number; readonly y: number; readonly shift: boolean }
+  | { readonly kind: 'clickBus'; readonly bus: number }
   | { readonly kind: 'tap'; readonly x: number; readonly y: number; readonly shift: boolean }
   | { readonly kind: 'key'; readonly key: string }
   | { readonly kind: 'press'; readonly selector: string; readonly times: number }
+  | { readonly kind: 'hover'; readonly selector: string }
+  | {
+      readonly kind: 'drag';
+      readonly selector: string;
+      readonly dx: number;
+      readonly dy: number;
+    }
   | { readonly kind: 'wait'; readonly ticks: number }
   | { readonly kind: 'until'; readonly time: string }
   | {
@@ -37,9 +55,14 @@ export type PlayStep =
       readonly focus: { x: number; y: number; span: number } | undefined;
     }
   | { readonly kind: 'mode'; readonly mode: 'map' | 'city' }
+  | {
+      readonly kind: 'look';
+      readonly eye: readonly [number, number, number];
+      readonly target: readonly [number, number, number];
+    }
   | { readonly kind: 'shot'; readonly name: string | undefined };
 
-const TOOLS = ['select', 'stop', 'line', 'close'];
+const TOOLS = ['select', 'stop', 'line', 'close', 'depot'];
 const DURATION = /^(\d+(?:\.\d+)?)(h|m|s)$/;
 const GAME_SECONDS = { h: 3600, m: 60, s: 1 } as const;
 
@@ -47,7 +70,7 @@ const GAME_SECONDS = { h: 3600, m: 60, s: 1 } as const;
 export function parsePlayScript(text: string, file: string): PlayStep[] {
   const steps: PlayStep[] = [];
   text.split('\n').forEach((raw, i) => {
-    // A comment is # and a space (or the line's end); #buses-up is a selector.
+    // A comment is # and a space (or the line's end); #depot-buy is a selector.
     const line = raw.replace(/(^|\s)#(\s.*)?$/, '').trim();
     if (line === '') {
       return;
@@ -79,6 +102,10 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
       }
       case 'click':
       case 'tap':
+        if (word === 'click' && args[0] === 'bus') {
+          steps.push({ kind: 'clickBus', bus: number(args[1] ?? '0', 'bus') });
+          return;
+        }
         steps.push({
           kind: word,
           x: number(args[0], 'x'),
@@ -90,10 +117,27 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         steps.push({ kind: 'key', key: args[0] ?? fail('key needs a key name') });
         return;
       case 'press': {
-        const times = args[1] === undefined ? 1 : number(args[1], 'times');
-        steps.push({ kind: 'press', selector: args[0] ?? fail('press needs a selector'), times });
+        // A selector can have spaces in it; a number at the end is how many times.
+        const last = args.at(-1);
+        const counted = args.length > 1 && last !== undefined && /^\d+$/.test(last);
+        const selector = (counted ? args.slice(0, -1) : args).join(' ');
+        if (selector === '') {
+          fail('press needs a selector');
+        }
+        steps.push({ kind: 'press', selector, times: counted ? Number(last) : 1 });
         return;
       }
+      case 'hover':
+        steps.push({ kind: 'hover', selector: args.join(' ') || fail('hover needs a selector') });
+        return;
+      case 'drag':
+        steps.push({
+          kind: 'drag',
+          selector: args[0] ?? fail('drag needs a selector'),
+          dx: number(args[1], 'dx'),
+          dy: number(args[2], 'dy'),
+        });
+        return;
       case 'wait': {
         const match = DURATION.exec(args[0] ?? '');
         if (match === null) {
@@ -121,6 +165,24 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         steps.push({ kind: 'view', focus: { x, y, span } });
         return;
       }
+      case 'look': {
+        const point = (arg: string | undefined): [number, number, number] | undefined => {
+          const [x, y, z] = (arg ?? '').split(',').map(Number);
+          return x === undefined ||
+            y === undefined ||
+            z === undefined ||
+            [x, y, z].some(Number.isNaN)
+            ? undefined
+            : [x, y, z];
+        };
+        const eye = point(args[0]);
+        const target = point(args[1]);
+        if (eye === undefined || target === undefined) {
+          return fail('look needs an eye and a target, each x,y,z in metres');
+        }
+        steps.push({ kind: 'look', eye, target });
+        return;
+      }
       case 'mode':
         if (args[0] !== 'map' && args[0] !== 'city') {
           fail('mode must be map or city');
@@ -132,7 +194,7 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         return;
       default:
         fail(
-          `"${word}" isn't a step (known: tool, click, tap, key, press, wait, until, view, mode, shot)`,
+          `"${word}" isn't a step (known: tool, click, tap, key, press, hover, drag, wait, until, view, mode, look, shot)`,
         );
     }
   });
@@ -146,9 +208,12 @@ interface TransitState {
     id: number;
     stops: number[];
     buses: number;
+    needs: number;
+    depot: number;
     fare: number;
     headway: number;
   }[];
+  depots: { id: number; buses: number; spares: number; lines: number[] }[];
   boardings: number;
   riding: number;
   waiting: number;
@@ -205,6 +270,18 @@ export async function play(args: string[]): Promise<void> {
               `neonTransit.clickWorld(${String(step.x)}, ${String(step.y)}, ${String(step.shift)})`,
             );
             break;
+          case 'clickBus': {
+            const buses: { x: number; y: number; mode: number }[] =
+              await page.evaluate('neonTransit.buses');
+            const bus = buses.filter((b) => b.mode === 2)[step.bus];
+            if (bus === undefined) {
+              throw new Error(`click bus ${String(step.bus)}: no such bus out on a line`);
+            }
+            await page.evaluate(
+              `neonTransit.clickWorld(${String(bus.x)}, ${String(bus.y)}, false)`,
+            );
+            break;
+          }
           case 'tap':
             if (step.shift) {
               await page.keyboard.down('Shift');
@@ -223,6 +300,24 @@ export async function play(args: string[]): Promise<void> {
               await settle();
             }
             break;
+          case 'hover':
+            await page.hover(step.selector);
+            // Past the tooltip's delay.
+            await page.waitForTimeout(500);
+            break;
+          case 'drag': {
+            const box = await page.locator(step.selector).first().boundingBox();
+            if (box === null) {
+              throw new Error(`drag: nothing shows for ${step.selector}`);
+            }
+            const x = box.x + box.width / 2;
+            const y = box.y + box.height / 2;
+            await page.mouse.move(x, y);
+            await page.mouse.down();
+            await page.mouse.move(x + step.dx, y + step.dy, { steps: 8 });
+            await page.mouse.up();
+            break;
+          }
           case 'wait':
             await page.evaluate(`neonTransit.advance(${String(step.ticks)})`);
             break;
@@ -236,6 +331,11 @@ export async function play(args: string[]): Promise<void> {
           }
           case 'view':
             await page.evaluate(`neonTransit.setView(${JSON.stringify(step.focus)})`);
+            break;
+          case 'look':
+            await page.evaluate(
+              `neonTransit.look(${JSON.stringify(step.eye)}, ${JSON.stringify(step.target)})`,
+            );
             break;
           case 'mode':
             await page.evaluate(`neonTransit.setMode(${JSON.stringify(step.mode)})`);
@@ -270,7 +370,11 @@ export async function play(args: string[]): Promise<void> {
     `money    ${result.end.transit.money.toFixed(0)}`,
     ...result.end.transit.lines.map(
       (l) =>
-        `line ${String(l.id + 1)}   ${String(l.stops.length)} stops, ${String(l.buses)} buses, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min`,
+        `line ${String(l.id + 1)}   ${String(l.stops.length)} stops, ${String(l.buses)} of ${String(l.needs)} buses, depot ${String(l.depot + 1)}, fare ${String(l.fare)}, every ${formatGameDuration(l.headway)}`,
+    ),
+    ...result.end.transit.depots.map(
+      (d) =>
+        `depot ${String(d.id + 1)}  ${String(d.buses)} buses, ${String(d.spares)} spare, lines ${d.lines.map((l) => String(l + 1)).join(' ') || 'none'}`,
     ),
     `hash     ${result.hash}`,
     `errors   ${String(result.errors.length)}`,

@@ -121,7 +121,17 @@ export function parseRecipe(text: string, file: string): Recipe {
   };
 }
 
-type Field = 'position' | 'side' | 'boolean' | 'id' | 'ids' | 'count' | 'money';
+type Field =
+  | 'position'
+  | 'side'
+  | 'boolean'
+  | 'id'
+  | 'ids'
+  | 'count'
+  | 'money'
+  | 'seconds'
+  | 'periods'
+  | 'factors';
 
 /** Each command's fields past its type, and what they must be. */
 const COMMAND_FIELDS: Readonly<Record<Command['type'], Readonly<Record<string, Field>>>> = {
@@ -131,8 +141,16 @@ const COMMAND_FIELDS: Readonly<Record<Command['type'], Readonly<Record<string, F
   createLine: { stops: 'ids' },
   editLine: { line: 'id', stops: 'ids' },
   removeLine: { line: 'id' },
-  setLineBuses: { line: 'id', count: 'count' },
+  setLineHeadway: { line: 'id', headway: 'seconds', periods: 'periods' },
   setLineFare: { line: 'id', fare: 'money' },
+  setLineDepot: { line: 'id', depot: 'id' },
+  placeDepot: { x: 'position', y: 'position' },
+  removeDepot: { depot: 'id' },
+  buyBuses: { depot: 'id', count: 'count' },
+  sellBuses: { depot: 'id', count: 'count' },
+  setServiceProfile: { factors: 'factors' },
+  sendBusToDepot: { bus: 'id' },
+  sellBus: { bus: 'id' },
 };
 
 const FIELD_RULES: Readonly<Record<Field, [check: (v: unknown) => boolean, rule: string]>> = {
@@ -146,7 +164,21 @@ const FIELD_RULES: Readonly<Record<Field, [check: (v: unknown) => boolean, rule:
   ],
   count: [(v) => Number.isInteger(v) && (v as number) >= 0, 'a whole number from 0'],
   money: [(v) => typeof v === 'number' && Number.isFinite(v) && v >= 0, 'a number from 0'],
+  seconds: [(v) => typeof v === 'number' && Number.isFinite(v) && v > 0, 'seconds, above 0'],
+  periods: [
+    (v) => v === undefined || v === null || fourNumbers(v),
+    'left out, null, or 4 headways in seconds (0 for no service)',
+  ],
+  factors: [fourNumbers, '4 headway factors from 0 (peak, day, evening, night)'],
 };
+
+function fourNumbers(v: unknown): boolean {
+  return (
+    Array.isArray(v) &&
+    v.length === 4 &&
+    v.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0)
+  );
+}
 
 function isCommandType(type: unknown): type is Command['type'] {
   return typeof type === 'string' && Object.hasOwn(COMMAND_FIELDS, type);
@@ -168,7 +200,9 @@ function parseCommand(value: unknown, where: string, fail: (message: string) => 
     if (!check(value[name])) {
       fail(`${where}.${name} must be ${rule}`);
     }
-    command[name] = value[name];
+    if (value[name] !== undefined) {
+      command[name] = value[name];
+    }
   }
   // Checked field by field against COMMAND_FIELDS above.
   return command as unknown as Command;

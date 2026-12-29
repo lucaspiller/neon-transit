@@ -1,4 +1,4 @@
-import type { LineView, StopView, TransitView } from '@neon-transit/sim';
+import type { DepotView, LineView, StopView, TransitView } from '@neon-transit/sim';
 import { describe, expect, test } from 'vitest';
 import type { ToolHit } from './tools.ts';
 import { Tools } from './tools.ts';
@@ -15,16 +15,57 @@ function line(id: number, stops: number[]): LineView {
     stops,
     fare: 2,
     buses: 0,
+    needs: 0,
+    depot: -1,
+    baseHeadway: 180,
+    periods: null,
+    targetHeadway: 180,
     headway: Infinity,
     roundTrip: Infinity,
+    condition: 1,
     points: Float32Array.of(0, 0, 0, 500, 0, 0),
     edges: new Int32Array(0),
     lanes: new Float32Array(0),
+    peakNeeds: 0,
+    length: 0,
+    visits: [],
+    depotTimes: [],
   };
 }
 
-function network(stops: StopView[], lines: LineView[] = [], version = 1): TransitView {
-  return { version, stops, lines, nextLineColour: 0x00ffff };
+function depot(id: number, x: number, y: number): DepotView {
+  return {
+    id,
+    lot: 100 + id,
+    x,
+    y,
+    z: 0,
+    edge: 0,
+    gateX: x,
+    gateY: y - 20,
+    spaces: 20,
+    buses: 0,
+    inDepot: 0,
+    spares: 0,
+    lines: [],
+  };
+}
+
+function network(
+  stops: StopView[],
+  lines: LineView[] = [],
+  version = 1,
+  depots: DepotView[] = [],
+): TransitView {
+  return {
+    version,
+    stops,
+    lines,
+    depots,
+    profile: [1, 1.5, 2, 3],
+    period: 0,
+    nextLineColour: 0x00ffff,
+  };
 }
 
 /** A click at (x, y) by street `edge`: south of the street (y < 0) is its right kerb. */
@@ -112,5 +153,80 @@ describe('the other tools', () => {
     expect(tools.selectedLine()?.id).toBe(3);
     tools.click(at(250, 40), false, 10);
     expect(tools.selectedLine()).toBeUndefined();
+  });
+});
+
+describe('the depot tool', () => {
+  test('a click asks for a depot there, and the new one is selected once it shows', () => {
+    const tools = new Tools();
+    tools.update(network([], [], 1, [depot(0, 0, 0)]));
+    tools.setTool('depot');
+    expect(tools.click(at(500, 500), false, 10)).toEqual([{ type: 'placeDepot', x: 500, y: 500 }]);
+    tools.update(network([], [], 2, [depot(0, 0, 0), depot(1, 510, 490)]));
+    expect(tools.selectedDepot()?.id).toBe(1);
+    expect(tools.depotLots()).toEqual(new Set([100, 101]));
+  });
+
+  test('a click on a depot selects it, and shift-click closes it', () => {
+    const tools = new Tools();
+    tools.update(network([], [], 1, [depot(4, 300, 300)]));
+    tools.setTool('depot');
+    expect(tools.click(at(310, 290), false, 10)).toEqual([]);
+    expect(tools.selectedDepot()?.id).toBe(4);
+    expect(tools.click(at(310, 290), true, 10)).toEqual([{ type: 'removeDepot', depot: 4 }]);
+    expect(tools.click(at(900, 900), true, 10)).toEqual([]);
+    tools.update(network([], [], 2, []));
+    expect(tools.selectedDepot()).toBeUndefined();
+  });
+
+  test('looking at a depot selects it', () => {
+    const tools = new Tools();
+    tools.update(network([], [], 1, [depot(2, 300, 300)]));
+    tools.click(at(305, 300), false, 10);
+    expect(tools.selection).toEqual({ depot: 2 });
+  });
+});
+
+describe('the panels’ modes', () => {
+  test('a click on a bus selects it over the line it runs on; Escape steps back to the line', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0), stop(1, 200)], [line(2, [0, 1])]));
+    tools.setBuses([{ id: 7, x: 100, y: -3, line: 2 }]);
+    tools.click(at(102), false, 10);
+    expect(tools.selection).toMatchObject({ bus: 7, line: 2 });
+    tools.key('Escape');
+    expect(tools.selection).toMatchObject({ bus: undefined, line: 2 });
+    // A bus that's been sold lets go.
+    tools.click(at(102), false, 10);
+    tools.setBuses([], new Set());
+    expect(tools.selection.bus).toBeUndefined();
+  });
+
+  test('adding stops puts each where the detour is smallest, a new one once it shows', () => {
+    const tools = new Tools();
+    const stops = [stop(0, 0), stop(1, 200), stop(2, 400)];
+    tools.update(network(stops, [line(1, [0, 2])]));
+    tools.addStops(1);
+    expect(tools.click(at(200), false, 10)).toEqual([
+      { type: 'editLine', line: 1, stops: [0, 1, 2] },
+    ]);
+    expect(tools.click(at(300), false, 10)).toEqual([{ type: 'placeStop', x: 300, y: 0, side: 1 }]);
+    tools.update(network([...stops, stop(3, 300)], [line(1, [0, 1, 2])], 2));
+    expect(tools.drain()).toEqual([{ type: 'editLine', line: 1, stops: [0, 1, 3, 2] }]);
+    tools.key('Escape');
+    expect(tools.inserting).toBeUndefined();
+    expect(tools.selection.line).toBe(1);
+  });
+
+  test('picking a depot for a line makes the clicked depot its home', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0)], [line(0, [0])], 1, [depot(0, 0, 500), depot(1, 900, 500)]));
+    tools.pickDepot(0);
+    expect(tools.tool).toBe('depot');
+    expect(tools.click({ x: 905, y: 500, street: null }, false, 10)).toEqual([
+      { type: 'setLineDepot', line: 0, depot: 1 },
+    ]);
+    expect(tools.tool).toBe('select');
+    expect(tools.selection.line).toBe(0);
   });
 });

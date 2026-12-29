@@ -11,7 +11,15 @@ import {
   TICKS_PER_HOUR,
   TICKS_PER_SECOND,
 } from '@neon-transit/core';
-import type { BusOutput, Economy, TransitHost, TransitView, VehiclePlace } from './bus-network.ts';
+import type {
+  BusOutput,
+  Economy,
+  FleetOutput,
+  LineLedgerView,
+  TransitHost,
+  TransitView,
+  VehiclePlace,
+} from './bus-network.ts';
 import { BusNetwork } from './bus-network.ts';
 import { directWalkSeconds, journeyCosts, modeShares, parkingPenalty } from './choice.ts';
 import type { Citizens } from './citizens.ts';
@@ -90,7 +98,7 @@ export interface SimSnapshot {
 export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4 } as const;
 
 /** What the views read: flat arrays, one per field. */
-export interface SimOutput extends BusOutput {
+export interface SimOutput extends BusOutput, FleetOutput {
   readonly tick: number;
   readonly agentCount: number;
   readonly agentX: Float32Array;
@@ -124,6 +132,10 @@ export interface SimOutput extends BusOutput {
   readonly transit: TransitView;
   /** Per stop in transit.stops order: people waiting there. */
   readonly stopWaiting: Uint16Array;
+  /** Per stop in transit.stops order: people who gave up waiting there since midnight. */
+  readonly stopGaveUp: Uint16Array;
+  /** Per line in transit.lines order: its takings and costs. */
+  readonly lineLedgers: readonly LineLedgerView[];
   readonly economy: Economy;
   /** Messages for the player since the last output, such as why a command was refused. */
   readonly notices: readonly string[];
@@ -392,6 +404,11 @@ export class Simulation {
   }
 
   /** A hash of the whole simulation state, for determinism checks. */
+  /** Who is on a bus (by id): the stop each gets off at and the tick they got on. */
+  ridersOn(busId: number): { citizen: number; alight: number; boardedTick: number }[] {
+    return this.transit.ridersOn(busId);
+  }
+
   hash(): string {
     const h = new Hasher().number(this.tickNow).bytes(this.rng).number(this.citizens.count);
     for (const name of CITIZEN_FIELD_NAMES) {
@@ -700,6 +717,9 @@ export class Simulation {
       ...this.transit.busOutput(),
       transit,
       stopWaiting: this.transit.waiting(previous?.stopWaiting),
+      ...this.transit.fleetOutput(),
+      stopGaveUp: this.transit.stopGaveUp(),
+      lineLedgers: this.transit.lineLedgers(),
       economy: this.transit.economy(),
       notices: this.transit.drainNotices(),
     };

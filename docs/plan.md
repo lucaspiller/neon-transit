@@ -50,7 +50,7 @@ A pure simulation lets you sit and watch. These mechanics give you something to 
 - **Patience.** Every waiting passenger has a visible patience ring. When it runs out they storm off and drive instead, which drains Flow and adds a car to the road.
 - **Daily rhythm.** Demand changes through the day on a fixed pattern you can learn and plan for: the morning commute, the lunch run to the shops, school and shift changes, the evening commute, the night out, the last bus home. Each has its own origins and destinations, so a network tuned for 08:00 is wrong at 23:00.
 - **Surges.** Timed events with a countdown: a concert letting out, a stadium match, a blackout closing an avenue, acid rain that doubles demand. Each one is a small contract with a reward.
-- **Dispatcher abilities.** 3 cooldown-based powers you trigger by hand: Green Wave (one line gets signal priority for 30 real seconds), Express (a temporary extra bus on a line), Hold (freeze a bunched bus to restore spacing).
+- **Dispatcher abilities.** 3 cooldown-based powers you trigger by hand: Green Wave (one line gets signal priority for 30 real seconds), Express (a spare bus from the line's depot joins it for a while, which leaves the depot short if a bus needs to come in), Hold (freeze a bunched bus to restore spacing).
 
 There's no fail state and no end. Money can go negative up to a credit limit, after which you can't buy until you're back in the black. (Not built yet: for now building never stops, however negative money goes.) Scenarios with win conditions can come later on top of the same systems.
 
@@ -144,10 +144,62 @@ The transit toolset is small on purpose, and each part earns its place by creati
 - **Stops** snap to street edges. Catchment radius is shown while placing.
 - **Lines** are drawn stop to stop. The path follows streets automatically and you can drag it onto a different street. Every line is a loop through its stops in order, closing from the last back to the first, as in Cities in Motion.
 - **Vehicles** start with one standard bus. A minibus (cheap, small) and an articulated bus (huge, slow to board, banned from streets tagged narrow) arrive as upgrades. All of them slow down on climbs, the big ones most.
-- **Per line** you set the bus count and the fare. Headway follows from bus count and round-trip time.
-- **Depots** are a single upgradeable building in v1. They cap your fleet size. No depot routing.
+- **Per line** you set how often a bus comes (the headway) and the fare. The bus count follows from the headway and the round trip. (G3 shipped the other way round, see below.)
+- **Depots** hold the buses. Every line has a home depot, buses start and end their day there, and they go back to it for servicing. See Depots and service below.
+
+### Depots and service (G3.5)
+
+This turns G3's bus count into a service you set, and gives the buses somewhere to live. The idea comes from Cities in Motion, where buses start and end their run at a depot and the time they spend there is their maintenance. I've dropped its timetable screen, which mostly meant copying the same pattern onto every line by hand.
+
+**Service frequency is the setting.** Each line has a headway ("every 8 minutes"), and its home depot sends buses out at that interval. That's the timetable, worked out, never edited. A line's panel shows what it needs and what it has: "needs 9, has 11, 2 spare". Needs is the round trip over the headway, rounded up, using the round trip the sim has been measuring, so a line stuck in traffic needs more buses.
+
+**One service profile for the city.** Demand follows the daily rhythm, so the headway does too. The city has 1 profile with 4 levels timed to it: peak, day, evening and night. Each level stretches the base headway by a factor (peak 1x, day 1.5x, evening 2x, night 3x, as a first guess), and night can be off. Every line follows the profile unless you override it on that line ("this one runs all night", "every 4 minutes in the peak"). You never have to touch it.
+
+When the headway gets longer, buses that aren't needed go back to the depot at the end of their loop. When it gets shorter, the depot sends more out and slots them into the biggest gaps.
+
+**Depots are buildings on real lots.** You can't build the city, so a depot takes over an existing lot (a warehouse becomes a bus garage). Only some lots are eligible: big enough, on a street a bus can use, and not in the old core's narrow lanes. Price follows the lot's accessibility score, so industrial estates and the belt round the airport are cheap and the few inner sites are dear. That's the real trade-off: a depot far from your lines costs nothing to buy and a lot to run.
+
+- A depot has spaces, which cap how many buses it holds. Bigger depot (already an upgrade) adds spaces and speeds up servicing.
+- You buy buses into a depot, and they belong to the depot. Lines take them as they need them, and buses on no line wait at the depot as spares.
+- Each line has a home depot, the nearest one by default, and you can change it. A depot serves any number of lines.
+- A line with no depot can't run. Drawing your first line asks you to place one.
+- The drive from the depot to the line and back is empty running. It costs running money and time, so a depot near your busy lines pays for itself.
+
+**Buses wear out.** Each bus has a condition from 1 down to 0. It drops with distance, faster on climbs and with a full load, and faster still for the articulated bus once it exists. A worn bus is slower and gives a rougher ride, which adds a small comfort cost to its line in the route table and, once G4 has it, drains Flow. Condition comes back while the bus sits in the depot.
+
+That makes the fleet size the maintenance budget. Overnight and in the dip after the morning peak, buses that aren't needed sit in the depot and get serviced without you doing anything. A line that runs all day and night, or a city with a heavy evening, needs spares to cover for buses that go in. A lean fleet slowly gets worse through the day, slower and rougher, until a quiet spell lets it catch up.
+
+**When a bus goes in.** There are 2 thresholds:
+
+- **Due** (condition under about 0.6). The bus goes in the next time its loop passes near the depot, meaning the detour costs under about 3 minutes. It only goes if a spare can take its place or the line has more buses than it needs right now; otherwise it keeps running and keeps wearing. A bus whose line never passes near the depot is never due this way, so it runs on until it's urgent.
+- **Urgent** (condition under about 0.25). The bus heads for the depot as soon as possible: it lets its riders off at the next stop (they keep waiting for the next bus, their wait so far still counting) and drives straight back. It goes whether or not there's a spare, and if there isn't, the line runs one short until it's done.
+
+Either way, when a bus leaves the line the depot sends a spare if it has one, and the spare joins where the loop comes nearest the depot, in the biggest gap. Driver shift changes, when they arrive, use the same due rule.
+
+**Breakdowns** are left for G4. They plug into condition: a worn bus has a chance of breaking down, stops in its lane, and traffic goes round it (merging past on streets with 2 lanes each way, waiting for a gap in the other direction on streets with 1). It stays until a recovery truck from the home depot tows it, so depots spread round the city also mean shorter jams. Trams, when they arrive, can't go round, so the same model with a "can pass" flag makes a broken tram block its whole line.
+
+**What changes in the sim and saves.**
+
+- New commands: placeDepot, removeDepot, setLineDepot, buyBuses and sellBuses (per depot), setLineHeadway and setServiceProfile. setLineBuses goes.
+- `SimOutput` gains depots (position, spaces, buses in and out, spares) and each bus's condition. Each line view gains needs and has.
+- A save from before depots gets a free depot on the nearest eligible lot to its first line, with every line's buses moved into it, and each line's headway set to its current round trip over its bus count. `saves/fixtures/one-line.recipe.json` gets a placeDepot so `yarn replay` keeps working.
+- `yarn replay` rows gain empty running, buses serviced and average condition.
 
 Bunching, dwell time at busy stops and congestion all come out of the simulation and the traffic model above. They're the problems the dispatcher abilities exist to solve.
+
+**Depots on the street.** Each depot gets a shed on its lot with an open bay door facing the street. A bus pulling out takes about 8 seconds to drive from inside the shed to the kerb, and one coming in does the same in reverse, so you can watch the depot work.
+
+**Panels.** Lines, depots and buses each get a panel with the same shape: a header with a one-line status and a coloured dot, a row of actions, then tabs. The information comes from Cities in Motion, but the look fits ours.
+
+- Line: running has of needs. Actions are add stop, go to depot, change depot (a list with each depot's spares and how far it is, plus picking one on the map) and remove. Info shows today's and yesterday's takings, costs and net, then length, round trip, headways, needs now and at peak, boardings and condition. Stops lists the depot first, then each call with its time after the first ("+3:20"), how many are waiting and how many gave up today. Buses lists each bus with its load, condition and what it's doing.
+- Depot: available spares of buses owned. Info shows spaces, value and the lines it serves. Buses lists every bus it owns, parked or out, with a sell button.
+- Bus: its load. Actions are follow with the camera, send to depot, sell and centre. Info shows condition, value, line and boardings. Riders lists who's on board, where they get off and for how long they've been on.
+
+Several panels can be open at once. Opening a depot or bus from inside a panel opens a new one beside it; clicking on the map swaps the panel of that kind. Panels open next to what was clicked and can be dragged by their header, and anything that removes or sells asks first.
+
+Every duration in the panels is game time. Headways step through 10, 12, 15, 20, 30 and 45 minutes, then 1, 1.5, 2, 3 and 4 hours. Ten minutes is the floor so each bus has time to pull out before the next.
+
+Money is tracked per line, not per bus: buses on one line all earn about the same, so a per-bus figure wouldn't tell you anything. A line's costs are its buses' running costs while out on the road. A bus the player sends in stays in the depot until it's serviced back to full.
 
 ## The asset pipeline
 
@@ -321,7 +373,7 @@ Every line is a loop: it calls at its stops in order, then drives from the last 
 
 - `yarn replay one-line --days 5` plays `saves/fixtures/one-line.recipe.json` (7 stops down the demo city, 5 more coming back on the other kerb, 6 buses) and prints a row a day: trips by mode, boardings, stranded, fares, running costs and money. Use `--every 2` for 2-hour rows. On 2026-12-28, with sided stops, the line carried about 860 boardings a day, about 2% of trips, with an 11.6-minute round trip. It earned about §1,700 in fares against §1,440 running costs, and stranded 80 to 115 a day (about 30 before stops had sides).
 - `yarn shot play saves/demo.json saves/plays/first-line.play` builds the same line through the line tool and the panel buttons, then screenshots named moments into `shots/play/`. The step list is at the top of `packages/shot/src/play.ts`.
-- Recipes accept every sim command: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineBuses and setLineFare.
+- Recipes accept every sim command: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineHeadway, setLineFare, setLineDepot, placeDepot, removeDepot, buyBuses, sellBuses and setServiceProfile.
 
 On the M3 Pro, 20,000 agents (14,021 cars and 5,979 walkers) add about 0.2 ms of CPU and 0.3 ms of GPU to a district-view frame, and it stays at 60 fps. `yarn golden` adds `asset-car` and `city3d-traffic`, which is the street preset with the same 20,000 agents, captured without the glide so it's stable.
 
@@ -406,7 +458,8 @@ The game track gets to something playable as fast as possible, drawn on a 2D neo
 | G1 | **City on the map.** Terrain with hills and water, streets and a joined-up main road network, bridges that lead somewhere, blocks, lots, land use, industrial estates, parks, an airport, districts, the 200-seed checks, fixtures | A contact sheet of 20 seeds looks like 20 different European cities |
 | G2 | **People.** Citizens, trips, zones and the route table, walking, shared cars and kerb parking, the traffic model, daily rhythm, demand overlays, a benchmark at full population and 4x speed | You can watch the commute build and the roads clog with no buses at all |
 | G3 | **Buses.** Stops, line tool, the standard bus, boarding, fares and costs | The loop is playable: build a line, watch it fill, make money |
-| G4 | **Arcade layer, part 1.** Nightly report, upgrades (including the other bus models), licences, Flow, patience, Hold and Express, sound | An hour of play keeps handing you new problems and new toys |
+| G3.5 | **Depots and service.** Depots on eligible lots, a home depot per line, service frequency and the city's service profile, fleets owned by depots, wear and servicing, the 2 ways a bus goes in | A lean fleet visibly wears down by evening, and a spare or 2 in the right depot keeps the line on its headway |
+| G4 | **Arcade layer, part 1.** Nightly report, upgrades (including the other bus models), licences, Flow, patience, Hold and Express, breakdowns, sound | An hour of play keeps handing you new problems and new toys |
 | G5 | **Arcade layer, part 2.** Surges, Green Wave, signal priority | The quiet stretches have something in them |
 | G6 | **Finish.** Onboarding, save slots and autosave in the UI, balance from replayed sessions | Someone who isn't you can play 30 minutes unaided |
 

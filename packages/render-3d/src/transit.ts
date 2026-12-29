@@ -1,11 +1,13 @@
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { bus, busStop, srgb, toGeometry } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import { heightAt, SEA_LEVEL } from '@neon-transit/core';
+import { heightAt, polygonRange, SEA_LEVEL } from '@neon-transit/core';
 import { routeLine, streetLanes } from '@neon-transit/sim';
 import {
+  BoxGeometry,
   BufferAttribute,
   BufferGeometry,
+  CanvasTexture,
   Color,
   DoubleSide,
   DynamicDrawUsage,
@@ -14,13 +16,17 @@ import {
   Matrix4,
   Mesh,
   MeshBasicNodeMaterial,
+  Sprite,
+  SpriteNodeMaterial,
   Quaternion,
   RingGeometry,
   Vector3,
 } from 'three/webgpu';
-import { abs, attribute, float, fract, mix, oneMinus, smoothstep, time } from 'three/tsl';
+import { abs, attribute, float, fract, mix, oneMinus, smoothstep, time, uniform } from 'three/tsl';
 import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
+import type { Triangles } from './depot-shed.ts';
+import { buildShed, DOOR_WIDTH, fitShed } from './depot-shed.ts';
 import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
 
 /**
@@ -58,6 +64,20 @@ export interface TransitFrame {
       /** Directed edges in order: 2e runs from → to, 2e + 1 back. */
       readonly edges: Int32Array;
     }[];
+    /** Depots: the lot taken, its centre, the street it fronts and the gate on it. */
+    readonly depots?:
+      | readonly {
+          readonly id: number;
+          readonly lot: number;
+          readonly x: number;
+          readonly y: number;
+          /** The floor's height: buses park here, inside the garage. */
+          readonly z: number;
+          readonly edge: number;
+          readonly gateX: number;
+          readonly gateY: number;
+        }[]
+      | undefined;
   };
   /** Per stop in transit.stops order: people waiting. */
   readonly stopWaiting: Uint16Array;
@@ -99,10 +119,24 @@ export interface StopGhost {
   readonly side: 1 | -1;
 }
 
+/** The lot the Depot tool would take. */
+export interface DepotGhost {
+  readonly lot: number;
+}
+
 export interface TransitSelection {
   readonly line?: number | undefined;
   readonly stop?: number | undefined;
+  readonly depot?: number | undefined;
+  /** A bus by id: a ring hangs over it, seen through buildings. */
+  readonly bus?: number | undefined;
 }
+
+/** The picked bus's ring: radii and height over the street, metres, and colour (bright, so it blooms). */
+const BUS_RING_INNER = 7;
+const BUS_RING_OUTER = 8.5;
+const BUS_RING_LIFT = 6;
+const BUS_RING_COLOUR = 0x19e6ff;
 
 /** The map's stop ring, and the selected one. */
 const STOP_RING = 0xf4f8ff;
@@ -129,6 +163,24 @@ const SNAP_DISTANCE = 60;
 const BUS_LENGTH = 12;
 /** The shelter stands this far back from the street edge, metres. */
 const SHELTER_SETBACK = 0.4;
+/** Depots: white like the stop rings, the picked one pink, the Depot tool's lot yellow. */
+const DEPOT_COLOUR = 0xf4f8ff;
+const DEPOT_GHOST = 0xffd400;
+const DEPOT_GLOW = 1.3;
+/** The sign pylon by a depot's gate: height to the sign's foot, and the sign's size, metres. */
+const PYLON_HEIGHT = 13;
+const SIGN_WIDTH = 20;
+const SIGN_HEIGHT = 5;
+/** Over 1 so the sign's letters catch the bloom. */
+const SIGN_GLOW = 1.6;
+/** A bus with no line (driving home from one removed). */
+const NO_LINE = 0x8a8fa3;
+/** The shed's lit trim, and its door light idle and with a bus in the doorway. */
+const SHED_GLOW = 1.4;
+const DOOR_IDLE = 0.8;
+const DOOR_BUSY = 2.6;
+/** A bus this near the door, metres, is in the doorway. */
+const DOORWAY = 9;
 
 interface Glide {
   fx: number;
@@ -167,10 +219,33 @@ export class TransitLayer {
   private ghost: Group | undefined;
   private readonly ghostMeshes: Mesh[] = [];
   private shelters: InstancedMesh[] = [];
+  private depots: Mesh | undefined;
+  private depotGhost: Mesh | undefined;
+  private ghostLot: number | undefined;
+  private readonly signs = new Group();
+  private readonly depotMaterial: MeshBasicNodeMaterial;
+  private readonly signMaterial: SpriteNodeMaterial;
+  private readonly signMarked: SpriteNodeMaterial;
+  private readonly poleMaterial: MeshBasicNodeMaterial;
+  private readonly poleGeometry = new BoxGeometry(0.6, 0.6, PYLON_HEIGHT);
+  private readonly shedBody: MeshBasicNodeMaterial;
+  private readonly shedGlow: MeshBasicNodeMaterial;
+  private readonly sheds = new Group();
+  private shedMeshes: Mesh[] = [];
+  /** Each shed's door light, brightened while a bus is in the doorway. */
+  private doors: {
+    x: number;
+    y: number;
+    level: { value: number };
+    material: MeshBasicNodeMaterial;
+  }[] = [];
+  /** Where the buses are drawn this frame, x y pairs, for the door lights. */
+  private readonly drawn: number[] = [];
   private readonly fleets = new Map<number, Fleet>();
   private readonly glides = new Map<number, Glide>();
   private version = -1;
   private selection: TransitSelection = {};
+  private selectedBus: number | undefined;
   private last: TransitFrame | undefined;
   private frameNumber = 0;
   private frameTime = 0;
@@ -180,6 +255,17 @@ export class TransitLayer {
   private readonly at = new Vector3();
   private readonly one = new Vector3(1, 1, 1);
   private readonly up = new Vector3(0, 0, 1);
+  private readonly busRing = new Mesh(
+    new RingGeometry(BUS_RING_INNER, BUS_RING_OUTER, 40),
+    new MeshBasicNodeMaterial({
+      color: new Color(BUS_RING_COLOUR).multiplyScalar(2.5),
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+      depthWrite: false,
+      side: DoubleSide,
+    }),
+  );
 
   constructor(
     city: City,
@@ -191,6 +277,10 @@ export class TransitLayer {
     carLights?.add(this.lights);
     this.materials = materials;
     this.root.name = 'transit';
+    this.busRing.name = 'transit-bus-ring';
+    this.busRing.renderOrder = 11;
+    this.busRing.visible = false;
+    this.root.add(this.busRing);
     this.shelterModel = busStop(3);
     this.routeMaterial = routeMaterial(ROUTE_GLOW);
     this.draftMaterial = glowMaterial(DRAFT_GLOW);
@@ -203,6 +293,26 @@ export class TransitLayer {
     this.ringMaterial.polygonOffset = true;
     this.ringMaterial.polygonOffsetFactor = -3;
     this.ringMaterial.polygonOffsetUnits = -6;
+    this.depotMaterial = glowMaterial(DEPOT_GLOW);
+    const texture = signTexture();
+    // Sprites, so the sign turns to face the camera from wherever it looks.
+    this.signMaterial = new SpriteNodeMaterial({
+      map: texture,
+      color: new Color(SIGN_GLOW, SIGN_GLOW, SIGN_GLOW),
+    });
+    this.signMarked = new SpriteNodeMaterial({
+      map: texture,
+      color: new Color(SIGN_GLOW, 0.45 * SIGN_GLOW, 0.9 * SIGN_GLOW),
+    });
+    this.poleMaterial = new MeshBasicNodeMaterial({ color: 0x15161f });
+    this.signs.name = 'depot-signs';
+    this.root.add(this.signs);
+    this.shedBody = new MeshBasicNodeMaterial();
+    this.shedBody.colorNode = attribute('color', 'vec3');
+    this.shedBody.side = DoubleSide;
+    this.shedGlow = glowMaterial(SHED_GLOW);
+    this.sheds.name = 'depot-sheds';
+    this.root.add(this.sheds);
   }
 
   /** Takes a sim output, `now` in milliseconds (performance.now()). */
@@ -212,6 +322,7 @@ export class TransitLayer {
       this.version = frame.transit.version;
       this.buildRoutes(frame);
       this.buildStops(frame);
+      this.buildDepots(frame);
     }
     this.paintRings(frame);
     this.setBuses(frame, now);
@@ -281,20 +392,46 @@ export class TransitLayer {
   }
 
   setSelection(selection: TransitSelection): void {
-    if (selection.line === this.selection.line && selection.stop === this.selection.stop) {
+    this.selectedBus = selection.bus;
+    if (
+      selection.line === this.selection.line &&
+      selection.stop === this.selection.stop &&
+      selection.depot === this.selection.depot
+    ) {
       return;
     }
     this.selection = selection;
     if (this.last !== undefined) {
       this.buildRoutes(this.last);
       this.paintRings(this.last);
+      this.buildDepots(this.last);
     }
+  }
+
+  /** Where a bus is drawn at `now`, city space; undefined when it isn't on the road. */
+  busAt(id: number, now: number): [number, number, number] | undefined {
+    const g = this.glides.get(id);
+    if (g === undefined) {
+      return undefined;
+    }
+    const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
+    return [lerp(g.fx, g.tx, alpha), lerp(g.fy, g.ty, alpha), lerp(g.fz, g.tz, alpha)];
   }
 
   /** Moves the buses to `now`. */
   update(now: number): void {
     const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
     const used = new Map<number, number>();
+    this.drawn.length = 0;
+    const picked = this.selectedBus === undefined ? undefined : this.glides.get(this.selectedBus);
+    this.busRing.visible = picked !== undefined;
+    if (picked !== undefined) {
+      this.busRing.position.set(
+        lerp(picked.fx, picked.tx, alpha),
+        lerp(picked.fy, picked.ty, alpha),
+        lerp(picked.fz, picked.tz, alpha) + BUS_RING_LIFT,
+      );
+    }
     for (const [, g] of this.glides) {
       const fleet = this.fleets.get(g.line);
       if (fleet === undefined) {
@@ -308,6 +445,7 @@ export class TransitLayer {
       const h = g.fh + angleTo(g.fh, g.th) * alpha;
       this.turn.setFromAxisAngle(this.up, h);
       this.at.set(lerp(g.fx, g.tx, alpha), lerp(g.fy, g.ty, alpha), lerp(g.fz, g.tz, alpha));
+      this.drawn.push(this.at.x, this.at.y);
       this.matrix.compose(this.at, this.turn, this.one);
       fleet.meshes[0]?.setMatrixAt(slot, this.matrix);
     }
@@ -321,11 +459,34 @@ export class TransitLayer {
         first.instanceMatrix.needsUpdate = true;
       }
     }
+    for (const door of this.doors) {
+      let busy = false;
+      for (let i = 0; i < this.drawn.length && !busy; i += 2) {
+        busy =
+          Math.hypot((this.drawn[i] ?? 0) - door.x, (this.drawn[i + 1] ?? 0) - door.y) < DOORWAY;
+      }
+      // Eases up and down rather than flicking.
+      door.level.value += ((busy ? DOOR_BUSY : DOOR_IDLE) - door.level.value) * 0.15;
+    }
   }
 
   dispose(): void {
     this.clearStops();
     this.clearFleets();
+    this.clearDepots();
+    this.setDepotGhost(undefined);
+    for (const thing of [
+      this.depotMaterial,
+      this.signMaterial,
+      this.signMarked,
+      this.poleMaterial,
+      this.poleGeometry,
+      this.shedBody,
+      this.shedGlow,
+    ]) {
+      thing.dispose();
+    }
+    this.signMaterial.map?.dispose();
     for (const mesh of this.ghostMeshes) {
       mesh.geometry.dispose();
     }
@@ -333,6 +494,8 @@ export class TransitLayer {
       mesh?.geometry.dispose();
     }
     this.ringGeometry.dispose();
+    this.busRing.geometry.dispose();
+    this.busRing.material.dispose();
     this.routeMaterial.dispose();
     this.draftMaterial.dispose();
     this.ringMaterial.dispose();
@@ -406,6 +569,172 @@ export class TransitLayer {
       z: surfaceAt(city, p.edge, p.t, p.x, p.y) + lift,
     }));
     return { points, half: width(0) / 2 };
+  }
+
+  // --- Depots ---
+
+  private clearDepots(): void {
+    if (this.depots !== undefined) {
+      this.root.remove(this.depots);
+      this.depots.geometry.dispose();
+      this.depots = undefined;
+    }
+    this.signs.clear();
+    for (const mesh of this.shedMeshes) {
+      mesh.geometry.dispose();
+    }
+    this.shedMeshes = [];
+    this.sheds.clear();
+    for (const door of this.doors) {
+      door.material.dispose();
+    }
+    this.doors = [];
+  }
+
+  /** A glowing band round the lot, `half` either side of its edge, just over the ground. */
+  private lotBand(out: RibbonWriter, lot: number, half: number, colour: readonly number[]): void {
+    const { polygons } = this.city.lots;
+    const [begin, end] = polygonRange(polygons, lot);
+    const ring: [number, number][] = [];
+    for (let k = begin; k <= end; k++) {
+      const i = k < end ? k : begin;
+      ring.push([polygons.x[i] ?? 0, polygons.y[i] ?? 0]);
+    }
+    // Cut each side every few metres so the band follows the ground.
+    for (let k = 0; k + 1 < ring.length; k++) {
+      const [ax, ay] = ring[k] ?? [0, 0];
+      const [bx, by] = ring[k + 1] ?? [0, 0];
+      const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / ROUTE_STEP));
+      const points: [number, number][] = [];
+      for (let s = 0; s <= steps; s++) {
+        points.push([ax + ((bx - ax) * s) / steps, ay + ((by - ay) * s) / steps]);
+      }
+      out.strip(
+        points,
+        half,
+        0,
+        (x, y) => ground(this.city, x, y) + 0.5,
+        colour as [number, number, number],
+      );
+    }
+  }
+
+  /**
+   * Each depot: its lot ringed in light, a bus garage on it with its bay
+   * door facing the gate, a drive from the door to the street, and a sign
+   * on a pylon beside the drive, the picked one pink.
+   */
+  private buildDepots(frame: TransitFrame): void {
+    this.clearDepots();
+    const list = frame.transit.depots ?? [];
+    if (list.length === 0) {
+      return;
+    }
+    const out = new RibbonWriter();
+    for (const depot of list) {
+      const marked = depot.id === this.selection.depot;
+      const colour = srgb(marked ? STOP_MARKED : DEPOT_COLOUR);
+      this.lotBand(out, depot.lot, 0.6, colour);
+      const len = Math.hypot(depot.gateX - depot.x, depot.gateY - depot.y) || 1;
+      const ux = (depot.gateX - depot.x) / len;
+      const uy = (depot.gateY - depot.y) / len;
+      const shed = this.buildShed(depot, ux, uy);
+      // The drive runs from the door to the kerb; the pylon stands beside
+      // it, just off the street, where buses don't drive through it.
+      const back = halfWidth(this.city, depot.edge) + 1;
+      const kx = depot.gateX - ux * back;
+      const ky = depot.gateY - uy * back;
+      const aside = DOOR_WIDTH / 2 + 3;
+      const px = kx - ux * 1.5 - uy * aside;
+      const py = ky - uy * 1.5 + ux * aside;
+      out.strip(
+        [
+          [depot.x + ux * shed, depot.y + uy * shed],
+          [kx, ky],
+        ],
+        1.2,
+        0,
+        (x, y) => ground(this.city, x, y) + 0.5,
+        colour.map((c) => c * 0.5) as [number, number, number],
+      );
+      const z = ground(this.city, px, py);
+      const pole = new Mesh(this.poleGeometry, this.poleMaterial);
+      pole.position.set(px, py, z + PYLON_HEIGHT / 2);
+      const sign = new Sprite(marked ? this.signMarked : this.signMaterial);
+      sign.position.set(px, py, z + PYLON_HEIGHT + SIGN_HEIGHT / 2);
+      sign.scale.set(SIGN_WIDTH, SIGN_HEIGHT, 1);
+      this.signs.add(pole, sign);
+    }
+    this.depots = out.mesh(this.depotMaterial);
+    this.depots.name = 'depot-lots';
+    this.root.add(this.depots);
+  }
+
+  /** The depot's garage; returns how far its front stands from the lot centre. */
+  private buildShed(
+    depot: { readonly lot: number; readonly x: number; readonly y: number; readonly z: number },
+    ux: number,
+    uy: number,
+  ): number {
+    const { polygons } = this.city.lots;
+    const [begin, end] = polygonRange(polygons, depot.lot);
+    const ring: [number, number][] = [];
+    for (let k = begin; k < end; k++) {
+      ring.push([polygons.x[k] ?? 0, polygons.y[k] ?? 0]);
+    }
+    const fit = fitShed(ring, depot.x, depot.y, ux, uy);
+    let base = ground(this.city, depot.x, depot.y);
+    for (const a of [-1, 1]) {
+      for (const c of [-1, 1]) {
+        base = Math.min(
+          base,
+          ground(
+            this.city,
+            depot.x + ux * fit.halfLength * a - uy * fit.halfWidth * c,
+            depot.y + uy * fit.halfLength * a + ux * fit.halfWidth * c,
+          ),
+        );
+      }
+    }
+    const shed = buildShed(fit, { x: depot.x, y: depot.y, z: depot.z, ux, uy, base });
+    const level = uniform(DOOR_IDLE);
+    const doorMaterial = new MeshBasicNodeMaterial();
+    doorMaterial.colorNode = attribute('color', 'vec3').mul(level);
+    doorMaterial.side = DoubleSide;
+    for (const [part, material, name] of [
+      [shed.body, this.shedBody, 'body'],
+      [shed.glow, this.shedGlow, 'glow'],
+      [shed.door, doorMaterial, 'door'],
+    ] as const) {
+      const mesh = new Mesh(trianglesGeometry(part), material);
+      mesh.name = `depot-shed-${name}`;
+      this.sheds.add(mesh);
+      this.shedMeshes.push(mesh);
+    }
+    this.doors.push({ x: shed.doorX, y: shed.doorY, level, material: doorMaterial });
+    return shed.front;
+  }
+
+  /** Rings the lot the Depot tool would take; undefined hides it. */
+  setDepotGhost(ghost: DepotGhost | undefined): void {
+    if (ghost?.lot === this.ghostLot) {
+      return;
+    }
+    this.ghostLot = ghost?.lot;
+    if (this.depotGhost !== undefined) {
+      this.root.remove(this.depotGhost);
+      this.depotGhost.geometry.dispose();
+      this.depotGhost = undefined;
+    }
+    if (ghost === undefined) {
+      return;
+    }
+    const out = new RibbonWriter();
+    this.lotBand(out, ghost.lot, 0.9, srgb(DEPOT_GHOST));
+    this.depotGhost = out.mesh(this.draftMaterial);
+    this.depotGhost.name = 'depot-ghost';
+    this.depotGhost.renderOrder = 10;
+    this.root.add(this.depotGhost);
   }
 
   // --- Stops ---
@@ -627,6 +956,7 @@ export class TransitLayer {
       perLine.set(line, (perLine.get(line) ?? 0) + 1);
     }
     const colours = new Map(frame.transit.lines.map((l) => [l.id, l.colour]));
+    colours.set(-1, NO_LINE);
     for (const [line, count] of perLine) {
       this.fleetFor(line, colours.get(line) ?? 0xffffff, count);
     }
@@ -811,6 +1141,43 @@ function glowMaterial(glow: number): MeshBasicNodeMaterial {
   material.polygonOffsetFactor = -3;
   material.polygonOffsetUnits = -6;
   return material;
+}
+
+function trianglesGeometry(part: Triangles): BufferGeometry {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(part.positions), 3));
+  geometry.setAttribute('color', new BufferAttribute(new Float32Array(part.colors), 3));
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/** "DEPOT" in neon on a dark panel, for the signs. */
+function signTexture(): CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const g = canvas.getContext('2d');
+  if (g === null) {
+    return null;
+  }
+  g.fillStyle = '#05060c';
+  g.fillRect(0, 0, 512, 128);
+  g.strokeStyle = '#f4f8ff';
+  g.lineWidth = 8;
+  g.strokeRect(8, 8, 496, 112);
+  g.font = 'bold 84px ui-monospace, Menlo, monospace';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.shadowColor = '#7fe9ff';
+  g.shadowBlur = 16;
+  g.fillStyle = '#f4f8ff';
+  g.fillText('DEPOT', 256, 68);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = 'srgb';
+  return texture;
 }
 
 function ground(city: City, x: number, y: number): number {

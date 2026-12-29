@@ -1,6 +1,7 @@
 import {
   deckDepth,
   elevation,
+  nodeField,
   nodeKey,
   piers,
   railRadius,
@@ -319,13 +320,13 @@ export function drawGraph(
   if (mode === 'overlay') {
     marks.push(
       ...result.junctions.flatMap((j) => {
-        const h = nodeLevel(graph, j.node);
+        const lift = nodeField(graph, result, j.node).at;
         return j.corners.map((corner, i) =>
           line(
             [required(corner.at(-1)), required(required(j.corners[(i + 1) % j.corners.length])[0])],
             '#f6c877',
             1.4,
-            { screen: true, dash: [3, 3], lift: () => h },
+            { screen: true, dash: [3, 3], lift },
           ),
         );
       }),

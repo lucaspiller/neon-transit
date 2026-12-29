@@ -12,12 +12,14 @@ export interface TinyEdge {
 }
 
 export interface TinyLot {
-  /** Centre; the lot is a 10 m square around it. */
+  /** Centre; the lot is a square around it, 10 m unless `side` says. */
   readonly x: number;
   readonly y: number;
   readonly front: number;
   readonly uses: Partial<Record<LandUse, number>>;
   readonly density?: number;
+  /** Side of the square, metres. */
+  readonly side?: number;
 }
 
 /** A hand-built city for tests: a few streets and lots on flat dry ground. */
@@ -29,10 +31,10 @@ export function tinyCity(
 ): City {
   const start = Int32Array.from({ length: lots.length + 1 }, (_, i) => i * 4);
   const corners = [
-    [-5, -5],
-    [5, -5],
-    [5, 5],
-    [-5, 5],
+    [-0.5, -0.5],
+    [0.5, -0.5],
+    [0.5, 0.5],
+    [-0.5, 0.5],
   ] as const;
   const uses = {} as Record<LandUse, Float32Array>;
   for (const use of LAND_USES) {
@@ -62,14 +64,19 @@ export function tinyCity(
     },
     blocks: {
       polygons: { start: Int32Array.of(0), x: new Float64Array(0), y: new Float64Array(0) },
-      kind: new Uint8Array(0),
-      district: new Int16Array(0),
+      // One built block every lot is in.
+      kind: new Uint8Array(1),
+      district: new Int16Array(1),
     },
     lots: {
       polygons: {
         start,
-        x: Float64Array.from(lots.flatMap((lot) => corners.map(([dx]) => lot.x + dx))),
-        y: Float64Array.from(lots.flatMap((lot) => corners.map(([, dy]) => lot.y + dy))),
+        x: Float64Array.from(
+          lots.flatMap((lot) => corners.map(([dx]) => lot.x + dx * (lot.side ?? 10))),
+        ),
+        y: Float64Array.from(
+          lots.flatMap((lot) => corners.map(([, dy]) => lot.y + dy * (lot.side ?? 10))),
+        ),
       },
       block: new Int32Array(lots.length),
       frontEdge: Int32Array.from(lots, (lot) => lot.front),

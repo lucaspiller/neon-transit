@@ -4,6 +4,7 @@ import { heightAt, SEA_LEVEL } from '@neon-transit/core';
 import type {
   CityOverlayName,
   CityScene,
+  DepotGhost,
   OverlayState,
   SkyGlow,
   StopGhost,
@@ -18,6 +19,7 @@ import {
   CityOverlay,
   createCityScene,
   groundTop,
+  HiddenLots,
   lightVehicles,
   rayToGround,
   tintBuildings,
@@ -75,6 +77,7 @@ export class CityView {
         agents: AgentLayer;
         overlay: CityOverlay;
         transit: TransitLayer;
+        cleared: HiddenLots;
         top: number;
       }
     | undefined;
@@ -167,6 +170,8 @@ export class CityView {
     const agents = new AgentLayer(city, moving, undefined, carLights);
     const overlay = new CityOverlay(city);
     tintBuildings(materials, overlay.nodes);
+    // Depots stand where a building was.
+    const cleared = new HiddenLots(materials);
     overlay.set(this.overlayName);
     const transit = new TransitLayer(city, moving, carLights);
     transit.setDraft(this.draft);
@@ -174,7 +179,7 @@ export class CityView {
     built.root.add(agents.root, overlay.ribbons, transit.root);
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
-    this.current = { city, built, agents, overlay, transit, top: groundTop(city) };
+    this.current = { city, built, agents, overlay, transit, cleared, top: groundTop(city) };
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
     return built;
@@ -216,6 +221,7 @@ export class CityView {
   setSim(state: OverlayState & TransitFrame): void {
     this.current?.overlay.setSim(state);
     this.current?.transit.set(state, performance.now());
+    this.current?.cleared.set((state.transit.depots ?? []).map((d) => d.lot));
   }
 
   /** The line being drawn with the line tool, if any. */
@@ -227,6 +233,11 @@ export class CityView {
   /** The stop the Stop tool would place under the cursor, if any. */
   setGhost(ghost: StopGhost | undefined): void {
     this.current?.transit.setGhost(ghost);
+  }
+
+  /** The lot the Depot tool would take under the cursor, if any. */
+  setDepotGhost(ghost: DepotGhost | undefined): void {
+    this.current?.transit.setDepotGhost(ghost);
   }
 
   setSelection(selection: TransitSelection): void {
@@ -243,6 +254,27 @@ export class CityView {
   /** Points the camera from `eye` at `target`, city space. */
   look(eye: CityPoint, target: CityPoint): void {
     this.controls.setPose(toThree(eye), toThree(target));
+  }
+
+  /**
+   * Slides the camera to look at (x, y) at height z, keeping its angle; `ease` per
+   * 1/60 s, 1 jumps. With `close` it closes in to that distance (metres)
+   * and pitch too, and returns how far off the distance still is.
+   */
+  moveTo(
+    x: number,
+    y: number,
+    z: number,
+    dt: number,
+    ease = 1,
+    close?: { distance: number; pitch: number },
+  ): number {
+    return this.controls.moveTo(x, z, -y, dt, ease, close);
+  }
+
+  /** Where a bus is drawn now, city space; undefined off the road. */
+  busAt(id: number): CityPoint | undefined {
+    return this.current?.transit.busAt(id, performance.now());
   }
 
   /** Where the camera is, city space. */
@@ -272,6 +304,13 @@ export class CityView {
       [direction.x, -direction.z, direction.y],
       this.current.top,
     );
+  }
+
+  /** Where a city point (z up) is on the canvas, CSS pixels. */
+  toScreen(x: number, y: number, z: number): { x: number; y: number } {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const p = new Vector3(x, z, -y).project(this.camera);
+    return { x: ((p.x + 1) / 2) * rect.width, y: ((1 - p.y) / 2) * rect.height };
   }
 
   /** Moves the camera by held keys and the agents to `now`, then draws. */

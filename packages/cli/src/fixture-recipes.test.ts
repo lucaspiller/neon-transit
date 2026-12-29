@@ -39,7 +39,7 @@ describe('parseRecipe', () => {
       'x.recipe.json: commands must be an array (empty for none)',
     );
     expect(bad({ seed: 1, hours: 1, commands: [{ tick: 0, command: { type: 'fly' } }] })).toBe(
-      'x.recipe.json: commands[0].command.type "fly" isn\'t a command (known: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineBuses, setLineFare)',
+      'x.recipe.json: commands[0].command.type "fly" isn\'t a command (known: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineHeadway, setLineFare, setLineDepot, placeDepot, removeDepot, buyBuses, sellBuses, setServiceProfile, sendBusToDepot, sellBus)',
     );
     expect(
       bad({

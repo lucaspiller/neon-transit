@@ -18,6 +18,7 @@ export { FakeTraffic } from './fake-traffic.ts';
 export type { CityOverlayName, OverlayNodes, OverlayState } from './overlay.ts';
 export { CITY_OVERLAYS, CityOverlay, tintBuildings } from './overlay.ts';
 export type {
+  DepotGhost,
   StopGhost,
   TransitDraft,
   TransitFrame,
@@ -25,5 +26,7 @@ export type {
   TransitSelection,
 } from './transit.ts';
 export { TransitLayer } from './transit.ts';
+export { HiddenLots, MAX_HIDDEN_LOTS } from './hidden-lots.ts';
+export { fitShed } from './depot-shed.ts';
 export { CarLights, CAR_LIGHT_SIZE } from './carlight.ts';
 export { lightVehicles } from './surfaces.ts';

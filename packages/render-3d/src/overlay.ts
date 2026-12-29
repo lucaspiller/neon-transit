@@ -365,7 +365,7 @@ function buildRibbons(city: City, edges: number[]): BufferGeometry {
         continue;
       }
       along = row.s;
-      const z = field.road(e, row.t) + STREET_LIFT + 0.12;
+      const z = field.road(e, row.t, row.p) + STREET_LIFT + 0.12;
       for (const side of [1, -1]) {
         // Road Lab's left is (-dir.y, dir.x); in the city, y flipped.
         const p = fromRoadLab({

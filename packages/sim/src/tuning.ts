@@ -4,6 +4,7 @@
  * says hours (game hours: 112.5 real seconds each).
  */
 import type { StreetKind } from '@neon-transit/core';
+import { gameMinutes } from '@neon-transit/core';
 
 /** Citizens in a fresh simulation. The plan's budget is 15,000 to 25,000. */
 export const DEFAULT_POPULATION = 20_000;
@@ -177,8 +178,72 @@ export const STOP_SNAP = 60;
 export const LINE_COLOURS = [
   0xff2bd6, 0x00e5ff, 0xffd400, 0x7cff4f, 0xff7a1a, 0x9d6bff, 0xff4f6d, 0x3dffc5,
 ] as const;
-/** Most buses on the road at once, until depots arrive (G4). */
-export const FLEET_LIMIT = 24;
+
+// --- Depots and service ---
+
+/**
+ * Headway a new line starts with, real seconds; and the range allowed. In game
+ * time that's 90 minutes, and 10 minutes to 16 hours. Ten minutes is the
+ * floor so a bus has time to pull out of the depot before the next one.
+ */
+export const DEFAULT_HEADWAY = gameMinutes(90);
+export const MIN_HEADWAY = gameMinutes(10);
+export const MAX_HEADWAY = 1800;
+/**
+ * Service periods by game hour: [from, to, period] with ServicePeriod's
+ * numbering (0 peak, 1 day, 2 evening, 3 night), from RHYTHM: the commutes
+ * are the peaks, the night out and the last bus home the evening.
+ */
+export const SERVICE_HOURS: readonly (readonly [number, number, 0 | 1 | 2 | 3])[] = [
+  [0, 1, 2],
+  [1, 5, 3],
+  [5, 6, 1],
+  [6, 10, 0],
+  [10, 16, 1],
+  [16, 19, 0],
+  [19, 24, 2],
+];
+/** The service profile a game starts with: base headway × this per period (0 would be no service). */
+export const DEFAULT_PROFILE = [1, 1.5, 2, 3] as const;
+/**
+ * A short line sends its next bus after headway × (has / needs), but at
+ * least this share of the headway: a new line fills in well under a round
+ * trip, and holding at stops spreads the buses out.
+ */
+export const MIN_DISPATCH_SHARE = 0.25;
+/** Seconds a bus takes to drive between the depot shed and the street, each way. */
+export const YARD_SECONDS = 8;
+/** Buses a new depot holds. */
+export const DEPOT_SPACES = 20;
+/** A depot site's price: this plus DEPOT_ACCESS_COST × the lot's accessibility (0 to 1). */
+export const DEPOT_BASE_COST = 8_000;
+export const DEPOT_ACCESS_COST = 16_000;
+/** Smallest lot a depot fits on, m². */
+export const DEPOT_MIN_AREA = 500;
+/** A depot click picks the eligible lot with its centre nearest, within this many metres. */
+export const DEPOT_SNAP = 80;
+/**
+ * Condition a bus loses per km on the flat, empty. Climbs (over the speed
+ * they cost) and load add to it. Tuned so a bus that runs from the morning
+ * peak without a break is due by mid-afternoon.
+ */
+export const WEAR_PER_KM = 0.04;
+/** A full bus wears this much faster than an empty one. */
+export const WEAR_FULL_LOAD = 0.5;
+/** A worn-out bus (condition 0) keeps this share of its speed; condition 1 keeps all of it. */
+export const WORN_SPEED_SHARE = 0.7;
+/** Riding a worn-out bus feels this much longer than a fresh one (the route table's comfort cost). */
+export const WORN_RIDE_PENALTY = 0.3;
+/** Below this a bus is due: it goes in when it passes near its depot and can be spared. */
+export const DUE_CONDITION = 0.6;
+/** Below this it's urgent: it goes in from the next stop, spare or not. */
+export const URGENT_CONDITION = 0.25;
+/** A due bus counts as passing near its depot when the drive in from its line's nearest stop is under this, seconds. */
+export const DUE_DETOUR = 180;
+/** Condition a bus regains per game hour standing in the depot. */
+export const SERVICE_PER_HOUR = 0.5;
+/** A bus standing in a depot costs this share of BUS_HOURLY_COST. */
+export const PARKED_COST_SHARE = 0.25;
 
 // --- Taking the bus ---
 
@@ -203,7 +268,7 @@ export const MAX_STOP_WAIT = 240;
 export const START_MONEY = 40_000;
 export const STOP_COST = 300;
 export const BUS_COST = 6_000;
-/** Share of the price back when a bus is taken off a line. */
+/** Share of the price back when a bus is sold. */
 export const BUS_RESALE = 0.5;
 /**
  * Running cost of a bus on the road, credits per game hour. A game hour is

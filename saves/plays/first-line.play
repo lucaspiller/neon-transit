@@ -1,6 +1,6 @@
 # Builds a bus line on the demo save the way a player would: line tool,
 # click streets in order (each places a stop on the kerb clicked), finish,
-# buy buses, watch.
+# place a depot beside it, buy buses into the depot, set the headway, watch.
 view 1500,1560,2400
 tool line
 # Out on the kerb heading south-west, then back on the other kerb: the bus
@@ -19,10 +19,87 @@ click 1690 1211
 click 1705 790
 shot drawn
 key Enter
-press #buses-up 6
+shot drawn-no-depot
+# A depot on the big lot by the line's middle; the new line takes it as home.
+tool depot
+click 1650 1400
+shot depot-placed
+press #depot-buy 6
+press #depot-close
+tool select
+click 1699 1207
+# Buses every hour at the base (the profile stretches it off peak).
+press #headway-down
 shot bought
+# The depot picker: each depot with its spares and drive; press again to shut.
+press #line-depot
+shot panel-line-depots
+press #line-depot
 wait 1h
 shot an-hour-on
+view 1700,1300,700
+# A bus clicked on the map: its panel opens beside it, not over it.
+click bus 2
+shot panel-by-bus
+# Tooltips: what a tab holds, and why Send home is off once it's going in.
+hover #bus-tab-riders
+shot tooltip-tab
+press #bus-home
+hover #bus-home
+shot tooltip-disabled
+# Dragged aside, the panel stays put for the next bus clicked.
+drag .card[data-kind=bus]>header -560 220
+shot panel-dragged
+click bus 1
+shot panel-dragged-next-bus
+# Esc closes the front panel, the bus's; then the line's tabs, and a bus from its list.
+key Escape
+press #line-tab-stops
+shot panel-line-stops
+press #line-tab-buses
+shot panel-line-buses
+press #panel-line-0 [data-act=openBus]
+shot panel-bus-info
+press #bus-tab-riders
+wait 30s
+shot panel-bus-riders
+# Follow it: the map keeps it in the middle as it drives, then the 3D view.
+press #bus-follow
+wait 2m
+shot follow-map
+mode city
+# Short waits, so the camera gets frames to close in on it.
+wait 15s
+wait 15s
+wait 15s
+wait 15s
+shot follow-city
+key Escape
+mode map
+# Back to the line, and its depot opens in a panel of its own beside it.
+press #bus-close
+press #line-go-depot
+shot panels-line-and-depot
+press #depot-tab-buses
+shot panel-depot-buses
+# Selling or closing asks first: Escape lets it go, the button goes ahead.
+press #depot-remove
+shot confirm-depot
+key Escape
+press #panel-depot-0 [data-act=sellBus]
+shot confirm-sell-bus
+press #confirm-ok
+# The line from the depot's list: already open, so it comes to the front.
+press #depot-tab-info
+press #panel-depot-0 [data-act=openLine]
+shot panel-to-front
+# A shift-click removal with the Stop tool asks too.
+view 1700,1300,900
+tool stop
+click 1699 1207 shift
+shot confirm-stop
+key Escape
+tool select
 until 17:30
 view 1700,1300,900
 shot evening-rush

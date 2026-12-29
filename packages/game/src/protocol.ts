@@ -18,6 +18,11 @@ export interface Calls {
   /** The current state as save file text. */
   save: { args: object; result: string };
   hash: { args: object; result: string };
+  /** Who is on a bus, for its panel. */
+  riders: {
+    args: { bus: number };
+    result: { citizen: number; alight: number; boardedTick: number }[];
+  };
 }
 
 export type CallName = keyof Calls;

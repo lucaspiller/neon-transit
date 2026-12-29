@@ -1,7 +1,8 @@
 import type { City } from '@neon-transit/core';
 import type { SimSnapshot } from './simulation.ts';
-import { emptyTransit } from './transit.ts';
-import { START_MONEY } from './tuning.ts';
+import type { Buses } from './transit.ts';
+import { BusMode, emptyTransit } from './transit.ts';
+import { DEFAULT_PROFILE, START_MONEY } from './tuning.ts';
 
 /**
  * A save is versioned JSON with typed arrays inlined as base64, so the same
@@ -9,7 +10,7 @@ import { START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 6;
+export const SAVE_VERSION = 7;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -69,10 +70,21 @@ export function decodeSave(text: string): Save {
   // shortcut: shape is trusted past the version check; add validation when
   // saves come from outside this repo.
   const sim = record['sim'] as SimSnapshot;
-  const upgraded = fromVersion5(
-    version === 3 ? fromVersion3(sim) : version === 4 ? fromVersion4(sim) : sim,
-    version,
-  );
+  // Each step brings a save up one version, oldest first.
+  let upgraded = sim;
+  if (version === 3) {
+    upgraded = fromVersion3(upgraded);
+  }
+  if (version === 4) {
+    upgraded = fromVersion4(upgraded);
+  }
+  if (version <= 5) {
+    upgraded = withCarFrom(upgraded);
+  }
+  // Version 3 gets an empty network that already has depots.
+  if (version >= 4 && version <= 6) {
+    upgraded = withDepots(upgraded);
+  }
   return { city: record['city'] as City, sim: upgraded };
 }
 
@@ -115,13 +127,51 @@ function fromVersion4(sim: SimSnapshot): SimSnapshot {
  * Version 6 drives on Road Lab's lanes and keeps the edge a car came off, to
  * draw it through the junction: older saves have none (-1, from the kerb).
  */
-function fromVersion5(sim: SimSnapshot, version: number): SimSnapshot {
-  if (version >= 6) {
-    return sim;
-  }
+function withCarFrom(sim: SimSnapshot): SimSnapshot {
   const from = new Int32Array(sim.citizens.count);
   from.fill(-1);
   return { ...sim, citizens: { ...sim.citizens, from } };
+}
+
+/**
+ * Versions 4 to 6 had buses on lines and no depots. Buses are all out on
+ * their lines, fresh, owned by no depot yet; lines get headway 0, which tells the
+ * network on load to give the save a free depot near its first line and set
+ * each line's headway from its old bus count (BusNetwork.addFirstDepot).
+ */
+function withDepots(sim: SimSnapshot): SimSnapshot {
+  const transit = sim.transit;
+  const old = transit.buses as Partial<Buses> & Pick<Buses, 'count'>;
+  const n = old.count;
+  const buses = {
+    ...old,
+    line: old.line ?? new Int32Array(n),
+    depot: new Int32Array(n).fill(-1),
+    mode: new Uint8Array(n).fill(BusMode.line),
+    condition: new Float32Array(n).fill(1),
+    yard: new Int32Array(n),
+    boardedToday: new Int32Array(n),
+    boarded: new Int32Array(n),
+  } as Buses;
+  return {
+    ...sim,
+    transit: {
+      ...transit,
+      buses,
+      depots: [],
+      trips: [],
+      profile: [...DEFAULT_PROFILE],
+      nextDepotId: 0,
+      lines: transit.lines.map((l) => ({
+        ...l,
+        depot: -1,
+        headway: 0,
+        periods: null,
+        nextDispatch: 0,
+      })),
+      stats: { ...transit.stats, emptySeconds: 0, serviced: 0 },
+    },
+  };
 }
 
 function isEncodedArray(value: unknown): value is EncodedArray {

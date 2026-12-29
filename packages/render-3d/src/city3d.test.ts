@@ -7,7 +7,7 @@ import { buildTiles, TILE_SIZE } from './buildings.ts';
 import { buildLot, chooseArchetype, fitLot, lotRing, lotSeed } from './fit.ts';
 import { lampPools, placeLamps } from './lamps.ts';
 import { buildLightMap } from './lightmap.ts';
-import { buildRoads } from './roads.ts';
+import { buildRoads, ROAD_DETAIL } from './roads.ts';
 import { buildTerrain, TERRAIN_STEPS } from './terrain.ts';
 
 let city: City;
@@ -110,14 +110,22 @@ describe('city geometry', () => {
     }
   });
 
-  test('every road coat is plain finite triangles', () => {
-    // Slow: builds every road in the city, about 20 s.
+  test('every road coat is plain finite triangles at every level, fewer as they coarsen', () => {
+    // Slow: builds every road in the city at every level, about 35 s.
+    const totals = ROAD_DETAIL.map(() => 0);
     for (const piece of buildRoads(city)) {
-      expect(piece.positions.length % 9).toBe(0);
-      expect(piece.shades.length * 3).toBe(piece.positions.length);
-      expect(piece.positions.every(Number.isFinite)).toBe(true);
+      expect(piece.levels.length).toBe(ROAD_DETAIL.length);
+      piece.levels.forEach(({ positions, shades }, level) => {
+        expect(positions.length % 9).toBe(0);
+        expect(shades.length * 3).toBe(positions.length);
+        expect(positions.every(Number.isFinite)).toBe(true);
+        totals[level] = (totals[level] ?? 0) + shades.length / 3;
+      });
     }
-  }, 180_000);
+    for (let level = 1; level < totals.length; level++) {
+      expect(totals[level]).toBeLessThan((totals[level - 1] ?? 0) * 0.7);
+    }
+  }, 300_000);
 
   test('lamps stand along the streets, inside the city', () => {
     const lamps = placeLamps(city);

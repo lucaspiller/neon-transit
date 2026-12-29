@@ -42,6 +42,10 @@ export interface FrameTiming {
   readonly carLightGpuMs: number;
   /** Triangles in the visible meshes at the end, levels of detail picked, before culling. */
   readonly shownTriangles: number;
+  /** Of shownTriangles, the roads'. */
+  readonly shownRoadTriangles: number;
+  /** Triangles one more frame sent to the GPU for the scene, after culling. */
+  readonly drawnTriangles: number;
 }
 
 interface CityPageApi {
@@ -271,6 +275,8 @@ async function measure(frames: number): Promise<FrameTiming> {
     gaps.push(now - last);
     last = now;
   }
+  view3d.render();
+  const drawnTriangles = view3d.drawn.triangles;
   gaps.sort((p, q) => p - q);
   const mean = gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length;
   const round = (n: number): number => Math.round(n * 100) / 100;
@@ -287,6 +293,8 @@ async function measure(frames: number): Promise<FrameTiming> {
     gpuP95Ms: gpuMean === null ? null : round(gpuTimes[Math.floor(gpuTimes.length * 0.95)] ?? 0),
     carLightGpuMs: round(carLightGpu),
     shownTriangles: view3d.sceneTriangles(),
+    shownRoadTriangles: view3d.sceneTriangles('road-'),
+    drawnTriangles,
     frames,
     meanMs: round(mean),
     p95Ms: round(gaps[Math.floor(gaps.length * 0.95)] ?? mean),

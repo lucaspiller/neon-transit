@@ -40,8 +40,8 @@ function buffersOf(part: PartDone): ArrayBuffer[] {
       }
     }
   } else {
-    for (const piece of part.pieces) {
-      views.push(piece.positions, piece.shades);
+    for (const { positions, shades } of part.pieces.flatMap((piece) => piece.levels)) {
+      views.push(positions, shades);
     }
   }
   const buffers = new Set<ArrayBuffer>();

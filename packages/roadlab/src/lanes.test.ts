@@ -129,7 +129,8 @@ describe('street with parking', () => {
     expect(laneOffset('street', 0)).toBeCloseTo(-1.75);
     expect(laneOffset('street', 1)).toBeCloseTo(1.75);
     expect(edgeInset('street')).toBeCloseTo(2.82);
-    expect(laneOffset('lane', 0)).toBeCloseTo(-1.75);
+    expect(laneOffset('lane', 0)).toBeCloseTo(-1.5);
+    expect(types.lane.half).toBe(3);
     expect(edgeInset('lane')).toBeCloseTo(0.32);
   });
 });

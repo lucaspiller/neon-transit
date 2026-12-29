@@ -6,7 +6,7 @@ import type { Curve, Point } from './math.ts';
 // half: from the centreline to the kerb, parking included. lane: each traffic lane's width.
 // parking: a strip for parked cars along each kerb, outside the traffic lanes.
 export const types = {
-  lane: { label: 'Lane', lanes: 2, half: 3.5, lane: 3.5, parking: 0, oneWay: false },
+  lane: { label: 'Lane', lanes: 2, half: 3, lane: 3, parking: 0, oneWay: false },
   street: { label: 'Street', lanes: 2, half: 6, lane: 3.5, parking: 2.5, oneWay: false },
   avenue: { label: '4 lane', lanes: 4, half: 7, lane: 3.5, parking: 0, oneWay: false },
   sixLane: { label: '6 lane', lanes: 6, half: 10.5, lane: 3.5, parking: 0, oneWay: false },

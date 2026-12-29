@@ -128,8 +128,14 @@ export class MeshData {
 }
 
 function push(target: number[], source: readonly number[]): void {
-  for (const value of source) {
-    target.push(value);
+  // In slices, so a big mesh never passes more arguments than a call can take.
+  const slice = 8192;
+  if (source.length <= slice) {
+    target.push(...source);
+    return;
+  }
+  for (let i = 0; i < source.length; i += slice) {
+    target.push(...source.slice(i, i + slice));
   }
 }
 

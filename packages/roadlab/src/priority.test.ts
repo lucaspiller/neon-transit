@@ -3,7 +3,7 @@ import { example } from './demo.ts';
 import { layout } from './geometry.ts';
 import { point } from './math.ts';
 import { addRoad, type Network, type RoadType } from './network.ts';
-import { choose, phases, priorities } from './priority.ts';
+import { choose, phases, priorities, timing } from './priority.ts';
 
 const east = { heading: point(1, 0) };
 const west = { heading: point(-1, 0) };
@@ -161,5 +161,39 @@ describe('phases', () => {
 
   it('gives the stem of a T its own phase', () => {
     expect(phases([east, north, west], [0, 2])).toEqual([0, 1, 0]);
+  });
+});
+
+describe('timing', () => {
+  // Only the road types matter to the plan.
+  const roads = (...list: RoadType[]): Network =>
+    ({
+      ...none,
+      roads: list.map((type) => ({ a: 0, b: 1, curve: [], type })),
+    }) as unknown as Network;
+  const arm = (road: number, phase: number) => ({ road, start: false, phase });
+
+  it('gives the big road the longer green, and its crossing time to walk', () => {
+    // Loads 0.25 and 0.14: the green splits by load, then the minor phase stretches to 11.7 s so
+    // people can walk the 14 m across the avenue.
+    const plan = timing(roads('avenue', 'street'), [arm(0, 0), arm(1, 1), arm(0, 0), arm(1, 1)]);
+    expect(plan).toEqual({ cycle: 41, greens: [21, 12] });
+  });
+
+  it('runs a longer cycle for busier roads', () => {
+    expect(timing(roads('sixLane'), [arm(0, 0), arm(0, 1), arm(0, 0), arm(0, 1)])).toEqual({
+      cycle: 52,
+      greens: [22, 22],
+    });
+  });
+
+  it('caps the cycle when demand is past what the junction can take', () => {
+    const plan = timing(roads('sixLane'), [arm(0, 0), arm(0, 1), arm(0, 2)]);
+    expect(plan).toEqual({ cycle: 120, greens: [36, 36, 36] });
+  });
+
+  it('counts no traffic from a one-way road leaving the junction', () => {
+    const plan = timing(roads('avenue', 'oneWay'), [arm(0, 0), { road: 1, start: true, phase: 1 }]);
+    expect(plan.greens[1]).toBe(12);
   });
 });

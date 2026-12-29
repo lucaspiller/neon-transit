@@ -396,7 +396,7 @@ export function drawGraph(
       }),
     );
   }
-  if (mode === 'overlay') marks.push(...drawPriorities(graph, result, keep));
+  if (mode === 'overlay') marks.push(...drawPriorities(graph, result, zoom, keep));
   if (mode !== 'roads') {
     marks.push(
       ...result.crossings.flatMap(({ p, road }) =>
@@ -449,9 +449,15 @@ const phaseColors = ['#3ee07a', '#4fc3ff', '#ff7ad9', '#ffb347', '#c39bff'];
 
 /**
  * A junction that should get traffic lights: a light head lying at the node, along the priority
- * road, and a stop bar across each approach's incoming lanes in the colour of its phase.
+ * road, with its cycle time, and a stop bar across each approach's incoming lanes in the colour
+ * of its phase, labelled with that phase's green time.
  */
-function drawSignals(graph: Network, result: Layout, junction: JunctionPriority): Mark[] {
+function drawSignals(
+  graph: Network,
+  result: Layout,
+  junction: JunctionPriority,
+  zoom: number,
+): Mark[] {
   const node = required(graph.nodes[junction.node]);
   const lift = nodeField(graph, result, junction.node).at;
   const data = { signals: junction.signals ?? '', node: String(junction.node) };
@@ -472,6 +478,10 @@ function drawSignals(graph: Network, result: Layout, junction: JunctionPriority)
       dot(box((i - 1) * 2.1, 0), 0.85, color, { lift, data }),
     ),
   ];
+  const timing = junction.timing;
+  if (timing !== undefined) {
+    marks.push({ ...label(box(3.3, 0), `${String(timing.cycle)} s cycle`, zoom), lift, data });
+  }
   for (const { road, start, phase } of junction.arms) {
     const r = required(graph.roads[road]);
     if (types[r.type].oneWay && start) continue;
@@ -482,16 +492,21 @@ function drawSignals(graph: Network, result: Layout, junction: JunctionPriority)
     // The incoming lanes: right of the centre (past any tram reservation), or all of a one-way.
     const half = carriageHalf(r.type);
     const inner = types[r.type].oneWay ? half : -reservationHalf(r.type);
+    const color = phaseColors[phase % phaseColors.length] ?? '#ffffff';
+    const green = timing?.greens[phase];
+    if (green !== undefined) {
+      marks.push({
+        ...label(offset(station.p, travel, -half), `${String(green)} s`, zoom),
+        color,
+        lift: roadField(graph, result, road).at,
+        data: { ...data, phase: String(phase), green: String(green) },
+      });
+    }
     marks.push(
-      line(
-        [offset(station.p, travel, inner), offset(station.p, travel, -half)],
-        phaseColors[phase % phaseColors.length] ?? '#ffffff',
-        0.9,
-        {
-          lift: roadField(graph, result, road).at,
-          data: { ...data, phase: String(phase), road: String(road) },
-        },
-      ),
+      line([offset(station.p, travel, inner), offset(station.p, travel, -half)], color, 0.9, {
+        lift: roadField(graph, result, road).at,
+        data: { ...data, phase: String(phase), road: String(road) },
+      }),
     );
   }
   return marks;
@@ -505,13 +520,14 @@ function drawSignals(graph: Network, result: Layout, junction: JunctionPriority)
 export function drawPriorities(
   graph: Network,
   result: Layout,
+  zoom: number,
   keep: (key: string) => boolean = () => true,
 ): Mark[] {
   return priorities(graph, result).flatMap((junction) => {
     if (!keep(nodeKey(junction.node))) return [];
     const node = required(graph.nodes[junction.node]);
     const lift = nodeField(graph, result, junction.node).at;
-    if (junction.signals !== undefined) return drawSignals(graph, result, junction);
+    if (junction.signals !== undefined) return drawSignals(graph, result, junction, zoom);
     if (junction.rule === 'equal') {
       return [
         dot(node, 2.2, undefined, {

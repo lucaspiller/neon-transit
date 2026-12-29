@@ -1,7 +1,7 @@
 import type { Layout } from './geometry.ts';
 import { cross, dot, frame, mul, required } from './math.ts';
 import type { Point } from './math.ts';
-import { types } from './network.ts';
+import { carriageHalf, types } from './network.ts';
 import type { Network, RoadType } from './network.ts';
 
 // Who gives way at a junction. One road runs through as the priority road (a diamond on its
@@ -35,6 +35,12 @@ export interface JunctionPriority {
   arms: ArmPriority[];
   // Set when the junction should have traffic lights, with the rule that put them there.
   signals?: SignalReason;
+  // With lights, a fixed plan: green seconds per phase (by phase number) and the whole cycle.
+  timing?: Timing;
+}
+export interface Timing {
+  cycle: number;
+  greens: number[];
 }
 
 // How much a road outranks another. Parking streets and one-way roads sit in the middle.
@@ -95,6 +101,7 @@ export function priorities(graph: Network, layout: Layout): JunctionPriority[] {
     ];
   });
   spaceSignals(graph, layout, found);
+  for (const j of found) if (j.signals !== undefined) j.timing = timing(graph, j.arms);
   return found;
 }
 
@@ -246,4 +253,61 @@ export function choose(arms: { heading: Point; rank: number }[]): [number, numbe
       !p.pair.some((k) => best.pair.includes(k)),
   );
   return rival === undefined ? best.pair : undefined;
+}
+
+// Fixed-time plans by Webster's formula, from demand guessed by road type until the simulation can
+// count it: cars per hour on each incoming lane at peak.
+const demand: Record<RoadType, number> = {
+  rail: 0,
+  lane: 80,
+  slip: 200,
+  street: 250,
+  oneWay: 300,
+  avenue: 450,
+  sixLane: 600,
+  boulevard: 600,
+};
+// Cars per hour a queue drains from one lane on green.
+const saturation = 1800;
+// Seconds lost at each change of phase: amber, all-red and the slow start.
+const lostPerPhase = 4;
+const [shortestCycle, longestCycle] = [40, 120];
+const shortestGreen = 7;
+// Pedestrians cross an arm while a phase that doesn't serve it runs, at this pace in m/s.
+const walkingSpeed = 1.2;
+
+/**
+ * Webster's fixed-time plan. A phase's load is its busiest lane's demand over the saturation
+ * flow; the cycle is (1.5 L + 5) / (1 - Y) for lost time L and total load Y, clamped, and the
+ * green is shared out by load. Then every arm's crossing gets time to walk over during one of
+ * the phases that stop its traffic.
+ */
+export function timing(
+  graph: Network,
+  arms: { road: number; start: boolean; phase: number }[],
+): Timing {
+  const count = Math.max(...arms.map((arm) => arm.phase)) + 1;
+  const loads = Array.from({ length: count }, () => 0);
+  for (const { road, start, phase } of arms) {
+    const type = required(graph.roads[road]).type;
+    // A one-way road leaving the junction brings no traffic.
+    if (types[type].oneWay && start) continue;
+    loads[phase] = Math.max(required(loads[phase]), demand[type] / saturation);
+  }
+  const lost = lostPerPhase * count;
+  const total = loads.reduce((sum, load) => sum + load, 0);
+  const ideal = total >= 0.95 ? longestCycle : (1.5 * lost + 5) / (1 - total);
+  const cycle = Math.min(longestCycle, Math.max(shortestCycle, ideal));
+  const share = cycle - lost;
+  const greens = loads.map((load) =>
+    Math.max(shortestGreen, total > 0 ? (share * load) / total : share / count),
+  );
+  for (const { road, phase } of arms) {
+    const walk = (2 * carriageHalf(required(graph.roads[road]).type)) / walkingSpeed;
+    const others = greens.map((g, p) => (p === phase ? -1 : g));
+    const longest = others.indexOf(Math.max(...others));
+    if (longest >= 0 && required(greens[longest]) < walk) greens[longest] = walk;
+  }
+  const rounded = greens.map((g) => Math.ceil(g));
+  return { cycle: rounded.reduce((sum, g) => sum + g, lost), greens: rounded };
 }

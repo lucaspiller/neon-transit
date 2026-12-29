@@ -17,7 +17,6 @@ import { required, add, atDistance, frame, length, mul, offset, sub } from './ma
 import type { Curve, Point, Station } from './math.ts';
 import {
   carriageHalf,
-  edgeInset,
   isReservationLane,
   laneOffset,
   laneWidth,
@@ -36,7 +35,7 @@ export interface Stroke {
   width: number;
   dash?: readonly [number, number];
   offset?: number;
-  marking?: 'M1' | 'M2' | 'M8';
+  marking?: 'M1' | 'M8';
   group?: string;
 }
 
@@ -113,7 +112,7 @@ function markings(
     weight: number,
     dash: number,
     gap: number,
-    marking: 'M1' | 'M2',
+    marking: 'M1',
   ): Stroke => {
     const points = side(width);
     return {
@@ -124,18 +123,14 @@ function markings(
       offset: street.phase % (dash + gap),
     };
   };
-  // Swedish M1 lane lines, M2 edge lines, and double white M8 on wide undivided roads.
-  const lines = [
-    broken(-type.half + edgeInset(roadType), 0.12, 2, 4, 'M2'),
-    broken(type.half - edgeInset(roadType), 0.12, 2, 4, 'M2'),
-  ];
+  // Swedish M1 lane lines and double white M8 on wide undivided roads. No edge lines along the
+  // kerbs, the parking or the median: they made the street hard to read.
+  const lines: Stroke[] = [];
   for (let lane = 1; lane < type.lanes; lane++) {
     const width = lane * type.lane - carriageHalf(roadType);
     const median = reservationHalf(roadType);
     if (median > 0 && Math.abs(width) <= median) {
-      if (width !== 0) {
-        lines.push(broken(width + Math.sign(width) * 0.32, 0.12, 2, 4, 'M2'));
-      }
+      continue;
     } else if (width === 0 && type.lanes >= 4) {
       lines.push(
         ...[-0.16, 0.16].map((w): Stroke => ({ points: side(w), width: 0.13, marking: 'M8' })),
@@ -190,13 +185,7 @@ function transitionMarkings(transition: Transition): Stroke[] {
     types: [a, b],
   } = transition;
   const total = required(rows.at(-1)).s;
-  const dash = (
-    points: Point[],
-    start: number,
-    end: number,
-    kind: 'M1' | 'M2',
-    gap: number,
-  ): Stroke[] => {
+  const dash = (points: Point[], start: number, end: number, gap: number): Stroke[] => {
     if (points.length < 2) {
       return [];
     }
@@ -204,8 +193,8 @@ function transitionMarkings(transition: Transition): Stroke[] {
     return [
       {
         points: reverse ? points.toReversed() : points,
-        width: kind === 'M1' ? 0.14 : 0.12,
-        marking: kind,
+        width: 0.14,
+        marking: 'M1',
         dash: [2, gap],
         offset: phase % (2 + gap),
       },
@@ -215,7 +204,7 @@ function transitionMarkings(transition: Transition): Stroke[] {
     width: (t: number) => number,
     lo = 0,
     hi = 1,
-    style: 'M1' | 'M2' | 'M8' = 'M1',
+    style: 'M1' | 'M8' = 'M1',
     gap = 2,
   ): Stroke[] => {
     const visible = rows.filter(({ t }) => t >= lo && t <= hi);
@@ -225,13 +214,10 @@ function transitionMarkings(transition: Transition): Stroke[] {
     }
     return style === 'M8'
       ? [{ points, width: 0.13, marking: 'M8' }]
-      : dash(points, required(visible[0]).s, required(visible.at(-1)).s, style, gap);
+      : dash(points, required(visible[0]).s, required(visible.at(-1)).s, gap);
   };
-  const edges = transition.edgePaint.flatMap((points, i) =>
-    dash(i === 0 ? points : points.toReversed(), 0, total, 'M2', 4),
-  );
   if (types[a].oneWay || types[b].oneWay) {
-    return edges;
+    return [];
   }
   const halfA = reservationHalf(a);
   const halfB = reservationHalf(b);
@@ -288,10 +274,7 @@ function transitionMarkings(transition: Transition): Stroke[] {
               Math.max(nose + blend(0.32, 0, u), blend(laneWidth + 0.32, double ? 0.16 : 0, u))
             );
           };
-          return [
-            ...trace(width, starts ? 0 : 0.5, starts ? 0.5 : 1, 'M2', 4),
-            ...(double ? trace(width, starts ? 0.5 : 0, starts ? 1 : 0.5, 'M8') : []),
-          ];
+          return double ? trace(width, starts ? 0.5 : 0, starts ? 1 : 0.5, 'M8') : [];
         }),
         ...(double ? [] : trace(() => 0, starts ? 0.5 : 0, starts ? 1 : 0.5, 'M1', 6)),
       ];
@@ -305,7 +288,7 @@ function transitionMarkings(transition: Transition): Stroke[] {
       trace((t) => blend(doubleA ? w : 0, doubleB ? w : 0, t), 0, 1, 'M8'),
     );
   };
-  return [...edges, ...lanePaint(false), ...lanePaint(true), ...centers()];
+  return [...lanePaint(false), ...lanePaint(true), ...centers()];
 }
 
 export function drawGraph(

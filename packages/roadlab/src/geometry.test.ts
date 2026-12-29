@@ -113,7 +113,6 @@ describe('road geometry', () => {
     expect(
       paint.filter(({ marking, dash }) => marking === 'M1' && dash?.join(' ') === '2 6'),
     ).toHaveLength(5);
-    expect(paint.some(({ marking }) => marking === 'M2')).toBe(true);
     expect(paint.some(({ width }) => width === 0.29)).toBe(false);
     expect(outgoingRoads(graph, 1, 0)).toEqual([1]);
     expect(outgoingRoads(graph, 1, 1)).toEqual([0]);

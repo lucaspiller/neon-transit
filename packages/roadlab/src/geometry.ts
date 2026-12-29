@@ -18,7 +18,7 @@ import {
   sub,
 } from './math.ts';
 import type { Curve, Point, Station } from './math.ts';
-import { edgeInset, sameNetwork, types, verge } from './network.ts';
+import { sameNetwork, types, verge } from './network.ts';
 import type { Network, RoadType, TramLink } from './network.ts';
 
 import { railDirections } from './rail.ts';
@@ -75,7 +75,6 @@ export type Transition = Junction &
     ends: readonly [Seam, Seam];
     types: [RoadType, RoadType];
     curve: Curve;
-    edgePaint: Point[][];
   };
 export type Bend = Street & { type: RoadType; node: number; ends: readonly [Seam, Seam] };
 interface BendPlan {
@@ -365,11 +364,11 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
     );
   }
 
-  function corner(c: Corner, outer: boolean, paint = false): Point[] {
-    // The kerb, the back of the pavement, or the edge line inside the kerb.
-    const extra = (arm: Arm): number => (outer ? sidewalk : paint ? -edgeInset(arm.type) : 0);
-    const widthA = c.a.half + extra(c.a);
-    const widthB = -(c.b.half + extra(c.b));
+  function corner(c: Corner, outer: boolean): Point[] {
+    // The kerb, or the back of the pavement.
+    const extra = outer ? sidewalk : 0;
+    const widthA = c.a.half + extra;
+    const widthB = -(c.b.half + extra);
     const a = at(c.a, c.from, widthA);
     const b = at(c.b, c.to, widthB);
     const handle = outer ? c.outerHandle : c.handle;
@@ -495,7 +494,6 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       rows: stations(curve, 0.75),
       ends: [seam(a), seam(b)] as const,
       types: [a.type, b.type],
-      edgePaint: corners.map((c) => corner(c, false, true)),
       phase: 0,
       reverse: false,
     };

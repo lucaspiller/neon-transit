@@ -25,8 +25,6 @@ export const carriageHalf = (type: RoadType): number => types[type].half - types
 // Lane indices count traffic lanes and tram slots from the right-hand kerb going forward.
 export const laneOffset = (type: RoadType, lane: number): number =>
   (lane + 0.5) * types[type].lane - carriageHalf(type);
-// How far in from the kerb the edge line runs: just inside the traffic lanes.
-export const edgeInset = (type: RoadType): number => types[type].parking + 0.32;
 // Lane indices measure physical slots, including the two tram slots in a boulevard.
 export const reservationHalf = (type: RoadType): number => (type === 'boulevard' ? laneWidth : 0);
 export const isReservationLane = (type: RoadType, lane: number): boolean =>

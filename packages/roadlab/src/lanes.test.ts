@@ -5,7 +5,7 @@ import type { Mark } from './marks.ts';
 import { layout } from './geometry.ts';
 import { laneLinks } from './lanes.ts';
 import { point, required } from './math.ts';
-import { addRoad, edgeInset, laneOffset, types } from './network.ts';
+import { addRoad, laneOffset, types } from './network.ts';
 
 const p = (x: number, y: number) => ({ p: point(x, y) });
 
@@ -124,13 +124,11 @@ describe('lane links', () => {
 });
 
 describe('street with parking', () => {
-  it('keeps the traffic lanes and edge lines inside the parking strips', () => {
+  it('keeps the traffic lanes inside the parking strips', () => {
     expect(types.street.half).toBe(6);
     expect(laneOffset('street', 0)).toBeCloseTo(-1.75);
     expect(laneOffset('street', 1)).toBeCloseTo(1.75);
-    expect(edgeInset('street')).toBeCloseTo(2.82);
     expect(laneOffset('lane', 0)).toBeCloseTo(-1.5);
     expect(types.lane.half).toBe(3);
-    expect(edgeInset('lane')).toBeCloseTo(0.32);
   });
 });

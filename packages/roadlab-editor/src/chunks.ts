@@ -186,7 +186,6 @@ function signature(g: Network, l: Layout, chunk: Chunk, only: (key: string) => b
     if (bend !== undefined) hash.text(bend.type);
     if (transition !== undefined) {
       hash.text(transition.types.join());
-      for (const line of transition.edgePaint) points(line);
     }
     const lift = field(layer);
     if (lift.raised) for (const p of surface.pavement) hash.add(lift.at(p));

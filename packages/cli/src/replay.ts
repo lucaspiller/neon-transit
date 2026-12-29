@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util';
 import { generateCity } from '@neon-transit/citygen';
-import { formatClock, TICKS_PER_HOUR } from '@neon-transit/core';
+import { formatClock, formatGameDuration, TICKS_PER_HOUR } from '@neon-transit/core';
 import type { SimStats, Simulation as Sim, TransitStats } from '@neon-transit/sim';
 import { Simulation } from '@neon-transit/sim';
 import {
@@ -88,7 +88,7 @@ runMain(async (args) => {
     ['clock', formatClock(sim.tick)],
     ...lines.map((l): [string, string] => [
       `line ${String(l.id + 1)}`,
-      `${String(l.stops.length)} stops, has ${String(l.buses)} of ${String(l.needs)} buses, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min, round ${(l.roundTrip / 60).toFixed(1)} min`,
+      `${String(l.stops.length)} stops, has ${String(l.buses)} of ${String(l.needs)} buses, fare ${String(l.fare)}, every ${formatGameDuration(l.headway)}, round ${formatGameDuration(l.roundTrip)}`,
     ]),
     ...sim.transit
       .transitView()

@@ -4,6 +4,7 @@
  * says hours (game hours: 112.5 real seconds each).
  */
 import type { StreetKind } from '@neon-transit/core';
+import { gameMinutes } from '@neon-transit/core';
 
 /** Citizens in a fresh simulation. The plan's budget is 15,000 to 25,000. */
 export const DEFAULT_POPULATION = 20_000;
@@ -189,9 +190,13 @@ export const LINE_COLOURS = [
 
 // --- Depots and service ---
 
-/** Headway a new line starts with, real seconds; and the range the panel allows. */
-export const DEFAULT_HEADWAY = 180;
-export const MIN_HEADWAY = 60;
+/**
+ * Headway a new line starts with, real seconds; and the range allowed. In game
+ * time that's 90 minutes, and 10 minutes to 16 hours. Ten minutes is the
+ * floor so a bus has time to pull out of the depot before the next one.
+ */
+export const DEFAULT_HEADWAY = gameMinutes(90);
+export const MIN_HEADWAY = gameMinutes(10);
 export const MAX_HEADWAY = 1800;
 /**
  * Service periods by game hour: [from, to, period] with ServicePeriod's

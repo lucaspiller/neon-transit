@@ -2,7 +2,12 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { nextTickAtTimeOfDay, parseTimeOfDay, TICKS_PER_HOUR } from '@neon-transit/core';
+import {
+  formatGameDuration,
+  nextTickAtTimeOfDay,
+  parseTimeOfDay,
+  TICKS_PER_HOUR,
+} from '@neon-transit/core';
 import { displayPath, parseSize, REPO_ROOT, resolveFromCaller } from './args.ts';
 import { withGamePage } from './harness.ts';
 
@@ -19,8 +24,9 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
  *   tap 800 600 [shift]       a real mouse click at a screen point, CSS pixels
  *   key Enter                 Enter, Escape, Backspace, or 1-4 for the tools
  *   press #depot-buy [3]      clicks a page button, optionally several times
+ *   press #panel-line-0 [data-act=openBus]   a selector may have spaces
  *   hover #line-remove        rests the mouse on it until its tooltip shows
- *   drag #panel>header 300 -200   drags it by its middle, CSS pixels
+ *   drag .card>header 300 -200     drags it by its middle, CSS pixels
  *   wait 2h | 30m | 90s       runs the sim on by game time
  *   until 17:30               runs on to the next time of day
  *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
@@ -111,12 +117,18 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         steps.push({ kind: 'key', key: args[0] ?? fail('key needs a key name') });
         return;
       case 'press': {
-        const times = args[1] === undefined ? 1 : number(args[1], 'times');
-        steps.push({ kind: 'press', selector: args[0] ?? fail('press needs a selector'), times });
+        // A selector can have spaces in it; a number at the end is how many times.
+        const last = args.at(-1);
+        const counted = args.length > 1 && last !== undefined && /^\d+$/.test(last);
+        const selector = (counted ? args.slice(0, -1) : args).join(' ');
+        if (selector === '') {
+          fail('press needs a selector');
+        }
+        steps.push({ kind: 'press', selector, times: counted ? Number(last) : 1 });
         return;
       }
       case 'hover':
-        steps.push({ kind: 'hover', selector: args[0] ?? fail('hover needs a selector') });
+        steps.push({ kind: 'hover', selector: args.join(' ') || fail('hover needs a selector') });
         return;
       case 'drag':
         steps.push({
@@ -358,7 +370,7 @@ export async function play(args: string[]): Promise<void> {
     `money    ${result.end.transit.money.toFixed(0)}`,
     ...result.end.transit.lines.map(
       (l) =>
-        `line ${String(l.id + 1)}   ${String(l.stops.length)} stops, ${String(l.buses)} of ${String(l.needs)} buses, depot ${String(l.depot + 1)}, fare ${String(l.fare)}, every ${(l.headway / 60).toFixed(1)} min`,
+        `line ${String(l.id + 1)}   ${String(l.stops.length)} stops, ${String(l.buses)} of ${String(l.needs)} buses, depot ${String(l.depot + 1)}, fare ${String(l.fare)}, every ${formatGameDuration(l.headway)}`,
     ),
     ...result.end.transit.depots.map(
       (d) =>

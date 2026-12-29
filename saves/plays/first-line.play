@@ -25,10 +25,11 @@ tool depot
 click 1650 1400
 shot depot-placed
 press #depot-buy 6
+press #depot-close
 tool select
 click 1699 1207
-# Buses every 2:00 at the base (the profile stretches it off peak).
-press #headway-down 2
+# Buses every hour at the base (the profile stretches it off peak).
+press #headway-down
 shot bought
 # The depot picker: each depot with its spares and drive; press again to shut.
 press #line-depot
@@ -47,17 +48,17 @@ press #bus-home
 hover #bus-home
 shot tooltip-disabled
 # Dragged aside, the panel stays put for the next bus clicked.
-drag #panel>header -560 220
+drag .card[data-kind=bus]>header -560 220
 shot panel-dragged
 click bus 1
 shot panel-dragged-next-bus
-# Back to the line (the bus panel's Esc), then each tab, then a bus from the list.
+# Esc closes the front panel, the bus's; then the line's tabs, and a bus from its list.
 key Escape
 press #line-tab-stops
 shot panel-line-stops
 press #line-tab-buses
 shot panel-line-buses
-press [data-act=openBus]
+press #panel-line-0 [data-act=openBus]
 shot panel-bus-info
 press #bus-tab-riders
 wait 30s
@@ -75,22 +76,23 @@ wait 15s
 shot follow-city
 key Escape
 mode map
-# Back to the line, over to its depot.
+# Back to the line, and its depot opens in a panel of its own beside it.
 press #bus-close
 press #line-go-depot
-shot panel-depot-info
+shot panels-line-and-depot
 press #depot-tab-buses
 shot panel-depot-buses
 # Selling or closing asks first: Escape lets it go, the button goes ahead.
 press #depot-remove
 shot confirm-depot
 key Escape
-press [data-act=sellBus]
+press #panel-depot-0 [data-act=sellBus]
 shot confirm-sell-bus
 press #confirm-ok
-# And back to the line from the depot's list of lines it serves.
+# The line from the depot's list: already open, so it comes to the front.
 press #depot-tab-info
-press [data-act=openLine]
+press #panel-depot-0 [data-act=openLine]
+shot panel-to-front
 # A shift-click removal with the Stop tool asks too.
 view 1700,1300,900
 tool stop

@@ -671,13 +671,16 @@ export class BusNetwork {
     if (line === undefined) {
       return this.refuse(`No line ${String(id)}`);
     }
-    const base = Math.min(Math.max(Math.round(headway), MIN_HEADWAY), MAX_HEADWAY);
+    const base = Math.min(Math.max(headway, MIN_HEADWAY), MAX_HEADWAY);
     const own =
       periods === null
         ? null
-        : (periods.map((h) =>
-            h > 0 ? Math.min(Math.max(Math.round(h), MIN_HEADWAY), MAX_HEADWAY) : 0,
-          ) as [number, number, number, number]);
+        : (periods.map((h) => (h > 0 ? Math.min(Math.max(h, MIN_HEADWAY), MAX_HEADWAY) : 0)) as [
+            number,
+            number,
+            number,
+            number,
+          ]);
     this.lines = this.lines.map((l) => (l.id === id ? { ...l, headway: base, periods: own } : l));
     this.changed();
     return true;

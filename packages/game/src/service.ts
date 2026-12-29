@@ -1,3 +1,4 @@
+import { formatGameDuration, gameMinutes } from '@neon-transit/core';
 import type { Command, DepotView, LineView } from '@neon-transit/sim';
 import { SERVICE_PERIOD_NAMES, targetHeadway, tuning } from '@neon-transit/sim';
 
@@ -9,8 +10,10 @@ const { MAX_HEADWAY, MIN_HEADWAY } = tuning;
  * without a page.
  */
 
-/** Seconds a headway button moves by. */
-export const HEADWAY_STEP = 30;
+/** The waits a headway button steps through, game minutes. */
+export const HEADWAY_LADDER_MINUTES = [10, 12, 15, 20, 30, 45, 60, 90, 120, 180, 240] as const;
+/** The same, as real seconds the sim takes. */
+export const HEADWAY_LADDER: readonly number[] = HEADWAY_LADDER_MINUTES.map(gameMinutes);
 /** How far a profile button moves a factor; 0 is no service in that period. */
 export const FACTOR_STEP = 0.25;
 /** The biggest factor the profile allows. */
@@ -18,18 +21,40 @@ export const MAX_FACTOR = 6;
 
 export type Periods = readonly [number, number, number, number];
 
-/** A headway as m:ss, or "off" for 0 (no service). */
+/** A headway (real seconds) in game time, or "off" for 0 (no service). */
 export function formatHeadway(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) {
     return seconds === 0 ? 'off' : '--';
   }
-  const s = Math.round(seconds);
-  return `${String(Math.floor(s / 60))}:${String(s % 60).padStart(2, '0')}`;
+  return formatGameDuration(seconds);
+}
+
+/**
+ * `steps` rungs up (longer waits) or down the ladder from `seconds`. A wait
+ * between rungs snaps to the next rung the way it's stepped, so a button
+ * never moves it the other way. Undefined past either end.
+ */
+export function stepLadder(seconds: number, steps: number): number | undefined {
+  // Headways aren't whole seconds; a hair either side still counts as on a rung.
+  const on = HEADWAY_LADDER.findIndex((r) => Math.abs(r - seconds) < 1e-6);
+  let k: number;
+  if (on >= 0) {
+    k = on + steps;
+  } else {
+    // The first rung past it counts as one step.
+    let above = HEADWAY_LADDER.findIndex((r) => r > seconds);
+    if (above < 0) {
+      above = HEADWAY_LADDER.length;
+    }
+    k = steps > 0 ? above + steps - 1 : above + steps;
+  }
+  return HEADWAY_LADDER[k];
 }
 
 /** Steps the base headway the profile stretches, keeping the line's own periods if it has them. */
 export function stepBaseHeadway(line: LineView, steps: number): Command {
-  const headway = clamp(line.baseHeadway + steps * HEADWAY_STEP, MIN_HEADWAY, MAX_HEADWAY);
+  const next = stepLadder(line.baseHeadway, steps) ?? line.baseHeadway;
+  const headway = clamp(next, MIN_HEADWAY, MAX_HEADWAY);
   return { type: 'setLineHeadway', line: line.id, headway, periods: line.periods };
 }
 
@@ -40,13 +65,14 @@ export function stepBaseHeadway(line: LineView, steps: number): Command {
 export function stepPeriodHeadway(line: LineView, period: number, steps: number): Command {
   const periods = [...(line.periods ?? [0, 0, 0, 0])] as [number, number, number, number];
   const now = periods[period] ?? 0;
-  let next = now + steps * HEADWAY_STEP;
+  let next: number;
   if (now === 0) {
     next = steps > 0 ? MIN_HEADWAY : 0;
-  } else if (next < MIN_HEADWAY) {
-    next = 0;
+  } else {
+    // Down off the bottom rung is off; up off the top stays at the top.
+    next = stepLadder(now, steps) ?? (steps < 0 ? 0 : now);
   }
-  periods[period] = Math.min(next, MAX_HEADWAY);
+  periods[period] = next === 0 ? 0 : clamp(next, MIN_HEADWAY, MAX_HEADWAY);
   return { type: 'setLineHeadway', line: line.id, headway: line.baseHeadway, periods };
 }
 

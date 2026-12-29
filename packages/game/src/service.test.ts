@@ -1,8 +1,10 @@
 import type { DepotView, LineView } from '@neon-transit/sim';
 import { describe, expect, test } from 'vitest';
+import { gameMinutes } from '@neon-transit/core';
 import {
   fleetText,
   formatHeadway,
+  HEADWAY_LADDER,
   nextDepot,
   stepBaseHeadway,
   stepPeriodHeadway,
@@ -55,29 +57,67 @@ function depot(id: number, spares = 0): DepotView {
 }
 
 describe('headways', () => {
-  test('read as m:ss, with 0 off', () => {
-    expect(formatHeadway(180)).toBe('3:00');
-    expect(formatHeadway(95)).toBe('1:35');
+  const min = gameMinutes;
+
+  test('read as game time, with 0 off', () => {
+    expect(formatHeadway(min(90))).toBe('1 h 30 min');
+    expect(formatHeadway(min(12))).toBe('12 min');
     expect(formatHeadway(0)).toBe('off');
     expect(formatHeadway(Infinity)).toBe('--');
   });
 
-  test('the base steps by 30 s within the allowed range', () => {
-    expect(stepBaseHeadway(line(), -1)).toEqual({
+  test('every rung reads as the game time it was set from', () => {
+    expect(HEADWAY_LADDER.map(formatHeadway)).toEqual([
+      '10 min',
+      '12 min',
+      '15 min',
+      '20 min',
+      '30 min',
+      '45 min',
+      '1 h',
+      '1 h 30 min',
+      '2 h',
+      '3 h',
+      '4 h',
+    ]);
+  });
+
+  test('the base steps along the ladder and stops at its ends', () => {
+    expect(stepBaseHeadway(line({ baseHeadway: min(90) }), -1)).toEqual({
       type: 'setLineHeadway',
       line: 3,
-      headway: 150,
+      headway: min(60),
       periods: null,
     });
-    expect(stepBaseHeadway(line({ baseHeadway: 60 }), -1)).toMatchObject({ headway: 60 });
-    expect(stepBaseHeadway(line({ baseHeadway: 1800 }), 1)).toMatchObject({ headway: 1800 });
+    expect(stepBaseHeadway(line({ baseHeadway: min(90) }), 2)).toMatchObject({
+      headway: min(180),
+    });
+    expect(stepBaseHeadway(line({ baseHeadway: min(10) }), -1)).toMatchObject({
+      headway: min(10),
+    });
+    expect(stepBaseHeadway(line({ baseHeadway: min(240) }), 1)).toMatchObject({
+      headway: min(240),
+    });
+  });
+
+  test('a wait between rungs snaps to the next rung the way it is stepped', () => {
+    // 100 game minutes sits between 1 h 30 and 2 h.
+    expect(stepBaseHeadway(line({ baseHeadway: min(100) }), 1)).toMatchObject({
+      headway: min(120),
+    });
+    expect(stepBaseHeadway(line({ baseHeadway: min(100) }), -1)).toMatchObject({
+      headway: min(90),
+    });
+    expect(stepBaseHeadway(line({ baseHeadway: min(500) }), -1)).toMatchObject({
+      headway: min(240),
+    });
   });
 
   test('own periods turn off below the shortest and start at it from off', () => {
-    const own = line({ periods: [60, 300, 0, 0] });
-    expect(stepPeriodHeadway(own, 0, -1)).toMatchObject({ periods: [0, 300, 0, 0] });
-    expect(stepPeriodHeadway(own, 2, 1)).toMatchObject({ periods: [60, 300, 60, 0] });
-    expect(stepPeriodHeadway(own, 1, 1)).toMatchObject({ periods: [60, 330, 0, 0] });
+    const own = line({ periods: [min(10), min(30), 0, 0] });
+    expect(stepPeriodHeadway(own, 0, -1)).toMatchObject({ periods: [0, min(30), 0, 0] });
+    expect(stepPeriodHeadway(own, 2, 1)).toMatchObject({ periods: [min(10), min(30), min(10), 0] });
+    expect(stepPeriodHeadway(own, 1, 1)).toMatchObject({ periods: [min(10), min(45), 0, 0] });
   });
 
   test('going own keeps the service the profile gave, and back drops the periods', () => {

@@ -6,7 +6,7 @@ import type { Block, PanelContext } from './panels.ts';
 import {
   busPanel,
   busStatus,
-  clock,
+  gameTime,
   confirmFor,
   depotPanel,
   insertAt,
@@ -15,6 +15,7 @@ import {
   listed,
   linePanel,
   money,
+  offsetTime,
   withoutVisit,
 } from './panels.ts';
 
@@ -101,7 +102,11 @@ function list(blocks: readonly Block[]) {
 describe('panels', () => {
   it('formats money and m:ss', () => {
     expect(money(-1234.4)).toBe('−§1,234');
-    expect(clock(95)).toBe('1:35');
+    // A real second is 32 game seconds.
+    expect(gameTime(150)).toBe('1 h 20 min');
+    expect(gameTime(Infinity)).toBe('--');
+    expect(offsetTime(150)).toBe('+1 h 20');
+    expect(offsetTime(30)).toBe('+16 min');
   });
 
   it('dots a line green, amber when short or people gave up, red with no depot', () => {
@@ -144,7 +149,7 @@ describe('panels', () => {
     const rows = list(linePanel(ctx(), line(), 'stops', false).body);
     expect(rows.map((r) => r.title)).toEqual(['Depot 1', 'Stop 1', 'Stop 2', 'Stop 3']);
     expect(rows[0]?.sub).toBe('2 of 5 available');
-    expect(rows[2]?.figures?.map((f) => f.text)).toEqual(['+1:35', '0 waiting']);
+    expect(rows[2]?.figures?.map((f) => f.text)).toEqual(['+51 min', '0 waiting']);
     expect(rows[2]?.sub).toBe('3 gave up today');
     expect(rows[1]?.button?.disabled).toBe(false);
   });
@@ -159,7 +164,7 @@ describe('panels', () => {
   it('offers each depot with its drive, and picking on the map', () => {
     const menu = linePanel(ctx(), line(), 'info', true).popover ?? [];
     expect(list(menu).map((r) => r.sub ?? r.title)).toEqual([
-      '2 spare · 2 min away',
+      '2 spare · 1 h 9 min away',
       '0 spare · no way there',
       'Pick on map…',
     ]);

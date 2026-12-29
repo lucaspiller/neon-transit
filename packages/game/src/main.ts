@@ -21,7 +21,10 @@ import { DraftPlanner } from './draft-route.ts';
 import type { Rider } from './fleet.ts';
 import { fleetIndex, fleetOf, linesOf } from './fleet.ts';
 import { ConfirmBox } from './confirm-box.ts';
-import { Panel } from './panel.ts';
+import type { PanelRef, Selected } from './desk.ts';
+import { inSelection, refOf, sameRef } from './desk.ts';
+import type { Panel } from './panel.ts';
+import { Desk } from './panel.ts';
 import type { PanelContext, PanelModel } from './panels.ts';
 import { busPanel, confirmFor, depotPanel, linePanel, withoutVisit } from './panels.ts';
 import type { Point, Rect } from './place.ts';
@@ -176,6 +179,8 @@ const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('#tools but
 const moneyText = element('#money', HTMLDivElement);
 const hintText = element('#hint', HTMLDivElement);
 const noticeBox = element('#notices', HTMLDivElement);
+/** Must match the sim's notice for a line drawn with no depot. */
+const DEPOT_HINT = 'Place a depot so this line can run';
 const profilePanel = element('#profile-panel', HTMLDivElement);
 const serviceButton = element('#service', HTMLButtonElement);
 const periodText = element('#period', HTMLSpanElement);
@@ -241,6 +246,8 @@ let lastOutput: OutputMessage | undefined;
 let planner: DraftPlanner | undefined;
 /** Where the pointer last was, for the draft's pending leg. */
 let lastHover: CursorHit | undefined;
+/** The tools' selection before the latest output updated it. */
+let selectedBefore: Selected = {};
 const tools = new Tools();
 
 const TOOL_HINTS: Readonly<Record<ToolName, string>> = {
@@ -389,6 +396,7 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
         city3d?.setSim(message);
       }
       showAgents(message);
+      selectedBefore = tools.selection;
       tools.setBuses(
         Array.from({ length: message.busCount }, (_, i) => ({
           id: message.busId[i] ?? -1,
@@ -432,10 +440,20 @@ function money(value: number): string {
 /** Money, notices and the selected line's panel; and the tools' view of the network. */
 function showTransit(output: OutputMessage): void {
   tools.update(output.transit);
+  // A line or depot the sim just made for the tools opens; one taken away doesn't open its parent.
+  openPicked(selectedBefore, undefined);
   sendCommands(tools.drain());
   const { economy } = output;
   moneyText.textContent = `${money(economy.money)}${economy.locked ? ' · credit used up' : ''} · ${String(output.counts.waiting)} waiting · ${String(output.counts.riding)} on buses`;
   moneyText.classList.toggle('debt', economy.money < 0);
+  // The hint to place a depot is stale once every line has one.
+  if (output.transit.lines.every((l) => l.depot >= 0)) {
+    for (const item of noticeBox.querySelectorAll('div')) {
+      if (item.textContent === DEPOT_HINT) {
+        item.remove();
+      }
+    }
+  }
   for (const notice of output.notices) {
     const item = document.createElement('div');
     item.textContent = notice;
@@ -466,7 +484,7 @@ function showToolState(): void {
   view?.setSelection(tools.selection);
   city3d?.setDraft(plannedDraft());
   city3d?.setSelection(tools.selection);
-  showPanel();
+  showPanels();
   showProfile();
   for (const button of toolButtons) {
     button.classList.toggle('active', button.dataset['tool'] === tools.tool);
@@ -487,18 +505,17 @@ function depotLabel(depot: DepotView | undefined): string {
 
 // --- The line, depot and bus panel ---
 
-const panel = new Panel(element('#panel', HTMLElement), panelAct, showToolState);
+const desk = new Desk(panelAct, showToolState, frontChanged, panelClosed);
 const confirmBox = new ConfirmBox();
 installTooltips();
-/** The bus the camera follows, by id. */
+/** The bus the camera follows, by id; its panel owns the follow, and closing it lets go. */
 let following: number | undefined;
 /** CityControls' pan count when following began: a pan since lets go. */
 let followPans = 0;
 /** While following starts in 3D: the distance the camera is closing in to, once. */
 let followZoom: typeof FOLLOW_CLOSE | undefined;
-/** Who's on the open bus, as last asked, and which bus that was. */
-let riders: { bus: number; list: readonly Rider[] } = { bus: -1, list: [] };
-let ridersAsked = 0;
+/** Who's on each open bus panel's bus, as last asked, and when. */
+const riders = new Map<number, { list: readonly Rider[]; asked: number }>();
 
 function panelContext(output: OutputMessage): PanelContext {
   return {
@@ -514,90 +531,141 @@ function panelContext(output: OutputMessage): PanelContext {
   };
 }
 
-/** The open panel: a bus over the line it's on, a line over a depot. */
-function panelModel(): PanelModel | undefined {
-  const output = lastOutput;
-  if (output === undefined) {
-    return undefined;
+/** What a panel shows now; undefined once its thing is gone. */
+function panelModel(panel: Panel, ctx: PanelContext): PanelModel | undefined {
+  const { kind, id } = panel.ref;
+  switch (kind) {
+    case 'bus':
+      return busPanel(ctx, id, panel.tab, following === id, riders.get(id)?.list ?? []);
+    case 'line': {
+      const l = ctx.lines.find((x) => x.id === id);
+      return l === undefined ? undefined : linePanel(ctx, l, panel.tab, panel.menu);
+    }
+    case 'depot': {
+      const d = ctx.depots.find((x) => x.id === id);
+      return d === undefined ? undefined : depotPanel(ctx, d, panel.tab);
+    }
   }
-  const { bus, line, depot } = tools.selection;
-  const key =
-    bus !== undefined
-      ? `bus:${String(bus)}`
-      : line !== undefined
-        ? `line:${String(line)}`
-        : depot !== undefined
-          ? `depot:${String(depot)}`
-          : undefined;
-  panel.showing(key);
-  const ctx = panelContext(output);
-  if (bus !== undefined) {
-    return busPanel(ctx, bus, panel.tab, following === bus, riders.bus === bus ? riders.list : []);
-  }
-  const l = ctx.lines.find((x) => x.id === line);
-  if (l !== undefined) {
-    return linePanel(ctx, l, panel.tab, panel.menu);
-  }
-  const d = ctx.depots.find((x) => x.id === depot);
-  return d === undefined ? undefined : depotPanel(ctx, d, panel.tab);
 }
 
-function showPanel(): void {
-  panel.show(panelModel());
-  const bus = tools.selection.bus;
-  if (
-    bus !== undefined &&
-    panel.tab === 'riders' &&
-    performance.now() - ridersAsked > RIDERS_POLL
-  ) {
-    ridersAsked = performance.now();
+function showPanels(): void {
+  const output = lastOutput;
+  if (output === undefined) {
+    return;
+  }
+  const ctx = panelContext(output);
+  desk.render((panel) => panelModel(panel, ctx));
+  for (const panel of desk.all) {
+    const bus = panel.ref.id;
+    const known = riders.get(bus);
+    if (
+      panel.ref.kind !== 'bus' ||
+      panel.tab !== 'riders' ||
+      performance.now() - (known?.asked ?? 0) <= RIDERS_POLL
+    ) {
+      continue;
+    }
+    riders.set(bus, { list: known?.list ?? [], asked: performance.now() });
     call('riders', { bus }).then((list) => {
-      riders = { bus, list };
-      panel.show(panelModel());
+      const now = riders.get(bus);
+      if (now !== undefined) {
+        riders.set(bus, { ...now, list });
+        showPanels();
+      }
     }, reportError);
   }
 }
 
+/** The map highlights what the front panel shows (keeping a stop picked on its line). */
+function frontChanged(panel: Panel | undefined): void {
+  const ref = panel?.ref;
+  if (sameRef(refOf(tools.selection), ref)) {
+    return;
+  }
+  if (ref === undefined) {
+    tools.selection = {};
+  } else if (ref.kind === 'bus') {
+    const fleet = lastOutput === undefined ? undefined : fleetOf(lastOutput);
+    const line = fleet?.line[fleetIndex(fleet, ref.id)] ?? -1;
+    tools.selection = { bus: ref.id, line: line < 0 ? undefined : line };
+  } else {
+    tools.selection = { [ref.kind]: ref.id };
+  }
+  showToolState();
+}
+
+function panelClosed(ref: PanelRef): void {
+  if (ref.kind === 'bus') {
+    riders.delete(ref.id);
+    if (following === ref.id) {
+      stopFollowing();
+    }
+  }
+}
+
+/** Opens what the tools just picked (a click, or a line or depot the sim just made), if it's new. */
+function openPicked(before: Selected, at: Point | undefined): void {
+  const ref = refOf(tools.selection);
+  if (ref !== undefined && !inSelection(before, ref)) {
+    desk.open(ref, 'map', at ?? screenOf(ref));
+  }
+}
+
+/** Where a thing is on screen, for a panel opened without a click. */
+function screenOf(ref: PanelRef): Point | undefined {
+  const at = centreOf(ref);
+  if (at === undefined) {
+    return undefined;
+  }
+  return mode === 'city' ? city3d?.toScreen(at.x, at.y, at.z) : view?.worldToScreen(at.x, at.y);
+}
+
 /** A panel button: a command for the sim, or something on the page. */
-function panelAct(act: string, arg: number | undefined, from: HTMLElement): void {
+function panelAct(panel: Panel, act: string, arg: number | undefined, from: HTMLElement): void {
   const output = lastOutput;
   if (output === undefined) {
     return;
   }
   const n = arg ?? -1;
-  const line = tools.selectedLine();
+  const { kind, id } = panel.ref;
+  const line = kind === 'line' ? linesOf(output).find((l) => l.id === id) : undefined;
+  const beside = { beside: rectOf(panel.root.getBoundingClientRect()) };
   const commands: Command[] = [];
   switch (act) {
     case 'close':
-      if (tools.selection.bus === undefined) {
-        tools.selection = {};
-      } else {
-        stopFollowing();
-        tools.selection = { ...tools.selection, bus: undefined };
-      }
+      desk.close(panel);
       break;
     case 'openLine':
-      tools.selection = { line: n };
+      desk.open({ kind: 'line', id: n }, 'panel', beside);
       break;
     case 'openDepot':
-      tools.selection = { depot: n };
+      desk.open({ kind: 'depot', id: n }, 'panel', beside);
       break;
     case 'openBus':
-      tools.selection = { ...tools.selection, bus: n };
+      desk.open({ kind: 'bus', id: n }, 'panel', beside);
       break;
-    case 'showStop':
-      tools.selection = { ...tools.selection, stop: n };
+    case 'showStop': {
+      tools.selection = { line: id, stop: n };
+      const stop = output.transit.stops.find((s) => s.id === n);
+      if (stop !== undefined) {
+        centreOn(stop);
+      }
       break;
-    case 'centre':
-      centreOnSelection();
+    }
+    case 'centre': {
+      const at = centreOf(panel.ref);
+      if (at !== undefined) {
+        centreOn(at);
+      }
       break;
+    }
     case 'follow':
-      if (following === undefined && tools.selection.bus !== undefined) {
-        following = tools.selection.bus;
+      if (following === id) {
+        stopFollowing();
+      } else {
+        following = id;
         followPans = city3d?.controls.pans ?? 0;
         followZoom = FOLLOW_CLOSE;
-      } else {
-        stopFollowing();
       }
       break;
     case 'addStop':
@@ -695,23 +763,25 @@ function busPosition(id: number): { x: number; y: number; z: number } | undefine
   return undefined;
 }
 
-/** The middle of what the panel shows: a bus, a line's stops, or a depot's lot. */
-function selectionCentre(): { x: number; y: number; z: number } | undefined {
-  const { bus } = tools.selection;
-  if (bus !== undefined) {
-    const at = busPosition(bus);
+/** The middle of what a panel shows: a bus (or the depot it's parked in), a line's stops, or a depot. */
+function centreOf(ref: PanelRef): { x: number; y: number; z: number } | undefined {
+  const output = lastOutput;
+  if (output === undefined) {
+    return undefined;
+  }
+  const { kind, id } = ref;
+  if (kind === 'bus') {
+    const at = busPosition(id);
     if (at !== undefined) {
       return at;
     }
-    // A parked bus: its depot.
-    const fleet = lastOutput === undefined ? undefined : fleetOf(lastOutput);
-    const i = fleet === undefined ? -1 : fleetIndex(fleet, bus);
-    const depot = lastOutput?.transit.depots.find((d) => d.id === fleet?.depot[i]);
-    return depot === undefined ? undefined : depotCentre(depot);
+    const fleet = fleetOf(output);
+    const home = fleet.depot[fleetIndex(fleet, id)];
+    return output.transit.depots.find((d) => d.id === home);
   }
-  const line = tools.selectedLine();
-  if (line !== undefined) {
-    const stops = lastOutput?.transit.stops.filter((s) => line.stops.includes(s.id)) ?? [];
+  if (kind === 'line') {
+    const line = output.transit.lines.find((l) => l.id === id);
+    const stops = output.transit.stops.filter((s) => line?.stops.includes(s.id) === true);
     if (stops.length === 0) {
       return undefined;
     }
@@ -719,19 +789,10 @@ function selectionCentre(): { x: number; y: number; z: number } | undefined {
       stops.reduce((t, s) => t + pick(s), 0) / stops.length;
     return { x: mean((s) => s.x), y: mean((s) => s.y), z: mean((s) => s.z) };
   }
-  const depot = tools.selectedDepot();
-  return depot === undefined ? undefined : depotCentre(depot);
+  return output.transit.depots.find((d) => d.id === id);
 }
 
-function depotCentre(depot: DepotView): { x: number; y: number; z: number } {
-  return { x: depot.x, y: depot.y, z: depot.z };
-}
-
-function centreOnSelection(): void {
-  const at = selectionCentre();
-  if (at === undefined) {
-    return;
-  }
+function centreOn(at: { x: number; y: number; z: number }): void {
   if (mode === 'city') {
     city3d?.moveTo(at.x, at.y, at.z, 0);
   } else {
@@ -746,7 +807,10 @@ function follow(dt: number): void {
   if (following === undefined) {
     return;
   }
-  if (tools.selection.bus !== following || (city3d?.controls.pans ?? 0) !== followPans) {
+  if (
+    desk.find({ kind: 'bus', id: following }) === undefined ||
+    (city3d?.controls.pans ?? 0) !== followPans
+  ) {
     stopFollowing();
     showToolState();
     return;
@@ -804,8 +868,10 @@ function useTool(px: number, py: number, shift: boolean): void {
 
 /** A tool click at `hit`, `at` on screen: what it opens goes beside it, and a removal asks first. */
 function clickTool(hit: ToolHit, shift: boolean, at: Point): void {
-  panel.anchor = at;
-  sendOrAsk(tools.click(hit, shift, pickRadius()), { ...at, w: 0, h: 0 });
+  const before = tools.selection;
+  const commands = tools.click(hit, shift, pickRadius());
+  openPicked(before, at);
+  sendOrAsk(commands, { ...at, w: 0, h: 0 });
   showToolState();
 }
 
@@ -1265,8 +1331,17 @@ window.addEventListener('keydown', (event) => {
     setTool(tool);
     return;
   }
-  if (event.key === 'Escape' && following !== undefined) {
+  // Esc: a tool's own step back first, then following, then the front panel.
+  const toolBusy =
+    tools.tool === 'line' || tools.inserting !== undefined || tools.pickingFor !== undefined;
+  if (event.key === 'Escape' && !toolBusy && following !== undefined) {
     stopFollowing();
+    showToolState();
+    return;
+  }
+  const front = desk.front;
+  if (event.key === 'Escape' && !toolBusy && front !== undefined) {
+    desk.close(front);
     showToolState();
     return;
   }

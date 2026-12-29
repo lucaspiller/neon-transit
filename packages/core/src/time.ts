@@ -7,6 +7,27 @@ export const SECONDS_PER_TICK = 1 / TICKS_PER_SECOND;
 export const REAL_SECONDS_PER_DAY = 45 * 60;
 export const TICKS_PER_DAY = REAL_SECONDS_PER_DAY * TICKS_PER_SECOND;
 export const TICKS_PER_HOUR = TICKS_PER_DAY / 24;
+/** Game seconds that pass in one real second at 1x: 32. */
+export const GAME_SECONDS_PER_SECOND = (24 * 60 * 60) / REAL_SECONDS_PER_DAY;
+
+/** Real seconds that a number of game minutes take. */
+export function gameMinutes(minutes: number): number {
+  return (minutes * 60) / GAME_SECONDS_PER_SECOND;
+}
+
+/** A span of real seconds as game time, to the minute: "10 min", "1 h 30 min", "3 h". */
+export function formatGameDuration(realSeconds: number): string {
+  if (!Number.isFinite(realSeconds)) {
+    return '–';
+  }
+  const minutes = Math.round((realSeconds * GAME_SECONDS_PER_SECOND) / 60);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h === 0) {
+    return `${String(m)} min`;
+  }
+  return m === 0 ? `${String(h)} h` : `${String(h)} h ${String(m)} min`;
+}
 
 /** "Day 1 08:00" for a tick counted from midnight of day 1. */
 export function formatClock(tick: number): string {

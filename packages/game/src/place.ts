@@ -39,19 +39,71 @@ export function clampInto(at: Point, size: Size, view: Size): Point {
   return { x: fit(at.x, size.w, view.w), y: fit(at.y, size.h, view.h) };
 }
 
+/** How many square px two boxes share. */
+export function overlap(a: Rect, b: Rect): number {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
 /**
  * A panel opened by a click at `point`: to its right, `GAP` off, centred on
- * it up and down; to its left when the right has no room.
+ * it up and down; to its left when the right has no room, or when the right
+ * would cover more of the panels already open (`avoid`).
  */
-export function placeNear(point: Point, size: Size, view: Size): Point {
-  const right = point.x + GAP;
-  const left = point.x - GAP - size.w;
+export function placeNear(
+  point: Point,
+  size: Size,
+  view: Size,
+  avoid: readonly Rect[] = [],
+): Point {
+  const options = [point.x + GAP, point.x - GAP - size.w].map((x) => {
+    const at = clampInto({ x, y: point.y - size.h / 2 }, size, view);
+    return {
+      at,
+      spill: Math.max(0, x + size.w - (view.w - EDGE), EDGE - x),
+      covers: avoid.reduce((t, r) => t + overlap({ ...at, ...size }, r), 0),
+    };
+  });
+  // A side that fits beats one that spills; then the one covering less; then the less spilt.
+  options.sort(
+    (a, b) => Number(a.spill > 0) - Number(b.spill > 0) || a.covers - b.covers || a.spill - b.spill,
+  );
+  return options[0]?.at ?? clampInto(point, size, view);
+}
+
+/** Between two panels side by side, px. */
+export const BESIDE = 10;
+/** How far a panel steps down off one already in its spot, px. */
+export const CASCADE = 28;
+
+/**
+ * A panel opened from inside another at `from`: to its right, tops lined
+ * up; to its left when the right has no room, then clamped. When another
+ * panel already sits there (`taken`, their top lefts), it steps down so
+ * both headers show.
+ */
+export function placeBeside(
+  from: Rect,
+  size: Size,
+  view: Size,
+  taken: readonly Point[] = [],
+): Point {
+  const right = from.x + from.w + BESIDE;
+  const left = from.x - BESIDE - size.w;
   const spillRight = right + size.w - (view.w - EDGE);
   const spillLeft = EDGE - left;
-  // Neither fits: whichever spills less, then clamped.
   const x =
     spillRight <= 0 ? right : spillLeft <= 0 ? left : spillRight <= spillLeft ? right : left;
-  return clampInto({ x, y: point.y - size.h / 2 }, size, view);
+  let at = clampInto({ x, y: from.y }, size, view);
+  for (let n = 0; n < 12; n++) {
+    const here = at;
+    if (!taken.some((t) => Math.abs(t.x - here.x) < 4 && Math.abs(t.y - here.y) < 4)) {
+      break;
+    }
+    at = clampInto({ x: here.x, y: here.y + CASCADE }, size, view);
+  }
+  return at;
 }
 
 /**

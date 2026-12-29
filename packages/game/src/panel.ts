@@ -1,5 +1,7 @@
-import type { Point } from './place.ts';
-import { clampInto, placeNear } from './place.ts';
+import type { PanelRef } from './desk.ts';
+import { opening, sameRef } from './desk.ts';
+import type { Point, Rect } from './place.ts';
+import { clampInto, EDGE, placeBeside, placeNear, rectOf } from './place.ts';
 import type { Act, Block, Figure, IconName, ListRow, PanelModel, Tone } from './panels.ts';
 
 /**
@@ -199,33 +201,45 @@ function patch(from: Element, to: Element): void {
   }
 }
 
-/** Where a newly shown panel goes: next to a point on screen, or where it is now. */
-export type PanelAnchor = Point | 'stay';
+/** Where a new panel goes: next to a point on screen, or beside the panel it was opened from. */
+export type PanelAnchor = Point | { readonly beside: Rect };
 
+/** What a panel's button asks for, and which panel and button it came from. */
+export type OnAct = (panel: Panel, act: string, arg: number | undefined, from: HTMLElement) => void;
+
+/** One floating panel for one thing; the Desk makes, stacks and closes them. */
 export class Panel {
-  /** The open tab and whether the menu is open, for the thing shown; reset when it changes. */
+  /** The open tab and whether the menu is open; reset when it shows another thing. */
   tab = 'info';
   menu = false;
-  /** Where the next new thing shown opens; set before the selection changes. */
-  anchor: PanelAnchor | undefined;
-  private key: string | undefined;
-  private fresh = false;
+  readonly root: HTMLElement;
+  private thing: PanelRef;
+  private anchor: PanelAnchor | undefined;
+  private fresh = true;
   private html = '';
-  /** Top left on screen, px; undefined until first shown, so the stylesheet places it. */
+  /** Top left on screen, px; undefined until first placed. */
   private at: Point | undefined;
-  /** The kind the player dragged: more of that kind open where they left it, until it's closed. */
-  private pinned: PanelModel['kind'] | undefined;
-  private kind: PanelModel['kind'] | undefined;
-
-  private readonly root: HTMLElement;
+  /** Dragged by the player: other things shown in it open where they left it. */
+  private pinned = false;
+  /** Where the other panels are, to keep clear of them. */
+  private readonly taken: (self: Panel) => readonly Rect[];
 
   constructor(
-    root: HTMLElement,
-    onAct: (act: string, arg: number | undefined, from: HTMLElement) => void,
-    onChange: () => void,
+    ref: PanelRef,
+    anchor: PanelAnchor | undefined,
+    onAct: OnAct,
+    onTab: () => void,
+    taken: (self: Panel) => readonly Rect[],
   ) {
-    this.root = root;
-    root.addEventListener('click', (event) => {
+    this.taken = taken;
+    this.thing = ref;
+    this.anchor = anchor;
+    this.root = document.createElement('section');
+    this.root.className = 'panel card';
+    this.root.hidden = true;
+    this.label();
+    document.body.append(this.root);
+    this.root.addEventListener('click', (event) => {
       const target = event.target instanceof Element ? event.target.closest('[data-act]') : null;
       if (!(target instanceof HTMLElement) || target.hasAttribute('disabled')) {
         return;
@@ -233,86 +247,77 @@ export class Panel {
       const act = target.dataset['act'] ?? '';
       if (act === 'tab') {
         this.tab = target.dataset['tab'] ?? 'info';
-        onChange();
+        onTab();
         return;
       }
-      if (act !== 'close') {
-        // Whatever it opens takes this panel's place.
-        this.anchor = 'stay';
-      }
       const arg = target.dataset['arg'];
-      onAct(act, arg === undefined ? undefined : Number(arg), target);
+      onAct(this, act, arg === undefined ? undefined : Number(arg), target);
     });
-    this.dragging(root);
-    window.addEventListener('resize', () => {
-      this.keepInView();
-    });
+    this.dragging();
   }
 
-  /** Before building the model: the thing it'll show, so a new one starts on Info. */
-  showing(key: string | undefined): void {
-    if (key !== this.key) {
-      this.key = key;
-      this.tab = 'info';
-      this.menu = false;
-      this.fresh = true;
-    }
+  get ref(): PanelRef {
+    return this.thing;
   }
 
-  show(model: PanelModel | undefined): void {
-    const wasHidden = this.root.hidden === true;
-    this.root.hidden = model === undefined;
-    if (model === undefined) {
-      this.html = '';
-      this.pinned = undefined;
-      this.anchor = undefined;
-      return;
-    }
+  /** Top left on screen, once placed. */
+  get place(): Point | undefined {
+    return this.at;
+  }
+
+  /** Shows another thing of its kind: back to Info, and by the new click unless pinned. */
+  replace(ref: PanelRef, anchor: PanelAnchor | undefined): void {
+    this.thing = ref;
+    this.tab = 'info';
+    this.menu = false;
+    this.anchor = this.pinned ? undefined : anchor;
+    this.fresh = true;
+    this.label();
+  }
+
+  show(model: PanelModel): void {
     const html = panelHtml(model);
     if (html !== this.html) {
       this.html = html;
-      this.root.dataset['kind'] = model.kind;
       if (this.root.childNodes.length === 0) {
         this.root.innerHTML = html;
       } else {
-        // Patch the children; the root's own attributes are the page's.
+        // Patch the children; the root's own attributes are the Desk's.
         const holder = this.root.cloneNode(false) as HTMLElement;
         holder.innerHTML = html;
         patchChildren(this.root, holder);
       }
     }
+    this.root.hidden = false;
     if (this.fresh) {
       this.fresh = false;
-      this.place(model.kind, wasHidden);
+      this.placeNew();
     }
     this.keepInView();
   }
 
-  /** A new thing in the panel: by the click that opened it, unless the player put it somewhere. */
-  private place(kind: PanelModel['kind'], wasHidden: boolean): void {
-    if (this.pinned !== kind) {
-      this.pinned = undefined;
-    }
-    const anchor = this.anchor;
-    this.anchor = undefined;
-    this.kind = kind;
-    if (this.pinned !== undefined || anchor === undefined) {
-      return;
-    }
-    if (anchor === 'stay' && !wasHidden) {
-      return;
-    }
-    if (anchor !== 'stay') {
-      this.at = placeNear(anchor, this.size(), viewport());
-    }
+  /** Pulses its glow: it was asked for again and is already open. */
+  flash(): void {
+    this.root.animate(
+      [
+        {},
+        {
+          borderColor: '#f4f8ff',
+          boxShadow: '0 0 0 2px rgb(25 230 255 / 70%), 0 0 32px rgb(25 230 255 / 70%)',
+          offset: 0.3,
+        },
+        {},
+      ],
+      { duration: 600, easing: 'ease-out' },
+    );
   }
 
-  private size(): { w: number; h: number } {
-    return { w: this.root.offsetWidth, h: this.root.offsetHeight };
+  remove(): void {
+    this.root.remove();
   }
 
   /** Clamps it into the window (it grows with its tab, and windows shrink). */
-  private keepInView(): void {
+  keepInView(): void {
     if (this.at === undefined || this.root.hidden === true) {
       return;
     }
@@ -322,8 +327,32 @@ export class Panel {
     this.root.style.bottom = 'auto';
   }
 
-  /** Dragging by the header (not its buttons) moves it, and pins it for its kind. */
-  private dragging(root: HTMLElement): void {
+  private label(): void {
+    this.root.id = `panel-${this.thing.kind}-${String(this.thing.id)}`;
+    this.root.dataset['kind'] = this.thing.kind;
+  }
+
+  private placeNew(): void {
+    const anchor = this.anchor;
+    this.anchor = undefined;
+    const size = this.size();
+    if (anchor === undefined) {
+      // Pinned, or nothing to go by: where it is, or the bottom left as before.
+      this.at ??= clampInto({ x: EDGE, y: Number.POSITIVE_INFINITY }, size, viewport());
+    } else if ('beside' in anchor) {
+      this.at = placeBeside(anchor.beside, size, viewport(), this.taken(this));
+    } else {
+      this.at = placeNear(anchor, size, viewport(), this.taken(this));
+    }
+  }
+
+  private size(): { w: number; h: number } {
+    return { w: this.root.offsetWidth, h: this.root.offsetHeight };
+  }
+
+  /** Dragging by the header (not its buttons) moves it, and pins it. */
+  private dragging(): void {
+    const root = this.root;
     let grab: Point | undefined;
     root.addEventListener('pointerdown', (event) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -346,7 +375,7 @@ export class Panel {
         return;
       }
       this.at = { x: event.clientX - grab.x, y: event.clientY - grab.y };
-      this.pinned = this.kind;
+      this.pinned = true;
       this.keepInView();
     });
     const drop = (event: PointerEvent): void => {
@@ -358,6 +387,125 @@ export class Panel {
     };
     root.addEventListener('pointerup', drop);
     root.addEventListener('pointercancel', drop);
+  }
+}
+
+/** The z-index of the backmost panel; each one in front is one more. */
+const Z_BASE = 5;
+
+/**
+ * The open panels, back to front. A pointer down on one brings it to the
+ * front; the front one is what the map highlights and what Esc closes.
+ */
+export class Desk {
+  private readonly panels: Panel[] = [];
+  private readonly onAct: OnAct;
+  private readonly onTab: () => void;
+  /** After the front panel changed (opened, brought forward, closed). */
+  private readonly onFront: (panel: Panel | undefined) => void;
+  /** After a panel closed, or showed something else, with what it showed. */
+  private readonly onClosed: (ref: PanelRef) => void;
+
+  constructor(
+    onAct: OnAct,
+    onTab: () => void,
+    onFront: (panel: Panel | undefined) => void,
+    onClosed: (ref: PanelRef) => void,
+  ) {
+    this.onAct = onAct;
+    this.onTab = onTab;
+    this.onFront = onFront;
+    this.onClosed = onClosed;
+    window.addEventListener('resize', () => {
+      for (const panel of this.panels) {
+        panel.keepInView();
+      }
+    });
+  }
+
+  get all(): readonly Panel[] {
+    return this.panels;
+  }
+
+  get front(): Panel | undefined {
+    return this.panels.at(-1);
+  }
+
+  find(ref: PanelRef): Panel | undefined {
+    return this.panels.find((p) => sameRef(p.ref, ref));
+  }
+
+  /** Opens `ref` the way `from` asks (see desk.ts), at `anchor` if it's new or moved. */
+  open(ref: PanelRef, from: 'map' | 'panel', anchor: PanelAnchor | undefined): Panel {
+    const how = opening(
+      this.panels.map((p) => p.ref),
+      ref,
+      from,
+    );
+    const there = how.do === 'add' ? undefined : this.panels[how.at];
+    if (there === undefined) {
+      const panel = new Panel(ref, anchor, this.onAct, this.onTab, (self) =>
+        this.panels.flatMap((p) =>
+          p === self || p.root.hidden === true ? [] : [rectOf(p.root.getBoundingClientRect())],
+        ),
+      );
+      panel.root.addEventListener('pointerdown', () => {
+        this.raise(panel);
+      });
+      this.panels.push(panel);
+      this.raise(panel);
+      return panel;
+    }
+    const panel = there;
+    if (how.do === 'replace') {
+      const was = panel.ref;
+      panel.replace(ref, anchor);
+      this.onClosed(was);
+    } else {
+      panel.flash();
+    }
+    this.raise(panel);
+    return panel;
+  }
+
+  close(panel: Panel): void {
+    const at = this.panels.indexOf(panel);
+    if (at < 0) {
+      return;
+    }
+    this.panels.splice(at, 1);
+    panel.remove();
+    this.onClosed(panel.ref);
+    this.stack();
+    this.onFront(this.front);
+  }
+
+  /** Draws each panel; one whose thing is gone (`model` undefined) closes. */
+  render(model: (panel: Panel) => PanelModel | undefined): void {
+    for (const panel of [...this.panels]) {
+      const m = model(panel);
+      if (m === undefined) {
+        this.close(panel);
+      } else {
+        panel.show(m);
+      }
+    }
+  }
+
+  private raise(panel: Panel): void {
+    const at = this.panels.indexOf(panel);
+    if (at !== this.panels.length - 1) {
+      this.panels.splice(at, 1);
+      this.panels.push(panel);
+    }
+    this.stack();
+    this.onFront(panel);
+  }
+
+  private stack(): void {
+    this.panels.forEach((p, k) => {
+      p.root.style.zIndex = String(Z_BASE + k);
+    });
   }
 }
 

@@ -1,6 +1,6 @@
 import type { Command, DepotView, LineDay, StopView } from '@neon-transit/sim';
 import { BusMode, SERVICE_PERIOD_NAMES, tuning } from '@neon-transit/sim';
-import { TICKS_PER_SECOND } from '@neon-transit/core';
+import { formatGameDuration, TICKS_PER_SECOND } from '@neon-transit/core';
 import type { Fleet, PanelLine, Rider } from './fleet.ts';
 import { fleetIndex, FleetFlag } from './fleet.ts';
 import { formatHeadway } from './service.ts';
@@ -180,10 +180,14 @@ export function money(value: number): string {
   return `${value < 0 ? '−' : ''}§${Math.abs(Math.round(value)).toLocaleString('en')}`;
 }
 
-/** Real seconds as m:ss. */
-export function clock(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  return `${String(Math.floor(s / 60))}:${String(s % 60).padStart(2, '0')}`;
+/** Real seconds as game time: "25 min", "1 h 20 min"; "--" when it never gets there. */
+export function gameTime(seconds: number): string {
+  return Number.isFinite(seconds) ? formatGameDuration(Math.max(0, seconds)) : '--';
+}
+
+/** A time into the route, short for a list column: "+25 min", "+1 h 20". */
+export function offsetTime(seconds: number): string {
+  return `+${gameTime(seconds).replace(/ h (\d+) min$/, ' h $1')}`;
 }
 
 export function percent(fraction: number): string {
@@ -388,7 +392,6 @@ export function linePanel(
       disabled: depot === undefined,
     },
     { act: 'depotMenu', icon: 'swap', tip: 'Change depot', id: 'line-depot', active: depotMenu },
-    { act: 'centre', icon: 'centre', tip: 'Centre the camera on it', id: 'line-centre' },
     { act: 'removeLine', arg: line.id, icon: 'remove', tip: 'Remove the line', id: 'line-remove' },
   ];
   let body: Block[];
@@ -450,7 +453,7 @@ function lineInfo(ctx: PanelContext, line: PanelLine, depot: DepotView | undefin
         {
           label: 'Round trip',
           tip: 'How long a bus takes to go all the way round',
-          value: Number.isFinite(line.roundTrip) ? clock(line.roundTrip) : '--',
+          value: gameTime(line.roundTrip),
         },
         { label: 'Stops', tip: 'How many stops it calls at', value: String(line.stops.length) },
       ],
@@ -529,7 +532,7 @@ function lineInfo(ctx: PanelContext, line: PanelLine, depot: DepotView | undefin
         {
           label: 'Running',
           tip: 'The wait between buses as they run now',
-          value: Number.isFinite(line.headway) ? `every ${clock(line.headway)}` : 'no buses',
+          value: Number.isFinite(line.headway) ? `every ${gameTime(line.headway)}` : 'no buses',
         },
         {
           label: 'Depot',
@@ -591,12 +594,12 @@ function lineStops(ctx: PanelContext, line: PanelLine, depot: DepotView | undefi
     const waiting = at === undefined ? 0 : (ctx.waiting[at] ?? 0);
     const gaveUp = at === undefined ? 0 : (ctx.gaveUp[at] ?? 0);
     rows.push({
-      open: { act: 'showStop', arg: visit.stop, tip: 'Mark the stop on the map' },
+      open: { act: 'showStop', arg: visit.stop, tip: 'Show the stop on the map' },
       title: stopName(visit.stop),
       sub: gaveUp > 0 ? `${String(gaveUp)} gave up today` : undefined,
       subTone: gaveUp > 0 ? 'warn' : undefined,
       figures: [
-        { text: `+${clock(visit.offset)}`, tone: 'dim', tip: 'Time from the first stop' },
+        { text: offsetTime(visit.offset), tone: 'dim', tip: 'Time from the first stop' },
         {
           text: `${String(waiting)} waiting`,
           tone: waiting > 0 ? undefined : 'dim',
@@ -619,9 +622,7 @@ function lineStops(ctx: PanelContext, line: PanelLine, depot: DepotView | undefi
 function depotPicker(ctx: PanelContext, line: PanelLine): Block[] {
   const rows: ListRow[] = ctx.depots.map((d) => {
     const seconds = line.depotTimes.find((t) => t.depot === d.id)?.seconds ?? Infinity;
-    const away = Number.isFinite(seconds)
-      ? `${String(Math.max(1, Math.round(seconds / 60)))} min away`
-      : 'no way there';
+    const away = Number.isFinite(seconds) ? `${gameTime(seconds)} away` : 'no way there';
     return {
       open: {
         act: 'setDepot',
@@ -800,7 +801,7 @@ export function busPanel(
             title: `To ${stopName(r.alight)}`,
             figures: [
               {
-                text: `on ${clock((now - r.boardedTick) / TICKS_PER_SECOND)}`,
+                text: `on ${gameTime((now - r.boardedTick) / TICKS_PER_SECOND)}`,
                 tone: 'dim' as const,
                 tip: 'Time on board',
               },

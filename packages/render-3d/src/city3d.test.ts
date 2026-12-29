@@ -93,21 +93,23 @@ describe('city geometry', () => {
   }, 30_000);
 
   test('roads and terrain are well-formed meshes', () => {
-    const terrain = buildTerrain(city);
-    expect(terrain.length).toBeGreaterThan(1);
-    for (const chunk of terrain) {
-      const vertices = chunk.positions.length / 3;
-      expect(chunk.levels.length).toBe(TERRAIN_STEPS.length);
-      for (const index of chunk.levels) {
-        expect(index.length % 3).toBe(0);
-        expect(index.every((i) => i < vertices)).toBe(true);
-      }
-      // Each coarser level has fewer triangles.
-      for (let level = 1; level < chunk.levels.length; level++) {
-        expect(chunk.levels[level]?.length).toBeLessThan(chunk.levels[level - 1]?.length ?? 0);
-      }
-      expect(chunk.positions.every(Number.isFinite)).toBe(true);
-    }
+    const levels = TERRAIN_STEPS.map((_, level) => buildTerrain(city, level));
+    expect(levels[0]?.length).toBeGreaterThan(1);
+    levels.forEach((terrain, level) => {
+      expect(terrain.length).toBe(levels[0]?.length);
+      terrain.forEach((chunk, c) => {
+        const vertices = chunk.positions.length / 3;
+        expect(chunk.index.length % 3).toBe(0);
+        expect(chunk.index.every((i) => i < vertices)).toBe(true);
+        expect(chunk.positions.every(Number.isFinite)).toBe(true);
+        // Each coarser level has fewer triangles and vertices.
+        const finer = levels[level - 1]?.[c];
+        if (finer !== undefined) {
+          expect(chunk.index.length).toBeLessThan(finer.index.length);
+          expect(chunk.positions.length).toBeLessThan(finer.positions.length);
+        }
+      });
+    });
   });
 
   test('every road coat is plain finite triangles at every level, fewer as they coarsen', () => {

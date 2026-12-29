@@ -27,8 +27,8 @@ scope.onmessage = ({ data }) => {
 function buffersOf(part: PartDone): ArrayBuffer[] {
   const views: ArrayBufferView[] = [];
   if (part.kind === 'terrain') {
-    for (const { positions, normals, uvs, levels } of part.chunks) {
-      views.push(positions, normals, uvs, ...levels);
+    for (const { positions, normals, uvs, index } of part.chunks) {
+      views.push(positions, normals, uvs, index);
     }
   } else if (part.kind === 'tile') {
     return packedBuffers(part.done.tile?.levels.flatMap((level) => [...level.values()]) ?? []);

@@ -20,11 +20,12 @@ import type { Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
 import { buildLightMap } from './lightmap.ts';
-import { ROAD_CHUNK } from './roads.ts';
+import { ROAD_BLOCK, ROAD_CHUNK } from './roads.ts';
 import { RoadLayer } from './road-lod.ts';
 import { buildPartsInWorkers } from './parts.ts';
 import { BuildingLayer } from './building-layer.ts';
-import { LazyTiles } from './lazy-tiles.ts';
+import { LodWorkers } from './lod.ts';
+import { TILE_SIZE } from './buildings.ts';
 import { LampLayer } from './lamp-layer.ts';
 import { TerrainLayer } from './terrain-lod.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
@@ -57,15 +58,14 @@ export interface CityScene {
   setSeeThrough(on: boolean): void;
   /** Picks each terrain chunk's, road block's, building tile's and lamp's level of detail for the camera at `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void;
+  /** Every finer level the last update wanted is built (none building or waiting). */
+  readonly settled: boolean;
   /** Debug: paint each terrain chunk, road block, building tile and lamp its detail level's colour. */
   /** Wires the detail tint into the building materials: call after anything else that changes them. */
   paintDetail(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
   setDetailTint(on: boolean): void;
   dispose(): void;
 }
-
-/** Road chunks drawn together, per side: see roads.ts's ROAD_CHUNK. */
-const ROAD_BLOCK = 2;
 
 /** How much of a see-through building shows. */
 const SEE_THROUGH = 0.18;
@@ -138,7 +138,10 @@ export async function createCityScene(
   };
 
   // Ground and water.
-  const terrain = new TerrainLayer(parts.terrain, lit);
+  // Each layer's finer levels, built on demand near the camera.
+  const workers = new LodWorkers(city);
+  owned.push(workers);
+  const terrain = new TerrainLayer(parts.terrain, lit, workers);
   root.add(terrain.root);
   owned.push(terrain);
   triangles += terrain.triangles;
@@ -153,7 +156,13 @@ export async function createCityScene(
   add(waterMesh, 2);
 
   // Roads, a level of detail per block of chunks.
-  const roads = new RoadLayer(parts.roads, Math.ceil(city.size / ROAD_CHUNK), ROAD_BLOCK, lit);
+  const roads = new RoadLayer(
+    parts.roads,
+    Math.ceil(city.size / ROAD_CHUNK),
+    ROAD_BLOCK,
+    lit,
+    workers,
+  );
   root.add(roads.root);
   owned.push(roads);
   triangles += roads.triangles;
@@ -162,7 +171,13 @@ export async function createCityScene(
   // Buildings, one mesh per material per tile, a level of detail per tile.
   const pools: Pool[] = [];
   const { buildings } = parts;
-  const buildingLayer = new BuildingLayer(parts.tiles, materials, geometryOf, new LazyTiles(city));
+  const buildingLayer = new BuildingLayer(
+    parts.tiles,
+    Math.ceil(city.size / TILE_SIZE),
+    materials,
+    geometryOf,
+    workers,
+  );
   root.add(buildingLayer.root);
   owned.push(buildingLayer);
   triangles += buildingLayer.triangles;
@@ -222,6 +237,10 @@ export async function createCityScene(
       buildingLayer.update(eye);
       roads.update(eye);
       lampLayer.update(eye);
+      workers.dispatch();
+    },
+    get settled() {
+      return workers.settled;
     },
     paintDetail(materials) {
       buildingLayer.paintDetail(materials);

@@ -5,6 +5,8 @@ import type { StreetLight } from './surfaces.ts';
 import { groundMaterial } from './surfaces.ts';
 import type { TerrainChunk } from './terrain.ts';
 import { TERRAIN_STEPS } from './terrain.ts';
+import type { LodWorkers } from './lod.ts';
+import { DETAIL_TINT, LodUnits } from './lod.ts';
 
 /**
  * Metres from the camera to a chunk's nearest point at which each level of
@@ -16,92 +18,56 @@ import { TERRAIN_STEPS } from './terrain.ts';
  */
 export const TERRAIN_DETAIL_FROM: readonly number[] = [0, 450, 1000, 2000];
 
-/** A chunk switches level only this far past the line, so one on it doesn't flicker. */
-const DETAIL_SLACK = 0.06;
-
-/** Distance from `eye` to the nearest point of a box (min x, y, z, max x, y, z), city space. */
-export function boxDistance(
-  eye: readonly [number, number, number],
-  box: readonly number[],
-): number {
-  const gap = (axis: number): number => {
-    const e = eye[axis] ?? 0;
-    return Math.max((box[axis] ?? 0) - e, 0, e - (box[axis + 3] ?? 0));
-  };
-  return Math.hypot(gap(0), gap(1), gap(2));
-}
-
 /**
- * The level for something `distance` away that was at level `was`, given
- * where each level takes over (`from`, nearest first, from[0] = 0). Moves
- * only once past a line by DETAIL_SLACK, so one on it doesn't flicker.
- */
-export function detailLevel(distance: number, was: number, from: readonly number[]): number {
-  let level = was;
-  while (level < from.length - 1 && distance > (from[level + 1] ?? 0) * (1 + DETAIL_SLACK)) {
-    level++;
-  }
-  while (level > 0 && distance < (from[level] ?? 0) * (1 - DETAIL_SLACK)) {
-    level--;
-  }
-  return level;
-}
-
-/** Debug paint per level, as the cars': green, cyan, yellow, magenta, nearest first. */
-export const DETAIL_TINT: readonly (readonly [number, number, number])[] = [
-  [0.1, 1, 0.1],
-  [0.1, 0.8, 1],
-  [1, 0.9, 0.1],
-  [1, 0.1, 0.9],
-];
-
-/**
- * The ground: one mesh per chunk per level of detail, sharing the chunk's
- * vertices, and per chunk only the level for its distance from the camera
- * shown. Finest everywhere until `update` is given a camera.
+ * The ground: one mesh per chunk per level of detail, and per chunk only the
+ * level for its distance from the camera shown. The coarsest level comes with
+ * the city; the finer ones are built for the chunks the camera comes near
+ * (LodWorkers), and kept: the whole city at the finest is about 50 MB.
  */
 export class TerrainLayer {
   readonly root = new Group();
-  /** Per chunk, its mesh at each level. */
-  private readonly meshes: Mesh[][] = [];
-  private readonly boxes: (readonly number[])[] = [];
-  private readonly levelOf: Uint8Array;
   readonly materials: MeshStandardNodeMaterial[];
-  private readonly geometries: BufferGeometry[] = [];
   private readonly tint = uniform(0);
-  /** Triangles at the finest level, every chunk. */
+  private readonly units: LodUnits;
+  /** Triangles at the level built with the city, every chunk. */
   readonly triangles: number;
 
-  constructor(chunks: readonly TerrainChunk[], lit: StreetLight) {
+  /** `chunks`: every chunk, in chunk order, at the coarsest level of TERRAIN_STEPS. */
+  constructor(chunks: readonly TerrainChunk[], lit: StreetLight, workers?: LodWorkers) {
     this.root.name = 'terrain';
     this.materials = TERRAIN_STEPS.map((_, level) =>
       groundMaterial(lit, { color: DETAIL_TINT[level] ?? [1, 1, 1], on: this.tint }),
     );
+    const coarsest = TERRAIN_STEPS.length - 1;
+    this.units = new LodUnits(
+      this.root,
+      {
+        from: TERRAIN_DETAIL_FROM.slice(0, TERRAIN_STEPS.length),
+        make: (c, level, done) =>
+          done.kind === 'terrain' ? this.mesh(c, level, done.chunk) : undefined,
+      },
+      workers,
+    );
     let triangles = 0;
     chunks.forEach((chunk, c) => {
-      const position = new BufferAttribute(chunk.positions, 3);
-      const normal = new BufferAttribute(chunk.normals, 3);
-      const uv = new BufferAttribute(chunk.uvs, 2);
-      const meshes = chunk.levels.map((index, level) => {
-        const geometry = new BufferGeometry();
-        geometry.setAttribute('position', position);
-        geometry.setAttribute('normal', normal);
-        geometry.setAttribute('uv', uv);
-        geometry.setIndex(new BufferAttribute(index, 1));
-        geometry.computeBoundingSphere();
-        this.geometries.push(geometry);
-        const mesh = new Mesh(geometry, this.materials[level]);
-        mesh.name = `terrain-${String(c)}-${String(level)}`;
-        mesh.visible = level === 0;
-        this.root.add(mesh);
-        return mesh;
-      });
-      triangles += (chunk.levels[0]?.length ?? 0) / 3;
-      this.meshes.push(meshes);
-      this.boxes.push(chunk.box);
+      const built: (Mesh | undefined)[] = [];
+      built[coarsest] = this.mesh(c, coarsest, chunk);
+      this.units.add(chunk.box, built, (level) => ({ kind: 'terrain', chunk: c, level }));
+      triangles += chunk.index.length / 3;
     });
     this.triangles = triangles;
-    this.levelOf = new Uint8Array(chunks.length);
+  }
+
+  private mesh(c: number, level: number, chunk: TerrainChunk): Mesh {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(chunk.positions, 3));
+    geometry.setAttribute('normal', new BufferAttribute(chunk.normals, 3));
+    geometry.setAttribute('uv', new BufferAttribute(chunk.uvs, 2));
+    geometry.setIndex(new BufferAttribute(chunk.index, 1));
+    geometry.computeBoundingSphere();
+    const mesh = new Mesh(geometry, this.materials[level]);
+    mesh.name = `terrain-${String(c)}-${String(level)}`;
+    return mesh;
   }
 
   /** Debug: paint each chunk its level's colour, to see where levels switch. */
@@ -111,28 +77,11 @@ export class TerrainLayer {
 
   /** Shows each chunk at the level for its distance from `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void {
-    const from = TERRAIN_DETAIL_FROM.slice(0, TERRAIN_STEPS.length);
-    this.meshes.forEach((meshes, c) => {
-      const was = this.levelOf[c] ?? 0;
-      const level = detailLevel(boxDistance(eye, this.boxes[c] ?? []), was, from);
-      if (level !== was) {
-        const old = meshes[was];
-        const now = meshes[level];
-        if (old !== undefined) {
-          old.visible = false;
-        }
-        if (now !== undefined) {
-          now.visible = true;
-        }
-        this.levelOf[c] = level;
-      }
-    });
+    this.units.update(eye);
   }
 
   dispose(): void {
-    for (const geometry of this.geometries) {
-      geometry.dispose();
-    }
+    this.units.dispose();
     for (const material of this.materials) {
       material.dispose();
     }

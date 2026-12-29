@@ -15,7 +15,7 @@ export const TILE_SIZE = 300;
  * full cost 3 and 5 times low and are only seen near the camera, so they are
  * built later, for the tiles the camera comes near (LazyTiles).
  */
-export const TILE_DETAILS: readonly Detail[] = ['low', 'lowest'];
+export const TILE_DETAILS: readonly Detail[] = ['lowest'];
 
 /** Every building whose footprint centre falls in one square of the city. */
 export interface BuildingTile {

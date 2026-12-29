@@ -15,7 +15,7 @@ import { mix, uniform, vec3 } from 'three/tsl';
 import type { Lamp } from './lamps.ts';
 import type { StreetLight } from './surfaces.ts';
 import { lightBuildings } from './surfaces.ts';
-import { DETAIL_TINT } from './terrain-lod.ts';
+import { DETAIL_TINT } from './lod.ts';
 
 const LAMP = findGenerator('lamp');
 /** The lamp's levels, nearest first: full, medium, low (boxes). */

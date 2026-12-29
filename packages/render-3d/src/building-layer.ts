@@ -6,8 +6,8 @@ import { float, mix, step, uniform, vec3 } from 'three/tsl';
 import type { BuildingTile } from './buildings.ts';
 import { TILE_DETAILS } from './buildings.ts';
 import type { PackedMesh } from './pack.ts';
-import type { LazyTiles } from './lazy-tiles.ts';
-import { boxDistance, DETAIL_TINT, detailLevel } from './terrain-lod.ts';
+import type { LodWorkers } from './lod.ts';
+import { DETAIL_TINT, LodUnits } from './lod.ts';
 
 /**
  * Metres from the camera to a tile's box at which each of DETAILS takes over:
@@ -16,190 +16,95 @@ import { boxDistance, DETAIL_TINT, detailLevel } from './terrain-lod.ts';
 const DETAIL_FROM: readonly number[] = findGenerator('tenement')?.detailFrom ?? [0];
 
 /**
- * Per level of DETAILS built later (LazyTiles), the tiles kept built at most;
- * past it, the one wanted longest ago goes. About 5.5 MB a tile at full, 3 MB
- * at medium.
+ * Per level of DETAILS, the tiles kept built at most; past it, the one wanted
+ * longest ago goes. About 5.5 MB a tile at full, 3 MB at medium; low (about
+ * 1.1 MB) is kept everywhere.
  */
 const KEEP: Readonly<Partial<Record<number, number>>> = { 0: 15, 1: 30 };
 
 /** Per object, its level's index in DETAILS: what the debug tint paints. */
 const DETAIL_KEY = 'detail';
 
-interface Tile {
-  readonly ix: number;
-  readonly iy: number;
-  /** Per level of DETAILS; medium and full only once built. */
-  readonly groups: (Group | undefined)[];
-  readonly box: readonly number[];
-  /** The level its distance asks for, in DETAILS. */
-  level: number;
-  /** The level shown: the nearest built one at or coarser than `level`. */
-  shown: number;
-  /** From the camera, at the last update. */
-  distance: number;
-  /** Per level of DETAILS, the update it was last wanted at, to let go the stalest first. */
-  readonly wanted: number[];
-}
-
 /**
  * The buildings: per tile, a group of meshes (one per material) at each of
  * DETAILS, and per tile only the level for its distance from the camera
- * shown. Low and lowest come with the city; medium and full are built for a
- * tile when the camera first comes near it (LazyTiles), the next coarser
+ * shown. The levels of TILE_DETAILS come with the city; the others are built
+ * for the tiles the camera comes near (LodWorkers), the nearest built coarser
  * level standing in till then, and kept (up to KEEP tiles) for when it comes
  * back. Every level shares the city's building materials, so the overlays,
- * hidden lots and see-through reach them all. Low until `update` is given a
- * camera.
+ * hidden lots and see-through reach them all.
  */
 export class BuildingLayer {
   readonly root = new Group();
-  /** At the nearest level built with the city (low). */
+  /** At the level built with the city. */
   readonly triangles: number;
-  /** Draws at the nearest level built with the city (low). */
+  /** Draws at the level built with the city. */
   readonly drawables: number;
-  private readonly tiles: Tile[] = [];
-  private readonly geometries: BufferGeometry[] = [];
   private readonly tint = uniform(0);
   private readonly materials: Readonly<Record<MaterialName, AssetMaterial>>;
   private readonly geometryOf: (packed: PackedMesh) => BufferGeometry;
-  private readonly lazy: LazyTiles | undefined;
-  private updates = 0;
-  private readonly start = DETAILS.indexOf(TILE_DETAILS[0] ?? 'medium');
+  private readonly units: LodUnits;
 
+  /** `cols`: tiles across the city, as the tile jobs number them. */
   constructor(
     tiles: readonly BuildingTile[],
+    cols: number,
     materials: Readonly<Record<MaterialName, AssetMaterial>>,
     geometryOf: (packed: PackedMesh) => BufferGeometry,
-    lazy?: LazyTiles,
+    workers?: LodWorkers,
   ) {
     this.materials = materials;
     this.geometryOf = geometryOf;
-    this.lazy = lazy;
     this.root.name = 'buildings';
+    const names: string[] = [];
+    this.units = new LodUnits(
+      this.root,
+      {
+        from: DETAIL_FROM,
+        keep: KEEP,
+        make: (t, level, done) =>
+          done.kind === 'tile' ? this.group(names[t] ?? '', level, done.meshes) : undefined,
+      },
+      workers,
+    );
     let triangles = 0;
     let drawables = 0;
     for (const tile of tiles) {
-      const groups: (Group | undefined)[] = DETAILS.map(() => undefined);
+      const name = `tile-${String(tile.ix)}-${String(tile.iy)}`;
+      const built: (Group | undefined)[] = [];
       tile.levels.forEach((meshes, i) => {
-        const level = DETAILS.indexOf(TILE_DETAILS[i] ?? 'medium');
-        const group = this.group(tile.ix, tile.iy, level, meshes);
-        group.visible = level === this.start;
-        groups[level] = group;
-        if (level === this.start) {
+        const level = DETAILS.indexOf(TILE_DETAILS[i] ?? 'lowest');
+        built[level] = this.group(name, level, meshes);
+        if (i === 0) {
           for (const packed of meshes.values()) {
             triangles += packed.positions.length / 9;
             drawables++;
           }
         }
       });
-      const { ix, iy, box } = tile;
-      const start = this.start;
-      const wanted = DETAILS.map(() => 0);
-      this.tiles.push({
-        ix,
-        iy,
-        groups,
-        box,
-        level: start,
-        shown: start,
-        distance: Infinity,
-        wanted,
-      });
+      names.push(name);
+      const number = tile.iy * cols + tile.ix;
+      this.units.add(tile.box, built, (level) => ({
+        kind: 'tile',
+        tile: number,
+        detail: DETAILS[level] ?? 'lowest',
+      }));
     }
     this.triangles = triangles;
     this.drawables = drawables;
-    if (lazy !== undefined) {
-      lazy.onDone = (ix, iy, detail, meshes) => {
-        this.arrive(ix, iy, DETAILS.indexOf(detail), meshes);
-      };
-    }
   }
 
-  /** One tile's meshes at one level, in the scene, hidden. */
-  private group(
-    ix: number,
-    iy: number,
-    level: number,
-    meshes: ReadonlyMap<MaterialName, PackedMesh>,
-  ): Group {
+  /** One tile's meshes at one level. */
+  private group(name: string, level: number, meshes: ReadonlyMap<MaterialName, PackedMesh>): Group {
     const group = new Group();
-    group.name = `tile-${String(ix)}-${String(iy)}-${String(level)}`;
-    group.visible = false;
-    for (const [name, packed] of meshes) {
-      const geometry = this.geometryOf(packed);
-      this.geometries.push(geometry);
-      const mesh = new Mesh(geometry, this.materials[name].material);
-      mesh.name = name;
+    group.name = `${name}-${String(level)}`;
+    for (const [material, packed] of meshes) {
+      const mesh = new Mesh(this.geometryOf(packed), this.materials[material].material);
+      mesh.name = material;
       mesh.userData[DETAIL_KEY] = level;
       group.add(mesh);
     }
-    this.root.add(group);
     return group;
-  }
-
-  /**
-   * A tile from the worker at a level: shown if still wanted, and past KEEP
-   * the tile at that level wanted longest ago let go (never one shown).
-   */
-  private arrive(
-    ix: number,
-    iy: number,
-    level: number,
-    meshes: ReadonlyMap<MaterialName, PackedMesh>,
-  ): void {
-    const tile = this.tiles.find((t) => t.ix === ix && t.iy === iy);
-    if (tile === undefined || level < 0 || tile.groups[level] !== undefined) {
-      return;
-    }
-    tile.groups[level] = this.group(ix, iy, level, meshes);
-    this.show(tile, tile.level);
-    const keep = KEEP[level] ?? Infinity;
-    const built = this.tiles.filter((t) => t.groups[level] !== undefined);
-    const spare = built.filter((t) => t.shown !== level);
-    spare.sort((a, b) => (a.wanted[level] ?? 0) - (b.wanted[level] ?? 0));
-    for (let i = 0; i < built.length - keep && i < spare.length; i++) {
-      const stale = spare[i];
-      if (stale !== undefined) {
-        this.drop(stale, level);
-      }
-    }
-  }
-
-  /** Lets a tile's level go, GPU memory and all. */
-  private drop(tile: Tile, level: number): void {
-    const group = tile.groups[level];
-    if (group === undefined) {
-      return;
-    }
-    this.root.remove(group);
-    for (const child of group.children) {
-      if (child instanceof Mesh) {
-        const geometry = child.geometry as BufferGeometry;
-        geometry.dispose();
-        this.geometries.splice(this.geometries.indexOf(geometry), 1);
-      }
-    }
-    tile.groups[level] = undefined;
-  }
-
-  /** Shows a tile at a level, or the nearest built one coarser than it. */
-  private show(tile: Tile, level: number): void {
-    let shown = level;
-    while (tile.groups[shown] === undefined && shown < DETAILS.length - 1) {
-      shown++;
-    }
-    if (shown === tile.shown) {
-      return;
-    }
-    const old = tile.groups[tile.shown];
-    const now = tile.groups[shown];
-    if (old !== undefined) {
-      old.visible = false;
-    }
-    if (now !== undefined) {
-      now.visible = true;
-    }
-    tile.shown = shown;
   }
 
   /**
@@ -232,35 +137,12 @@ export class BuildingLayer {
     this.tint.value = on ? 1 : 0;
   }
 
-  /**
-   * Shows each tile at the level for its distance from `eye`, city space (z
-   * up), and starts building the nearest tile that wants a level not built.
-   */
+  /** Shows each tile at the level for its distance from `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void {
-    this.updates++;
-    let nearest: Tile | undefined;
-    for (const tile of this.tiles) {
-      tile.distance = boxDistance(eye, tile.box);
-      const level = detailLevel(tile.distance, tile.level, DETAIL_FROM);
-      tile.level = level;
-      tile.wanted[level] = this.updates;
-      this.show(tile, level);
-      if (tile.groups[level] === undefined) {
-        if (nearest === undefined || tile.distance < nearest.distance) {
-          nearest = tile;
-        }
-      }
-    }
-    const detail = nearest === undefined ? undefined : DETAILS[nearest.level];
-    if (nearest !== undefined && detail !== undefined && this.lazy?.idle === true) {
-      this.lazy.build(nearest.ix, nearest.iy, detail);
-    }
+    this.units.update(eye);
   }
 
   dispose(): void {
-    this.lazy?.dispose();
-    for (const geometry of this.geometries) {
-      geometry.dispose();
-    }
+    this.units.dispose();
   }
 }

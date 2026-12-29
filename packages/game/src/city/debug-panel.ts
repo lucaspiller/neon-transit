@@ -28,6 +28,20 @@ const TOGGLES: readonly Toggle[] = [
     },
   },
   {
+    label: 'Bloom',
+    get: (view) => view.bloom,
+    set: (view, on) => {
+      view.setBloom(on);
+    },
+  },
+  {
+    label: 'Fog',
+    get: (view) => view.fog,
+    set: (view, on) => {
+      view.setFog(on);
+    },
+  },
+  {
     label: 'Car detail colours',
     key: 'Shift+L',
     get: (view) => view.detailTint,
@@ -36,6 +50,9 @@ const TOGGLES: readonly Toggle[] = [
     },
   },
 ];
+
+/** Render scales offered: the screen's full resolution, then smaller and scaled up. */
+const SCALES = [1, 0.75, 0.5];
 
 /** Debug: green high, cyan standard, yellow low, magenta lowest (as DETAIL_TINT in agents.ts). */
 const DETAIL_COLORS = ['#1aff1a', '#1accff', '#ffe61a', '#ff1ae6'];
@@ -48,6 +65,7 @@ export class DebugPanel {
   private readonly root: HTMLElement;
   private readonly boxes: HTMLInputElement[] = [];
   private readonly stats: HTMLElement;
+  private readonly scaleButtons: HTMLButtonElement[] = [];
   private view: CityView | undefined;
   private shownAt = 0;
   private frames = 0;
@@ -88,6 +106,23 @@ export class DebugPanel {
       this.boxes.push(box);
       root.append(label);
     }
+    const scales = document.createElement('div');
+    scales.className = 'row';
+    const scaleLabel = document.createElement('span');
+    scaleLabel.textContent = 'Resolution';
+    scales.append(scaleLabel);
+    for (const scale of SCALES) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = `${String(scale * 100)}%`;
+      button.addEventListener('click', () => {
+        this.view?.setRenderScale(scale);
+        button.blur();
+      });
+      this.scaleButtons.push(button);
+      scales.append(button);
+    }
+    root.append(scales);
     this.stats = document.createElement('div');
     this.stats.className = 'stats';
     root.append(this.stats, hint);
@@ -121,6 +156,9 @@ export class DebugPanel {
         box.checked = toggle.get(view);
       }
     });
+    SCALES.forEach((scale, i) => {
+      this.scaleButtons[i]?.classList.toggle('active', view.renderScale === scale);
+    });
     const ms = this.frames === 0 ? 0 : this.frameMs / this.frames;
     this.frames = 0;
     this.frameMs = 0;
@@ -129,6 +167,7 @@ export class DebugPanel {
     const n = (x: number): string => Math.round(x).toLocaleString('en');
     const rows: [string, string][] = [
       ['frame', ms === 0 ? '--' : `${ms.toFixed(1)} ms · ${n(1000 / ms)} fps`],
+      ['pixels', `${String(view.drawingSize.width)} × ${String(view.drawingSize.height)}`],
       ['in scene', `${n(view.sceneTriangles())} tris`],
       ['drawn', `${n(drawn.triangles)} tris · ${n(drawn.drawCalls)} draws`],
       ['car lights', `${n(drawn.lightTriangles)} tris · ${n(drawn.lightDrawCalls)} draws`],

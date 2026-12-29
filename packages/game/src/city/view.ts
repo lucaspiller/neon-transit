@@ -40,7 +40,7 @@ import {
   Vector3,
   WebGPURenderer,
 } from 'three/webgpu';
-import type { BufferGeometry } from 'three/webgpu';
+import type { BufferGeometry, Node } from 'three/webgpu';
 import { pass } from 'three/tsl';
 import { CityControls } from './controls.ts';
 
@@ -96,6 +96,16 @@ export class CityView {
   private dayOn: boolean;
   private seeThroughOn: boolean;
   private detailTintOn: boolean;
+  private bloomOn: boolean;
+  private fogOn: boolean;
+  /** Canvas pixels per device pixel, up to 1: below 1 renders smaller and scales up. */
+  private scale: number;
+  /** The scene's fog, kept while it's turned off. */
+  private readonly fogNode: Scene['fogNode'];
+  private readonly sceneColor: Node<'vec4'>;
+  private readonly bloomed: Node<'vec4'>;
+  private width = 1;
+  private height = 1;
   private lastDrawn: FrameDrawn = {
     drawCalls: 0,
     triangles: 0,
@@ -105,7 +115,6 @@ export class CityView {
 
   constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
     const renderer = new WebGPURenderer({ canvas, antialias: true });
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1;
     this.renderer = renderer;
@@ -127,14 +136,23 @@ export class CityView {
     this.detailTintOn = params.get('lod') === '1';
     this.dayOn = options.day ?? params.get('night') !== '1';
     this.seeThroughOn = options.seeThrough ?? params.get('solid') !== '1';
+    // Debug: ?bloom=0, ?fog=0, ?scale=0.75 (render smaller and scale up).
+    this.bloomOn = params.get('bloom') !== '0';
+    this.fogOn = params.get('fog') !== '0';
+    this.scale = clampScale(Number(params.get('scale') ?? '1'));
+    renderer.setPixelRatio(this.pixelRatio());
+    this.fogNode = this.scene.fogNode;
     this.setDay(this.dayOn);
 
     this.pipeline = new RenderPipeline(renderer);
     const scenePass = pass(this.scene, this.camera);
     const sceneColor = scenePass.getTextureNode();
+    this.sceneColor = sceneColor;
     // TSL's typings build nodes as intersections, which this rule can't follow.
     // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
-    this.pipeline.outputNode = sceneColor.add(bloom(sceneColor, 0.7, 0.45, 0.85));
+    this.bloomed = sceneColor.add(bloom(sceneColor, 0.7, 0.45, 0.85));
+    this.setBloom(this.bloomOn);
+    this.setFog(this.fogOn);
 
     this.controls = new CityControls(this.camera, canvas, {
       leftRotates: options.leftRotates ?? true,
@@ -257,7 +275,51 @@ export class CityView {
     this.current?.transit.setSelection(selection);
   }
 
+  get bloom(): boolean {
+    return this.bloomOn;
+  }
+
+  /** The glow round bright lights; off skips its passes outright. */
+  setBloom(on: boolean): void {
+    this.bloomOn = on;
+    this.pipeline.outputNode = on ? this.bloomed : this.sceneColor;
+    this.pipeline.needsUpdate = true;
+  }
+
+  get fog(): boolean {
+    return this.fogOn;
+  }
+
+  /** The haze that fades the far city into the sky. Switching rebuilds every material once. */
+  setFog(on: boolean): void {
+    this.fogOn = on;
+    this.scene.fogNode = on ? this.fogNode : null;
+  }
+
+  get renderScale(): number {
+    return this.scale;
+  }
+
+  /** Renders at this fraction of the screen's resolution (0.25 to 1) and scales up. */
+  setRenderScale(scale: number): void {
+    this.scale = clampScale(scale);
+    this.renderer.setPixelRatio(this.pixelRatio());
+    this.renderer.setSize(this.width, this.height, false);
+  }
+
+  /** Pixels the scene is drawn at, width × height. */
+  get drawingSize(): { width: number; height: number } {
+    const size = this.renderer.getDrawingBufferSize(new Vector2());
+    return { width: size.x, height: size.y };
+  }
+
+  private pixelRatio(): number {
+    return Math.min(2, window.devicePixelRatio) * this.scale;
+  }
+
   resize(width: number, height: number): void {
+    this.width = width;
+    this.height = height;
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -402,6 +464,10 @@ export interface FrameDrawn {
   /** The car light map, drawn first. */
   readonly lightDrawCalls: number;
   readonly lightTriangles: number;
+}
+
+function clampScale(scale: number): number {
+  return Number.isFinite(scale) ? Math.min(1, Math.max(0.25, scale)) : 1;
 }
 
 /** City space to three space: x stays, z becomes up, north becomes -z. */

@@ -166,7 +166,8 @@ body {
   border-color: #19e6ff;
 }
 
-#hud button.active {
+#hud button.active,
+#debug-panel button.active {
   background: rgb(25 230 255 / 20%);
   border-color: #19e6ff;
 }

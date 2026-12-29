@@ -146,7 +146,11 @@ const COATS: Readonly<Record<string, { night: number; day: number }>> = {
  * by the `shade` attribute, lit by lamps and car lights like the ground.
  * Asphalt and paint get puddles at night.
  */
-export function roadMaterial(lit: StreetLight, coat: string): MeshStandardNodeMaterial {
+export function roadMaterial(
+  lit: StreetLight,
+  coat: string,
+  tint?: { readonly color: readonly [number, number, number]; readonly on: UniformNode<'float'> },
+): MeshStandardNodeMaterial {
   const material = new MeshStandardNodeMaterial();
   const colors = COATS[coat] ?? COATS['pavement'] ?? { night: 0, day: 0 };
   const shade = attribute('shade', 'float');
@@ -157,12 +161,19 @@ export function roadMaterial(lit: StreetLight, coat: string): MeshStandardNodeMa
   const grain = groundNoise(1.3, 5.5).mul(0.12).add(1);
   const color = mix(vec3(...srgb(colors.night)), vec3(...srgb(colors.day)), lit.day).mul(grain);
   const albedo = color.mul(shade).mul(float(1).sub(puddles.mul(0.35)));
-  material.colorNode = albedo;
   // Puddles throw a little more of the lamp back, as a sheen.
-  material.emissiveNode = albedo
-    .mul(GROUND_GAIN)
-    .add(puddles.mul(0.15).add(GROUND_FLOOR))
-    .mul(lit.light);
+  const emissive = albedo.mul(GROUND_GAIN).add(puddles.mul(0.15).add(GROUND_FLOOR)).mul(lit.light);
+  if (tint === undefined) {
+    material.colorNode = albedo;
+    material.emissiveNode = emissive;
+  } else {
+    // Debug: the level's colour, lit up so it shows by night too.
+    const paint = vec3(...tint.color)
+      .mul(shade)
+      .mul(grain);
+    material.colorNode = mix(albedo, paint, tint.on);
+    material.emissiveNode = mix(emissive, paint.mul(0.35), tint.on);
+  }
   // Dry, rough as the ground: a glossier road catches the sun so tightly that a street sloping
   // a degree or two more than the junction it meets reads as a lighter patch, edged at the seam.
   material.roughnessNode = mix(float(coat === 'markings' ? 0.7 : 0.85), float(0.05), puddles);

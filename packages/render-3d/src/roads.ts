@@ -35,15 +35,43 @@ const MIN_STEP = 5;
  */
 const DECK_GAP = 1.5;
 
+/**
+ * How coarse each level of detail is, finest first; road-lod.ts picks one
+ * per block by distance. Seen from afar a road needs neither its kerbs'
+ * 15 cm walls nor paint's few-centimetre ones, nor a cut every 5 m on a
+ * slope. Seed 1's roads: 10.5M triangles finest, 2.6M, then 1.4M. Coarser
+ * steps than 4 times save little more (1.2M at 8), and simplifying the
+ * outlines with Clipper adds triangles rather than saving them, and eats
+ * thin paint.
+ */
+export interface RoadDetail {
+  /** Times the cut steps on slopes and ramps (MIN_STEP and Road Lab's own). */
+  readonly step: number;
+  /** Walls lower than this go, metres: kerbs and paint, not decks or banks. */
+  readonly wall: number;
+}
+
+export const ROAD_DETAIL: readonly RoadDetail[] = [
+  { step: 1, wall: 0 },
+  { step: 2, wall: 0.5 },
+  { step: 4, wall: 0.5 },
+];
+
+/** One level of detail of a piece: plain triangles. */
+export interface RoadMesh {
+  /** City space, z up. */
+  readonly positions: Float32Array;
+  /** Grey multiplier per vertex: 1 on tops, darker on walls facing away from the light. */
+  readonly shades: Float32Array;
+}
+
 export interface RoadPiece {
   /** Road Lab's coat id: deck, piers, pavement, asphalt, reservation, kerbs, markings. */
   readonly coat: string;
   /** Which chunk, row by row from the north-west: see ROAD_CHUNK. */
   readonly chunk: number;
-  /** Plain triangles, city space, z up. */
-  readonly positions: Float32Array;
-  /** Grey multiplier per vertex: 1 on tops, darker on walls facing away from the light. */
-  readonly shades: Float32Array;
+  /** One per ROAD_DETAIL level, finest first; any may be empty. */
+  readonly levels: readonly RoadMesh[];
 }
 
 interface Bounds {
@@ -139,6 +167,54 @@ function lifted(
   return boxes.length > 0 ? { level, zone: { boxes, step: 2 } } : { level };
 }
 
+/** A zone with every step `times` as long. */
+const coarser = (zone: Zone | undefined, times: number): Zone | undefined =>
+  zone === undefined || times === 1
+    ? zone
+    : {
+        step: zone.step * times,
+        boxes: zone.boxes.map((box) => ({ ...box, step: (box.step ?? zone.step) * times })),
+      };
+
+/**
+ * Drops walls lower than `least`. A slab's walls come first, two triangles
+ * per piece of outline, shaded below 1; its top follows, shaded 1.
+ */
+function lowWallsOff(solid: { positions: number[]; shades: number[] }, least: number): void {
+  if (least <= 0) {
+    return;
+  }
+  const { positions, shades } = solid;
+  const keptPositions: number[] = [];
+  const keptShades: number[] = [];
+  let v = 0;
+  // Positions are Road Lab's (x, height, -north); a piece is pb, qb, qt, pb, qt, pt.
+  for (; v + 5 < shades.length / 3 && (shades[v * 3] ?? 1) < 1; v += 6) {
+    const y = (k: number): number => positions[(v + k) * 3 + 1] ?? 0;
+    if (Math.max(y(2) - y(1), y(5) - y(0)) >= least) {
+      keptPositions.push(...positions.slice(v * 3, (v + 6) * 3));
+      keptShades.push(...shades.slice(v * 3, (v + 6) * 3));
+    }
+  }
+  solid.positions = [...keptPositions, ...positions.slice(v * 3)];
+  solid.shades = [...keptShades, ...shades.slice(v * 3)];
+}
+
+/** Road Lab's slab, turned into the city's frame. */
+function toCity(solid: { positions: number[]; shades: number[] }): RoadMesh {
+  const count = solid.positions.length / 3;
+  const positions = new Float32Array(count * 3);
+  const shades = new Float32Array(count);
+  for (let v = 0; v < count; v++) {
+    // Road Lab (x, height, -north) to city (x, north, height).
+    positions[v * 3] = solid.positions[v * 3] ?? 0;
+    positions[v * 3 + 1] = -(solid.positions[v * 3 + 2] ?? 0);
+    positions[v * 3 + 2] = solid.positions[v * 3 + 1] ?? 0;
+    shades[v] = solid.shades[v * 3] ?? 1;
+  }
+  return { positions, shades };
+}
+
 /** Keeps a deck's walls and drops its top, which the pavement and asphalt cover. */
 function wallsOnly(solid: { positions: number[]; shades: number[] }): void {
   const positions: number[] = [];
@@ -165,7 +241,7 @@ export interface RoadJobs {
   build(job: number): RoadPiece[];
 }
 
-export function roadJobs(city: City): RoadJobs {
+export function roadJobs(city: City, detail = ROAD_DETAIL): RoadJobs {
   const { network, layout } = cityRoads(city);
   // Each surface goes in the chunk its outline's middle falls in.
   const chunkOf = new Map<string, number>();
@@ -227,24 +303,18 @@ export function roadJobs(city: City): RoadJobs {
       }
       const area = boundsOf(region.flat());
       const { level: at, zone } = lifted(coat, flat ? flats * FLAT_LIFT : 0, field, near, area);
-      const solid = slab(region, at, zone);
-      if (deck) {
-        wallsOnly(solid);
-      }
-      const count = solid.positions.length / 3;
-      if (count === 0) {
+      const levels = detail.map(({ step, wall }) => {
+        const solid = slab(region, at, coarser(zone, step));
+        if (deck) {
+          wallsOnly(solid);
+        }
+        lowWallsOff(solid, wall);
+        return toCity(solid);
+      });
+      if (levels.every((mesh) => mesh.shades.length === 0)) {
         continue;
       }
-      const positions = new Float32Array(count * 3);
-      const shades = new Float32Array(count);
-      for (let v = 0; v < count; v++) {
-        // Road Lab (x, height, -north) to city (x, north, height).
-        positions[v * 3] = solid.positions[v * 3] ?? 0;
-        positions[v * 3 + 1] = -(solid.positions[v * 3 + 2] ?? 0);
-        positions[v * 3 + 2] = solid.positions[v * 3 + 1] ?? 0;
-        shades[v] = solid.shades[v * 3] ?? 1;
-      }
-      pieces.push({ coat: coat.id, chunk, positions, shades });
+      pieces.push({ coat: coat.id, chunk, levels });
     }
     return pieces;
   };
@@ -252,8 +322,8 @@ export function roadJobs(city: City): RoadJobs {
 }
 
 /** Every chunk's coats, built. */
-export function buildRoads(city: City): RoadPiece[] {
-  const jobs = roadJobs(city);
+export function buildRoads(city: City, detail = ROAD_DETAIL): RoadPiece[] {
+  const jobs = roadJobs(city, detail);
   const pieces: RoadPiece[] = [];
   for (let job = 0; job < jobs.count; job++) {
     pieces.push(...jobs.build(job));

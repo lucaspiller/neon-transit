@@ -19,6 +19,34 @@ export const TERRAIN_DETAIL_FROM: readonly number[] = [0, 450, 1000, 2000];
 /** A chunk switches level only this far past the line, so one on it doesn't flicker. */
 const DETAIL_SLACK = 0.06;
 
+/** Distance from `eye` to the nearest point of a box (min x, y, z, max x, y, z), city space. */
+export function boxDistance(
+  eye: readonly [number, number, number],
+  box: readonly number[],
+): number {
+  const gap = (axis: number): number => {
+    const e = eye[axis] ?? 0;
+    return Math.max((box[axis] ?? 0) - e, 0, e - (box[axis + 3] ?? 0));
+  };
+  return Math.hypot(gap(0), gap(1), gap(2));
+}
+
+/**
+ * The level for something `distance` away that was at level `was`, given
+ * where each level takes over (`from`, nearest first, from[0] = 0). Moves
+ * only once past a line by DETAIL_SLACK, so one on it doesn't flicker.
+ */
+export function detailLevel(distance: number, was: number, from: readonly number[]): number {
+  let level = was;
+  while (level < from.length - 1 && distance > (from[level + 1] ?? 0) * (1 + DETAIL_SLACK)) {
+    level++;
+  }
+  while (level > 0 && distance < (from[level] ?? 0) * (1 - DETAIL_SLACK)) {
+    level--;
+  }
+  return level;
+}
+
 /** Debug paint per level, as the cars': green, cyan, yellow, magenta, nearest first. */
 export const DETAIL_TINT: readonly (readonly [number, number, number])[] = [
   [0.1, 1, 0.1],
@@ -83,22 +111,10 @@ export class TerrainLayer {
 
   /** Shows each chunk at the level for its distance from `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void {
-    const last = Math.min(TERRAIN_DETAIL_FROM.length, TERRAIN_STEPS.length) - 1;
+    const from = TERRAIN_DETAIL_FROM.slice(0, TERRAIN_STEPS.length);
     this.meshes.forEach((meshes, c) => {
-      const box = this.boxes[c] ?? [];
-      const gap = (axis: number): number => {
-        const e = eye[axis] ?? 0;
-        return Math.max((box[axis] ?? 0) - e, 0, e - (box[axis + 3] ?? 0));
-      };
-      const d = Math.hypot(gap(0), gap(1), gap(2));
       const was = this.levelOf[c] ?? 0;
-      let level = was;
-      while (level < last && d > (TERRAIN_DETAIL_FROM[level + 1] ?? 0) * (1 + DETAIL_SLACK)) {
-        level++;
-      }
-      while (level > 0 && d < (TERRAIN_DETAIL_FROM[level] ?? 0) * (1 - DETAIL_SLACK)) {
-        level--;
-      }
+      const level = detailLevel(boxDistance(eye, this.boxes[c] ?? []), was, from);
       if (level !== was) {
         const old = meshes[was];
         const now = meshes[level];

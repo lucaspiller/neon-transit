@@ -10,6 +10,7 @@
     "dev": "yarn workspace @neon-transit/game dev",
     "build": "yarn workspace @neon-transit/game build",
     "preview": "yarn workspace @neon-transit/game preview",
+    "roadlab": "yarn workspace @neon-transit/roadlab-editor dev",
     "typecheck": "yarn workspaces foreach --all --exclude neon-transit2 --parallel run typecheck",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",

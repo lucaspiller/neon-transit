@@ -1,5 +1,5 @@
 {
-  "name": "@neon-transit/road-editor",
+  "name": "@neon-transit/roadlab-editor",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@countertype/clipper2-ts": "1.5.4-3.9a869ba",
+    "@neon-transit/roadlab": "workspace:*",
     "three": "^0.188.0"
   }
 }

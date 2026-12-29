@@ -1,9 +1,16 @@
 import * as THREE from 'three';
-import type { Mark } from './marks.ts';
-import { dashes } from './math.ts';
-import { fillRegion, flatLevel, ringRegion, slab, solidGeometry, strokeRegion } from './roads3d.ts';
+import type { Mark } from '@neon-transit/roadlab/marks.ts';
+import { dashes } from '@neon-transit/roadlab/math.ts';
+import {
+  fillRegion,
+  flatLevel,
+  ringRegion,
+  slab,
+  solidGeometry,
+  strokeRegion,
+} from '@neon-transit/roadlab/roads3d.ts';
 import type { PathsD } from '@countertype/clipper2-ts';
-import type { Point } from './math.ts';
+import type { Point } from '@neon-transit/roadlab/math.ts';
 
 // The 3D view: camera, ground picking, and the editing overlays (see marks.ts), which become
 // raised slabs drawn on top of everything. Map x,y is world x,z. The roads are built in roads3d.ts.

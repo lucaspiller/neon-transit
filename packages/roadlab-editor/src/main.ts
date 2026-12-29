@@ -1,15 +1,32 @@
 import './style.css';
-import { empty, example } from './demo.ts';
-import { draw, drawGraph, drawLaneLinks, drawTrams, layers as levels } from './draw.ts';
-import type { Coat } from './draw.ts';
-import { layout } from './geometry.ts';
-import type { Layout } from './geometry.ts';
-import { laneLinks } from './lanes.ts';
-import { dot, label, line } from './marks.ts';
-import type { Mark } from './marks.ts';
-import type { LaneLinks, LanePort } from './lanes.ts';
-import { required, add, length, mix, mul, nearest, offset, point, stations, sub } from './math.ts';
-import type { Point } from './math.ts';
+import { empty, example } from '@neon-transit/roadlab/demo.ts';
+import {
+  draw,
+  drawGraph,
+  drawLaneLinks,
+  drawTrams,
+  layers as levels,
+} from '@neon-transit/roadlab/draw.ts';
+import type { Coat } from '@neon-transit/roadlab/draw.ts';
+import { layout } from '@neon-transit/roadlab/geometry.ts';
+import type { Layout } from '@neon-transit/roadlab/geometry.ts';
+import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
+import { dot, label, line } from '@neon-transit/roadlab/marks.ts';
+import type { Mark } from '@neon-transit/roadlab/marks.ts';
+import type { LaneLinks, LanePort } from '@neon-transit/roadlab/lanes.ts';
+import {
+  required,
+  add,
+  length,
+  mix,
+  mul,
+  nearest,
+  offset,
+  point,
+  stations,
+  sub,
+} from '@neon-transit/roadlab/math.ts';
+import type { Point } from '@neon-transit/roadlab/math.ts';
 import {
   addRoad,
   isReservationLane,
@@ -21,17 +38,23 @@ import {
   setNodeHeight,
   types,
   verge,
-} from './network.ts';
-import type { Network, RoadType, Target, TrackPoint } from './network.ts';
-import { placeRoad, snapRoadTarget } from './placement.ts';
-import { elevation, nodeKey, roadField, roadKey, step as heightStep } from './elevation.ts';
-import type { Elevation } from './elevation.ts';
-import { railDirections } from './rail.ts';
-import { RoadMeshes } from './roads3d.ts';
-import { GroundMesh } from './terrain3d.ts';
+} from '@neon-transit/roadlab/network.ts';
+import type { Network, RoadType, Target, TrackPoint } from '@neon-transit/roadlab/network.ts';
+import { placeRoad, snapRoadTarget } from '@neon-transit/roadlab/placement.ts';
+import {
+  elevation,
+  nodeKey,
+  roadField,
+  roadKey,
+  step as heightStep,
+} from '@neon-transit/roadlab/elevation.ts';
+import type { Elevation } from '@neon-transit/roadlab/elevation.ts';
+import { railDirections } from '@neon-transit/roadlab/rail.ts';
+import { RoadMeshes } from '@neon-transit/roadlab/roads3d.ts';
+import { GroundMesh } from '@neon-transit/roadlab/terrain3d.ts';
 import { Scene3D } from './scene3d.ts';
-import { groundAt, hills } from './terrain.ts';
-import { trackLinks } from './tracks.ts';
+import { groundAt, hills } from '@neon-transit/roadlab/terrain.ts';
+import { trackLinks } from '@neon-transit/roadlab/tracks.ts';
 import {
   joinTram,
   laneTrack,
@@ -40,7 +63,7 @@ import {
   pickTrack,
   planTramLink,
   trackAttachment,
-} from './tram.ts';
+} from '@neon-transit/roadlab/tram.ts';
 
 const byId = (id: string): HTMLElement => required(document.getElementById(id));
 const map = byId('map');

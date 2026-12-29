@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { example } from './demo.ts';
-import { draw, drawGraph, layers } from './draw.ts';
-import { elevation } from './elevation.ts';
-import { layout } from './geometry.ts';
-import { point } from './math.ts';
-import { addRoad } from './network.ts';
-import { coatLevel, coatRegion, elevated, slab } from './roads3d.ts';
+import { example } from '@neon-transit/roadlab/demo.ts';
+import { draw, drawGraph, layers } from '@neon-transit/roadlab/draw.ts';
+import { elevation } from '@neon-transit/roadlab/elevation.ts';
+import { layout } from '@neon-transit/roadlab/geometry.ts';
+import { point } from '@neon-transit/roadlab/math.ts';
+import { addRoad } from '@neon-transit/roadlab/network.ts';
+import { coatLevel, coatRegion, elevated, slab } from '@neon-transit/roadlab/roads3d.ts';
 import { OverlayLayer, type Scene3D } from './scene3d.ts';
 
 // Budgets for the editor's hot paths, on the example with a steep slip off the bridge. Vertex

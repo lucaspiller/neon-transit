@@ -3,7 +3,7 @@
 Road Lab is a standalone Vite and TypeScript sandbox for Neon Transit's road geometry. It opens on a mixed-width junction and a railway level crossing you can inspect and reshape.
 
 ```sh
-yarn workspace @neon-transit/road-editor dev
+yarn workspace @neon-transit/roadlab-editor dev
 ```
 
 Choose a road type and tap or click the two ends of a **Straight** road. In **Curve** mode, tap the start, a point to pull the bend toward, then the end. Tapping the middle of an existing road splits it to make a junction. Tapping the paved area of a junction reuses its node. If a split just outside that area would be too close, Road Lab tries the nearby node instead. Watch the prompt at the top of the map for the next step.
@@ -26,9 +26,9 @@ The paint follows the white M1, M2 and M8 styles in Sweden's [Vägmärkesförord
 
 Drag empty space to pan and scroll or pinch to zoom. **Clear** and **Load example** can both be undone. Changes are kept in the current page only.
 
-`src/network.ts` owns the nodes and Bézier segments. `src/geometry.ts` takes that graph and produces trimmed road surfaces and junction boundaries with no browser or game dependencies. `src/draw.ts` paints those surfaces and their markings in SVG. This pass only handles flat, at-grade roads; elevation, bridges and lane routing are out of scope.
+The shared code lives in `packages/roadlab`, used by this editor and the game. `src/network.ts` there owns the nodes and Bézier segments. `src/geometry.ts` takes that graph and produces trimmed road surfaces and junction boundaries with no browser or game dependencies. `src/draw.ts` paints those surfaces and their markings in SVG. This pass only handles flat, at-grade roads; elevation, bridges and lane routing are out of scope.
 
 ```sh
-yarn test packages/road-editor/src/geometry.test.ts
-yarn workspace @neon-transit/road-editor build
+yarn test packages/roadlab/src/geometry.test.ts
+yarn workspace @neon-transit/roadlab-editor build
 ```

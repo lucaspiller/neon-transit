@@ -289,15 +289,27 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@neon-transit/road-editor@workspace:packages/road-editor":
+"@neon-transit/roadlab-editor@workspace:packages/roadlab-editor":
   version: 0.0.0-use.local
-  resolution: "@neon-transit/road-editor@workspace:packages/road-editor"
+  resolution: "@neon-transit/roadlab-editor@workspace:packages/roadlab-editor"
+  dependencies:
+    "@countertype/clipper2-ts": "npm:1.5.4-3.9a869ba"
+    "@neon-transit/roadlab": "workspace:*"
+    "@types/three": "npm:^0.188.0"
+    three: "npm:^0.188.0"
+    typescript7: "npm:typescript@7.1.2"
+    vite: "npm:^8.4.6"
+  languageName: unknown
+  linkType: soft
+
+"@neon-transit/roadlab@workspace:*, @neon-transit/roadlab@workspace:packages/roadlab":
+  version: 0.0.0-use.local
+  resolution: "@neon-transit/roadlab@workspace:packages/roadlab"
   dependencies:
     "@countertype/clipper2-ts": "npm:1.5.4-3.9a869ba"
     "@types/three": "npm:^0.188.0"
     three: "npm:^0.188.0"
     typescript7: "npm:typescript@7.1.2"
-    vite: "npm:^8.4.6"
   languageName: unknown
   linkType: soft
 

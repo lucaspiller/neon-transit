@@ -355,13 +355,23 @@ function plan(
       pads.set(node, pad);
     }
     // A street that can't climb from one seam to the other within the grade limit bends the
-    // junctions' edges toward each other, as far as they can go.
+    // junctions' edges toward each other, as far as they can go. Each plane fits all of its
+    // junction's streets, so it can climb less along one than the ground does: one that is
+    // steeper than its ground also bends them, but only back toward the ground, so a short
+    // street between two such junctions follows its ground rather than a creased 20% ramp.
     graph.roads.forEach((road, i) => {
       const { from, to } = required(span[i]);
       const heights = required(ends[i]);
-      const G = maxGrade(road.type);
-      const excess = Math.abs(heights[0] - heights[1]) - G * Math.max(1, to - from);
-      if (excess <= 0) return;
+      const length = Math.max(1, to - from);
+      const rise = Math.abs(heights[0] - heights[1]);
+      const must = rise - maxGrade(road.type) * length;
+      const ground = [0, 1].map((end) => {
+        const row = required(streets[i]).rows;
+        return groundAt(terrain, required(end === 0 ? row[0] : row.at(-1)).p);
+      });
+      const climb = Math.abs(required(ground[0]) - required(ground[1])) / length;
+      const gentle = rise - Math.max(snapGrade(road.type), climb) * length;
+      if (must <= 0 && gentle <= 0) return;
       const own = [0, 1].map((end) =>
         seamsAt.get(end === 0 ? road.a : road.b)?.find((s) => s.road === i && s.end === end),
       );
@@ -371,13 +381,22 @@ function plan(
         const d = Math.hypot(s.p.x - pad.centre.x, s.p.y - pad.centre.y);
         return Math.max(0, bendGrade * d - Math.abs(s.seam.h - plane(pad, s.p)));
       });
-      const total = required(room[0]) + required(room[1]);
-      if (total <= 0) return;
-      const move = Math.min(excess, total);
       const higher = heights[0] > heights[1] ? 0 : 1;
+      // First each seam back toward its own ground, then whatever the limit still needs.
+      const toward = room.map((r, end) => {
+        const off = required(heights[end]) - required(ground[end]);
+        return Math.min(r, Math.max(0, end === higher ? off : -off));
+      });
+      const towardTotal = required(toward[0]) + required(toward[1]);
+      const soft = Math.min(Math.max(0, gentle), towardTotal);
+      const first = toward.map((t) => (towardTotal > 0 ? (soft * t) / towardTotal : 0));
+      const left = room.map((r, end) => r - required(first[end]));
+      const leftTotal = required(left[0]) + required(left[1]);
+      const hard = Math.min(Math.max(0, must - soft), leftTotal);
       own.forEach((s, end) => {
         if (s === undefined) return;
-        const shift = (move * required(room[end])) / total;
+        const extra = leftTotal > 0 ? (hard * required(left[end])) / leftTotal : 0;
+        const shift = required(first[end]) + extra;
         s.seam.h += end === higher ? -shift : shift;
         heights[end] = s.seam.h;
       });

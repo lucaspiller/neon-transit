@@ -569,10 +569,45 @@ function showCursor(hit: CursorHit | undefined): void {
   }
   const at = `${hit.x.toFixed(0)}, ${hit.y.toFixed(0)} m`;
   const kind = hit.street === null ? undefined : currentCity?.edges.kind[hit.street.edge];
-  cursorText.textContent =
+  const street =
     hit.street === null || kind === undefined
       ? at
       : `${at} · ${STREET_KIND_NAMES[kind] ?? 'street'} ${String(hit.street.edge)}`;
+  const node = nearNode(hit.x, hit.y);
+  cursorText.textContent =
+    node === undefined
+      ? street
+      : `${street} · ${node.streets > 2 ? 'junction' : 'bend'} ${String(node.id)}`;
+}
+
+/** How near a junction or bend node the cursor has to be to name it. */
+const NODE_RADIUS = 15;
+
+/** The junction or bend node nearest (x, y) within NODE_RADIUS, with how many streets meet there. */
+function nearNode(x: number, y: number): { id: number; streets: number } | undefined {
+  const city = currentCity;
+  if (city === undefined) {
+    return undefined;
+  }
+  let best = -1;
+  let bestDistance = NODE_RADIUS;
+  for (let n = 0; n < city.nodes.x.length; n++) {
+    const distance = Math.hypot((city.nodes.x[n] ?? 0) - x, (city.nodes.y[n] ?? 0) - y);
+    if (distance < bestDistance) {
+      best = n;
+      bestDistance = distance;
+    }
+  }
+  if (best < 0) {
+    return undefined;
+  }
+  let streets = 0;
+  for (let e = 0; e < city.edges.from.length; e++) {
+    if (city.edges.from[e] === best || city.edges.to[e] === best) {
+      streets++;
+    }
+  }
+  return streets < 2 ? undefined : { id: best, streets };
 }
 
 function setSpeed(value: number): void {

@@ -183,8 +183,8 @@ describe('line paths', () => {
       );
       // Half way along the street, in metres into its lane (which starts short of the node).
       const d = stopDirected(stop?.edge ?? 0, stop?.side ?? 1);
-      expect(path.visitAlong[k]).toBeCloseTo(75 - (network.lanes.laneStart[d >> 1] ?? 0), 5);
-      expect(network.lanes.laneStart[d >> 1]).toBeGreaterThan(0);
+      expect(path.visitAlong[k]).toBeCloseTo(75 - (network.lanes.laneFromNode[d] ?? 0), 5);
+      expect(network.lanes.laneFromNode[d]).toBeGreaterThan(0);
     }
     // The street's ends are dead ends: the only places it turns.
     expect(uTurns(network, path.edges)).toEqual([]);

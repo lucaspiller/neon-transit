@@ -108,7 +108,6 @@ import {
   TRAM_HOURLY_COST,
   TRAM_TOP_SPEED,
 } from './tuning.ts';
-import { walkBlock } from './walk-routes.ts';
 import type { Zones } from './zones.ts';
 
 /** What the bus network needs from the simulation it lives in. */
@@ -2330,7 +2329,7 @@ export class BusNetwork {
       return -1;
     }
     const N = host.network.nodeCount;
-    return T.nextToStop[s * walkBlock(host.network) + (state < 0 ? at : N + state)] ?? -1;
+    return T.nextToStop[s]?.[state < 0 ? at : N + state] ?? -1;
   }
 
   /**

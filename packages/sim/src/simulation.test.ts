@@ -2,7 +2,7 @@ import { generateCity } from '@neon-transit/citygen';
 import { TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import type { StampedCommand } from './commands.ts';
-import { decodeSave, encodeSave } from './save.ts';
+import { decodeSave, encodeSave, SAVE_VERSION } from './save.ts';
 import { Simulation } from './simulation.ts';
 
 const city = generateCity(7);
@@ -141,6 +141,8 @@ describe('saves', () => {
       city,
       sim: new Simulation(city, undefined, { population: 0 }).snapshot(),
     });
-    expect(() => decodeSave(text.replace('"version":8', '"version":99'))).toThrow(/version 99/);
+    expect(() =>
+      decodeSave(text.replace(`"version":${String(SAVE_VERSION)}`, '"version":99')),
+    ).toThrow(/version 99/);
   });
 });

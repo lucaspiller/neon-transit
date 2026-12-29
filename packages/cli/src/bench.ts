@@ -32,7 +32,7 @@ runMain(async (args) => {
   const sim = new Simulation(city, undefined, { population });
   const initMs = performance.now() - began;
   began = performance.now();
-  buildRouteTable(sim.network, sim.walkways(), sim.zones, sim.currentRouteInputs);
+  buildRouteTable(sim.network, sim.walkTrees(), sim.zones, sim.currentRouteInputs);
   const routeMs = performance.now() - began;
 
   const start = { ...sim.statistics };

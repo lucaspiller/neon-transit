@@ -24,6 +24,7 @@ const TYPED_ARRAYS = {
   Float32Array,
   Int32Array,
   Int16Array,
+  Int8Array,
   Uint32Array,
   Uint8Array,
 } as const;

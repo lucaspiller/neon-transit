@@ -58,7 +58,7 @@ import {
   SIGNAL_DELAY,
   START_MONEY,
 } from './tuning.ts';
-import { walkBlock, walkState } from './walk-routes.ts';
+import { walkState, WalkTrees } from './walk-routes.ts';
 import { Walkways } from './walkways.ts';
 import { Zones } from './zones.ts';
 
@@ -203,6 +203,7 @@ export class Simulation {
   /** Drawing only: per node, how far back from it things stop. */
   private kerb: Float64Array | undefined;
   private walkwaysCache: Walkways | undefined;
+  private walkTreesCache: WalkTrees | undefined;
   /** Walkers' drawn paths by (segment, side, next segment, next side); bounded by the street graph. */
   private readonly pathCache = new Map<number, DrawPath>();
   private readonly load: Int32Array;
@@ -797,6 +798,12 @@ export class Simulation {
     return { x, y, z: groundAt(this.city, x, y) };
   }
 
+  /** Walking trees, kept across route rebuilds. */
+  walkTrees(): WalkTrees {
+    this.walkTreesCache ??= new WalkTrees(this.network, this.walkways());
+    return this.walkTreesCache;
+  }
+
   /** Pavements and crossings, for drawing walkers and routing them. */
   walkways(): Walkways {
     this.walkwaysCache ??= new Walkways(this.city, this.network.lanes);
@@ -865,8 +872,7 @@ export class Simulation {
     if (this.zones.nodeZone[b] === dz) {
       return -1;
     }
-    const offset = dz * walkBlock(this.network);
-    return this.routes.nextWalk[offset + (state < 0 ? b : this.network.nodeCount + state)] ?? -1;
+    return this.routes.nextWalk[dz]?.[state < 0 ? b : this.network.nodeCount + state] ?? -1;
   }
 
   /** Where door legs meet a node: on the pavement of its widest street, on the side of the lot. */
@@ -1006,7 +1012,7 @@ export class Simulation {
   private build(inputs: RouteInputs): RouteTable {
     return buildRouteTable(
       this.network,
-      this.walkways(),
+      this.walkTrees(),
       this.zones,
       inputs,
       this.transit.inputs(inputs.driveTime),

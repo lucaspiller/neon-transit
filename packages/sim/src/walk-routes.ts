@@ -1,4 +1,4 @@
-import type { MinHeap } from './heap.ts';
+import { MinHeap } from './heap.ts';
 import type { RoadNetwork } from './network.ts';
 import type { Walkways } from './walkways.ts';
 
@@ -8,11 +8,58 @@ import type { Walkways } from './walkways.ts';
  * travel. Getting from one to the next round a node costs Walkways' `turn`,
  * so walkers cross streets on zebras.
  *
- * A walking tree to one node fills `walkBlock(network)` entries of `next`
- * from an offset: first per node the state to set off on from it (a
- * walker leaving a door or a stop there), then per state the one to go on
- * to at its end; -1 at the target or when it can't be reached.
+ * A walking tree to one node has `walkBlock(network)` entries: first per
+ * node the state to set off on from it (a walker leaving a door or a stop
+ * there), then per state the one to go on to at its end; -1 at the target
+ * or when it can't be reached.
  */
+
+/** A walking tree to one node, and the seconds from each node to it. */
+export interface WalkTree {
+  readonly next: Int32Array;
+  readonly dist: Float32Array;
+}
+
+/**
+ * Walking trees by target node, each worked out once: walking times and
+ * zebras never change, so route rebuilds (for traffic) reuse them.
+ */
+export class WalkTrees {
+  private readonly network: RoadNetwork;
+  private readonly ways: Walkways;
+  private readonly trees = new Map<number, WalkTree>();
+  private readonly stateDist: Float64Array;
+  private readonly nodeDist: Float64Array;
+  private readonly heap: MinHeap;
+
+  constructor(network: RoadNetwork, ways: Walkways) {
+    this.network = network;
+    this.ways = ways;
+    this.stateDist = new Float64Array(2 * network.tail.length);
+    this.nodeDist = new Float64Array(network.nodeCount);
+    this.heap = new MinHeap(walkBlock(network));
+  }
+
+  tree(target: number): WalkTree {
+    let tree = this.trees.get(target);
+    if (tree === undefined) {
+      const next = new Int32Array(walkBlock(this.network));
+      walkTowards(
+        this.network,
+        this.ways,
+        target,
+        this.stateDist,
+        this.nodeDist,
+        next,
+        0,
+        this.heap,
+      );
+      tree = { next, dist: Float32Array.from(this.nodeDist) };
+      this.trees.set(target, tree);
+    }
+    return tree;
+  }
+}
 
 /** Entries per walking tree in `next`. */
 export function walkBlock(network: RoadNetwork): number {
@@ -29,7 +76,7 @@ export function walkState(d: number, side: number): number {
  * seconds from each node to it, in `dist` (2 per directed edge) those from
  * the start of each state, and the tree in `next` from `offset`.
  */
-export function walkTowards(
+function walkTowards(
   network: RoadNetwork,
   ways: Walkways,
   target: number,

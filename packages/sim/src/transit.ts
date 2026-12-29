@@ -17,8 +17,7 @@ import {
 } from './tuning.ts';
 import type { VehicleMode } from './commands.ts';
 import type { TrackState } from './tram-track.ts';
-import { walkBlock, walkTowards } from './walk-routes.ts';
-import type { Walkways } from './walkways.ts';
+import type { WalkTrees } from './walk-routes.ts';
 import type { Zones } from './zones.ts';
 
 /** A bus stop: a point on one kerb of a street edge, served by buses driving that way. */
@@ -712,8 +711,8 @@ export interface TransitTable {
   /** Same layout, generalised seconds: riding on from the stop, and walking from it. */
   readonly rideCost: Float32Array;
   readonly walkCost: Float32Array;
-  /** Walking trees toward each stop's node, stop × walkBlock (see walk-routes.ts). */
-  readonly nextToStop: Int32Array;
+  /** Per stop, the walking tree toward its node (see walk-routes.ts). */
+  readonly nextToStop: readonly Int32Array[];
 }
 
 /** Weighted seconds to board a line: the expected wait, the fare and the hassle. */
@@ -726,23 +725,20 @@ export function boardCost(line: TransitLineInput): number {
  * from each stop's node to each zone's node (destination × stops + stop).
  */
 export function buildTransitTable(
-  network: RoadNetwork,
-  ways: Walkways,
+  walking: WalkTrees,
   zones: Zones,
   inputs: TransitInputs,
   egress: Float32Array,
 ): TransitTable {
   const Z = zones.count;
   const S = inputs.stopIds.length;
-  const N = network.nodeCount;
   const bus = new Float32Array(Z * Z).fill(Infinity);
   const boardStop = new Int32Array(Z * Z).fill(-1);
   const rideLine = new Int32Array(Z * S).fill(-1);
   const rideAlight = new Int32Array(Z * S).fill(-1);
   const rideCost = new Float32Array(Z * S).fill(Infinity);
   const walkCost = new Float32Array(Z * S);
-  const W = walkBlock(network);
-  const nextToStop = new Int32Array(S * W).fill(-1);
+  const nextToStop: Int32Array[] = [];
   const table = {
     stops: S,
     stopIds: inputs.stopIds,
@@ -801,13 +797,11 @@ export function buildTransitTable(
 
   // Walking from each zone's node to each stop: one tree per stop.
   const access = new Float64Array(S * Z);
-  const dist = new Float64Array(N);
-  const stateDist = new Float64Array(W - N);
-  const heap = new MinHeap(W);
   for (let s = 0; s < S; s++) {
-    walkTowards(network, ways, inputs.stopNode[s] ?? 0, stateDist, dist, nextToStop, s * W, heap);
+    const tree = walking.tree(inputs.stopNode[s] ?? 0);
+    nextToStop.push(tree.next);
     for (let z = 0; z < Z; z++) {
-      access[s * Z + z] = WALK_WEIGHT * (dist[zones.node[z] ?? 0] ?? Infinity);
+      access[s * Z + z] = WALK_WEIGHT * (tree.dist[zones.node[z] ?? 0] ?? Infinity);
     }
   }
   // Per origin zone: the stops in walking reach.

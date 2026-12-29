@@ -99,6 +99,7 @@ export class Tools {
     stops: [],
     lines: [],
     depots: [],
+    track: { lanes: [], links: [] },
     profile: [1, 1, 1, 1],
     period: 1,
     nextLineColour: 0xffffff,

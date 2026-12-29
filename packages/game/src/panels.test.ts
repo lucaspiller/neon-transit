@@ -23,6 +23,7 @@ function line(over: Partial<PanelLine> = {}): PanelLine {
   return {
     id: 0,
     colour: 0x19e6ff,
+    mode: 'bus',
     stops: [0, 1, 2],
     fare: 2,
     buses: 3,

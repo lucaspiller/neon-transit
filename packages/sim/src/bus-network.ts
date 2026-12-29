@@ -1,5 +1,6 @@
 import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
+  cityRoads,
   SECONDS_PER_TICK,
   STREET_WIDTH,
   stopDirected,
@@ -9,7 +10,21 @@ import {
 } from '@neon-transit/core';
 import type { Citizens } from './citizens.ts';
 import { CitizenFlag, Phase } from './citizens.ts';
-import type { Command } from './commands.ts';
+import type { Command, TrackPick, VehicleMode } from './commands.ts';
+import { joinTram, planTramLink, trackConnection } from '@neon-transit/roadlab/tram.ts';
+import { types } from '@neon-transit/roadlab/network.ts';
+import type { TrackState } from './tram-track.ts';
+import {
+  laneRight,
+  NO_TRACK,
+  planTramPath,
+  reservedTrack,
+  roadTypes,
+  trackOffsets,
+  tramFreeSpeed,
+  TramTrack,
+  tramTime,
+} from './tram-track.ts';
 import type { RoadNetwork } from './network.ts';
 import type { RouteTable } from './router.ts';
 import type {
@@ -79,6 +94,16 @@ import {
   STOP_COST,
   STOP_SNAP,
   STUCK_PUSH,
+  TRACK_COST_PER_METRE,
+  TRACK_RESALE,
+  TRAM_CAPACITY,
+  TRAM_CAR_EQUIVALENT,
+  TRAM_CAR_LENGTH,
+  TRAM_CAR_SPACING,
+  TRAM_CARS,
+  TRAM_COST,
+  TRAM_HOURLY_COST,
+  TRAM_TOP_SPEED,
 } from './tuning.ts';
 import type { Zones } from './zones.ts';
 
@@ -140,6 +165,8 @@ export interface StopView {
 /** A line as the views draw it. */
 export interface LineView {
   readonly id: number;
+  /** What runs it: buses, or trams on laid track. */
+  readonly mode: VehicleMode;
   /** 0xRRGGBB. */
   readonly colour: number;
   readonly stops: readonly number[];
@@ -185,6 +212,8 @@ export interface LineView {
 /** A depot as the views draw it. */
 export interface DepotView {
   readonly id: number;
+  /** What it keeps: buses, or trams. */
+  readonly mode: VehicleMode;
   readonly lot: number;
   /** The lot's centre, and its height. */
   readonly x: number;
@@ -211,6 +240,8 @@ export interface TransitView {
   readonly stops: readonly StopView[];
   readonly lines: readonly LineView[];
   readonly depots: readonly DepotView[];
+  /** Tram track laid, in Road Lab's terms (see tram-track.ts). */
+  readonly track: TrackState;
   /** The city's service profile: per period (ServicePeriod order), the headway factor, 0 for none. */
   readonly profile: readonly [number, number, number, number];
   /** The service period now (a ServicePeriod). */
@@ -250,6 +281,9 @@ export class BusNetwork {
   private lines: LineState[];
   private depots: DepotState[];
   private buses: Buses;
+  private track: TrackState;
+  /** The laid track as a graph trams route over; rebuilt when track changes. */
+  private tram: TramTrack;
   /** Trips of buses driving out or back, by bus id. */
   private readonly trips = new Map<number, BusTrip>();
   private profile: [number, number, number, number];
@@ -289,6 +323,8 @@ export class BusNetwork {
     this.lines = snapshot.lines.map((l) => ({ ...l, stops: [...l.stops] }));
     this.depots = snapshot.depots.map((d) => ({ ...d }));
     this.buses = copyBuses(snapshot.buses, Math.max(8, snapshot.buses.count));
+    this.track = snapshot.track ?? NO_TRACK;
+    this.tram = new TramTrack(host.network, this.track);
     for (const trip of snapshot.trips) {
       this.trips.set(trip.bus, { ...trip, edges: Int32Array.from(trip.edges) });
     }
@@ -336,7 +372,7 @@ export class BusNetwork {
     for (let i = 0; i < this.buses.count; i++) {
       const d = this.edgeOf(i);
       if (d >= 0) {
-        host.load[d] = (host.load[d] ?? 0) + BUS_CAR_EQUIVALENT;
+        host.load[d] = (host.load[d] ?? 0) + this.roadShare(i, d);
       }
     }
     // A line from a version 4 save went there and back past both kerbs: plan it as a round trip.
@@ -416,7 +452,8 @@ export class BusNetwork {
 
   private pathInfo(path: LinePath): { starts: Float64Array; lanes: Float32Array } {
     const net = this.host.network;
-    const lanes = busLanes(net, path);
+    const lanes =
+      path.track === undefined ? busLanes(net, path) : trackOffsets(net, path.edges, path.track);
     return { starts: pathStarts(net, path, lanes), lanes };
   }
 
@@ -468,7 +505,7 @@ export class BusNetwork {
       case 'removeStop':
         return this.removeStop(command.stop);
       case 'createLine':
-        return this.createLine(command.stops);
+        return this.createLine(command.stops, command.mode ?? 'bus');
       case 'editLine':
         return this.editLine(command.line, command.stops);
       case 'removeLine':
@@ -480,7 +517,7 @@ export class BusNetwork {
       case 'setLineDepot':
         return this.setLineDepot(command.line, command.depot);
       case 'placeDepot':
-        return this.placeDepot(command.x, command.y);
+        return this.placeDepot(command.x, command.y, command.mode ?? 'bus');
       case 'removeDepot':
         return this.removeDepot(command.depot);
       case 'buyBuses':
@@ -493,7 +530,139 @@ export class BusNetwork {
         return this.sendBusToDepot(command.bus);
       case 'sellBus':
         return this.sellBus(command.bus);
+      case 'layTrack':
+        return this.layTrack(command.road, command.lane);
+      case 'linkTrack':
+        return this.linkTrack(command.from, command.to);
+      case 'removeTrack':
+        return this.removeTrack(command.road, command.lane);
     }
+  }
+
+  // --- Track ---
+
+  /** The city's Road Lab network with the track laid so far. */
+  private trackGraph() {
+    const { network, layout } = cityRoads(this.host.city);
+    const graph = {
+      ...network,
+      tramLanes: [...this.track.lanes],
+      tramLinks: [...this.track.links],
+    };
+    return { graph, layout };
+  }
+
+  /** Whether street edge e can take track: one vehicles drive, with that lane. */
+  private trackable(road: number, lane: number): string | undefined {
+    const net = this.host.network;
+    if (road < 0 || road >= net.edgeCount) {
+      return 'No street there for track';
+    }
+    if ((net.carSpeed[2 * road] ?? 0) === 0 && (net.carSpeed[2 * road + 1] ?? 0) === 0) {
+      return "Track can't go on that street";
+    }
+    const type = roadTypes(net)(road);
+    if (!Number.isInteger(lane) || lane < 0 || lane >= types[type].lanes) {
+      return 'No lane there for track';
+    }
+    return undefined;
+  }
+
+  private setTrack(track: TrackState): void {
+    this.track = track;
+    this.tram = new TramTrack(this.host.network, track);
+    this.meets.clear();
+    this.replanAll();
+  }
+
+  private laneCost(road: number, lane: number): number {
+    const k = this.tram.find(road, lane);
+    const d = k >= 0 ? (this.tram.directed[k] ?? 2 * road) : 2 * road;
+    return Math.round(this.host.network.lanes.laneLength(d) * TRACK_COST_PER_METRE);
+  }
+
+  private layTrack(road: number, lane: number): boolean {
+    const why = this.trackable(road, lane);
+    if (why !== undefined) {
+      return this.refuse(why);
+    }
+    if (this.tram.find(road, lane) >= 0) {
+      return this.refuse('Track is already laid there');
+    }
+    const net = this.host.network;
+    const cost = Math.round(net.lanes.laneLength(2 * road) * TRACK_COST_PER_METRE);
+    if (!this.spend(cost)) {
+      return false;
+    }
+    this.setTrack({ ...this.track, lanes: [...this.track.lanes, { road, lane }] });
+    return true;
+  }
+
+  private linkTrack(from: TrackPick, to: TrackPick): boolean {
+    for (const end of [from, to]) {
+      const why = this.trackable(end.road, end.lane);
+      if (why !== undefined) {
+        return this.refuse(why);
+      }
+    }
+    const { graph, layout } = this.trackGraph();
+    let link;
+    try {
+      link = planTramLink(graph, layout, from, to);
+    } catch (error) {
+      return this.refuse(error instanceof Error ? error.message : "Those tracks can't be linked");
+    }
+    const next = joinTram(graph, link);
+    if (next.tramLinks.length === graph.tramLinks.length) {
+      return this.refuse('Those tracks are already linked');
+    }
+    const added = next.tramLanes.filter((l) => this.tram.find(l.road, l.lane) < 0);
+    let cost = 0;
+    for (const l of added) {
+      cost += Math.round(this.host.network.lanes.laneLength(2 * l.road) * TRACK_COST_PER_METRE);
+    }
+    const rows = trackConnection(graph, layout, link).rows;
+    cost += Math.round((rows.at(-1)?.s ?? 0) * TRACK_COST_PER_METRE);
+    if (!this.spend(cost)) {
+      return false;
+    }
+    this.setTrack({ lanes: next.tramLanes, links: next.tramLinks });
+    return true;
+  }
+
+  private removeTrack(road: number, lane: number): boolean {
+    const k = this.tram.find(road, lane);
+    if (k < 0) {
+      return this.refuse('No track there');
+    }
+    const on = (edges: Int32Array, track: Int16Array | undefined): boolean =>
+      track !== undefined && edges.some((d, i) => d >> 1 === road && track[i] === lane);
+    if (this.lines.some((l) => on(l.path.edges, l.path.track))) {
+      return this.refuse('A tram line runs on this track');
+    }
+    if ([...this.trips.values()].some((t) => on(t.edges, t.track))) {
+      return this.refuse('A tram is driving on this track');
+    }
+    if (
+      this.depots.some(
+        (d) =>
+          d.mode === 'tram' &&
+          d.edge === road &&
+          this.tram.on(2 * road).length + this.tram.on(2 * road + 1).length <= 1,
+      )
+    ) {
+      return this.refuse('A tram depot needs this track');
+    }
+    const refund = this.laneCost(road, lane) * TRACK_RESALE;
+    this.moneyNow += refund;
+    this.statsNow.capitalSpent -= refund;
+    const touches = (p: { road: number; lane: number | null }): boolean =>
+      p.road === road && p.lane === lane;
+    this.setTrack({
+      lanes: this.track.lanes.filter((l) => !touches(l)),
+      links: this.track.links.filter((l) => !touches(l.a) && !touches(l.b)),
+    });
+    return true;
   }
 
   private busIndex(id: number): number {
@@ -595,8 +764,8 @@ export class BusNetwork {
     return true;
   }
 
-  private createLine(stopIds: readonly number[]): boolean {
-    const path = this.plan(stopIds);
+  private createLine(stopIds: readonly number[], mode: VehicleMode): boolean {
+    const path = this.plan(stopIds, mode);
     if (path === undefined) {
       return false;
     }
@@ -608,13 +777,18 @@ export class BusNetwork {
       stops: withoutRepeats(stopIds),
       fare: DEFAULT_FARE,
       path,
-      depot: this.nearestDepot(path),
+      depot: this.nearestDepot(path, mode),
       headway: DEFAULT_HEADWAY,
       periods: null,
       nextDispatch: this.host.tick,
+      ...(mode === 'tram' && { mode }),
     };
     if (line.depot < 0) {
-      this.notices.push('Place a depot so this line can run');
+      this.notices.push(
+        mode === 'tram'
+          ? 'Place a tram depot on the track so this line can run'
+          : 'Place a depot so this line can run',
+      );
     }
     this.lines.push(line);
     this.paths.set(id, this.pathInfo(path));
@@ -637,7 +811,7 @@ export class BusNetwork {
 
   /** New stops for a line: its buses start again spread along the new path. */
   private reroute(line: LineState, stopIds: readonly number[]): boolean {
-    const path = this.plan(stopIds);
+    const path = this.plan(stopIds, line.mode ?? 'bus');
     if (path === undefined) {
       return false;
     }
@@ -710,25 +884,42 @@ export class BusNetwork {
     if (line === undefined) {
       return this.refuse(`No line ${String(id)}`);
     }
-    if (!this.depots.some((d) => d.id === depot)) {
+    const home = this.depotById(depot);
+    if (home === undefined) {
       return this.refuse(`No depot ${String(depot)}`);
+    }
+    if ((home.mode ?? 'bus') !== (line.mode ?? 'bus')) {
+      return this.refuse(
+        line.mode === 'tram' ? 'A tram line needs a tram depot' : 'A bus line needs a bus depot',
+      );
     }
     this.lines = this.lines.map((l) => (l.id === id ? { ...l, depot } : l));
     this.changed();
     return true;
   }
 
-  private placeDepot(x: number, y: number): boolean {
+  private placeDepot(x: number, y: number, mode: VehicleMode): boolean {
     const site = depotSite(this.host.city, x, y, new Set(this.depots.map((d) => d.lot)));
     if (site === undefined) {
       return this.refuse('No lot for a depot there');
+    }
+    if (mode === 'tram' && !this.tram.fronts(site.edge)) {
+      return this.refuse('A tram depot must front a street with track');
     }
     if (!this.spend(site.cost)) {
       return false;
     }
     const id = this.nextDepotId++;
-    this.depots.push({ id, lot: site.lot, edge: site.edge, spaces: DEPOT_SPACES });
-    this.lines = this.lines.map((l) => (l.depot < 0 ? { ...l, depot: id } : l));
+    this.depots.push({
+      id,
+      lot: site.lot,
+      edge: site.edge,
+      spaces: DEPOT_SPACES,
+      ...(mode === 'tram' && { mode }),
+    });
+    this.lines = this.lines.map((l) =>
+      l.depot < 0 && (l.mode ?? 'bus') === mode ? { ...l, depot: id } : l,
+    );
     this.changed();
     return true;
   }
@@ -748,7 +939,7 @@ export class BusNetwork {
     this.reach.delete(id);
     this.meets.clear();
     this.lines = this.lines.map((l) =>
-      l.depot === id ? { ...l, depot: this.nearestDepot(l.path) } : l,
+      l.depot === id ? { ...l, depot: this.nearestDepot(l.path, l.mode ?? 'bus') } : l,
     );
     this.revalidate();
     this.changed();
@@ -760,13 +951,14 @@ export class BusNetwork {
     if (depot === undefined) {
       return this.refuse(`No depot ${String(id)}`);
     }
+    const tram = depot.mode === 'tram';
     const room = depot.spaces - this.ownedBy(id);
     if (room <= 0) {
-      return this.refuse(`The depot holds ${String(depot.spaces)} buses`);
+      return this.refuse(`The depot holds ${String(depot.spaces)} ${tram ? 'trams' : 'buses'}`);
     }
     const count = Math.min(Math.max(0, Math.floor(wanted)), room);
     for (let n = 0; n < count; n++) {
-      if (!this.spend(BUS_COST)) {
+      if (!this.spend(tram ? TRAM_COST : BUS_COST)) {
         break;
       }
       const i = this.growBuses();
@@ -811,13 +1003,16 @@ export class BusNetwork {
     return true;
   }
 
-  /** The depot nearest a path's first edge, as the crow flies; -1 with none. */
-  private nearestDepot(path: LinePath): number {
+  /** The depot for `mode` nearest a path's first edge, as the crow flies; -1 with none. */
+  private nearestDepot(path: LinePath, mode: VehicleMode): number {
     const net = this.host.network;
     const n = net.tail[path.edges[0] ?? 0] ?? 0;
     let best = -1;
     let bestD = Infinity;
     for (const depot of this.depots) {
+      if ((depot.mode ?? 'bus') !== mode) {
+        continue;
+      }
       const [gx, gy] = this.gate(depot);
       const d = Math.hypot(gx - net.x(n), gy - net.y(n));
       if (d < bestD) {
@@ -853,7 +1048,7 @@ export class BusNetwork {
   }
 
   /** Plans a path through stop ids, refusing with a notice when it can't. */
-  private plan(stopIds: readonly number[]): LinePath | undefined {
+  private plan(stopIds: readonly number[], mode: VehicleMode): LinePath | undefined {
     const ids = withoutRepeats(stopIds);
     const stops: StopState[] = [];
     for (const id of ids) {
@@ -868,11 +1063,22 @@ export class BusNetwork {
       this.refuse('A line needs 2 stops');
       return undefined;
     }
-    const path = planLinePath(this.host.network, this.host.closed, stops);
+    const path = this.planFor(mode, stops);
     if (path === undefined) {
-      this.refuse("Those stops can't be joined by road");
+      this.refuse(
+        mode === 'tram'
+          ? "Those stops can't be joined by linked track on their side of the street"
+          : "Those stops can't be joined by road",
+      );
     }
     return path;
+  }
+
+  private planFor(mode: VehicleMode, stops: readonly StopState[]): LinePath | undefined {
+    const net = this.host.network;
+    return mode === 'tram'
+      ? planTramPath(net, this.tram, tramTime(net, this.host.closed), stops)
+      : planLinePath(net, this.host.closed, stops);
   }
 
   /** After streets close or open: lines take the best way round, or keep theirs if there's none. */
@@ -881,7 +1087,7 @@ export class BusNetwork {
       const stops = line.stops
         .map((id) => this.stops.find((s) => s.id === id))
         .filter((s): s is StopState => s !== undefined);
-      const path = planLinePath(this.host.network, this.host.closed, stops);
+      const path = this.planFor(line.mode ?? 'bus', stops);
       if (path !== undefined && !samePath(path, line.path)) {
         this.reroute(line, line.stops);
       }
@@ -970,8 +1176,95 @@ export class BusNetwork {
     };
   }
 
-  private freeTime(): (d: number) => number {
-    return busTime(this.host.network, this.host.closed);
+  private freeTime(mode: VehicleMode = 'bus'): (d: number) => number {
+    return mode === 'tram'
+      ? tramTime(this.host.network, this.host.closed)
+      : busTime(this.host.network, this.host.closed);
+  }
+
+  // --- Trams ---
+
+  /** Whether vehicle i is a tram: one kept at a tram depot. */
+  private isTram(i: number): boolean {
+    return this.depotById(this.buses.depot[i] ?? -1)?.mode === 'tram';
+  }
+
+  /** Road space vehicle i takes on directed edge d, in cars. */
+  private roadShare(i: number, d: number): number {
+    if (!this.isTram(i)) {
+      return BUS_CAR_EQUIVALENT;
+    }
+    return reservedTrack(this.host.network, d) ? 0 : TRAM_CAR_EQUIVALENT;
+  }
+
+  private capacityOf(i: number): number {
+    return this.isTram(i) ? TRAM_CAPACITY : BUS_CAPACITY;
+  }
+
+  /** The track lane index of segment `seg` of a tram path or trip; -1 off track. */
+  private trackLane(edges: Int32Array, track: Int16Array | undefined, seg: number): number {
+    if (track === undefined) {
+      return -1;
+    }
+    return this.tram.find((edges[seg] ?? 0) >> 1, track[seg] ?? 0);
+  }
+
+  /** The track lane tram i is on now; -1 parked or off track. */
+  private laneNow(i: number): number {
+    const b = this.buses;
+    const seg = b.seg[i] ?? 0;
+    if (b.mode[i] === BusMode.line) {
+      const path = this.lineById(b.line[i] ?? -1)?.path;
+      return path === undefined ? -1 : this.trackLane(path.edges, path.track, seg);
+    }
+    const trip = this.trips.get(b.id[i] ?? -1);
+    return trip === undefined ? -1 : this.trackLane(trip.edges, trip.track, seg);
+  }
+
+  /** Track lanes in front of a tram depot, either way, with how far along each its gate is. */
+  private gateLanes(depot: DepotState): number[] {
+    return [...this.tram.on(2 * depot.edge), ...this.tram.on(2 * depot.edge + 1)];
+  }
+
+  /** Metres right of travel a trip drives segment `seg` at: its track lane, or the kerb. */
+  private tripRight(trip: BusTrip | undefined, seg: number): number {
+    const d = trip?.edges[seg] ?? 0;
+    if (trip?.track === undefined) {
+      return this.host.network.lanes.kerb(d);
+    }
+    return laneRight(roadTypes(this.host.network)(d >> 1), trip.track[seg] ?? 0);
+  }
+
+  /**
+   * The quickest way for a tram from any of `from` (lane, metres along it)
+   * onto any lane of `to`: its edges and track, from the first lane on.
+   */
+  private tramWay(
+    from: readonly { lane: number; along: number }[],
+    to: readonly number[],
+  ): { edges: Int32Array; track: Int16Array; seconds: number; along: number; to: number } | undefined {
+    const net = this.host.network;
+    const time = this.freeTime('tram');
+    let best:
+      | { edges: Int32Array; track: Int16Array; seconds: number; along: number; to: number }
+      | undefined;
+    for (const { lane, along } of from) {
+      if (lane < 0) {
+        continue;
+      }
+      const way = this.tram.wayTo(lane, along, to, net, time);
+      if (way !== undefined && (best === undefined || way.seconds < best.seconds)) {
+        const run = this.tram.run(way.lanes);
+        best = {
+          edges: Int32Array.from(run.edges),
+          track: Int16Array.from(run.lanes),
+          seconds: way.seconds,
+          along,
+          to: way.lanes[way.lanes.length - 1] ?? -1,
+        };
+      }
+    }
+    return best;
   }
 
   /**
@@ -988,6 +1281,11 @@ export class BusNetwork {
     const depot = this.depotById(depotId);
     if (depot === undefined) {
       return undefined;
+    }
+    if (depot.mode === 'tram' || line.mode === 'tram') {
+      const meet = this.tramMeet(line, depot);
+      this.meets.set(key, meet);
+      return meet;
     }
     const net = this.host.network;
     let reach = this.reach.get(depotId);
@@ -1015,6 +1313,40 @@ export class BusNetwork {
       }
     }
     this.meets.set(key, meet);
+    return meet;
+  }
+
+  /** Where a tram line meets a tram depot, by track: like meet, lane by lane. */
+  private tramMeet(line: LineState, depot: DepotState): Meet {
+    const meet: Meet = { joinVisit: 0, leaveVisit: 0, outSeconds: Infinity, backSeconds: Infinity };
+    if (line.mode !== 'tram' || depot.mode !== 'tram') {
+      return meet;
+    }
+    const net = this.host.network;
+    const { path } = line;
+    const gates = this.gateLanes(depot);
+    const fromGates = gates.map((lane) => ({
+      lane,
+      along: net.lanes.alongOf(this.tram.directed[lane] ?? 0, 0.5),
+    }));
+    for (let k = 0; k < path.visitStop.length; k++) {
+      const seg = path.visitSeg[k] ?? 0;
+      const lane = this.trackLane(path.edges, path.track, seg);
+      if (lane < 0) {
+        continue;
+      }
+      const out = this.tramWay(fromGates, [lane])?.seconds ?? Infinity;
+      const back =
+        this.tramWay([{ lane, along: path.visitAlong[k] ?? 0 }], gates)?.seconds ?? Infinity;
+      if (out < meet.outSeconds) {
+        meet.joinVisit = k;
+        meet.outSeconds = out;
+      }
+      if (back < meet.backSeconds) {
+        meet.leaveVisit = k;
+        meet.backSeconds = back;
+      }
+    }
     return meet;
   }
 
@@ -1063,16 +1395,16 @@ export class BusNetwork {
     return -1;
   }
 
-  private moveLoad(from: number, to: number): void {
+  private moveLoad(from: number, to: number, i: number): void {
     if (from === to) {
       return;
     }
     const load = this.host.load;
     if (from >= 0) {
-      load[from] = (load[from] ?? 0) - BUS_CAR_EQUIVALENT;
+      load[from] = (load[from] ?? 0) - this.roadShare(i, from);
     }
     if (to >= 0) {
-      load[to] = (load[to] ?? 0) + BUS_CAR_EQUIVALENT;
+      load[to] = (load[to] ?? 0) + this.roadShare(i, to);
     }
   }
 
@@ -1099,7 +1431,7 @@ export class BusNetwork {
   /** Takes a line bus off the road for a reroute: riders walk on. */
   private offRoad(i: number): void {
     this.dropRiders(i);
-    this.moveLoad(this.edgeOf(i), -1);
+    this.moveLoad(this.edgeOf(i), -1, i);
   }
 
   /** Puts a bus on a line at the stop furthest from `taken` (positions along the path), so they start spread out. */
@@ -1130,7 +1462,7 @@ export class BusNetwork {
     b.wait[i] = 0;
     b.flags[i] = (b.flags[i] ?? 0) & (BusFlag.release | BusFlag.urgent);
     taken.push((starts[b.seg[i] ?? 0] ?? 0) + (b.along[i] ?? 0));
-    this.moveLoad(-1, this.edgeOf(i));
+    this.moveLoad(-1, this.edgeOf(i), i);
   }
 
   /**
@@ -1171,8 +1503,18 @@ export class BusNetwork {
     const meet = depot === undefined ? undefined : this.meet(line, depot.id);
     const joinSeg = line.path.visitSeg[meet?.joinVisit ?? 0] ?? 0;
     const target = line.path.edges[joinSeg] ?? 0;
-    let best: { edges: Int32Array; seconds: number; along: number } | undefined;
-    if (b.mode[i] === BusMode.depot && depot !== undefined) {
+    let best: { edges: Int32Array; seconds: number; along: number; track?: Int16Array } | undefined;
+    if (line.mode === 'tram') {
+      const target = this.trackLane(line.path.edges, line.path.track, joinSeg);
+      const from =
+        b.mode[i] === BusMode.depot && depot !== undefined
+          ? this.gateLanes(depot).map((lane) => ({
+              lane,
+              along: net.lanes.alongOf(this.tram.directed[lane] ?? 0, 0.5),
+            }))
+          : [{ lane: this.laneNow(i), along: b.along[i] ?? 0 }];
+      best = target < 0 ? undefined : this.tramWay(from, [target]);
+    } else if (b.mode[i] === BusMode.depot && depot !== undefined) {
       for (const g of [2 * depot.edge, 2 * depot.edge + 1]) {
         const along = net.lanes.alongOf(g, 0.5);
         const way = this.wayTo(g, along, target);
@@ -1201,7 +1543,7 @@ export class BusNetwork {
       b.seg[i] = joinSeg;
       b.along[i] = 0;
       b.visit[i] = meet?.joinVisit ?? 0;
-      this.moveLoad(before, this.edgeOf(i));
+      this.moveLoad(before, this.edgeOf(i), i);
       return;
     }
     this.trips.set(b.id[i] ?? -1, {
@@ -1209,11 +1551,12 @@ export class BusNetwork {
       edges: best.edges,
       endAlong: 0,
       seg: joinSeg,
+      ...(best.track !== undefined && { track: best.track }),
     });
     b.mode[i] = BusMode.out;
     b.seg[i] = 0;
     b.along[i] = best.along;
-    this.moveLoad(before, this.edgeOf(i));
+    this.moveLoad(before, this.edgeOf(i), i);
     if (best.edges.length === 1) {
       this.join(i);
     }
@@ -1269,7 +1612,15 @@ export class BusNetwork {
     if (yard > 0) {
       // Still in the yard on the way out: turn round and drive back in.
       const id = b.id[i] ?? -1;
-      this.trips.set(id, { bus: id, edges: Int32Array.of(before), endAlong: along, seg: -1 });
+      const old = this.trips.get(id);
+      const seg = b.seg[i] ?? 0;
+      this.trips.set(id, {
+        bus: id,
+        edges: Int32Array.of(before),
+        endAlong: along,
+        seg: -1,
+        ...(old?.track !== undefined && { track: old.track.slice(seg, seg + 1) }),
+      });
       b.mode[i] = BusMode.back;
       b.seg[i] = 0;
       b.yard[i] = yard - seconds(YARD_SECONDS);
@@ -1277,11 +1628,16 @@ export class BusNetwork {
       this.changed();
       return;
     }
-    let best: { edges: Int32Array; seconds: number; g: number } | undefined;
-    for (const g of [2 * depot.edge, 2 * depot.edge + 1]) {
-      const way = this.wayTo(before, along, g);
-      if (way !== undefined && (best === undefined || way.seconds < best.seconds)) {
-        best = { ...way, g };
+    let best: { edges: Int32Array; seconds: number; g: number; track?: Int16Array } | undefined;
+    if (depot.mode === 'tram') {
+      const way = this.tramWay([{ lane: this.laneNow(i), along }], this.gateLanes(depot));
+      best = way === undefined ? undefined : { ...way, g: this.tram.directed[way.to] ?? 0 };
+    } else {
+      for (const g of [2 * depot.edge, 2 * depot.edge + 1]) {
+        const way = this.wayTo(before, along, g);
+        if (way !== undefined && (best === undefined || way.seconds < best.seconds)) {
+          best = { ...way, g };
+        }
       }
     }
     if (best === undefined) {
@@ -1294,6 +1650,7 @@ export class BusNetwork {
       edges: best.edges,
       endAlong: net.lanes.alongOf(best.g, 0.5),
       seg: -1,
+      ...(best.track !== undefined && { track: best.track }),
     });
     b.mode[i] = BusMode.back;
     b.seg[i] = 0;
@@ -1313,7 +1670,7 @@ export class BusNetwork {
   private park(i: number): void {
     const b = this.buses;
     this.dropRiders(i);
-    this.moveLoad(this.edgeOf(i), -1);
+    this.moveLoad(this.edgeOf(i), -1, i);
     this.trips.delete(b.id[i] ?? -1);
     b.mode[i] = BusMode.depot;
     b.line[i] = -1;
@@ -1338,11 +1695,12 @@ export class BusNetwork {
     }
     for (const i of gone) {
       this.dropRiders(i);
-      this.moveLoad(this.edgeOf(i), -1);
+      this.moveLoad(this.edgeOf(i), -1, i);
       this.trips.delete(this.buses.id[i] ?? -1);
       if (sell) {
-        this.moneyNow += BUS_COST * BUS_RESALE;
-        this.statsNow.capitalSpent -= BUS_COST * BUS_RESALE;
+        const price = (this.isTram(i) ? TRAM_COST : BUS_COST) * BUS_RESALE;
+        this.moneyNow += price;
+        this.statsNow.capitalSpent -= price;
       }
     }
     // Compact, keeping order.
@@ -1376,7 +1734,7 @@ export class BusNetwork {
       return known;
     }
     let total = 0;
-    for (const leg of legSeconds(this.host.network, line.path, this.freeTime())) {
+    for (const leg of legSeconds(this.host.network, line.path, this.freeTime(line.mode))) {
       total += leg + PLANNED_DWELL;
     }
     this.headways.set(line.id, { headway: Infinity, roundTrip: total });
@@ -1468,20 +1826,24 @@ export class BusNetwork {
       this.stepBus(i);
     }
     if (b.count > 0) {
-      const cost =
-        ((b.count - parked + parked * PARKED_COST_SHARE) * BUS_HOURLY_COST) / TICKS_PER_HOUR;
-      this.moneyNow -= cost;
-      this.statsNow.runningCosts += cost;
-      // Each bus out on the road charges its line.
-      const perBus = BUS_HOURLY_COST / TICKS_PER_HOUR;
+      let cost = 0;
       for (let i = 0; i < b.count; i++) {
+        const hourly = (this.isTram(i) ? TRAM_HOURLY_COST : BUS_HOURLY_COST) / TICKS_PER_HOUR;
+        if (b.mode[i] === BusMode.depot) {
+          cost += hourly * PARKED_COST_SHARE;
+          continue;
+        }
+        cost += hourly;
+        // Each vehicle out on the road charges its line.
         const line = b.line[i] ?? -1;
-        if (b.mode[i] !== BusMode.depot && line >= 0 && this.lineById(line) !== undefined) {
+        if (line >= 0 && this.lineById(line) !== undefined) {
           const books = this.ledger(line);
-          books.today.costs += perBus;
-          books.total.costs += perBus;
+          books.today.costs += hourly;
+          books.total.costs += hourly;
         }
       }
+      this.moneyNow -= cost;
+      this.statsNow.runningCosts += cost;
     }
     if ((this.host.tick + 1) % TICKS_PER_DAY === 0) {
       this.newDay();
@@ -1530,7 +1892,7 @@ export class BusNetwork {
   /** Wear for `metres` driven on d: more uphill and fuller. Past URGENT_CONDITION the bus heads in. */
   private wear(i: number, metres: number, d: number): void {
     const b = this.buses;
-    const fill = (b.load[i] ?? 0) / BUS_CAPACITY;
+    const fill = (b.load[i] ?? 0) / this.capacityOf(i);
     const loss =
       (((WEAR_PER_KM * metres) / 1000) * (1 + WEAR_FULL_LOAD * fill)) /
       climbShare(this.host.network, d);
@@ -1611,10 +1973,15 @@ export class BusNetwork {
     }
     if (along < length) {
       const condition = b.condition[i] ?? 1;
+      const tram = this.isTram(i);
+      // On its own track a tram ignores the traffic beside it.
+      const top = tram
+        ? reservedTrack(net, d)
+          ? TRAM_TOP_SPEED
+          : Math.min(host.carSpeedOn(d), TRAM_TOP_SPEED)
+        : Math.min(host.carSpeedOn(d), BUS_TOP_SPEED);
       const speed =
-        Math.min(host.carSpeedOn(d), BUS_TOP_SPEED) *
-        climbShare(net, d) *
-        (WORN_SPEED_SHARE + (1 - WORN_SPEED_SHARE) * condition);
+        top * climbShare(net, d) * (WORN_SPEED_SHARE + (1 - WORN_SPEED_SHARE) * condition);
       const step = speed * SECONDS_PER_TICK;
       this.wear(i, step, d);
       along += step;
@@ -1652,23 +2019,27 @@ export class BusNetwork {
       return;
     }
     const next = edges[nextSeg] ?? 0;
-    if ((host.load[next] ?? 0) >= (net.capacity[next] ?? 0) && next !== d) {
+    if (
+      (host.load[next] ?? 0) >= (net.capacity[next] ?? 0) &&
+      next !== d &&
+      this.roadShare(i, next) > 0
+    ) {
       const waited = (b.wait[i] ?? 0) + 1;
       b.wait[i] = waited;
       if (waited % seconds(STUCK_PUSH) !== 0) {
         return;
       }
     }
-    this.moveLoad(d, next);
+    this.moveLoad(d, next, i);
     b.seg[i] = nextSeg;
     // Through the junction first: the connector's metres count down to the next lane's start.
     // Trips out and back keep to the kerb lane.
     const lanes = mode === BusMode.line ? this.paths.get(b.line[i] ?? -1)?.lanes : undefined;
     b.along[i] = -net.lanes.connector(
       d,
-      lanes?.[2 * seg + 1] ?? net.lanes.kerb(d),
+      lanes?.[2 * seg + 1] ?? this.tripRight(trip, seg),
       next,
-      lanes?.[2 * nextSeg] ?? net.lanes.kerb(next),
+      lanes?.[2 * nextSeg] ?? this.tripRight(trip, nextSeg),
     ).length;
     b.wait[i] = 0;
     // A new segment: the signal at its end is ahead, and the stop just served is behind.
@@ -1748,9 +2119,10 @@ export class BusNetwork {
       return;
     }
     const queue = this.queues.get(stopId) ?? [];
+    const capacity = this.capacityOf(i);
     const left: number[] = [];
     for (const c of queue) {
-      if (ctz.line[c] === line.id && staying.length < BUS_CAPACITY) {
+      if (ctz.line[c] === line.id && staying.length < capacity) {
         moved++;
         ctz.phase[c] = Phase.ride;
         ctz.bus[c] = busId;
@@ -2038,10 +2410,12 @@ export class BusNetwork {
     const headways = new Map<number, { headway: number; roundTrip: number }>();
     const legsBy = new Map<number, Float64Array>();
     for (const line of this.lines) {
+      const tram = line.mode === 'tram';
       const legs = legSeconds(net, line.path, (d) => {
-        const free = busFreeSpeed(net, closed, d);
+        const free = tram ? tramFreeSpeed(net, closed, d) : busFreeSpeed(net, closed, d);
         const own = free > 0 ? net.lengthOf(d) / free : Infinity;
-        return Math.max(own, driveTime[d] ?? Infinity);
+        // On its own track a tram keeps clear of the traffic.
+        return tram && reservedTrack(net, d) ? own : Math.max(own, driveTime[d] ?? Infinity);
       });
       let roundTrip = 0;
       for (let k = 0; k < legs.length; k++) {
@@ -2149,6 +2523,7 @@ export class BusNetwork {
       }
       return {
         id: l.id,
+        mode: l.mode ?? 'bus',
         colour: l.colour,
         stops: [...l.stops],
         fare: l.fare,
@@ -2191,6 +2566,7 @@ export class BusNetwork {
       }
       return {
         id: d.id,
+        mode: d.mode ?? 'bus',
         lot: d.lot,
         ...centre,
         edge: d.edge,
@@ -2208,6 +2584,7 @@ export class BusNetwork {
       stops,
       lines,
       depots,
+      track: this.track,
       profile: [...this.profile],
       period: this.period,
       nextLineColour: LINE_COLOURS[this.nextLineId % LINE_COLOURS.length] ?? 0xffffff,
@@ -2231,7 +2608,7 @@ export class BusNetwork {
 
   /** Each call round the loop, and seconds after the first that a bus gets there, at free flow with planned dwells. */
   private visitTimes(line: LineState): { stop: number; offset: number }[] {
-    const legs = legSeconds(this.host.network, line.path, this.freeTime());
+    const legs = legSeconds(this.host.network, line.path, this.freeTime(line.mode));
     let offset = 0;
     return Array.from(line.path.visitStop, (stop, k) => {
       const here = { stop, offset };
@@ -2285,6 +2662,7 @@ export class BusNetwork {
       fleetNext: next,
       fleetBoardedToday: b.boardedToday.slice(0, n),
       fleetBoarded: b.boarded.slice(0, n),
+      fleetTram: Uint8Array.from({ length: n }, (_, i) => (this.isTram(i) ? 1 : 0)),
     };
   }
 
@@ -2325,7 +2703,9 @@ export class BusNetwork {
       busHeading: new Float32Array(n),
       busLine: Int32Array.from(slots, (i) => b.line[i] ?? -1),
       busLoad: Uint16Array.from(slots, (i) => b.load[i] ?? 0),
-      busCapacity: new Uint16Array(n).fill(BUS_CAPACITY),
+      busCapacity: Uint16Array.from(slots, (i) => this.capacityOf(i)),
+      busTram: Uint8Array.from(slots, (i) => (this.isTram(i) ? 1 : 0)),
+      tramCars: new Float32Array(n * TRAM_CARS * 4),
       busDwelling: new Uint8Array(n),
       busCondition: Float32Array.from(slots, (i) => b.condition[i] ?? 1),
       busMode: Uint8Array.from(slots, (i) => b.mode[i] ?? 0),
@@ -2338,38 +2718,7 @@ export class BusNetwork {
       }
     }
     slots.forEach((i, k) => {
-      const seg = b.seg[i] ?? 0;
-      const along = b.along[i] ?? 0;
-      let place: VehiclePlace;
-      if (b.mode[i] === BusMode.line) {
-        const line = b.line[i] ?? -1;
-        const edges = this.lineById(line)?.path.edges ?? new Int32Array(1);
-        const lanes = this.paths.get(line)?.lanes;
-        const P = edges.length;
-        const prev = (seg + P - 1) % P;
-        place = this.host.place(
-          edges[prev] ?? -1,
-          lanes?.[2 * prev + 1] ?? 0,
-          edges[seg] ?? 0,
-          lanes?.[2 * seg] ?? 0,
-          lanes?.[2 * seg + 1] ?? 0,
-          along,
-        );
-      } else {
-        // Trips out and back keep to the kerb lane.
-        const edges = this.trips.get(b.id[i] ?? -1)?.edges ?? new Int32Array(1);
-        const d = edges[seg] ?? 0;
-        const prev = seg > 0 ? (edges[seg - 1] ?? -1) : -1;
-        const kerb = this.host.network.lanes.kerb(d);
-        place = this.host.place(
-          prev,
-          prev >= 0 ? this.host.network.lanes.kerb(prev) : 0,
-          d,
-          kerb,
-          kerb,
-          along,
-        );
-      }
+      const place = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
       out.busX[k] = place.x;
       out.busY[k] = place.y;
       out.busZ[k] = place.z;
@@ -2389,8 +2738,105 @@ export class BusNetwork {
         out.busHeading[k] = yard > 0 ? Math.atan2(dy, dx) : Math.atan2(-dy, -dx);
       }
       out.busDwelling[k] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
+      if (out.busTram[k] === 1) {
+        this.placeCars(i, k, out);
+      }
     });
     return out;
+  }
+
+  /** Where vehicle i is drawn `along` metres into segment `seg` of its line or trip. */
+  private placeOn(i: number, seg: number, along: number): VehiclePlace {
+    const b = this.buses;
+    if (b.mode[i] === BusMode.line) {
+      const line = b.line[i] ?? -1;
+      const edges = this.lineById(line)?.path.edges ?? new Int32Array(1);
+      const lanes = this.paths.get(line)?.lanes;
+      const P = edges.length;
+      const prev = (seg + P - 1) % P;
+      return this.host.place(
+        edges[prev] ?? -1,
+        lanes?.[2 * prev + 1] ?? 0,
+        edges[seg] ?? 0,
+        lanes?.[2 * seg] ?? 0,
+        lanes?.[2 * seg + 1] ?? 0,
+        along,
+      );
+    }
+    // Buses out and back keep to the kerb lane; trams to their track.
+    const trip = this.trips.get(b.id[i] ?? -1);
+    const edges = trip?.edges ?? new Int32Array(1);
+    const d = edges[seg] ?? 0;
+    const prev = seg > 0 ? (edges[seg - 1] ?? -1) : -1;
+    const right = this.tripRight(trip, seg);
+    return this.host.place(
+      prev,
+      prev >= 0 ? this.tripRight(trip, seg - 1) : 0,
+      d,
+      right,
+      right,
+      along,
+    );
+  }
+
+  /**
+   * A point `back` metres behind tram i's nose, along the way it came: back
+   * through the junction and onto the segment before when it has to.
+   */
+  private behind(i: number, back: number): VehiclePlace {
+    const b = this.buses;
+    const net = this.host.network;
+    let seg = b.seg[i] ?? 0;
+    let along = (b.along[i] ?? 0) - back;
+    const onLine = b.mode[i] === BusMode.line;
+    const line = onLine ? this.lineById(b.line[i] ?? -1) : undefined;
+    const trip = onLine ? undefined : this.trips.get(b.id[i] ?? -1);
+    const edges = line?.path.edges ?? trip?.edges ?? new Int32Array(1);
+    const lanes = onLine ? this.paths.get(b.line[i] ?? -1)?.lanes : undefined;
+    const P = edges.length;
+    for (let guard = 0; guard < 8; guard++) {
+      const prev = onLine ? (seg + P - 1) % P : seg - 1;
+      if (prev < 0 || (onLine && P < 2)) {
+        break;
+      }
+      const into = net.lanes.connector(
+        edges[prev] ?? 0,
+        lanes?.[2 * prev + 1] ?? this.tripRight(trip, prev),
+        edges[seg] ?? 0,
+        lanes?.[2 * seg] ?? this.tripRight(trip, seg),
+      ).length;
+      if (along >= -into) {
+        break;
+      }
+      along += into + net.lanes.laneLength(edges[prev] ?? 0);
+      seg = prev;
+    }
+    return this.placeOn(i, seg, along);
+  }
+
+  /** Each car of tram i (out slot k): its middle, between its own two ends, so the cars bend at the joints. */
+  private placeCars(i: number, k: number, out: BusOutput): void {
+    const head = { x: out.busX[k] ?? 0, y: out.busY[k] ?? 0, z: out.busZ[k] ?? 0 };
+    const heading = out.busHeading[k] ?? 0;
+    const inYard = (this.buses.yard[i] ?? 0) !== 0;
+    // Across the yard the tram is straight, behind its nose.
+    const at = (metres: number): { x: number; y: number; z: number } =>
+      inYard || metres <= 0
+        ? {
+            x: head.x - Math.cos(heading) * metres,
+            y: head.y - Math.sin(heading) * metres,
+            z: head.z,
+          }
+        : this.behind(i, metres);
+    for (let c = 0; c < TRAM_CARS; c++) {
+      const front = at(c * TRAM_CAR_SPACING);
+      const rear = at(c * TRAM_CAR_SPACING + TRAM_CAR_LENGTH);
+      const o = 4 * (k * TRAM_CARS + c);
+      out.tramCars[o] = (front.x + rear.x) / 2;
+      out.tramCars[o + 1] = (front.y + rear.y) / 2;
+      out.tramCars[o + 2] = (front.z + rear.z) / 2;
+      out.tramCars[o + 3] = Math.atan2(front.y - rear.y, front.x - rear.x);
+    }
   }
 
   // --- Saving ---
@@ -2404,6 +2850,10 @@ export class BusNetwork {
       trips: [...this.trips.values()]
         .sort((a, z) => a.bus - z.bus)
         .map((t) => ({ ...t, edges: Int32Array.from(t.edges) })),
+      track: {
+        lanes: this.track.lanes.map((l) => ({ ...l })),
+        links: this.track.links.map((l) => ({ ...l, a: { ...l.a }, b: { ...l.b } })),
+      },
       profile: [...this.profile],
       ledgers: [...this.ledgers.values()]
         .sort((a, z) => a.line - z.line)
@@ -2437,6 +2887,9 @@ export class BusNetwork {
       }
       h.bytes(l.path.edges).bytes(l.path.visitStop).bytes(l.path.visitSeg).bytes(l.path.visitAlong);
       h.number(l.depot).number(l.headway).number(l.nextDispatch);
+      if (l.path.track !== undefined) {
+        h.bytes(l.path.track);
+      }
       for (const p of l.periods ?? [-1]) {
         h.number(p);
       }
@@ -2444,6 +2897,22 @@ export class BusNetwork {
     h.number(this.depots.length);
     for (const d of this.depots) {
       h.number(d.id).number(d.lot).number(d.edge).number(d.spaces);
+      if (d.mode === 'tram') {
+        h.number(1);
+      }
+    }
+    // Track only once there is some, so a city without it hashes as before.
+    if (this.track.lanes.length > 0) {
+      h.number(this.track.lanes.length);
+      for (const l of this.track.lanes) {
+        h.number(l.road).number(l.lane);
+      }
+      h.number(this.track.links.length);
+      for (const { a, b } of this.track.links) {
+        for (const p of [a, b]) {
+          h.number(p.road).number(p.lane ?? -1).number(p.t);
+        }
+      }
     }
     for (const f of this.profile) {
       h.number(f);
@@ -2452,6 +2921,9 @@ export class BusNetwork {
     h.number(trips.length);
     for (const t of trips) {
       h.number(t.bus).number(t.endAlong).number(t.seg).bytes(t.edges);
+      if (t.track !== undefined) {
+        h.bytes(t.track);
+      }
     }
     const ledgers = [...this.ledgers.values()].sort((a, z) => a.line - z.line);
     h.number(ledgers.length);
@@ -2506,6 +2978,8 @@ export interface FleetOutput {
   readonly fleetNext: Int32Array;
   readonly fleetBoardedToday: Int32Array;
   readonly fleetBoarded: Int32Array;
+  /** 1 for a tram, 0 for a bus. */
+  readonly fleetTram: Uint8Array;
 }
 
 /** Bus arrays in SimOutput: one entry per bus, `busId` stable across outputs. */
@@ -2530,6 +3004,14 @@ export interface BusOutput {
   readonly busMode: Uint8Array;
   /** Owning depot id. */
   readonly busDepot: Int32Array;
+  /** 1 for a tram, 0 for a bus. */
+  readonly busTram: Uint8Array;
+  /**
+   * Per vehicle, TRAM_CARS cars of 4 numbers (x, y, z of the car's middle,
+   * heading): each car lies between its own ends along the track, so a
+   * tram bends at its joints. Zeros for buses. busX is a tram's nose.
+   */
+  readonly tramCars: Float32Array;
 }
 
 /** Keeps a list sorted by `compare`, then by value. */

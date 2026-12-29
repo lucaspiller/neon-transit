@@ -16,6 +16,7 @@ function line(over: Partial<LineView> = {}): LineView {
   return {
     id: 3,
     colour: 0xff00ff,
+    mode: 'bus',
     stops: [0, 1],
     fare: 2,
     buses: 4,
@@ -42,6 +43,7 @@ function depot(id: number, spares = 0): DepotView {
   return {
     id,
     lot: id,
+    mode: 'bus',
     x: 0,
     y: 0,
     z: 0,

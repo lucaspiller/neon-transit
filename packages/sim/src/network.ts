@@ -49,7 +49,7 @@ export class RoadNetwork {
   readonly outEdges: Int32Array;
   /** Where vehicles drive: the Road Lab lanes and the connectors through junctions. */
   readonly lanes: StreetLanes;
-  private readonly city: City;
+  readonly city: City;
 
   constructor(city: City) {
     this.city = city;

@@ -21,7 +21,10 @@ export type Command =
   | SellBuses
   | SetServiceProfile
   | SendBusToDepot
-  | SellBus;
+  | SellBus
+  | LayTrack
+  | LinkTrack
+  | RemoveTrack;
 
 /**
  * Closes the street nearest a map position to vehicles, or opens it again.
@@ -63,7 +66,12 @@ export interface RemoveStop {
 export interface CreateLine {
   readonly type: 'createLine';
   readonly stops: readonly number[];
+  /** 'tram' for a tram line: it runs on laid track only, from a tram depot. Buses otherwise. */
+  readonly mode?: VehicleMode;
 }
+
+/** What runs a line or lives in a depot. */
+export type VehicleMode = 'bus' | 'tram';
 
 /** Re-routes a line through new stops; its buses start again spread along it. */
 export interface EditLine {
@@ -107,6 +115,8 @@ export interface PlaceDepot {
   readonly type: 'placeDepot';
   readonly x: number;
   readonly y: number;
+  /** 'tram' for a tram depot: its street must carry track. Buses otherwise. */
+  readonly mode?: VehicleMode;
 }
 
 /** Closes a depot: its buses are sold (riders on them walk on), and its lines move to the nearest other depot. */
@@ -179,6 +189,9 @@ export const COMMAND_TYPES = [
   'setServiceProfile',
   'sendBusToDepot',
   'sellBus',
+  'layTrack',
+  'linkTrack',
+  'removeTrack',
 ] as const satisfies readonly Command['type'][];
 
 /** A command as numbers, for state hashes. */
@@ -192,7 +205,13 @@ export function commandNumbers({ tick, command }: StampedCommand): number[] {
     case 'removeStop':
       return [tick, code, command.stop];
     case 'createLine':
-      return [tick, code, command.stops.length, ...command.stops];
+      return [
+        tick,
+        code,
+        command.stops.length,
+        ...command.stops,
+        ...(command.mode === 'tram' ? [1] : []),
+      ];
     case 'editLine':
       return [tick, code, command.line, command.stops.length, ...command.stops];
     case 'removeLine':
@@ -204,7 +223,7 @@ export function commandNumbers({ tick, command }: StampedCommand): number[] {
     case 'setLineDepot':
       return [tick, code, command.line, command.depot];
     case 'placeDepot':
-      return [tick, code, command.x, command.y];
+      return [tick, code, command.x, command.y, ...(command.mode === 'tram' ? [1] : [])];
     case 'removeDepot':
       return [tick, code, command.depot];
     case 'buyBuses':
@@ -215,5 +234,48 @@ export function commandNumbers({ tick, command }: StampedCommand): number[] {
     case 'sendBusToDepot':
     case 'sellBus':
       return [tick, code, command.bus];
+    case 'layTrack':
+    case 'removeTrack':
+      return [tick, code, command.road, command.lane];
+    case 'linkTrack':
+      return [tick, code, ...[command.from, command.to].flatMap((p) => [p.road, p.lane, p.t])];
   }
+}
+
+/**
+ * Lays tram track along one lane of a street edge, one way, as Road Lab's
+ * Track tool does: `lane` is Road Lab's lane index across the road (from
+ * the right-hand kerb, a boulevard's tram slots included). Costs
+ * TRACK_COST_PER_METRE along it.
+ */
+export interface LayTrack {
+  readonly type: 'layTrack';
+  readonly road: number;
+  readonly lane: number;
+}
+
+/**
+ * Links two track lanes through the junction they share, from a lane
+ * running into it to one running out (Road Lab's planTramLink): trams turn
+ * only where the player links track. Refused when the curve has no room.
+ * Lanes not laid yet are laid with it.
+ */
+export interface LinkTrack {
+  readonly type: 'linkTrack';
+  readonly from: TrackPick;
+  readonly to: TrackPick;
+}
+
+/** A point on a track lane, as Road Lab's pickTrack gives it. */
+export interface TrackPick {
+  readonly road: number;
+  readonly lane: number;
+  readonly t: number;
+}
+
+/** Takes up one lane of track and its links. Refused while a tram line or a tram uses it. */
+export interface RemoveTrack {
+  readonly type: 'removeTrack';
+  readonly road: number;
+  readonly lane: number;
 }

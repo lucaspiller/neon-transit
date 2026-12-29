@@ -15,6 +15,8 @@ import {
   WALK_SPEED,
   WALK_WEIGHT,
 } from './tuning.ts';
+import type { VehicleMode } from './commands.ts';
+import type { TrackState } from './tram-track.ts';
 import type { Zones } from './zones.ts';
 
 /** A bus stop: a point on one kerb of a street edge, served by buses driving that way. */
@@ -47,6 +49,8 @@ export interface LineState {
   readonly periods: readonly [number, number, number, number] | null;
   /** The tick the home depot may next send a bus out. */
   readonly nextDispatch: number;
+  /** 'tram' for a tram line, run on laid track from a tram depot; a bus line otherwise. */
+  readonly mode?: VehicleMode;
 }
 
 /** A bus depot: a lot taken over as a garage, fronting `edge`, where buses come and go at its middle. */
@@ -56,6 +60,8 @@ export interface DepotState {
   readonly edge: number;
   /** Buses it can hold, out or in. */
   readonly spaces: number;
+  /** 'tram' for a tram depot, whose vehicles are trams; a bus depot otherwise. */
+  readonly mode?: VehicleMode;
 }
 
 /** Where a bus is in its day. */
@@ -83,6 +89,8 @@ export interface BusTrip {
   readonly endAlong: number;
   /** Out: the line path segment it joins at. Back: -1. */
   readonly seg: number;
+  /** A tram's: per edge, the Road Lab lane of the track it runs on. */
+  readonly track?: Int16Array;
 }
 
 /** Periods of the service day, in the order profile factors and line periods list them. */
@@ -98,6 +106,8 @@ export interface LinePath {
   readonly visitStop: Int32Array;
   readonly visitSeg: Int32Array;
   readonly visitAlong: Float64Array;
+  /** A tram line's: per edge, the Road Lab lane of the track it runs on (see tram-track.ts). */
+  readonly track?: Int16Array;
 }
 
 /** Bus state, one typed array per field, indexed by bus slot (slots are compacted on removal). */
@@ -229,6 +239,8 @@ export interface TransitSnapshot {
   readonly buses: Buses;
   /** Trips of buses driving out to or back from their lines. */
   readonly trips: readonly BusTrip[];
+  /** Tram track laid; missing in saves from before trams. */
+  readonly track?: TrackState;
   /** Per period (ServicePeriod order): the factor base headways are stretched by, 0 for no service. */
   readonly profile: readonly [number, number, number, number];
   /** Per line, by line id order; missing in saves made before they were kept. */

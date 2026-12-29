@@ -1,0 +1,174 @@
+import type { City } from '@neon-transit/core';
+import { describe, expect, test } from 'vitest';
+import type { Command } from './commands.ts';
+import { decodeSave, encodeSave } from './save.ts';
+import { Simulation } from './simulation.ts';
+import { tinyCity } from './test-city.ts';
+import { BUS_TOP_SPEED, TRAM_CAPACITY, TRAM_CARS, TRAM_COST, TRAM_TOP_SPEED } from './tuning.ts';
+
+/**
+ * A 400 m square of streets, anticlockwise: edge 0 east along y = 100,
+ * 1 north along x = 500, 2 west along y = 500, 3 south along x = 100.
+ * Homes along the south side and a yard inside it for a depot.
+ */
+function square(): City {
+  return tinyCity(
+    [
+      [100, 100],
+      [500, 100],
+      [500, 500],
+      [100, 500],
+    ],
+    [
+      { from: 0, to: 1, kind: 2 },
+      { from: 1, to: 2, kind: 2 },
+      { from: 2, to: 3, kind: 2 },
+      { from: 3, to: 0, kind: 2 },
+    ],
+    [
+      { x: 200, y: 130, front: 0, uses: { homes: 10 } },
+      { x: 300, y: 470, front: 2, uses: { homes: 10 } },
+      { x: 300, y: 140, front: 0, uses: { industry: 5 }, side: 30 },
+    ],
+  );
+}
+
+function run(sim: Simulation, commands: readonly Command[]): void {
+  for (const command of commands) {
+    sim.enqueue({ tick: sim.tick, command });
+  }
+  sim.step();
+}
+
+/** The avenue's outer forward lane (Road Lab lane 3 of 4) round the square, linked at each corner. */
+const LOOP: Command[] = [0, 1, 2, 3].map((e) => ({
+  type: 'linkTrack',
+  from: { road: e, lane: 3, t: 1 },
+  to: { road: (e + 1) % 4, lane: 3, t: 0 },
+}));
+
+/** Stops on the right of travel (side 1) on the south and north streets. */
+const STOPS: Command[] = [
+  { type: 'placeStop', x: 200, y: 104, side: 1 },
+  { type: 'placeStop', x: 300, y: 496, side: 1 },
+];
+
+function tramLine(): Simulation {
+  const sim = new Simulation(square(), undefined, { population: 0 });
+  run(sim, [
+    ...LOOP,
+    ...STOPS,
+    { type: 'placeDepot', x: 300, y: 140, mode: 'tram' },
+    { type: 'createLine', stops: [0, 1], mode: 'tram' },
+    { type: 'buyBuses', depot: 0, count: 1 },
+  ]);
+  return sim;
+}
+
+describe('tram track', () => {
+  test('is laid one lane at a time, and links join lanes through a junction', () => {
+    const sim = new Simulation(square(), undefined, { population: 0 });
+    const before = sim.output().economy.money;
+    run(sim, [{ type: 'layTrack', road: 0, lane: 3 }]);
+    let track = sim.output().transit.track;
+    expect(track.lanes).toEqual([{ road: 0, lane: 3 }]);
+    expect(track.links).toEqual([]);
+    expect(sim.output().economy.money).toBeLessThan(before);
+    run(sim, LOOP);
+    expect(sim.output().notices).toEqual([]);
+    track = sim.output().transit.track;
+    expect(track.lanes).toHaveLength(4);
+    expect(track.links).toHaveLength(4);
+  });
+
+  test('a link that turns back into its own street is refused', () => {
+    const sim = new Simulation(square(), undefined, { population: 0 });
+    run(sim, [
+      { type: 'linkTrack', from: { road: 0, lane: 3, t: 1 }, to: { road: 0, lane: 0, t: 1 } },
+    ]);
+    expect(sim.output().notices).toHaveLength(1);
+    expect(sim.output().transit.track.links).toEqual([]);
+  });
+
+  test('a tram line needs linked track joining its stops, and a tram depot on the track', () => {
+    const sim = new Simulation(square(), undefined, { population: 0 });
+    run(sim, [...STOPS, { type: 'createLine', stops: [0, 1], mode: 'tram' }]);
+    expect(sim.output().transit.lines).toEqual([]);
+    run(sim, [{ type: 'placeDepot', x: 300, y: 140, mode: 'tram' }]);
+    expect(sim.output().transit.depots).toEqual([]);
+    run(sim, [...LOOP, { type: 'createLine', stops: [0, 1], mode: 'tram' }]);
+    expect(sim.output().transit.lines[0]?.mode).toBe('tram');
+    expect(sim.output().transit.lines[0]?.depot).toBe(-1);
+    // A bus depot won't do for it.
+    run(sim, [{ type: 'placeDepot', x: 300, y: 140 }]);
+    expect(sim.output().transit.lines[0]?.depot).toBe(-1);
+    run(sim, [{ type: 'removeDepot', depot: 0 }]);
+    run(sim, [{ type: 'placeDepot', x: 300, y: 140, mode: 'tram' }]);
+    expect(sim.output().transit.lines[0]?.depot).toBe(1);
+  });
+
+  test('track a tram line runs on cannot be taken up', () => {
+    const sim = tramLine();
+    run(sim, [{ type: 'removeTrack', road: 1, lane: 3 }]);
+    expect(sim.output().transit.track.lanes).toHaveLength(4);
+  });
+});
+
+describe('trams', () => {
+  test('cost more than buses, carry more, and run faster', () => {
+    expect(TRAM_TOP_SPEED).toBeGreaterThan(BUS_TOP_SPEED);
+    const sim = new Simulation(square(), undefined, { population: 0 });
+    run(sim, [...LOOP, { type: 'placeDepot', x: 300, y: 140, mode: 'tram' }]);
+    const before = sim.output().economy.money;
+    run(sim, [{ type: 'buyBuses', depot: 0, count: 1 }]);
+    expect(before - sim.output().economy.money).toBeCloseTo(TRAM_COST, -1);
+    expect(sim.output().fleetTram[0]).toBe(1);
+  });
+
+  test('run round the loop on their track, four cars bending at the corners', () => {
+    const sim = tramLine();
+    expect(sim.output().notices).toEqual([]);
+    const corners = new Set<string>();
+    let bent = 0;
+    for (let i = 0; i < 4000; i++) {
+      sim.step();
+      const out = sim.output();
+      if (out.busX.length === 0 || out.busTram[0] !== 1) {
+        continue;
+      }
+      expect(out.busCapacity[0]).toBe(TRAM_CAPACITY);
+      const x = out.busX[0] ?? 0;
+      const y = out.busY[0] ?? 0;
+      corners.add(`${x > 300 ? 'e' : 'w'}${y > 300 ? 'n' : 's'}`);
+      const headings = Array.from({ length: TRAM_CARS }, (_, c) => out.tramCars[4 * c + 3] ?? 0);
+      const turn = Math.abs(Math.sin((headings[0] ?? 0) - (headings[TRAM_CARS - 1] ?? 0)));
+      if (turn > 0.3) {
+        bent++;
+      }
+      // Cars stay coupled: the middles of neighbours about a car apart.
+      for (let c = 1; c < TRAM_CARS; c++) {
+        const gap = Math.hypot(
+          (out.tramCars[4 * c] ?? 0) - (out.tramCars[4 * (c - 1)] ?? 0),
+          (out.tramCars[4 * c + 1] ?? 0) - (out.tramCars[4 * (c - 1) + 1] ?? 0),
+        );
+        expect(gap).toBeLessThan(9.5);
+      }
+    }
+    expect(corners.size).toBe(4);
+    expect(bent).toBeGreaterThan(0);
+  });
+
+  test('saving and loading with a tram out changes nothing', () => {
+    const sim = tramLine();
+    sim.runUntil(sim.tick + 600);
+    const copy = new Simulation(
+      sim.city,
+      decodeSave(encodeSave({ city: sim.city, sim: sim.snapshot() })).sim,
+      { population: 0 },
+    );
+    expect(copy.output().transit.track).toEqual(sim.output().transit.track);
+    sim.runUntil(sim.tick + 600);
+    copy.runUntil(copy.tick + 600);
+    expect(copy.hash()).toBe(sim.hash());
+  });
+});

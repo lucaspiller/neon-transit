@@ -276,6 +276,25 @@ export const BUS_RESALE = 0.5;
  * 9 game hours costs ~90 and needs ~45 boardings a round to pay its way.
  */
 export const BUS_HOURLY_COST = 10;
+// --- Trams ---
+
+/** Passengers a 4-car articulated tram carries, seated and standing. */
+export const TRAM_CAPACITY = 200;
+/** Cars in a tram, articulated: each this long, the joints this far apart. */
+export const TRAM_CARS = 4;
+export const TRAM_CAR_LENGTH = 8;
+export const TRAM_CAR_SPACING = 8.6;
+/** Top speed of a tram, m/s: faster than a bus, and on a boulevard's own track it ignores traffic. */
+export const TRAM_TOP_SPEED = 13.9 * MOVEMENT_SPEED;
+/** Road space a tram takes in a shared lane, in cars. On a boulevard it has its own track. */
+export const TRAM_CAR_EQUIVALENT = 4;
+export const TRAM_COST = 20_000;
+export const TRAM_HOURLY_COST = 24;
+/** Laying track, credits per metre of lane; a link through a junction costs its own length. */
+export const TRACK_COST_PER_METRE = 6;
+/** Share of the price back when track is taken up. */
+export const TRACK_RESALE = 0.25;
+
 /** Fare a new line starts with, and the most a line may charge. */
 export const DEFAULT_FARE = 2;
 export const MAX_FARE = 10;

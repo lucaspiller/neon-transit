@@ -12,6 +12,7 @@ function line(id: number, stops: number[]): LineView {
   return {
     id,
     colour: 0xff00ff,
+    mode: 'bus',
     stops,
     fare: 2,
     buses: 0,
@@ -37,6 +38,7 @@ function depot(id: number, x: number, y: number): DepotView {
   return {
     id,
     lot: 100 + id,
+    mode: 'bus',
     x,
     y,
     z: 0,
@@ -60,6 +62,7 @@ function network(
   return {
     version,
     stops,
+    track: { lanes: [], links: [] },
     lines,
     depots,
     profile: [1, 1.5, 2, 3],

@@ -131,26 +131,31 @@ type Field =
   | 'money'
   | 'seconds'
   | 'periods'
-  | 'factors';
+  | 'factors'
+  | 'mode'
+  | 'pick';
 
 /** Each command's fields past its type, and what they must be. */
 const COMMAND_FIELDS: Readonly<Record<Command['type'], Readonly<Record<string, Field>>>> = {
   closeStreet: { x: 'position', y: 'position', closed: 'boolean' },
   placeStop: { x: 'position', y: 'position', side: 'side' },
   removeStop: { stop: 'id' },
-  createLine: { stops: 'ids' },
+  createLine: { stops: 'ids', mode: 'mode' },
   editLine: { line: 'id', stops: 'ids' },
   removeLine: { line: 'id' },
   setLineHeadway: { line: 'id', headway: 'seconds', periods: 'periods' },
   setLineFare: { line: 'id', fare: 'money' },
   setLineDepot: { line: 'id', depot: 'id' },
-  placeDepot: { x: 'position', y: 'position' },
+  placeDepot: { x: 'position', y: 'position', mode: 'mode' },
   removeDepot: { depot: 'id' },
   buyBuses: { depot: 'id', count: 'count' },
   sellBuses: { depot: 'id', count: 'count' },
   setServiceProfile: { factors: 'factors' },
   sendBusToDepot: { bus: 'id' },
   sellBus: { bus: 'id' },
+  layTrack: { road: 'id', lane: 'id' },
+  linkTrack: { from: 'pick', to: 'pick' },
+  removeTrack: { road: 'id', lane: 'id' },
 };
 
 const FIELD_RULES: Readonly<Record<Field, [check: (v: unknown) => boolean, rule: string]>> = {
@@ -170,6 +175,19 @@ const FIELD_RULES: Readonly<Record<Field, [check: (v: unknown) => boolean, rule:
     'left out, null, or 4 headways in seconds (0 for no service)',
   ],
   factors: [fourNumbers, '4 headway factors from 0 (peak, day, evening, night)'],
+  mode: [(v) => v === undefined || v === 'bus' || v === 'tram', 'left out, "bus" or "tram"'],
+  pick: [
+    (v) =>
+      isRecord(v) &&
+      Number.isInteger(v['road']) &&
+      (v['road'] as number) >= 0 &&
+      Number.isInteger(v['lane']) &&
+      (v['lane'] as number) >= 0 &&
+      typeof v['t'] === 'number' &&
+      v['t'] >= 0 &&
+      v['t'] <= 1,
+    '{ "road": edge, "lane": Road Lab lane, "t": 0 to 1 along the road }',
+  ],
 };
 
 function fourNumbers(v: unknown): boolean {

@@ -33,7 +33,7 @@ import { lampPools, lightPools, placeLamps } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
 import { buildLightMap } from './lightmap.ts';
 import type { RoadPiece } from './roads.ts';
-import { buildRoads, ROAD_CHUNK } from './roads.ts';
+import { buildRoads, ROAD_CHUNK, roadNormals } from './roads.ts';
 import type { MeshStandardNodeMaterial } from 'three/webgpu';
 import {
   groundMaterial,
@@ -222,7 +222,7 @@ export function createCityScene(
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', new BufferAttribute(positions, 3));
     geometry.setAttribute('shade', new BufferAttribute(shades, 1));
-    geometry.computeVertexNormals();
+    geometry.setAttribute('normal', new BufferAttribute(roadNormals(positions), 3));
     geometry.computeBoundingSphere();
     let material = roadMaterials.get(coat);
     if (material === undefined) {

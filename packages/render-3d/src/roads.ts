@@ -187,6 +187,87 @@ export function buildRoads(city: City): RoadPiece[] {
   return pieces;
 }
 
+/** Faces tilted less than this (cosine of 30°) count as tops and are smoothed together. */
+const TOP = Math.cos(Math.PI / 6);
+
+/**
+ * Normals for a coat's plain triangles. Tops get one normal per corner,
+ * averaged over every top meeting there, so a bent junction surface or a crest
+ * shades smoothly instead of showing each triangle; walls keep their own flat
+ * normal for a sharp edge. Road Lab's slabs don't keep one winding and the
+ * material draws both sides, which flips a normal on the far side, so each
+ * corner's normal keeps its face's sign.
+ */
+export function roadNormals(positions: Float32Array): Float32Array {
+  const count = positions.length / 3;
+  const normals = new Float32Array(count * 3);
+  // One slot per corner position, rounded to 1/32 m and packed in one number.
+  const slots = new Map<number, number>();
+  const sums: number[] = [];
+  const slot = new Int32Array(count).fill(-1);
+  const q = (n: number, bits: number): number =>
+    Math.min(2 ** bits - 1, Math.max(0, Math.round(n * 32) + 2 ** (bits - 1)));
+  const keyOf = (v: number): number =>
+    (q(positions[v * 3] ?? 0, 18) * 2 ** 18 + q(positions[v * 3 + 1] ?? 0, 18)) * 2 ** 16 +
+    q(positions[v * 3 + 2] ?? 0, 16);
+  for (let v = 0; v + 2 < count; v += 3) {
+    const ax = positions[v * 3] ?? 0;
+    const ay = positions[v * 3 + 1] ?? 0;
+    const az = positions[v * 3 + 2] ?? 0;
+    const ux = (positions[v * 3 + 3] ?? 0) - ax;
+    const uy = (positions[v * 3 + 4] ?? 0) - ay;
+    const uz = (positions[v * 3 + 5] ?? 0) - az;
+    const wx = (positions[v * 3 + 6] ?? 0) - ax;
+    const wy = (positions[v * 3 + 7] ?? 0) - ay;
+    const wz = (positions[v * 3 + 8] ?? 0) - az;
+    // Twice the area along the normal: bigger faces weigh more.
+    const nx = uy * wz - uz * wy;
+    const ny = uz * wx - ux * wz;
+    const nz = ux * wy - uy * wx;
+    const l = Math.hypot(nx, ny, nz);
+    if (l === 0) {
+      continue;
+    }
+    for (let k = 0; k < 3; k++) {
+      normals[(v + k) * 3] = nx / l;
+      normals[(v + k) * 3 + 1] = ny / l;
+      normals[(v + k) * 3 + 2] = nz / l;
+    }
+    if (Math.abs(nz) < TOP * l) {
+      continue;
+    }
+    const up = nz < 0 ? -1 : 1;
+    for (let k = 0; k < 3; k++) {
+      const key = keyOf(v + k);
+      let at = slots.get(key);
+      if (at === undefined) {
+        at = sums.length;
+        slots.set(key, at);
+        sums.push(0, 0, 0);
+      }
+      slot[v + k] = at;
+      sums[at] = (sums[at] ?? 0) + nx * up;
+      sums[at + 1] = (sums[at + 1] ?? 0) + ny * up;
+      sums[at + 2] = (sums[at + 2] ?? 0) + nz * up;
+    }
+  }
+  for (let v = 0; v < count; v++) {
+    const at = slot[v] ?? -1;
+    if (at < 0) {
+      continue;
+    }
+    const x = sums[at] ?? 0;
+    const y = sums[at + 1] ?? 0;
+    const z = sums[at + 2] ?? 1;
+    const up = (normals[v * 3 + 2] ?? 0) < 0 ? -1 : 1;
+    const l = Math.hypot(x, y, z) * up;
+    normals[v * 3] = x / l;
+    normals[v * 3 + 1] = y / l;
+    normals[v * 3 + 2] = z / l;
+  }
+  return normals;
+}
+
 /**
  * Height of the topmost road surface at a city point, or undefined off the
  * roads: for picking and placing things on bridges as well as streets.

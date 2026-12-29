@@ -2,6 +2,7 @@ import type { City, LandUse } from '@neon-transit/core';
 import { LAND_USES, polygonRange } from '@neon-transit/core';
 import type { RoadNetwork } from './network.ts';
 import { DOOR_DETOUR, NEAREST_SHOPS, WALK_SPEED, ZONE_SIZE } from './tuning.ts';
+import { walkState } from './walk-routes.ts';
 
 /**
  * Route zones: a grid of ZONE_SIZE cells, kept where there are lots. Each
@@ -27,6 +28,15 @@ export class Zones {
    */
   readonly lotNode: Int32Array;
   readonly lotDoor: Float64Array;
+  /**
+   * Per lot, for walkers: the pavement in front of it, on its side of the
+   * street it fronts, as the state (see walk-routes.ts) toward `lotNode`,
+   * or -1 where it fronts no walkable street; metres along that state's
+   * edge to the lot; and seconds to walk between there and the door.
+   */
+  readonly frontState: Int32Array;
+  readonly frontAlong: Float64Array;
+  readonly frontDoor: Float64Array;
   /** Per street node: the zone whose cell it's in, or -1. Trips end at the first node in their zone. */
   readonly nodeZone: Int32Array;
   /** Per zone: street edges with kerb spaces in the zone's cell, nearest the node first. */
@@ -120,6 +130,34 @@ export class Zones {
       }
       this.lotNode[l] = node;
       this.lotDoor[l] = (best * DOOR_DETOUR) / WALK_SPEED;
+    }
+    this.frontState = new Int32Array(lotCount).fill(-1);
+    this.frontAlong = new Float64Array(lotCount);
+    this.frontDoor = new Float64Array(lotCount);
+    for (let l = 0; l < lotCount; l++) {
+      const e = front[l] ?? -1;
+      if (e < 0 || e >= network.edgeCount || (network.walkTime[2 * e] ?? Infinity) === Infinity) {
+        continue;
+      }
+      const a = network.tail[2 * e] ?? 0;
+      const b = network.head[2 * e] ?? 0;
+      const dx = network.x(b) - network.x(a);
+      const dy = network.y(b) - network.y(a);
+      const span = Math.hypot(dx, dy);
+      if (span === 0) {
+        continue;
+      }
+      const px = (this.lotX[l] ?? 0) - network.x(a);
+      const py = (this.lotY[l] ?? 0) - network.y(a);
+      const t = Math.min(Math.max((px * dx + py * dy) / (span * span), 0), 1);
+      const cross = dx * py - dy * px;
+      // (-dy, dx) is left of a → b.
+      const side = cross > 0 ? -1 : 1;
+      const length = network.lengthOf(2 * e);
+      const toHead = this.lotNode[l] === b || (this.lotNode[l] !== a && t > 0.5);
+      this.frontState[l] = toHead ? walkState(2 * e, side) : walkState(2 * e + 1, -side);
+      this.frontAlong[l] = (toHead ? t : 1 - t) * length;
+      this.frontDoor[l] = ((Math.abs(cross) / span) * DOOR_DETOUR) / WALK_SPEED;
     }
     this.nodeZone = Int32Array.from({ length: network.nodeCount }, (_, v) =>
       network.drivable[v] === 1 ? (this.zoneOfCell[cellOf(network.x(v), network.y(v))] ?? -1) : -1,

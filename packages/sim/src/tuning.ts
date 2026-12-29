@@ -58,6 +58,11 @@ export const ZEBRA_TIME = 7 / WALK_SPEED;
  */
 export const NO_ZEBRA_TIME = 600;
 /**
+ * Seconds of walking from a destination's front pavement over which
+ * walkers head for that pavement, rather than for the destination's zone.
+ */
+export const NEAR_WALK = 500 / WALK_SPEED;
+/**
  * A car held at the end of a segment because the next one is full squeezes
  * on after this long anyway (MATSim's "stuck time"). Without it, rings of
  * full segments round a block lock each other for good.

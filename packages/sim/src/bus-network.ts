@@ -9,7 +9,7 @@ import {
   TICKS_PER_SECOND,
 } from '@neon-transit/core';
 import type { Citizens } from './citizens.ts';
-import type { Crossings } from './crossings.ts';
+import type { Body, Crossings } from './crossings.ts';
 import { CitizenFlag, Phase } from './citizens.ts';
 import type { Command, TrackPick, VehicleMode } from './commands.ts';
 import { joinTram, planTramLink, trackConnection } from '@neon-transit/roadlab/tram.ts';
@@ -62,6 +62,7 @@ import {
 } from './transit.ts';
 import { depotDistances, depotSite, servicePeriod, targetHeadway } from './depots.ts';
 import {
+  BUS_BODY,
   BUS_CAPACITY,
   BUS_CAR_EQUIVALENT,
   BUS_COST,
@@ -101,11 +102,13 @@ import {
   TRAM_CAR_EQUIVALENT,
   TRAM_CAR_LENGTH,
   TRAM_CAR_SPACING,
+  TRAM_BODY,
   TRAM_CARS,
   TRAM_COST,
   TRAM_HOURLY_COST,
   TRAM_TOP_SPEED,
 } from './tuning.ts';
+import { walkBlock } from './walk-routes.ts';
 import type { Zones } from './zones.ts';
 
 /** What the bus network needs from the simulation it lives in. */
@@ -1918,10 +1921,30 @@ export class BusNetwork {
       if (edges === undefined || edges.length === 0) {
         continue;
       }
-      const prev =
-        seg > 0 ? (edges[seg - 1] ?? -1) : b.mode[i] === BusMode.line ? (edges.at(-1) ?? -1) : -1;
-      crossings.enter(prev, edges[seg] ?? 0);
+      const line = b.mode[i] === BusMode.line;
+      const prevSeg = seg > 0 ? seg - 1 : line ? edges.length - 1 : -1;
+      const prev = prevSeg >= 0 ? (edges[prevSeg] ?? -1) : -1;
+      const d = edges[seg] ?? 0;
+      const body = this.body(i);
+      const along = b.along[i] ?? 0;
+      if (prev < 0 || prev === d || !crossings.near(prev, d, along, body)) {
+        continue;
+      }
+      const trip = line ? undefined : this.trips.get(b.id[i] ?? -1);
+      const lanes = line ? this.paths.get(b.line[i] ?? -1)?.lanes : undefined;
+      const connector = this.host.network.lanes.connector(
+        prev,
+        lanes?.[2 * prevSeg + 1] ?? this.tripRight(trip, prevSeg),
+        d,
+        lanes?.[2 * seg] ?? this.tripRight(trip, seg),
+      ).length;
+      crossings.occupy(prev, d, along, connector, body);
     }
+  }
+
+  /** How far bus i reaches ahead of and behind where it is placed (see Crossings). */
+  private body(i: number): Body {
+    return this.isTram(i) ? TRAM_BODY : BUS_BODY;
   }
 
   private stepBus(i: number): void {
@@ -1974,7 +1997,7 @@ export class BusNetwork {
     const P = edges.length;
     const seg = b.seg[i] ?? 0;
     const d = edges[seg] ?? 0;
-    const length = net.lanes.laneLength(d);
+    const body = this.body(i);
     let along = b.along[i] ?? 0;
     const v = b.visit[i] ?? 0;
     const due =
@@ -1984,6 +2007,11 @@ export class BusNetwork {
     const stopAt = due ? (path?.visitAlong[v] ?? 0) : Infinity;
     const end =
       trip !== undefined && mode === BusMode.back && seg === P - 1 ? trip.endAlong : Infinity;
+    // To the stop line, the front at it; a stop or the way in past it first.
+    const length = Math.max(
+      host.crossings.gate(d, body),
+      Math.min(stopAt, end, net.lanes.laneLength(d)),
+    );
     if (line !== undefined && along >= stopAt) {
       this.atStop(i, line);
       return;
@@ -2004,6 +2032,16 @@ export class BusNetwork {
       const speed =
         top * climbShare(net, d) * (WORN_SPEED_SHARE + (1 - WORN_SPEED_SHARE) * condition);
       const step = speed * SECONDS_PER_TICK;
+      const wait = host.crossings.waitAt(d, body);
+      const before = along;
+      if (before <= wait && before + step > wait) {
+        // Through a junction, waiting short of the crossing on the street turned into.
+        if (host.crossings.blockedOut(d)) {
+          b.along[i] = wait;
+          return;
+        }
+        host.crossings.drive(d);
+      }
       this.wear(i, step, d);
       along += step;
       if (line !== undefined && along >= stopAt) {
@@ -2040,8 +2078,28 @@ export class BusNetwork {
       return;
     }
     const next = edges[nextSeg] ?? 0;
-    if (host.crossings.blocked(d, next)) {
-      // Giving way to walkers at or on a crossing on the way through.
+    // Giving way to walkers at or on the crossing at the stop line, and to those on
+    // the one ahead when there is no room to wait for them inside the junction.
+    if (host.crossings.blockedIn(d)) {
+      return;
+    }
+    // Trips out and back keep to the kerb lane.
+    const lanes = mode === BusMode.line ? this.paths.get(b.line[i] ?? -1)?.lanes : undefined;
+    const connector =
+      next === d
+        ? 0
+        : net.lanes.connector(
+            d,
+            lanes?.[2 * seg + 1] ?? this.tripRight(trip, seg),
+            next,
+            lanes?.[2 * nextSeg] ?? this.tripRight(trip, nextSeg),
+          ).length;
+    const start = -connector - (net.lanes.laneLength(d) - along);
+    if (
+      next !== d &&
+      !host.crossings.waitsInside(next, start, body) &&
+      host.crossings.blockedOut(next)
+    ) {
       return;
     }
     if (
@@ -2056,17 +2114,12 @@ export class BusNetwork {
       }
     }
     this.moveLoad(d, next, i);
-    host.crossings.enter(d, next);
+    if (next !== d) {
+      host.crossings.occupy(d, next, start, connector, body);
+    }
     b.seg[i] = nextSeg;
-    // Through the junction first: the connector's metres count down to the next lane's start.
-    // Trips out and back keep to the kerb lane.
-    const lanes = mode === BusMode.line ? this.paths.get(b.line[i] ?? -1)?.lanes : undefined;
-    b.along[i] = -net.lanes.connector(
-      d,
-      lanes?.[2 * seg + 1] ?? this.tripRight(trip, seg),
-      next,
-      lanes?.[2 * nextSeg] ?? this.tripRight(trip, nextSeg),
-    ).length;
+    // Through the junction first: the rest of the lane and the connector count down to the next lane's start.
+    b.along[i] = next === d ? 0 : start;
     b.wait[i] = 0;
     // A new segment: the signal at its end is ahead, and the stop just served is behind.
     b.flags[i] = (b.flags[i] ?? 0) & ~(BusFlag.signalServed | BusFlag.served);
@@ -2265,11 +2318,28 @@ export class BusNetwork {
   }
 
   /**
-   * Next edge for someone walking to their stop from a node, -1 once
-   * they're there (they start waiting), or -2 when the stop is gone (they
-   * walk to their destination instead).
+   * The pavement state (see walk-routes.ts) someone walking to their stop
+   * goes on to at node `at`, coming off `state` (-1 from the node itself);
+   * -1 at the stop or when there's no way. Changes nothing.
    */
-  nextTowardStop(c: number, at: number): number {
+  peekTowardStop(c: number, at: number, state: number): number {
+    const host = this.host;
+    const s = this.tableIndex(host.citizens.stop[c] ?? -1);
+    const T = host.routes.transit;
+    if (s < 0 || at === T.stopNode[s]) {
+      return -1;
+    }
+    const N = host.network.nodeCount;
+    return T.nextToStop[s * walkBlock(host.network) + (state < 0 ? at : N + state)] ?? -1;
+  }
+
+  /**
+   * Next pavement state for someone walking to their stop, at node `at`
+   * coming off `state` (-1 from the node itself); -1 once they're there
+   * (they start waiting), or -2 when the stop is gone (they walk to their
+   * destination instead).
+   */
+  nextTowardStop(c: number, at: number, state: number): number {
     const host = this.host;
     const ctz = host.citizens;
     const stopId = ctz.stop[c] ?? -1;
@@ -2284,7 +2354,7 @@ export class BusNetwork {
       ctz.node[c] = at;
       return this.waitAt(c, stopId) ? -1 : -2;
     }
-    const next = T.nextToStop[s * host.network.nodeCount + at] ?? -1;
+    const next = this.peekTowardStop(c, at, state);
     if (next < 0) {
       ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.toStop;
       return -2;

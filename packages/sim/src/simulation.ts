@@ -51,11 +51,13 @@ import {
   ZONE_SIZE,
   INITIAL_PARKED_SHARE,
   KERB_LOOK,
+  CAR_BODY,
   JAMMED_SPEED_SHARE,
   ROUTE_REFRESH_HOURS,
   SIGNAL_DELAY,
   START_MONEY,
 } from './tuning.ts';
+import { walkBlock, walkState } from './walk-routes.ts';
 import { Walkways } from './walkways.ts';
 import { Zones } from './zones.ts';
 
@@ -167,10 +169,6 @@ const DEMAND_DECAY = 0.5 ** (DEMAND_DECAY_EVERY / (DEMAND_HALF_LIFE_HOURS * TICK
 const CAR_SPACING = 6.5;
 /** ...squeezed to this before a queue runs back into the junction behind (squeezing more past its node). */
 const MIN_CAR_SPACING = 5;
-/** Walkers take the pavement on their destination's side unless it is this nearly straight ahead. */
-const DEST_SIDE_SINE = 0.2;
-/** Walkers look this many segments ahead along their route for the next node they can cross at. */
-const SIDE_LOOKAHEAD = 64;
 
 /** The ground or the sea surface, the same as the 3D view's streets and doors. */
 function groundAt(city: City, x: number, y: number): number {
@@ -235,7 +233,7 @@ export class Simulation {
     this.zones = new Zones(city, this.network);
     const edges = this.network.edgeCount;
     this.load = new Int32Array(2 * edges);
-    this.crossings = new Crossings(2 * edges);
+    this.crossings = new Crossings(this.network.lanes);
     if (snapshot === undefined) {
       this.tickNow = 0;
       this.rng = createRng(city.seed);
@@ -620,7 +618,15 @@ export class Simulation {
       const gap = behind > 0 ? Math.min(CAR_SPACING, Math.max(MIN_CAR_SPACING, front / behind)) : 0;
       for (let k = first + 1; k < last; k++) {
         const i = cars[k] ?? 0;
-        drawAlong[i] = Math.min(drawAlong[i] ?? 0, (drawAlong[cars[k - 1] ?? 0] ?? 0) - gap);
+        const behindPrev = (drawAlong[cars[k - 1] ?? 0] ?? 0) - gap;
+        if ((drawAlong[i] ?? 0) > behindPrev) {
+          // Queued: nose to tail, but never standing on a crossing.
+          const c = agentId[i] ?? 0;
+          const e = drawEdge[i] ?? 0;
+          const from = ctz.from[c] ?? -1;
+          const connector = from >= 0 && from !== e ? this.carConnector(c, from, e).length : 0;
+          drawAlong[i] = this.crossings.clearOf(from, e, behindPrev, connector, CAR_BODY);
+        }
       }
       first = last;
     }
@@ -798,7 +804,8 @@ export class Simulation {
     return { x, y, z: groundAt(this.city, x, y) };
   }
 
-  private walkways(): Walkways {
+  /** Pavements and crossings, for drawing walkers and routing them. */
+  walkways(): Walkways {
     this.walkwaysCache ??= new Walkways(this.city, this.network.lanes);
     return this.walkwaysCache;
   }
@@ -812,10 +819,14 @@ export class Simulation {
   private drawPath(c: number, e: number): DrawPath {
     const net = this.network;
     const b = net.head[e] ?? 0;
-    const next = this.nextWalkFrom(c, b);
-    const side = this.walkSide(c, e);
-    const nextSide = next >= 0 ? this.walkSide(c, next) : 0;
-    const key = ((e * (2 * net.edgeCount + 1) + next + 1) * 3 + side + 1) * 3 + nextSide + 1;
+    const side = this.citizens.side[c] ?? 1;
+    const state = walkState(e, side);
+    const toStop = ((this.citizens.flags[c] ?? 0) & CitizenFlag.toStop) !== 0;
+    const ahead = toStop ? this.transit.peekTowardStop(c, b, state) : -1;
+    const then = ahead >= 0 ? ahead : this.nextWalkFrom(c, b, state);
+    const next = then < 0 ? -1 : then >> 1;
+    const nextSide = then < 0 ? 0 : (then & 1) === 1 ? -1 : 1;
+    const key = state * (4 * net.edgeCount + 1) + then + 1;
     let path = this.pathCache.get(key);
     if (path === undefined) {
       const walk = this.walkways().path(e, side, next, nextSide);
@@ -851,50 +862,18 @@ export class Simulation {
     return path;
   }
 
-  /** The walk segment out of node b on c's route, -1 when c's door is there. */
-  private nextWalkFrom(c: number, b: number): number {
-    const dz = this.zones.lotZone[this.citizens.dest[c] ?? 0] ?? 0;
-    return this.zones.nodeZone[b] === dz
-      ? -1
-      : (this.routes.nextWalk[dz * this.network.nodeCount + b] ?? -1);
-  }
-
   /**
-   * Which pavement walker c takes on directed segment e: +1 right of travel,
-   * -1 left. Walkers only change sides at a node they can cross at, so the
-   * side is the one they want at the end of the run: on the side their
-   * destination is on, or, when it is about straight ahead, their own side
-   * (by citizen), so they cross a road only when the way on needs it.
+   * The pavement state (see walk-routes.ts) walker c goes on to at node b
+   * toward their destination, coming off `state` (-1 from the node itself);
+   * -1 when their door is there.
    */
-  private walkSide(c: number, e: number): number {
-    const net = this.network;
-    const crossing = this.walkways().crossing;
-    let d = e;
-    for (let k = 0; k < SIDE_LOOKAHEAD; k++) {
-      const b = net.head[d] ?? 0;
-      if (crossing[b] === 1) {
-        break;
-      }
-      const next = this.nextWalkFrom(c, b);
-      if (next < 0 || next === (d ^ 1)) {
-        break;
-      }
-      d = next;
+  private nextWalkFrom(c: number, b: number, state: number): number {
+    const dz = this.zones.lotZone[this.citizens.dest[c] ?? 0] ?? 0;
+    if (this.zones.nodeZone[b] === dz) {
+      return -1;
     }
-    // Through nodes without a crossing keep right as right.
-    const a = net.tail[d] ?? 0;
-    const b = net.head[d] ?? 0;
-    const dx = net.x(b) - net.x(a);
-    const dy = net.y(b) - net.y(a);
-    const lot = this.citizens.dest[c] ?? 0;
-    const tx = (this.zones.lotX[lot] ?? 0) - net.x(b);
-    const ty = (this.zones.lotY[lot] ?? 0) - net.y(b);
-    const cross = dx * ty - dy * tx;
-    const left =
-      Math.abs(cross) > DEST_SIDE_SINE * Math.hypot(dx, dy) * Math.hypot(tx, ty)
-        ? cross > 0
-        : (c & 1) === 1;
-    return left ? -1 : 1;
+    const offset = dz * walkBlock(this.network);
+    return this.routes.nextWalk[offset + (state < 0 ? b : this.network.nodeCount + state)] ?? -1;
   }
 
   /** Where door legs meet a node: on the pavement of its widest street, on the side of the lot. */
@@ -1032,7 +1011,13 @@ export class Simulation {
   }
 
   private build(inputs: RouteInputs): RouteTable {
-    return buildRouteTable(this.network, this.zones, inputs, this.transit.inputs(inputs.driveTime));
+    return buildRouteTable(
+      this.network,
+      this.walkways(),
+      this.zones,
+      inputs,
+      this.transit.inputs(inputs.driveTime),
+    );
   }
 
   /** The route table in use. */
@@ -1230,8 +1215,13 @@ export class Simulation {
       const phase = ctz.phase[c];
       if (phase === Phase.walk) {
         x.hold(ctz.crossing[c] ?? 0, 1);
-      } else if (phase === Phase.drive && (ctz.along[c] ?? 0) < 0 && (ctz.edge[c] ?? -1) >= 0) {
-        x.enter(ctz.from[c] ?? -1, ctz.edge[c] ?? 0);
+      } else if (phase === Phase.drive) {
+        const e = ctz.edge[c] ?? -1;
+        const from = ctz.from[c] ?? -1;
+        const along = ctz.along[c] ?? 0;
+        if (e >= 0 && from >= 0 && from !== e && x.near(from, e, along, CAR_BODY)) {
+          x.occupy(from, e, along, this.carConnector(c, from, e).length, CAR_BODY);
+        }
       }
     }
     this.transit.countCrossings(x);
@@ -1323,10 +1313,9 @@ export class Simulation {
   private walkStep(c: number): void {
     const ctz = this.citizens;
     const net = this.network;
-    const dz = this.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
-    const offset = dz * net.nodeCount;
     let e = ctz.edge[c] ?? -1;
     let along = ctz.along[c] ?? 0;
+    let side = ctz.side[c] ?? 1;
     if (e >= 0) {
       const to = along + (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * SECONDS_PER_TICK;
       along = this.crossStep(c, e, along, to);
@@ -1337,29 +1326,30 @@ export class Simulation {
     while (e < 0 || along >= net.lengthOf(e)) {
       const carry = e < 0 ? 0 : along - net.lengthOf(e);
       const at = e < 0 ? (ctz.node[c] ?? 0) : (net.head[e] ?? 0);
+      const state = e < 0 ? -1 : walkState(e, side);
+      let next = -1;
       if (((ctz.flags[c] ?? 0) & CitizenFlag.toStop) !== 0) {
-        const toStop = this.transit.nextTowardStop(c, at);
-        if (toStop === -1) {
+        next = this.transit.nextTowardStop(c, at, state);
+        if (next === -1) {
           return; // At the stop, waiting.
         }
-        if (toStop >= 0) {
-          e = toStop;
-          along = carry;
-          continue;
-        }
       }
-      const next = this.zones.nodeZone[at] === dz ? -1 : (this.routes.nextWalk[offset + at] ?? -1);
+      if (next < 0) {
+        next = this.nextWalkFrom(c, at, state);
+      }
       if (next < 0) {
         // There, or cut off from it (never on a connected graph): step off here.
         ctz.node[c] = at;
         this.reachZoneNode(c);
         return;
       }
-      e = next;
+      e = next >> 1;
+      side = (next & 1) === 1 ? -1 : 1;
       along = carry;
     }
     ctz.edge[c] = e;
     ctz.along[c] = along;
+    ctz.side[c] = side;
   }
 
   private driveStep(c: number): void {
@@ -1374,16 +1364,26 @@ export class Simulation {
     const e = ctz.edge[c] ?? -1;
     let at: number;
     if (e >= 0) {
-      // To the stop line at the end of the lane; signals and full streets hold cars there.
-      const length = net.lanes.laneLength(e);
+      // To the stop line, the car's front at it; crossings, signals and full streets hold cars there.
+      const gate = this.crossings.gate(e, CAR_BODY);
       let along = ctz.along[c] ?? 0;
-      if (along < length) {
+      if (along < gate) {
         along += this.carSpeedOn(e) * SECONDS_PER_TICK;
-        if (along < length) {
+        // Through a junction, waiting short of the crossing on the street turned into.
+        const wait = this.crossings.waitAt(e, CAR_BODY);
+        const before = ctz.along[c] ?? 0;
+        if (before <= wait && along > wait && this.crossings.blockedOut(e)) {
+          ctz.along[c] = wait;
+          return;
+        }
+        if (along > wait && before <= wait) {
+          this.crossings.drive(e);
+        }
+        if (along < gate) {
           ctz.along[c] = along;
           return;
         }
-        ctz.along[c] = length;
+        ctz.along[c] = gate;
       }
       at = net.head[e] ?? 0;
       const flags = ctz.flags[c] ?? 0;
@@ -1413,8 +1413,15 @@ export class Simulation {
       this.giveUp(c, e, at, true);
       return;
     }
-    if (this.crossings.blocked(e, next)) {
-      // Giving way to walkers at or on a crossing on the way through.
+    // Giving way to walkers at or on the crossing at the stop line, and to those on
+    // the one ahead when there is no room to wait for them inside the junction.
+    const x = this.crossings;
+    if (x.blockedIn(e)) {
+      return;
+    }
+    const connector = e >= 0 ? this.carConnector(c, e, next).length : 0;
+    const start = e >= 0 ? -connector - (net.lanes.laneLength(e) - (ctz.along[c] ?? 0)) : 0;
+    if (e >= 0 && !x.waitsInside(next, start, CAR_BODY) && x.blockedOut(next)) {
       return;
     }
     let waited = 0;
@@ -1430,11 +1437,13 @@ export class Simulation {
     }
     this.leaveEdge(e);
     this.load[next] = (this.load[next] ?? 0) + 1;
-    this.crossings.enter(e, next);
+    if (e >= 0) {
+      x.occupy(e, next, start, connector, CAR_BODY);
+    }
     ctz.edge[c] = next;
     ctz.from[c] = e;
-    // Through the junction first: the connector's metres count down to the new lane's start.
-    ctz.along[c] = e >= 0 ? -this.carConnector(c, e, next).length : 0;
+    // Through the junction first: the rest of the lane and the connector count down to the new lane's start.
+    ctz.along[c] = start;
     ctz.wait[c] = waited;
     ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.signalServed;
   }

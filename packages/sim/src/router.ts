@@ -2,6 +2,8 @@ import { MinHeap } from './heap.ts';
 import type { RoadNetwork } from './network.ts';
 import type { TransitInputs, TransitTable } from './transit.ts';
 import { buildTransitTable, NO_TRANSIT } from './transit.ts';
+import { walkBlock, walkTowards } from './walk-routes.ts';
+import type { Walkways } from './walkways.ts';
 import type { Zones } from './zones.ts';
 
 /**
@@ -26,8 +28,9 @@ export interface RouteTable {
   readonly walk: Float32Array;
   /** Seconds of driving, same layout; Infinity when cars can't get there. */
   readonly drive: Float32Array;
-  /** Next directed edge toward each zone's node: destination × nodes + node; -1 at the node or when unreachable. */
+  /** Walking trees toward each zone's node, destination × walkBlock (see walk-routes.ts). */
   readonly nextWalk: Int32Array;
+  /** Next directed edge toward each zone's node: destination × nodes + node; -1 at the node or when unreachable. */
   readonly nextDrive: Int32Array;
   readonly parkingPenalty: Float32Array;
   /** Walk → bus → walk journeys, with the stop-level choices. */
@@ -36,6 +39,7 @@ export interface RouteTable {
 
 export function buildRouteTable(
   network: RoadNetwork,
+  ways: Walkways,
   zones: Zones,
   inputs: RouteInputs,
   transit: TransitInputs = NO_TRANSIT,
@@ -46,14 +50,16 @@ export function buildRouteTable(
   const N = network.nodeCount;
   const walk = new Float32Array(Z * Z);
   const drive = new Float32Array(Z * Z);
-  const nextWalk = new Int32Array(Z * N);
+  const W = walkBlock(network);
+  const nextWalk = new Int32Array(Z * W);
   const nextDrive = new Int32Array(Z * N);
   const dist = new Float64Array(N);
-  const heap = new MinHeap(N);
+  const stateDist = new Float64Array(W - N);
+  const heap = new MinHeap(W);
   for (let dz = 0; dz < Z; dz++) {
     const target = zones.node[dz] ?? 0;
     const offset = dz * N;
-    towards(network, target, network.walkTime, dist, nextWalk, offset, heap);
+    walkTowards(network, ways, target, stateDist, dist, nextWalk, dz * W, heap);
     for (let oz = 0; oz < Z; oz++) {
       walk[oz * Z + dz] = dist[zones.node[oz] ?? 0] ?? Infinity;
     }
@@ -73,7 +79,7 @@ export function buildRouteTable(
     nextWalk,
     nextDrive,
     parkingPenalty: Float32Array.from(inputs.parkingPenalty),
-    transit: buildTransitTable(network, zones, transit, egress),
+    transit: buildTransitTable(network, ways, zones, transit, egress),
   };
 }
 

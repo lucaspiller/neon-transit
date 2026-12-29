@@ -44,8 +44,19 @@ export const JAM_SPACING = 7.5;
 export const JAMMED_SPEED_SHARE = 0.35;
 /** Fixed wait at a signalled junction, for every vehicle entering it (signals cycle faster too). */
 export const SIGNAL_DELAY = 5 / MOVEMENT_SPEED;
+/** How far a vehicle reaches ahead of and behind where it is placed, metres (see crossings.ts). */
+export const CAR_BODY = { front: 2.3, back: 2.3 } as const;
+export const BUS_BODY = { front: 6, back: 6 } as const;
 /** A walker at a crossing's kerb stops this long to look before stepping out, if it's clear. */
 export const KERB_LOOK = 1 / MOVEMENT_SPEED;
+/** Seconds a walker's route counts for crossing a street on a zebra: about 7 m of road. */
+export const ZEBRA_TIME = 7 / WALK_SPEED;
+/**
+ * Seconds it counts for crossing where there is no zebra: walkers only
+ * cross on one, unless the way round to one is longer than this (a street
+ * cut off from every zebra).
+ */
+export const NO_ZEBRA_TIME = 600;
 /**
  * A car held at the end of a segment because the next one is full squeezes
  * on after this long anyway (MATSim's "stuck time"). Without it, rings of
@@ -286,6 +297,8 @@ export const TRAM_CAPACITY = 200;
 export const TRAM_CARS = 4;
 export const TRAM_CAR_LENGTH = 8;
 export const TRAM_CAR_SPACING = 8.6;
+/** A tram is placed by its nose (see crossings.ts). */
+export const TRAM_BODY = { front: 0, back: TRAM_CARS * TRAM_CAR_SPACING } as const;
 /** Top speed of a tram, m/s: faster than a bus, and on a boulevard's own track it ignores traffic. */
 export const TRAM_TOP_SPEED = 13.9 * MOVEMENT_SPEED;
 /** Road space a tram takes in a shared lane, in cars. On a boulevard it has its own track. */

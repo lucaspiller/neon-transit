@@ -17,6 +17,8 @@ import {
 } from './tuning.ts';
 import type { VehicleMode } from './commands.ts';
 import type { TrackState } from './tram-track.ts';
+import { walkBlock, walkTowards } from './walk-routes.ts';
+import type { Walkways } from './walkways.ts';
 import type { Zones } from './zones.ts';
 
 /** A bus stop: a point on one kerb of a street edge, served by buses driving that way. */
@@ -710,7 +712,7 @@ export interface TransitTable {
   /** Same layout, generalised seconds: riding on from the stop, and walking from it. */
   readonly rideCost: Float32Array;
   readonly walkCost: Float32Array;
-  /** Next directed edge toward each stop's node: stop × nodes + node. */
+  /** Walking trees toward each stop's node, stop × walkBlock (see walk-routes.ts). */
   readonly nextToStop: Int32Array;
 }
 
@@ -725,6 +727,7 @@ export function boardCost(line: TransitLineInput): number {
  */
 export function buildTransitTable(
   network: RoadNetwork,
+  ways: Walkways,
   zones: Zones,
   inputs: TransitInputs,
   egress: Float32Array,
@@ -738,7 +741,8 @@ export function buildTransitTable(
   const rideAlight = new Int32Array(Z * S).fill(-1);
   const rideCost = new Float32Array(Z * S).fill(Infinity);
   const walkCost = new Float32Array(Z * S);
-  const nextToStop = new Int32Array(S * N).fill(-1);
+  const W = walkBlock(network);
+  const nextToStop = new Int32Array(S * W).fill(-1);
   const table = {
     stops: S,
     stopIds: inputs.stopIds,
@@ -798,9 +802,10 @@ export function buildTransitTable(
   // Walking from each zone's node to each stop: one tree per stop.
   const access = new Float64Array(S * Z);
   const dist = new Float64Array(N);
-  const heap = new MinHeap(N);
+  const stateDist = new Float64Array(W - N);
+  const heap = new MinHeap(W);
   for (let s = 0; s < S; s++) {
-    walkTowards(network, inputs.stopNode[s] ?? 0, dist, nextToStop, s * N, heap);
+    walkTowards(network, ways, inputs.stopNode[s] ?? 0, stateDist, dist, nextToStop, s * W, heap);
     for (let z = 0; z < Z; z++) {
       access[s * Z + z] = WALK_WEIGHT * (dist[zones.node[z] ?? 0] ?? Infinity);
     }
@@ -874,38 +879,6 @@ export function buildTransitTable(
     }
   }
   return table;
-}
-
-/** Dijkstra backwards over walking times: next[offset + v] is the edge v takes toward the target. */
-function walkTowards(
-  network: RoadNetwork,
-  target: number,
-  dist: Float64Array,
-  next: Int32Array,
-  offset: number,
-  heap: MinHeap,
-): void {
-  dist.fill(Infinity);
-  dist[target] = 0;
-  heap.clear();
-  heap.push(0, target);
-  while (heap.length > 0) {
-    const d = heap.peekKey();
-    const u = heap.pop();
-    if (d > (dist[u] ?? Infinity)) {
-      continue;
-    }
-    for (let i = network.inStart[u] ?? 0; i < (network.inStart[u + 1] ?? 0); i++) {
-      const e = network.inEdges[i] ?? 0;
-      const v = network.tail[e] ?? 0;
-      const nd = d + (network.walkTime[e] ?? Infinity);
-      if (nd < (dist[v] ?? Infinity)) {
-        dist[v] = nd;
-        next[offset + v] = e;
-        heap.push(nd, v);
-      }
-    }
-  }
 }
 
 /** Seconds a bus spends at each stop in the router's eyes. */

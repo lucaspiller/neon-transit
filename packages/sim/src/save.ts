@@ -10,7 +10,7 @@ import { DEFAULT_PROFILE, START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 8;
+export const SAVE_VERSION = 9;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -87,6 +87,9 @@ export function decodeSave(text: string): Save {
   }
   if (version <= 7) {
     upgraded = withCrossing(upgraded);
+  }
+  if (version <= 8) {
+    upgraded = withSide(upgraded);
   }
   return { city: record['city'] as City, sim: upgraded };
 }
@@ -182,6 +185,14 @@ function withCrossing(sim: SimSnapshot): SimSnapshot {
   return {
     ...sim,
     citizens: { ...sim.citizens, crossing: new Int32Array(sim.citizens.count) },
+  };
+}
+
+/** Version 9 has walkers keep to a pavement: in older saves everyone is on the right. */
+function withSide(sim: SimSnapshot): SimSnapshot {
+  return {
+    ...sim,
+    citizens: { ...sim.citizens, side: new Int8Array(sim.citizens.count).fill(1) },
   };
 }
 

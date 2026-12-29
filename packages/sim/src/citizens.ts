@@ -114,6 +114,8 @@ export const CITIZEN_FIELDS = {
   hold: Int32Array,
   /** Walking: their hold on the crossing they stand at or walk over (see crossings.ts), 0 for none. */
   crossing: Int32Array,
+  /** Walking: the pavement they keep to on `edge`, +1 right of travel, -1 left. */
+  side: Int8Array,
   /** Tick the current trip began. */
   tripStart: Int32Array,
   /** Bus trips: the stop id walked to or waited at, the line id waited for, the stop id to get off at, the bus id ridden. */

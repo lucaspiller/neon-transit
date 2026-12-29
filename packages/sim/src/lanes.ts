@@ -51,8 +51,10 @@ export interface LaneTurn {
 
 /** Lane links' ports sit this far in from a street's ends, or a quarter of it when short (as lanes.ts). */
 const PORT_INSET = 2.4;
-/** Where a junction's pedestrian crossing spans the street, the lane stops this far short of it. */
-const ZEBRA_STOP_GAP = 1;
+/** Where a pedestrian crossing spans the street, the lane stops this far short of it. */
+export const ZEBRA_STOP_GAP = 1;
+/** Where a street has no zebra at a node, walkers cross a strip this wide where it starts. */
+const PLAIN_CROSSING = 2;
 /** Points on a connector. */
 const CONNECTOR_STEPS = 12;
 const NO_CONNECTOR: Connector = {
@@ -84,6 +86,14 @@ export class StreetLanes {
   /** Per street edge: metres from its `from` node where the street proper starts and ends, junctions and bends trimmed. */
   readonly streetStart: Float64Array;
   readonly streetEnd: Float64Array;
+  /**
+   * Per directed edge, as an arm of its tail node (see crossings.ts): the
+   * metres from that node, along the street, to the near and far side of
+   * the strip walkers cross it on, and to where its lane starts.
+   */
+  readonly crossNear: Float64Array;
+  readonly crossFar: Float64Array;
+  readonly laneFromNode: Float64Array;
   /** Per street edge, CSR: the trimmed street's rows, in Road Lab space. */
   private readonly rowStart: Int32Array;
   private readonly rowS: Float64Array;
@@ -110,9 +120,12 @@ export class StreetLanes {
     this.streetEnd = new Float64Array(m);
     this.rowStart = new Int32Array(m + 1);
     this.rankStart = new Int32Array(2 * m + 1);
+    this.crossNear = new Float64Array(2 * m);
+    this.crossFar = new Float64Array(2 * m);
+    this.laneFromNode = new Float64Array(2 * m);
     const rows: { s: number; x: number; y: number; dx: number; dy: number }[] = [];
     const rights: number[] = [];
-    // Cars wait behind a junction's pedestrian crossing, not on it.
+    // Vehicles wait behind a pedestrian crossing, not on it.
     const crossings = zebras(network, layout).byEnd;
     for (let e = 0; e < m; e++) {
       const street = layout.streets[e]?.rows ?? [];
@@ -121,19 +134,36 @@ export class StreetLanes {
       const end = street.at(-1)?.s ?? roadLength;
       const behind = (atStart: boolean): number => {
         const zebra = crossings.get(zebraEnd(e, atStart));
-        if (zebra?.junction !== true) {
+        if (zebra === undefined) {
           return PORT_INSET;
         }
         const far = atStart ? zebra.s + zebraDepth / 2 - start : end - (zebra.s - zebraDepth / 2);
         return Math.max(PORT_INSET, far + ZEBRA_STOP_GAP);
       };
-      const insetA = Math.min(behind(true), (end - start) / 4);
-      const insetB = Math.min(behind(false), (end - start) / 4);
+      // A short street keeps half its length for lanes, unless that would put them on a crossing.
+      const inset = (atStart: boolean): number =>
+        crossings.has(zebraEnd(e, atStart))
+          ? behind(atStart)
+          : Math.min(behind(atStart), (end - start) / 4);
+      const insetA = inset(true);
+      const insetB = inset(false);
       this.roadLength[e] = snap(roadLength);
       this.streetStart[e] = snap(start);
       this.streetEnd[e] = snap(end);
       this.laneStart[e] = snap(start + insetA);
       this.laneEnd[e] = snap(Math.max(start + insetA, end - insetB));
+      for (const atStart of [true, false]) {
+        const arm = atStart ? 2 * e : 2 * e + 1;
+        const zebra = crossings.get(zebraEnd(e, atStart));
+        const mid = zebra === undefined ? (atStart ? start : roadLength - end) : 0;
+        const centre = zebra === undefined ? mid : atStart ? zebra.s : roadLength - zebra.s;
+        const half = zebra === undefined ? PLAIN_CROSSING / 2 : zebraDepth / 2;
+        this.crossNear[arm] = snap(Math.max(0, centre - half));
+        this.crossFar[arm] = snap(centre + half);
+        this.laneFromNode[arm] = atStart
+          ? (this.laneStart[e] ?? 0)
+          : roadLength - (this.laneEnd[e] ?? 0);
+      }
       for (const row of street) {
         rows.push({ s: row.s, x: row.p.x, y: row.p.y, dx: row.dir.x, dy: row.dir.y });
       }
@@ -418,7 +448,9 @@ export class StreetLanes {
    * Where a vehicle is `along` metres into directed edge d: on the connector
    * in from `from` (left `leave` metres right of travel) while negative,
    * then on the lane, moving from `enter` to `exit` metres right of travel
-   * over the last LANE_CHANGE metres (core's laneAt).
+   * over the last LANE_CHANGE metres (core's laneAt). Further back than the
+   * connector is long, it is still on the end of `from`'s lane: a vehicle
+   * that has started through the junction but not yet reached it.
    */
   place(
     from: number,
@@ -430,6 +462,9 @@ export class StreetLanes {
   ): LanePlace {
     if (along < 0 && from >= 0 && from !== d) {
       const connector = this.connector(from, leave, d, enter);
+      if (along < -connector.length) {
+        return this.onLane(from, this.laneLength(from) + connector.length + along, leave);
+      }
       return this.onConnector(connector, connector.length + along, d);
     }
     const length = this.laneLength(d);

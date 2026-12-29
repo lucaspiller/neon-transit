@@ -2,6 +2,7 @@ import type { City, StreetKind } from '@neon-transit/core';
 import { cityRoads, PAVEMENT_CENTRE, StreetFlag } from '@neon-transit/core';
 import { end as zebraEnd, zebras } from '@neon-transit/roadlab/zebras.ts';
 import type { StreetLanes } from './lanes.ts';
+import { NO_ZEBRA_TIME, ZEBRA_TIME } from './tuning.ts';
 
 /**
  * Where walkers are drawn: along the middle of a pavement, and through a
@@ -14,9 +15,11 @@ import type { StreetLanes } from './lanes.ts';
  * round the node the way that crosses fewer arms.
  *
  * Arms are named by the directed edge leaving the node along them. A side
- * is +1 right of that way out, -1 left of it. Walkers keep to one side of
- * the street from one node with crossings to the next (see Simulation), so
- * they only change sides on a zebra.
+ * is +1 right of that way out, -1 left of it. Walkers only cross an arm on
+ * its zebra, or round the end of a dead end: their routes go over
+ * pavements, a directed edge and a side (see walk-routes.ts), and `turn`
+ * prices getting round a node so that crossing anywhere else costs
+ * NO_ZEBRA_TIME.
  */
 
 /**
@@ -44,8 +47,17 @@ export class Walkways {
   readonly apexY: Float64Array;
   /** Per directed edge out of a node: metres from the node along its street where walkers cross it. */
   private readonly ringZ: Float64Array;
-  /** Per node: 1 where walkers may change sides: a junction, a dead end, or a point with a zebra. */
-  readonly crossing: Uint8Array;
+  /** Per arm (same index as `arms`): 1 where walkers cross it on a zebra or round a dead end. */
+  readonly crossable: Uint8Array;
+  /** Per directed edge: its index among its tail node's arms, -1 where it isn't one. */
+  readonly armIndex: Int32Array;
+  /**
+   * Per node, CSR into `turn`: (2k)² entries for its k arms. Seconds to get
+   * round it from arm i side si to arm j side sj are at
+   * [(2i + bi) * 2k + 2j + bj], where b is 1 for side -1.
+   */
+  readonly turnStart: Int32Array;
+  readonly turn: Float32Array;
 
   constructor(city: City, lanes: StreetLanes) {
     this.city = city;
@@ -106,23 +118,80 @@ export class Walkways {
     }
 
     this.ringZ = new Float64Array(2 * m);
-    this.crossing = new Uint8Array(n);
     for (let e = 0; e < m; e++) {
       const length = lanes.roadLength[e] ?? 0;
       for (const atStart of [true, false]) {
         const zebra = byEnd.get(zebraEnd(e, atStart));
         const s = zebra?.s ?? (atStart ? lanes.streetStart[e] : lanes.streetEnd[e]) ?? 0;
         this.ringZ[atStart ? 2 * e : 2 * e + 1] = atStart ? s : length - s;
-        if (zebra !== undefined) {
-          this.crossing[zebra.node] = 1;
+      }
+    }
+
+    this.crossable = new Uint8Array(total);
+    this.armIndex = new Int32Array(2 * m).fill(-1);
+    this.turnStart = new Int32Array(n + 1);
+    for (let v = 0; v < n; v++) {
+      const base = this.armStart[v] ?? 0;
+      const count = (this.armStart[v + 1] ?? 0) - base;
+      for (let i = 0; i < count; i++) {
+        const d = this.arms[base + i] ?? 0;
+        this.armIndex[d] = i;
+        const zebra = byEnd.get(zebraEnd(d >> 1, (d & 1) === 0));
+        // A zebra on this arm at this node (a mid-block one sits at its own node).
+        const here = zebra?.node === v;
+        this.crossable[base + i] = here || count === 1 ? 1 : 0;
+      }
+      this.turnStart[v + 1] = (this.turnStart[v] ?? 0) + 4 * count * count;
+    }
+    this.turn = new Float32Array(this.turnStart[n] ?? 0);
+    for (let v = 0; v < n; v++) {
+      const base = this.armStart[v] ?? 0;
+      const count = (this.armStart[v + 1] ?? 0) - base;
+      const at = this.turnStart[v] ?? 0;
+      for (let from = 0; from < 2 * count; from++) {
+        for (let to = 0; to < 2 * count; to++) {
+          const side = (k: number): number => ((k & 1) === 1 ? -1 : 1);
+          this.turn[at + from * 2 * count + to] = this.plan(
+            base,
+            count,
+            from >> 1,
+            side(from),
+            to >> 1,
+            side(to),
+          ).cost;
         }
       }
     }
-    for (let v = 0; v < n; v++) {
-      if ((this.armStart[v + 1] ?? 0) - (this.armStart[v] ?? 0) !== 2) {
-        this.crossing[v] = 1;
-      }
+  }
+
+  /**
+   * The way round a node, its arms from `base` in `arms`, from arm `at` on
+   * side `side` to arm `goal` on side `goalSide`: +1 by rising arm index,
+   * -1 the other way, whichever costs less (crossing fewer arms, and only
+   * on zebras where it can); and its seconds.
+   */
+  private plan(
+    base: number,
+    count: number,
+    at: number,
+    side: number,
+    goal: number,
+    goalSide: number,
+  ): { way: number; cost: number } {
+    // Corner c runs from arm c (side +1) to arm c + 1 (side -1).
+    const from = side > 0 ? at : (at - 1 + count) % count;
+    const to = goalSide > 0 ? goal : (goal - 1 + count) % count;
+    const price = (i: number): number =>
+      this.crossable[base + i] === 1 ? ZEBRA_TIME : NO_ZEBRA_TIME;
+    let ahead = 0;
+    for (let k = 0; k < (to - from + count) % count; k++) {
+      ahead += price((from + k + 1) % count);
     }
+    let back = 0;
+    for (let k = 0; k < (from - to + count) % count; k++) {
+      back += price((from - k + count) % count);
+    }
+    return ahead <= back ? { way: 1, cost: ahead } : { way: -1, cost: back };
   }
 
   /**
@@ -175,6 +244,7 @@ export class Walkways {
     const to = cornerOf(target, goalSide);
     const ahead = (to - from + count) % count;
     const back = (from - to + count) % count;
+    const way = this.plan(base, count, at, side, target, goalSide).way;
     const go = (i: number, s: number): void => {
       if (i === at && s === atSide) return;
       if (i !== at) {
@@ -197,7 +267,7 @@ export class Walkways {
       at = i;
       atSide = s;
     };
-    if (ahead <= back) {
+    if (way > 0) {
       for (let k = 0; k < ahead; k++) {
         const i = (from + k + 1) % count;
         go(i, -1);

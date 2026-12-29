@@ -1,17 +1,27 @@
+import type { StreetLanes } from './lanes.ts';
+import { ZEBRA_STOP_GAP } from './lanes.ts';
+
 /**
  * Who has the pedestrian crossings. Every place walkers cross a street at a
  * node (a zebra, or where the street starts when it has none) is a crossing
  * where vehicles give way: a walker walks to the kerb, stops, and steps out
- * once no vehicle is driving over it; a vehicle at its stop line waits while
- * anyone stands at the kerb of, or is still to clear, the half of a crossing
- * its way through the node passes.
+ * once no vehicle is on it or committed to it; a vehicle waits, its front
+ * short of the crossing, while anyone stands at the kerb of, or is still to
+ * clear, the half of it the vehicle would drive over.
  *
  * Crossings are named as Walkways' arms: by the directed edge leaving the
  * node along the street crossed. Each has two halves, as traffic keeps
  * right: `out` over the lanes leaving the node along the arm, `in` over
  * the lanes coming in on it. A vehicle going from directed edge d to n
- * through their node passes the `in` half of arm d ^ 1 and the `out` half
- * of arm n.
+ * through their node passes the `in` half of arm d ^ 1 first, at its stop
+ * line (the gate), then the `out` half of arm n, inside the junction (the
+ * wait), so a turning vehicle gives way to walkers on the street it turns
+ * into once it gets there, as a driver who can see them would.
+ *
+ * Vehicles start through the junction at the gate: from then on they are
+ * on n, `along` counting up from minus the connector and what is left of
+ * d's lane (see StreetLanes.place). A body is how far a vehicle reaches
+ * ahead of and behind the spot `along` names.
  *
  * A walker's hold on a crossing is `4 * arm + halves`, halves a bit mask
  * of Half (never 0, so 0 is none): both from the kerb to the middle, then
@@ -22,15 +32,22 @@
  */
 export const Half = { in: 1, out: 2 } as const;
 
+export interface Body {
+  readonly front: number;
+  readonly back: number;
+}
+
 export class Crossings {
+  private readonly lanes: StreetLanes;
   /** Per arm and half (2 * arm + 0 for in, + 1 for out): walkers holding it. */
   private readonly walkers: Int32Array;
-  /** Per arm: vehicles on a connector through the node that passes over it. */
+  /** Per arm: vehicles on it, or committed to it. */
   private readonly driving: Int32Array;
 
-  constructor(directedEdges: number) {
-    this.walkers = new Int32Array(2 * directedEdges);
-    this.driving = new Int32Array(directedEdges);
+  constructor(lanes: StreetLanes) {
+    this.lanes = lanes;
+    this.walkers = new Int32Array(4 * lanes.edgeCount);
+    this.driving = new Int32Array(2 * lanes.edgeCount);
   }
 
   clear(): void {
@@ -52,20 +69,121 @@ export class Crossings {
     }
   }
 
-  /** Whether a vehicle at the end of d must wait before going on to n. */
-  blocked(d: number, n: number): boolean {
-    return d >= 0 && ((this.walkers[2 * (d ^ 1)] ?? 0) > 0 || (this.walkers[2 * n + 1] ?? 0) > 0);
+  /** Where on d's lane a vehicle stops, its front at the stop line, before going through the junction. */
+  gate(d: number, body: Body): number {
+    return Math.max(0, this.lanes.laneLength(d) - body.front);
   }
 
-  /** A vehicle starts through the node from d to n. */
-  enter(d: number, n: number): void {
+  /** Where on n (negative: in the junction) a vehicle come through the junction waits for n's crossing. */
+  waitAt(n: number, body: Body): number {
+    const lanes = this.lanes;
+    return (lanes.crossNear[n] ?? 0) - ZEBRA_STOP_GAP - body.front - (lanes.laneFromNode[n] ?? 0);
+  }
+
+  /**
+   * Whether a vehicle starting through the junction onto n at `along` can
+   * wait inside it for n's crossing; when it can't (a small junction, or a
+   * short lane) it gives way to both crossings at the gate.
+   */
+  waitsInside(n: number, along: number, body: Body): boolean {
+    const wait = this.waitAt(n, body);
+    return along < wait && wait < this.gate(n, body);
+  }
+
+  /** Whether walkers hold the half of arm d ^ 1 a vehicle leaving d crosses. */
+  blockedIn(d: number): boolean {
+    return d >= 0 && (this.walkers[2 * (d ^ 1)] ?? 0) > 0;
+  }
+
+  /** Whether walkers hold the half of arm n a vehicle going onto n crosses. */
+  blockedOut(n: number): boolean {
+    return (this.walkers[2 * n + 1] ?? 0) > 0;
+  }
+
+  /** A vehicle is on or committed to arm `arm` from now. */
+  drive(arm: number): void {
+    this.driving[arm] = (this.driving[arm] ?? 0) + 1;
+  }
+
+  /**
+   * Which crossings a vehicle `along` metres onto n, come through the
+   * junction from d over a connector `connector` metres long, is on or
+   * committed to: bit Half.in for arm d ^ 1, Half.out for arm n.
+   */
+  over(d: number, n: number, along: number, connector: number, body: Body): number {
+    const lanes = this.lanes;
+    let bits = 0;
     if (d >= 0) {
-      this.driving[d ^ 1] = (this.driving[d ^ 1] ?? 0) + 1;
-      this.driving[n] = (this.driving[n] ?? 0) + 1;
+      const arm = d ^ 1;
+      const past = along + connector;
+      const lane = lanes.laneFromNode[arm] ?? 0;
+      // Committed to d's crossing from the gate on, until its back is over it.
+      if (lane - past + body.back > (lanes.crossNear[arm] ?? 0)) {
+        bits |= Half.in;
+      }
+      // Committed to n's crossing once past the wait, until its back is over it.
+      const behind = (lanes.laneFromNode[n] ?? 0) + along - body.back;
+      if (along > this.waitAt(n, body) && behind < (lanes.crossFar[n] ?? 0)) {
+        bits |= Half.out;
+      }
+    }
+    return bits;
+  }
+
+  /** Whether a vehicle `along` metres onto n may be on or committed to a crossing, before working out its connector. */
+  near(d: number, n: number, along: number, body: Body): boolean {
+    const lanes = this.lanes;
+    const reach = Math.max(
+      (lanes.crossFar[n] ?? 0) - (lanes.laneFromNode[n] ?? 0),
+      (lanes.laneFromNode[d ^ 1] ?? 0) - (lanes.crossNear[d ^ 1] ?? 0),
+    );
+    return along - body.back < reach;
+  }
+
+  /** Counts a vehicle into the crossings it is on or committed to (see over). */
+  occupy(d: number, n: number, along: number, connector: number, body: Body): void {
+    const bits = this.over(d, n, along, connector, body);
+    if ((bits & Half.in) !== 0) {
+      this.drive(d ^ 1);
+    }
+    if ((bits & Half.out) !== 0) {
+      this.drive(n);
     }
   }
 
-  /** Whether a walker at arm's kerb may step out: nothing is driving over it. */
+  /**
+   * Where to draw a queued vehicle `along` metres onto n, come from d over
+   * a connector `connector` metres long, so its body stays off the
+   * crossings of n and d: moved back behind any it would stand on. The
+   * model counts the cars on a street, so a queue longer than its lane
+   * runs back past them into the junction.
+   */
+  clearOf(d: number, n: number, along: number, connector: number, body: Body): number {
+    const lanes = this.lanes;
+    const x = (lanes.laneFromNode[n] ?? 0) + along;
+    let out = along;
+    if (
+      x + body.front > (lanes.crossNear[n] ?? 0) - ZEBRA_STOP_GAP &&
+      x - body.back < (lanes.crossFar[n] ?? 0) + ZEBRA_STOP_GAP
+    ) {
+      out = this.waitAt(n, body);
+    }
+    if (d < 0 || d === n) {
+      return out;
+    }
+    const arm = d ^ 1;
+    const y = (lanes.laneFromNode[arm] ?? 0) - out - connector;
+    if (
+      y - body.front < (lanes.crossFar[arm] ?? 0) + ZEBRA_STOP_GAP &&
+      y + body.back > (lanes.crossNear[arm] ?? 0) - ZEBRA_STOP_GAP
+    ) {
+      const clear = (lanes.crossFar[arm] ?? 0) + ZEBRA_STOP_GAP + body.front;
+      out = (lanes.laneFromNode[arm] ?? 0) - clear - connector;
+    }
+    return out;
+  }
+
+  /** Whether a walker at arm's kerb may step out: no vehicle is on it or committed to it. */
   free(arm: number): boolean {
     return (this.driving[arm] ?? 0) === 0;
   }

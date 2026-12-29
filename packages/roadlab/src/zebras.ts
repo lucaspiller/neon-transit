@@ -10,10 +10,18 @@ import type { Network } from './network.ts';
 
 /** Metres of road a crossing covers, along the road. */
 export const zebraDepth = 3;
-/** Metres from a junction's mouth (the end of its corners) to the near edge of its crossing. */
-const mouthGap = 1;
+/** Metres from a junction's mouth (the end of its corners) to the near edge of its crossing: a car's length, so one turning in waits for walkers clear of the junction. */
+const mouthGap = 5;
 /** From the mouth to the crossing's centre line. */
 const zebraInset = mouthGap + zebraDepth / 2;
+/**
+ * Clear road between the crossings at a street's two junctions: 10 m, the
+ * Swedish no-stopping distance before a crossing, for each of them. Closer,
+ * the street keeps one, at its busier junction...
+ */
+const between = 30;
+/** ...and with less room than this between the junctions' mouths, none: walkers cross at the mouths. */
+const shortest = 20;
 /** Between crossings along a run with no junctions: about this far... */
 export const spacing = 75;
 /** ...and no closer than this. Past `widest` a node anywhere further on does. */
@@ -81,6 +89,12 @@ export function zebras(graph: Network, layout: Layout): Zebras {
   };
 
   // Junction arms.
+  const meeting = graph.nodes.map((): number[] => []);
+  graph.roads.forEach((road, id) => {
+    if (!walkable(id)) return;
+    required(meeting[road.a]).push(id);
+    if (road.b !== road.a) required(meeting[road.b]).push(id);
+  });
   graph.roads.forEach((road, id) => {
     if (!walkable(id)) return;
     const street = required(layout.streets[id]);
@@ -88,12 +102,12 @@ export function zebras(graph: Network, layout: Layout): Zebras {
     const room = to - from;
     const atA = street.fromJunction;
     const atB = street.toJunction;
-    if (atA && atB && room < 2 * (zebraInset + zebraDepth / 2) + 2) {
-      // Too short for two: one in the middle serves both junctions.
-      if (room >= zebraDepth + 2) {
-        const zebra = place(id, (from + to) / 2, road.a, true);
-        byEnd.set(end(id, true), zebra);
-        byEnd.set(end(id, false), zebra);
+    if (atA && atB && room < 2 * (zebraInset + zebraDepth / 2) + between) {
+      // Too short for two: one at the junction more roads meet at, if there is room for any.
+      if (room >= shortest) {
+        const busier = required(meeting[road.b]).length > required(meeting[road.a]).length;
+        if (busier) byEnd.set(end(id, false), place(id, to - zebraInset, road.b, true));
+        else byEnd.set(end(id, true), place(id, from + zebraInset, road.a, true));
       }
       return;
     }
@@ -106,12 +120,6 @@ export function zebras(graph: Network, layout: Layout): Zebras {
   });
 
   // Runs between junctions: chains of roads through nodes where exactly 2 walkable roads meet.
-  const meeting = graph.nodes.map((): number[] => []);
-  graph.roads.forEach((road, id) => {
-    if (!walkable(id)) return;
-    required(meeting[road.a]).push(id);
-    if (road.b !== road.a) required(meeting[road.b]).push(id);
-  });
   const through = (node: number): boolean => required(meeting[node]).length === 2;
   const seen = new Set<number>();
   const run = (startNode: number, first: number): void => {
@@ -159,7 +167,7 @@ export function zebras(graph: Network, layout: Layout): Zebras {
     }
 
     // A node can take a crossing if the road on one side has room just past it, off any bridge.
-    function sides(i: number): { road: number; start: boolean; room: number }[] {
+    function sides(i: number): { road: number; start: boolean; room: number; fits: boolean }[] {
       const into = required(steps[i]);
       const out = required(steps[i + 1]);
       const node = into.to;
@@ -169,7 +177,11 @@ export function zebras(graph: Network, layout: Layout): Zebras {
       ].map(({ road, start }) => {
         const { from, to } = span(road);
         const taken = byEnd.has(end(road, !start)) ? zebraInset + zebraDepth : 0;
-        return { road, start, room: to - from - taken };
+        const room = to - from - taken;
+        // Clear of a crossing at the road's far end by `between`.
+        const fits =
+          taken > 0 ? room >= zebraInset + between : room >= zebraInset + zebraDepth / 2 + 2;
+        return { road, start, room, fits };
       });
     }
     function open(i: number): boolean {
@@ -177,7 +189,7 @@ export function zebras(graph: Network, layout: Layout): Zebras {
       if ((graph.nodes[node]?.h ?? 0) > 0) return false;
       const both = sides(i);
       if (both.some(({ road }) => graph.roads[road]?.bridge === true)) return false;
-      return both.some(({ room }) => room >= zebraInset + zebraDepth / 2 + 2);
+      return both.some(({ fits }) => fits);
     }
     function turn(i: number): number {
       const into = required(steps[i]);
@@ -195,7 +207,7 @@ export function zebras(graph: Network, layout: Layout): Zebras {
       const node = required(steps[i]).to;
       // On the side with more road to spare: the straight just past the node's bend.
       const [a, b] = sides(i) as [ReturnType<typeof sides>[0], ReturnType<typeof sides>[0]];
-      const side = b.room > a.room ? b : a;
+      const side = b.fits && (!a.fits || b.room > a.room) ? b : a;
       const { from, to } = span(side.road);
       const s = side.start ? from + zebraInset : to - zebraInset;
       byEnd.set(end(side.road, side.start), place(side.road, s, node, false));

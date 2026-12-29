@@ -37,6 +37,8 @@ export interface Road {
   b: number;
   curve: Curve;
   type: RoadType;
+  // A deck over water or a valley: no pedestrian crossing is placed on it between junctions.
+  bridge?: boolean;
 }
 export interface TramLane {
   road: number;

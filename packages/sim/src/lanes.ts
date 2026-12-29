@@ -2,6 +2,7 @@ import type { City } from '@neon-transit/core';
 import { cityRoads, LANE_CHANGE, laneAt } from '@neon-transit/core';
 import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
 import { isReservationLane, laneOffset, types } from '@neon-transit/roadlab/network.ts';
+import { end as zebraEnd, zebraDepth, zebras } from '@neon-transit/roadlab/zebras.ts';
 
 /**
  * Where vehicles drive, from the city's Road Lab layout: each street's lanes
@@ -50,6 +51,8 @@ export interface LaneTurn {
 
 /** Lane links' ports sit this far in from a street's ends, or a quarter of it when short (as lanes.ts). */
 const PORT_INSET = 2.4;
+/** Where a junction's pedestrian crossing spans the street, the lane stops this far short of it. */
+const ZEBRA_STOP_GAP = 1;
 /** Points on a connector. */
 const CONNECTOR_STEPS = 12;
 const NO_CONNECTOR: Connector = {
@@ -78,6 +81,9 @@ export class StreetLanes {
   /** Per street edge: metres from its `from` node, along the road, where the lanes start and end. */
   readonly laneStart: Float64Array;
   readonly laneEnd: Float64Array;
+  /** Per street edge: metres from its `from` node where the street proper starts and ends, junctions and bends trimmed. */
+  readonly streetStart: Float64Array;
+  readonly streetEnd: Float64Array;
   /** Per street edge, CSR: the trimmed street's rows, in Road Lab space. */
   private readonly rowStart: Int32Array;
   private readonly rowS: Float64Array;
@@ -100,19 +106,34 @@ export class StreetLanes {
     this.roadLength = new Float64Array(m);
     this.laneStart = new Float64Array(m);
     this.laneEnd = new Float64Array(m);
+    this.streetStart = new Float64Array(m);
+    this.streetEnd = new Float64Array(m);
     this.rowStart = new Int32Array(m + 1);
     this.rankStart = new Int32Array(2 * m + 1);
     const rows: { s: number; x: number; y: number; dx: number; dy: number }[] = [];
     const rights: number[] = [];
+    // Cars wait behind a junction's pedestrian crossing, not on it.
+    const crossings = zebras(network, layout).byEnd;
     for (let e = 0; e < m; e++) {
       const street = layout.streets[e]?.rows ?? [];
       const roadLength = layout.samples[e]?.at(-1)?.s ?? 0;
       const start = street[0]?.s ?? 0;
       const end = street.at(-1)?.s ?? roadLength;
-      const inset = Math.min(PORT_INSET, (end - start) / 4);
+      const behind = (atStart: boolean): number => {
+        const zebra = crossings.get(zebraEnd(e, atStart));
+        if (zebra === undefined || !zebra.junction) {
+          return PORT_INSET;
+        }
+        const far = atStart ? zebra.s + zebraDepth / 2 - start : end - (zebra.s - zebraDepth / 2);
+        return Math.max(PORT_INSET, far + ZEBRA_STOP_GAP);
+      };
+      const insetA = Math.min(behind(true), (end - start) / 4);
+      const insetB = Math.min(behind(false), (end - start) / 4);
       this.roadLength[e] = snap(roadLength);
-      this.laneStart[e] = snap(start + inset);
-      this.laneEnd[e] = snap(Math.max(start + inset, end - inset));
+      this.streetStart[e] = snap(start);
+      this.streetEnd[e] = snap(end);
+      this.laneStart[e] = snap(start + insetA);
+      this.laneEnd[e] = snap(Math.max(start + insetA, end - insetB));
       for (const row of street) {
         rows.push({ s: row.s, x: row.p.x, y: row.p.y, dx: row.dir.x, dy: row.dir.y });
       }
@@ -284,6 +305,30 @@ export class StreetLanes {
       edge: e,
       t: length > 0 ? Math.min(Math.max(s / length, 0), 1) : 0,
     };
+  }
+
+  /**
+   * The spot `s` metres along street e from its `from` node, `right` metres right of from → to.
+   * Past the street's trimmed ends it carries on straight, as onLane does.
+   */
+  atS(e: number, s: number, right: number): LanePlace {
+    return this.onLane(2 * e, s - (this.laneStart[e] ?? 0), right);
+  }
+
+  /** Metres along street e of its trimmed rows between `s0` and `s1`, exclusive, in order from s0. */
+  rowsBetween(e: number, s0: number, s1: number): number[] {
+    const out: number[] = [];
+    const first = this.rowStart[e] ?? 0;
+    const last = this.rowStart[e + 1] ?? 0;
+    const lo = Math.min(s0, s1);
+    const hi = Math.max(s0, s1);
+    for (let i = first; i < last; i++) {
+      const s = this.rowS[i] ?? 0;
+      if (s > lo && s < hi) {
+        out.push(s);
+      }
+    }
+    return s0 <= s1 ? out : out.reverse();
   }
 
   /** The spot on street e's centre line at share `t` of it from `from` to `to`, facing that way. */

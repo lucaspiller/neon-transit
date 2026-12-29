@@ -4,7 +4,7 @@ import type { Point } from '@neon-transit/roadlab/math.ts';
 import type { Network, Road } from '@neon-transit/roadlab/network.ts';
 import type { Terrain as RoadTerrain } from '@neon-transit/roadlab/terrain.ts';
 import type { City, StreetKind } from './city.ts';
-import { ROAD_TYPE, SEA_LEVEL } from './city.ts';
+import { ROAD_TYPE, SEA_LEVEL, StreetFlag } from './city.ts';
 
 /**
  * The city's streets as a Road Lab network: one road per street edge, numbered the same, and one
@@ -40,6 +40,7 @@ export function streetNetwork(
     readonly from: ArrayLike<number>;
     readonly to: ArrayLike<number>;
     readonly kind: ArrayLike<number>;
+    readonly flags?: ArrayLike<number>;
   },
   terrain: RoadTerrain | undefined,
 ): Network {
@@ -54,6 +55,7 @@ export function streetNetwork(
       b,
       type: ROAD_TYPE[(edges.kind[e] ?? 0) as StreetKind],
       curve: [p, { x: p.x + third.x, y: p.y + third.y }, { x: q.x - third.x, y: q.y - third.y }, q],
+      ...(((edges.flags?.[e] ?? 0) & StreetFlag.bridge) !== 0 && { bridge: true }),
     };
   });
   return { nodes: points, roads, tramLanes: [], tramLinks: [], ...(terrain && { terrain }) };

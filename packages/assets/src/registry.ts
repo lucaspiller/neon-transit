@@ -1,4 +1,5 @@
 import type { AssetBuild } from './kit/build.ts';
+import { atDetail, KIT_DETAILS } from './kit/detail.ts';
 import { fittedGenerator } from './generators/building.ts';
 import { bus } from './generators/bus.ts';
 import { car, CAR_DETAILS, CAR_TYPES } from './generators/car.ts';
@@ -60,12 +61,16 @@ function carBuild(seed: number, options?: GenerateOptions): AssetBuild {
   });
 }
 
+/** Buildings and lamps: modelled in full, but the city builds every one at low detail. */
+const CITY_LOW = { details: KIT_DETAILS, detail: 'low' } as const;
+
 export const GENERATORS: readonly AssetGenerator[] = [
   {
     name: 'tenement',
     kind: 'fitted',
     summary: 'Old-core tenement: narrow, mansard roof, shop below',
     front: 25,
+    ...CITY_LOW,
     generate: fittedGenerator(sampleTenement, tenement),
   },
   {
@@ -73,6 +78,7 @@ export const GENERATORS: readonly AssetGenerator[] = [
     kind: 'fitted',
     summary: 'Later-quarter mid-rise: concrete, balconies, roof plant',
     front: 25,
+    ...CITY_LOW,
     generate: fittedGenerator(sampleMidrise, midrise),
   },
   {
@@ -80,6 +86,7 @@ export const GENERATORS: readonly AssetGenerator[] = [
     kind: 'fitted',
     summary: 'Business-district tower: curtain wall, set-backs, lit crown',
     front: 25,
+    ...CITY_LOW,
     generate: fittedGenerator(sampleTower, tower),
   },
   {
@@ -87,6 +94,7 @@ export const GENERATORS: readonly AssetGenerator[] = [
     kind: 'fitted',
     summary: 'Outskirts house: 1 to 3 floors, hipped roof, porch lamp',
     front: 25,
+    ...CITY_LOW,
     generate: fittedGenerator(sampleHouse, house),
   },
   {
@@ -94,6 +102,7 @@ export const GENERATORS: readonly AssetGenerator[] = [
     kind: 'fitted',
     summary: 'Industrial shed: high windows, loading doors, skylights',
     front: 25,
+    ...CITY_LOW,
     generate: fittedGenerator(sampleShed, shed),
   },
   {
@@ -128,10 +137,13 @@ export const GENERATORS: readonly AssetGenerator[] = [
     summary: 'Street lamp: lantern, single or double arm',
     front: 70,
     variants: LAMP_STYLES,
+    ...CITY_LOW,
     generate: (seed, options) =>
-      streetLamp(
-        seed,
-        LAMP_STYLES.find((style) => style === options?.variant),
+      atDetail(options?.detail, () =>
+        streetLamp(
+          seed,
+          LAMP_STYLES.find((style) => style === options?.variant),
+        ),
       ),
   },
 ];

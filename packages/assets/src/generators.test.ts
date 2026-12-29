@@ -64,7 +64,7 @@ describe.each(LEVELS)('%s', (name, generate, generator: AssetGenerator) => {
     const [low, high] = HEIGHT[generator.name] ?? [0, 0];
     for (const seed of SEEDS) {
       const build = generate(seed);
-      expect(triangleCount(build)).toBeLessThan(BUDGET[name] ?? 0);
+      expect(triangleCount(build)).toBeLessThan(BUDGET[name] ?? BUDGET[generator.name] ?? 0);
       expect(height(build)).toBeGreaterThan(low);
       expect(height(build)).toBeLessThan(high);
     }

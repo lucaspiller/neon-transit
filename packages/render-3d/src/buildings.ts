@@ -15,7 +15,7 @@ export const TILE_SIZE = 300;
  * costs 1.6 times medium, so it is built later, only for the tiles near the
  * camera (FullTiles).
  */
-export const TILE_DETAILS: readonly Detail[] = ['medium', 'low'];
+export const TILE_DETAILS: readonly Detail[] = ['medium', 'low', 'lowest'];
 
 /** Every building whose footprint centre falls in one square of the city. */
 export interface BuildingTile {

@@ -1,11 +1,11 @@
 import type { AssetBuild } from './kit/build.ts';
-import { atDetail, DETAILS } from './kit/detail.ts';
+import { atDetail, DETAIL_FROM, DETAILS } from './kit/detail.ts';
 import { fittedGenerator } from './generators/building.ts';
 import { bus } from './generators/bus.ts';
 import { car, CAR_DETAILS, CAR_TYPES } from './generators/car.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
-import { LAMP_STYLES, streetLamp } from './generators/lamp.ts';
+import { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
 import { busStop } from './generators/stop.ts';
 import { tram } from './generators/tram.ts';
@@ -66,7 +66,7 @@ function carBuild(seed: number, options?: GenerateOptions): AssetBuild {
  * Buildings: modelled in full. The city builds medium and low and picks per
  * 300 m tile by the camera's distance to it (the tile's nearest building).
  */
-const CITY_BUILDING = { details: DETAILS, detail: 'medium', detailFrom: [0, 100, 400] } as const;
+const CITY_BUILDING = { details: DETAILS, detail: 'medium', detailFrom: DETAIL_FROM } as const;
 
 export const GENERATORS: readonly AssetGenerator[] = [
   {
@@ -148,18 +148,19 @@ export const GENERATORS: readonly AssetGenerator[] = [
     summary: 'Street lamp: lantern, single or double arm',
     front: 70,
     variants: LAMP_STYLES,
-    details: DETAILS,
+    details: LAMP_DETAILS,
     detail: 'medium',
-    // Where the city switches: twice the cars' distances, as lamps stand tall and
-    // their changes show further off. Picked by eye in the city.
-    detailFrom: [0, 80, 240],
+    detailFrom: LAMP_DETAIL_FROM,
     generate: (seed, options) =>
-      atDetail(options?.detail, () =>
-        streetLamp(
-          seed,
-          LAMP_STYLES.find((style) => style === options?.variant),
-          options?.detail === 'low',
-        ),
+      atDetail(
+        options?.detail,
+        () =>
+          streetLamp(
+            seed,
+            LAMP_STYLES.find((style) => style === options?.variant),
+            options?.detail === 'low',
+          ),
+        LAMP_DETAIL_FROM,
       ),
   },
 ];

@@ -14,6 +14,14 @@ export type LampStyle = (typeof LAMP_STYLES)[number];
  * A street lamp standing at the origin, its arm reaching toward +y (the
  * road). Old-core lanterns are sodium amber, modern arms mostly cold LED.
  */
+/** A lamp's levels: full, medium and low (boxes). Too thin for a lowest. */
+export const LAMP_DETAILS = ['full', 'medium', 'low'] as const;
+/**
+ * Where the city switches: twice the cars' distances, as lamps stand tall and
+ * their changes show further off. Picked by eye in the city.
+ */
+export const LAMP_DETAIL_FROM: readonly number[] = [0, 80, 240];
+
 export function streetLamp(seed: number, only?: LampStyle, far = false): AssetBuild {
   const random = new Random(seed);
   // Picked even when forced, so a seed gives the same lamp either way.

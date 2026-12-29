@@ -1,6 +1,6 @@
 import { ShapeUtils, Vector2 } from 'three';
 import type { Paint, Vec3, Vec4 } from './mesh.ts';
-import { isReducedDetail, sides } from './detail.ts';
+import { isReducedDetail, shows, showsFace, sides } from './detail.ts';
 import { MeshData } from './mesh.ts';
 import type { Polygon, Vec2 } from './polygon.ts';
 import { ccw, edgeLength, inset, rect } from './polygon.ts';
@@ -108,7 +108,7 @@ export function extrude(
 ): MeshData {
   const shape = ccw(polygon);
   const low = isReducedDetail();
-  const b = low ? 0 : Math.min(options.bevel ?? 0, height / 2);
+  const b = shows(options.bevel ?? 0) ? Math.min(options.bevel ?? 0, height / 2) : 0;
   const rings: Ring[] = [];
   if (b > 0 && options.bevelBottom === true) {
     rings.push({ polygon: inset(shape, b), z: 0 }, { polygon: shape, z: b });
@@ -130,7 +130,44 @@ export function extrude(
 
 /** A box w (x) by d (y) by h (z), centred on x and y, base at z = 0. */
 export function box(w: number, d: number, h: number, paint: Paint, bevel = 0): MeshData {
+  const whole = showsFace(w, h) && showsFace(d, h) && showsFace(w, d);
+  if (!whole && isReducedDetail() && !(bevel > 0 && shows(bevel))) {
+    return thinBox(w, d, h, paint);
+  }
   return extrude(rect(w, d), h, paint, { bevel, bevelBottom: bevel > 0 });
+}
+
+/**
+ * A box without the faces too thin to see at this level: a plate keeps just
+ * its two big faces, a slab its top. Never the bottom. Not a solid, as it is
+ * no longer closed.
+ */
+function thinBox(w: number, d: number, h: number, paint: Paint): MeshData {
+  const mesh = new MeshData();
+  const x = w / 2;
+  const y = d / 2;
+  // The caller kept the part, so it keeps at least its biggest faces.
+  const none = !showsFace(w, h) && !showsFace(d, h) && !showsFace(w, d);
+  const biggest = Math.max(w * h, d * h, w * d);
+  const front = showsFace(w, h) || (none && w * h === biggest);
+  const side = showsFace(d, h) || (none && !front && d * h === biggest);
+  if (front) {
+    mesh.quad([-x, -y, 0], [x, -y, 0], [x, -y, h], [-x, -y, h], paint);
+    mesh.quad([x, y, 0], [-x, y, 0], [-x, y, h], [x, y, h], paint);
+  }
+  if (side) {
+    mesh.quad([x, -y, 0], [x, y, 0], [x, y, h], [x, -y, h], paint);
+    mesh.quad([-x, y, 0], [-x, -y, 0], [-x, -y, h], [-x, y, h], paint);
+  }
+  if (showsFace(w, d) || (none && !front && !side)) {
+    mesh.quad([-x, -y, h], [x, -y, h], [x, y, h], [-x, y, h], paint, [
+      [-x, -y],
+      [x, -y],
+      [x, y],
+      [-x, y],
+    ]);
+  }
+  return mesh;
 }
 
 /**
@@ -139,7 +176,7 @@ export function box(w: number, d: number, h: number, paint: Paint, bevel = 0): M
  */
 export function lathe(profile: readonly Vec2[], paint: Paint, wanted = 12): MeshData {
   const mesh = new MeshData();
-  const segments = sides(wanted);
+  const segments = sides(wanted, Math.max(...profile.map(([r]) => r)));
   for (let p = 0; p + 1 < profile.length; p++) {
     const [r0, z0] = profile[p] ?? [0, 0];
     const [r1, z1] = profile[p + 1] ?? [0, 0];
@@ -200,7 +237,7 @@ export function cylinder(r: number, h: number, paint: Paint, segments = 12, rTop
  */
 export function tube(path: readonly Vec3[], r: number, paint: Paint, wanted = 8): MeshData {
   const mesh = new MeshData();
-  const segments = sides(wanted);
+  const segments = sides(wanted, r);
   if (path.length < 2) {
     return mesh;
   }

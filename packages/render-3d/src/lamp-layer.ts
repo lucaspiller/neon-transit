@@ -4,6 +4,7 @@ import {
   createMaterials,
   findGenerator,
   HEX,
+  LAMP_DETAIL_FROM,
   light,
   MATERIALS,
   streetLamp,
@@ -30,8 +31,10 @@ const RESORT = 2;
 
 /** A lamp of one style and colour, its glass recoloured so one model serves every seed. */
 function lampModel(style: LampStyle, sodium: boolean, detail: string): AssetBuild {
-  const build = atDetail(detail, () =>
-    streetLamp(style === 'lantern' ? 3 : 7, style, detail === 'low'),
+  const build = atDetail(
+    detail,
+    () => streetLamp(style === 'lantern' ? 3 : 7, style, detail === 'low'),
+    LAMP_DETAIL_FROM,
   );
   const glow = build.parts.get('glow');
   if (glow !== undefined) {

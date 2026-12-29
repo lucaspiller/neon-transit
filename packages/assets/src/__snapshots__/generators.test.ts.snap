@@ -6,7 +6,7 @@ exports[`generator output is pinned, so an accidental change shows up 1`] = `
   "car": "c109723d",
   "car-high": "e445a483",
   "car-low": "d5ca2f9a",
-  "car-lowest": "2092c3f5",
+  "car-lowest": "264d7ccf",
   "house": "36ccb595",
   "lamp": "1ce8afa8",
   "midrise": "814e4063",

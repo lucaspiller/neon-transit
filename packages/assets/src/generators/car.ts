@@ -13,7 +13,7 @@ export type CarType = (typeof CAR_TYPES)[number];
 /**
  * How much of the shape is built. `standard` is what the city draws today;
  * `high` is for cars close to the camera, `low` (about 40 triangles) and
- * `lowest` (about 20) for cars far away.
+ * `lowest` (about 25) for cars far away.
  */
 export const CAR_DETAILS = ['high', 'standard', 'low', 'lowest'] as const;
 export type CarDetail = (typeof CAR_DETAILS)[number];
@@ -296,7 +296,9 @@ export function car(seed: number, options: CarOptions = {}): AssetBuild {
       role: number,
       facing: 1 | -1,
     ): void => {
-      if (bar || detail === 'lowest') {
+      // A pair even at the lowest detail: one bar instead saves four
+      // triangles but reads as another car when the detail level switches.
+      if (bar) {
         lamp(parts.glow, at, 0, z, w * 2 - 0.2, 0.07, color, role, facing);
       } else {
         for (const side of [-1, 1]) {

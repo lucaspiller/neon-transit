@@ -21,7 +21,7 @@ const BUDGET: Record<string, number> = {
   car: 300,
   'car-high': 1500,
   'car-low': 60,
-  'car-lowest': 32,
+  'car-lowest': 40,
   stop: 1000,
   lamp: 1500,
 };

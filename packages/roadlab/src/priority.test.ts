@@ -222,29 +222,18 @@ describe('give way lines', () => {
   const lines = giveWays(graph, result);
   const stem = graph.roads.findIndex((r) => r.type === 'lane' && r.curve[3].y === 55);
 
-  it('stand at the mouth of the yielding approach, before its crossing', () => {
+  it("stand only at the yielding approach's mouth, teeth on the driver's right", () => {
     // The stem starts at the junction (0, 0); traffic toward it drives b to a, way -1.
-    const toward = lines.filter((l) => l.road === stem && l.way === -1);
-    expect(toward.length).toBe(2);
-    const [mouth, crossing] = toward.sort((a, b) => a.from - b.from);
-    expect(required(crossing).from - required(mouth).to).toBeGreaterThan(5);
-  });
-
-  it("come before every crossing from both sides, teeth on the driver's right", () => {
-    const across = lines.filter((l) => l.road === stem && l.way === 1);
-    expect(across.length).toBe(1);
-    for (const line of lines) {
-      const r = required(graph.roads[line.road]);
-      const { p, dir } = atDistance(
-        r.curve,
-        required(result.samples[line.road]),
-        (line.from + line.to) / 2,
-      );
-      const right = { x: -dir.y * line.way, y: dir.x * line.way };
-      const side = line.paint.flat().map((q) => (q.x - p.x) * right.x + (q.y - p.y) * right.y);
-      const oneWay = r.type === 'oneWay' || r.type === 'slip';
-      if (!oneWay) expect(Math.min(...side)).toBeGreaterThan(-0.01);
-    }
+    const here = lines.filter((l) => l.road === stem);
+    expect(here.map((l) => [l.kind, l.way])).toEqual([['give way', -1]]);
+    const line = required(here[0]);
+    const mouth = required(required(result.streets[stem]).rows[0]).s;
+    expect(line.from - mouth).toBeLessThan(1);
+    const r = required(graph.roads[stem]);
+    const { p, dir } = atDistance(r.curve, required(result.samples[stem]), line.from);
+    const right = { x: dir.y, y: -dir.x };
+    const side = line.paint.flat().map((q) => (q.x - p.x) * right.x + (q.y - p.y) * right.y);
+    expect(Math.min(...side)).toBeGreaterThan(-0.01);
   });
 });
 

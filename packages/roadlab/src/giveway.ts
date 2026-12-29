@@ -6,14 +6,13 @@ import type { Network } from './network.ts';
 import { priorities } from './priority.ts';
 import { zebraDepth, zebras } from './zebras.ts';
 
-// Give way lines: a row of white triangles ("shark's teeth") across the lanes of one direction,
-// points toward the driver. Two kinds, as in Sweden:
-// - at the mouth of every approach that gives way to a priority road. The pedestrian crossing is
-//   set back from the junction, so a driver waiting at the line has already passed it;
-// - just before every pedestrian crossing, on each side traffic drives toward it from.
-// Junctions with traffic lights get neither. Their approaches get a stop line instead (Swedish
-// M5), just before the crossing, where cars wait for green; the crossing is signalled with the
-// junction. Right-hand rule junctions get no line at the mouth.
+// Lines across the lanes of one direction where traffic must stop or yield:
+// - give way: a row of white triangles ("shark's teeth"), points toward the driver, at the mouth
+//   of every approach that gives way to a priority road. The pedestrian crossing is set back
+//   from the junction, so a driver waiting at the line has already passed it;
+// - stop: on each approach to traffic lights, a solid line (Swedish M5) just before the crossing,
+//   where cars wait for green; the crossing is signalled with the junction.
+// Right-hand rule junctions get neither, and nor do crossings elsewhere.
 
 /** Each tooth: its base across the lane and its height along it, with this gap between. */
 const toothBase = 0.6;
@@ -21,7 +20,7 @@ const toothHeight = 0.9;
 const toothGap = 0.3;
 /** Metres between the junction's mouth and its line. */
 const clearance = 0.05;
-/** Metres between a pedestrian crossing and the line before it. */
+/** Metres between a pedestrian crossing and the stop line before it. */
 const zebraClearance = 1;
 /** A stop line's depth along the road. */
 const stopDepth = 0.5;
@@ -109,21 +108,16 @@ export function giveWays(graph: Network, layout: Layout): GiveWay[] {
         : row(road, junction.node, last - clearance, 1);
     });
   });
-  const crossings = zebras(graph, layout).list.flatMap((zebra) => {
+  const stops = zebras(graph, layout).list.flatMap((zebra) => {
+    if (!zebra.junction || !lit.has(zebra.node)) return [];
     const back = zebraDepth / 2 + zebraClearance;
-    if (zebra.junction && lit.has(zebra.node)) {
-      // Only traffic driving toward the lights stops; the far side leaves the junction.
-      const r = required(graph.roads[zebra.road]);
-      return r.a === zebra.node
-        ? row(zebra.road, zebra.node, zebra.s + back, -1, 'stop')
-        : row(zebra.road, zebra.node, zebra.s - back, 1, 'stop');
-    }
-    return [
-      ...row(zebra.road, zebra.node, zebra.s - back, 1),
-      ...row(zebra.road, zebra.node, zebra.s + back, -1),
-    ];
+    // Only traffic driving toward the lights stops; the far side leaves the junction.
+    const r = required(graph.roads[zebra.road]);
+    return r.a === zebra.node
+      ? row(zebra.road, zebra.node, zebra.s + back, -1, 'stop')
+      : row(zebra.road, zebra.node, zebra.s - back, 1, 'stop');
   });
-  const lines = [...mouths, ...crossings];
+  const lines = [...mouths, ...stops];
   cache.set(layout, { graph, lines });
   return lines;
 }

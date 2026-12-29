@@ -201,6 +201,48 @@ Every duration in the panels is game time. Headways step through 10, 12, 15, 20,
 
 Money is tracked per line, not per bus: buses on one line all earn about the same, so a per-bus figure wouldn't tell you anything. A line's costs are its buses' running costs while out on the road. A bus the player sends in stays in the depot until it's serviced back to full.
 
+### Trams (G3.6, as built)
+
+Trams are a second kind of line that runs on track you lay. They carry more, run faster and cost more than buses, and they only go where the track goes, including to and from their depot.
+
+**Laying track.** The Track tool (key 6) works exactly like Road Lab's Tram mode, with the same 2 steps:
+
+- **Lay track.** A click lays track along the lane under the cursor, one way, for the whole street. One click is one lane, so a 2-way tram street takes 2 clicks. Shift-click takes a lane up again.
+- **Link tracks.** Click a lane where it runs into a junction, then the lane to turn onto. The sim fits Road Lab's curve between them (`planTramLink`). If the curve doesn't fit, it refuses with Road Lab's own message ("needs more room for a smooth curve") and nothing is built. There are no automatic links and no fallback for tight corners: trams turn only where you linked the track, and going straight across a junction needs a link too.
+
+Track costs §6 a metre, for lanes and link curves alike, so a 300 m lane is §1,800. Taking it up gives a quarter back. The sim refuses to take up track a tram line runs on, a tram is driving on, or a tram depot's only lane.
+
+**Track lives in the sim, not the city.** `TransitSnapshot.track` holds the lanes and links in Road Lab's terms (`TramLane`, `TramLink`), and they're saved and hashed with the rest of the network. A save with no track hashes as it did before. `cityRoads` stays cached; when the sim or a renderer needs the track it adds it to a copy of the network. `TramTrack` (`sim/src/tram-track.ts`) is the routing graph: each laid lane is a node, each link an edge, and Dijkstra finds the way. A tram never changes lanes except through a link.
+
+**Tram lines and depots.** The Line and Depot tools get a Bus/Tram switch.
+
+- A tram depot is a normal depot on an eligible lot, but its street must have track. Trams leave and come back by track.
+- A tram stop has to be on a track lane on the stop's kerb side. Lines are loops as with buses: stops in order, then back to the first, only over linked track. If there's no way through, the line isn't made and the notice says so.
+- Trams reuse the bus rows in the sim (`Buses`) and the same commands (buyBuses, sellBuses, sendBusToDepot). A vehicle is a tram when its depot is a tram depot. This kept commands and saves small.
+- The line being drawn shows straight dashes between stops in tram mode, because the draft planner only knows the bus network.
+
+**The tram.** Fixed at 4 cars, each 8 m, with a joint every 8.6 m, so about 34 m in all.
+
+| | Bus | Tram |
+| --- | --- | --- |
+| Seats | 60 | 200 |
+| Price | §6,000 | §20,000 |
+| Running cost | §10 an hour | §24 an hour |
+| Top speed | 11.1 m/s × movement speed | 13.9 m/s × movement speed |
+| Road load | 2 cars | 4 cars, 0 on a boulevard |
+
+There's no acceleration yet. A tram jumps to its speed as buses do. That will come later, for both. On a boulevard the track counts as reserved: trams add nothing to traffic there and run at top speed whatever the cars are doing. Elsewhere they share the lane and slow with it like buses.
+
+**Bending at the joints.** The sim works out each car's pose and outputs it in `tramCars` (4 cars × x, y, z and heading per vehicle). Each car's middle and heading come from its 2 ends, traced back along the path the tram has driven, including through link curves. That makes the cars bend round a corner instead of swinging as one long box. `busTram` marks which vehicles are trams and `fleetTram` does the same for the panels.
+
+**What the views draw.**
+
+- 3D: the `tram` asset (`assets/src/generators/tram.ts`) has a front cab, middle cars and a rear cab in the line's livery, plus bellows. `TransitLayer` instances each kind of car per line and places every car from `tramCars`, gliding between outputs as buses do. Rails are their own mesh (`render-3d/src/rails.ts`): a dark bed and 2 rails at standard gauge, draped on the street surface and rebuilt only when the network changes. Laying track doesn't rebuild the roads.
+- Map: track is drawn as Road Lab draws it, thin lines in its track colour (#efb582) under the routes.
+- Panels say Tram instead of Bus where it applies: names, seats, prices and the depot's buy and sell buttons. Tram lines and depots are marked in their titles.
+
+**Scripts.** Recipes accept layTrack, linkTrack and removeTrack, and createLine and placeDepot take `mode: "tram"`. `packages/sim/src/tram.test.ts` builds a 400 m square of avenues with a loop of links and checks that track is laid a lane at a time, a tram line needs linked track between its stops, used track can't be taken up, trams run the loop with their 4 cars bending at the corners, and a save with a tram out loads back to the same state.
+
 ## The asset pipeline
 
 This is the idea doc, scoped to one game. Every asset is TypeScript source that produces geometry and materials. A CLI renders them in a browser with no visible window, and the agent looks at the pictures and iterates. Saving a generator hot-reloads it, so one look-and-revise cycle takes about a second.
@@ -373,7 +415,7 @@ Every line is a loop: it calls at its stops in order, then drives from the last 
 
 - `yarn replay one-line --days 5` plays `saves/fixtures/one-line.recipe.json` (7 stops down the demo city, 5 more coming back on the other kerb, 6 buses) and prints a row a day: trips by mode, boardings, stranded, fares, running costs and money. Use `--every 2` for 2-hour rows. On 2026-12-28, with sided stops, the line carried about 860 boardings a day, about 2% of trips, with an 11.6-minute round trip. It earned about §1,700 in fares against §1,440 running costs, and stranded 80 to 115 a day (about 30 before stops had sides).
 - `yarn shot play saves/demo.json saves/plays/first-line.play` builds the same line through the line tool and the panel buttons, then screenshots named moments into `shots/play/`. The step list is at the top of `packages/shot/src/play.ts`.
-- Recipes accept every sim command: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineHeadway, setLineFare, setLineDepot, placeDepot, removeDepot, buyBuses, sellBuses and setServiceProfile.
+- Recipes accept every sim command: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineHeadway, setLineFare, setLineDepot, placeDepot, removeDepot, buyBuses, sellBuses, setServiceProfile, sendBusToDepot, sellBus, layTrack, linkTrack and removeTrack.
 
 On the M3 Pro, 20,000 agents (14,021 cars and 5,979 walkers) add about 0.2 ms of CPU and 0.3 ms of GPU to a district-view frame, and it stays at 60 fps. `yarn golden` adds `asset-car` and `city3d-traffic`, which is the street preset with the same 20,000 agents, captured without the glide so it's stable.
 
@@ -459,6 +501,7 @@ The game track gets to something playable as fast as possible, drawn on a 2D neo
 | G2 | **People.** Citizens, trips, zones and the route table, walking, shared cars and kerb parking, the traffic model, daily rhythm, demand overlays, a benchmark at full population and 4x speed | You can watch the commute build and the roads clog with no buses at all |
 | G3 | **Buses.** Stops, line tool, the standard bus, boarding, fares and costs | The loop is playable: build a line, watch it fill, make money |
 | G3.5 | **Depots and service.** Depots on eligible lots, a home depot per line, service frequency and the city's service profile, fleets owned by depots, wear and servicing, the 2 ways a bus goes in | A lean fleet visibly wears down by evening, and a spare or 2 in the right depot keeps the line on its headway |
+| G3.6 | **Trams.** Track laid and linked by hand as in Road Lab, tram lines and depots, a 4-car articulated tram that bends at its joints, faster than a bus, rails in 3D | A tram line runs a loop on track you laid, turning only where you linked it |
 | G4 | **Arcade layer, part 1.** Nightly report, upgrades (including the other bus models), licences, Flow, patience, Hold and Express, breakdowns, sound | An hour of play keeps handing you new problems and new toys |
 | G5 | **Arcade layer, part 2.** Surges, Green Wave, signal priority | The quiet stretches have something in them |
 | G6 | **Finish.** Onboarding, save slots and autosave in the UI, balance from replayed sessions | Someone who isn't you can play 30 minutes unaided |

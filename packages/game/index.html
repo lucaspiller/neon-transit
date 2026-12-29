@@ -53,6 +53,7 @@
           Service
         </button>
         <button type="button" id="save">Save</button>
+        <button type="button" id="debug" title="Debug panel for the city view (`)">Debug</button>
         <button type="button" id="load">Load</button>
         <input type="file" id="load-file" accept=".json,application/json" hidden />
       </div>
@@ -79,6 +80,7 @@
         ><span class="value">--</span><button type="button" class="up">+</button>
       </div>
     </div>
+    <div id="debug-panel" class="panel" hidden></div>
     <div id="notices"></div>
     <div id="error" hidden></div>
     <script type="module" src="/src/main.ts"></script>

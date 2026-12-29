@@ -45,6 +45,17 @@ body {
   display: none;
 }
 
+#debug-panel {
+  top: auto;
+  bottom: 12px;
+  min-width: 260px;
+}
+
+#debug-panel .stats .label {
+  width: 90px;
+  white-space: pre;
+}
+
 #profile-panel {
   top: auto;
   left: auto;

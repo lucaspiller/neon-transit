@@ -14,6 +14,7 @@ import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
 import { CityView, ground } from './city/view.ts';
+import { DebugPanel } from './city/debug-panel.ts';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
 import type { Command, DepotView } from '@neon-transit/sim';
 import { depotSite, SERVICE_PERIOD_NAMES } from '@neon-transit/sim';
@@ -171,6 +172,17 @@ const peopleText = element('#people', HTMLDivElement);
 const overlayButtons = [...document.querySelectorAll<HTMLButtonElement>('#overlays button')];
 const errorBox = element('#error', HTMLDivElement);
 const saveButton = element('#save', HTMLButtonElement);
+const debugButton = element('#debug', HTMLButtonElement);
+const debugPanel = new DebugPanel(element('#debug-panel', HTMLDivElement));
+debugPanel.shown = new URLSearchParams(window.location.search).get('debug') === '1';
+debugButton.classList.toggle('active', debugPanel.shown);
+
+function toggleDebug(): void {
+  debugPanel.shown = !debugPanel.shown;
+  debugButton.classList.toggle('active', debugPanel.shown);
+}
+
+debugButton.addEventListener('click', toggleDebug);
 const loadButton = element('#load', HTMLButtonElement);
 const loadFile = element('#load-file', HTMLInputElement);
 const speedButtons = [...document.querySelectorAll<HTMLButtonElement>('#speeds button')];
@@ -916,6 +928,7 @@ function frame(now: number): void {
   follow(dt);
   if (mode === 'city') {
     city3d?.frame(performance.now(), dt);
+    debugPanel.update(city3d, now);
   } else if (dirty && view !== undefined) {
     view.render();
     dirty = false;
@@ -1358,6 +1371,10 @@ window.addEventListener('keydown', (event) => {
   }
   if (event.code === 'KeyV' && !event.repeat) {
     setMode(mode === 'map' ? 'city' : 'map').catch(reportError);
+    return;
+  }
+  if (event.key === '`') {
+    toggleDebug();
     return;
   }
   // Debug: shift+L colours each car by the detail level it's drawn at.

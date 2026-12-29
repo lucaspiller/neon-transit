@@ -30,6 +30,8 @@ import {
   ACESFilmicToneMapping,
   DirectionalLight,
   HemisphereLight,
+  InstancedMesh,
+  Mesh,
   PerspectiveCamera,
   Raycaster,
   RenderPipeline,
@@ -38,6 +40,7 @@ import {
   Vector3,
   WebGPURenderer,
 } from 'three/webgpu';
+import type { BufferGeometry } from 'three/webgpu';
 import { pass } from 'three/tsl';
 import { CityControls } from './controls.ts';
 
@@ -93,6 +96,12 @@ export class CityView {
   private dayOn: boolean;
   private seeThroughOn: boolean;
   private detailTintOn: boolean;
+  private lastDrawn: FrameDrawn = {
+    drawCalls: 0,
+    triangles: 0,
+    lightDrawCalls: 0,
+    lightTriangles: 0,
+  };
 
   constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
     const renderer = new WebGPURenderer({ canvas, antialias: true });
@@ -336,10 +345,44 @@ export class CityView {
     }
   }
 
+  /** What the last render() drew, for the debug panel. */
+  get drawn(): FrameDrawn {
+    return this.lastDrawn;
+  }
+
+  /**
+   * Triangles in what's shown now: every visible mesh, instances counted,
+   * before the camera culls anything. Walks the scene, so not every frame.
+   */
+  sceneTriangles(): number {
+    let triangles = 0;
+    this.scene.traverseVisible((object) => {
+      if (!(object instanceof Mesh)) {
+        return;
+      }
+      const geometry = object.geometry as BufferGeometry;
+      const vertices = geometry.index?.count ?? geometry.getAttribute('position').count;
+      const instances = object instanceof InstancedMesh ? object.count : 1;
+      triangles += (vertices / 3) * instances;
+    });
+    return Math.round(triangles);
+  }
+
   /** Draws a frame: the car light map, then the scene. */
   render(): void {
+    const { info } = this.renderer;
+    info.autoReset = false;
+    info.reset();
     this.renderCarLights();
+    const lightTriangles = info.render.triangles;
+    const lightCalls = info.render.drawCalls;
     this.pipeline.render();
+    this.lastDrawn = {
+      drawCalls: info.render.drawCalls - lightCalls,
+      triangles: info.render.triangles - lightTriangles,
+      lightDrawCalls: lightCalls,
+      lightTriangles,
+    };
   }
 
   /** Redraws the car light map round the camera; render() does it first. */
@@ -349,6 +392,16 @@ export class CityView {
       this.carLights.update(this.renderer, this.camera, (x, y) => ground(city, x, y));
     }
   }
+}
+
+/** Draw calls and triangles one frame sent to the GPU, after culling. */
+export interface FrameDrawn {
+  /** The scene and its post-processing. */
+  readonly drawCalls: number;
+  readonly triangles: number;
+  /** The car light map, drawn first. */
+  readonly lightDrawCalls: number;
+  readonly lightTriangles: number;
 }
 
 /** City space to three space: x stays, z becomes up, north becomes -z. */

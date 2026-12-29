@@ -91,7 +91,9 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
     );
   };
   cleanupGraph(g, fields, onAirport);
-  fitRoadLab(g, fields, terrain, CITY_SIZE, onAirport);
+  // One memo for every layout of this city: each reuses what the last found for unchanged roads.
+  const memo = layoutMemo();
+  fitRoadLab(g, fields, terrain, CITY_SIZE, onAirport, undefined, memo);
   const { nodes, edges } = compactGraph(g, (x, y) => fields.height(x, y));
 
   // Blocks: faces of the street graph.
@@ -148,7 +150,6 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   // back down is avoided on the next try.
   const kindsBefore = Uint8Array.from(edges.kind);
   const banned = new Uint8Array(edges.kind.length);
-  const memo = layoutMemo();
   for (let attempt = 0; attempt < 8; attempt++) {
     edges.kind.set(kindsBefore);
     linkDistricts(

@@ -1,4 +1,5 @@
 import { StreetFlag } from '@neon-transit/core';
+import { MAX_ARMS } from '@neon-transit/roadlab/arms.ts';
 import type { Fields } from './fields.ts';
 import type { Graph } from './graph.ts';
 import { clearOfWater } from './insert.ts';
@@ -122,7 +123,7 @@ function mergeShortEdges(g: Graph, f: Fields, keepEdge: (e: number) => boolean):
     if (g.alive[e] !== true || g.length(e) >= MIN_EDGE) {
       continue;
     }
-    if (foldEdge(g, f, e, keepEdge)) {
+    if (foldEdge(g, f, e, keepEdge, MAX_ARMS)) {
       count++;
     }
   }
@@ -130,25 +131,30 @@ function mergeShortEdges(g: Graph, f: Fields, keepEdge: (e: number) => boolean):
 }
 
 /**
- * Folds edge e away by moving one end onto the other, the busier end staying put. If neither end
- * can move, the edge goes instead, unless `keepEdge` holds it. True when the graph changed.
+ * Folds edge e away by moving one end onto the other, the busier end staying put. Neither may
+ * move where that would leave more than `arms` streets at the junction. If neither end can move,
+ * the edge goes instead, unless `keepEdge` holds it or only `arms` held it back. True when the
+ * graph changed.
  */
 export function foldEdge(
   g: Graph,
   f: Fields,
   e: number,
   keepEdge: (e: number) => boolean = () => false,
+  arms = Infinity,
 ): boolean {
   const a = g.a[e] ?? 0;
   const b = g.b[e] ?? 0;
   // A node with kept streets stays where it is.
   const fixed = (n: number): boolean => (g.adj[n] ?? []).some((d) => d !== e && keepEdge(d));
-  const can = (k: number, d: number): boolean => !fixed(d) && canFold(g, f, k, d);
+  const can = (k: number, d: number): boolean =>
+    !fixed(d) && armsAfterFold(g, k, d) <= arms && canFold(g, f, k, d);
   let [keep, drop] = g.degree(a) >= g.degree(b) ? [a, b] : [b, a];
   if (!can(keep, drop)) {
     [keep, drop] = [drop, keep];
     if (!can(keep, drop)) {
-      if (keepEdge(e)) {
+      // Kept, or held back only by the junction it would crowd: it stays, for the fitter to judge.
+      if (keepEdge(e) || armsAfterFold(g, a, b) > arms) {
         return false;
       }
       // Neither end can move: lose the stub; components are fixed after.
@@ -173,6 +179,19 @@ export function foldEdge(
     }
   }
   return true;
+}
+
+/** How many streets keep would have once drop's moved onto it: two to one place count once. */
+function armsAfterFold(g: Graph, keep: number, drop: number): number {
+  const others = new Set<number>();
+  for (const n of [keep, drop]) {
+    for (const e of g.adj[n] ?? []) {
+      others.add(g.other(e, n));
+    }
+  }
+  others.delete(keep);
+  others.delete(drop);
+  return others.size;
 }
 
 /** True when moving drop's streets onto keep crosses nothing and stays dry. */

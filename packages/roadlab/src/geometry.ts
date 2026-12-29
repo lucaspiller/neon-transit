@@ -23,6 +23,7 @@ import type { Network, RoadType, TramLink } from './network.ts';
 import type { LayoutMemo } from './memo.ts';
 
 import { railDirections } from './rail.ts';
+import { checkArms } from './arms.ts';
 import { checkSpacing } from './spacing.ts';
 import { trackConnection } from './tram.ts';
 import type { TrackConnection } from './tram.ts';
@@ -245,6 +246,7 @@ function crossing(road: Street, rail: Street, roadHalf: number): Point[] {
 
 export function layout(graph: Network, options: LayoutOptions = {}): Layout {
   const fail = failer(options.problems);
+  checkArms(graph, fail);
   const { memo } = options;
   const samples = graph.roads.map((road) =>
     (memo?.stations ?? stations)(road.curve, road.type === 'rail' ? 0.5 : 2),
@@ -447,7 +449,7 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
   const bends = bendPlans.map(({ node, a, b, type, handle }): Bend => {
     const start = at(a, a.trim, 0);
     const end = at(b, b.trim, 0);
-    const rows = stations(
+    const rows = (memo?.stations ?? stations)(
       [start.p, sub(start.p, mul(start.dir, handle)), sub(end.p, mul(end.dir, handle)), end.p],
       type === 'rail' ? 0.5 : 2,
     );
@@ -587,14 +589,14 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
   };
   // With a memo, each shape stands as a number and its tests are looked up.
   const ids = memo === undefined ? [] : surfaces.map(({ pavement }) => memo.id(pavement));
-  const isSimple = (poly: Point[]): boolean =>
-    memo === undefined ? simple(poly) : memo.simple(memo.id(poly));
+  const isSimple = (poly: Point[], id?: number): boolean =>
+    memo === undefined ? simple(poly) : memo.simple(id ?? memo.id(poly));
   const overlap = (i: number, j: number): boolean =>
     memo === undefined
       ? overlaps(required(surfaces[i]).pavement, required(surfaces[j]).pavement)
       : memo.overlaps(required(ids[i]), required(ids[j]));
   surfaces.forEach(({ pavement, asphalt }, i) => {
-    if (!isSimple(pavement) || !isSimple(asphalt)) {
+    if (!isSimple(pavement, ids[i]) || !isSimple(asphalt)) {
       fail('The junction or bend folds over itself. Try more space or a gentler angle.', where(i));
     }
     const box = required(boxes[i]);
@@ -660,7 +662,7 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       }
     }
   });
-  checkSpacing(graph, samples, bends, fail);
+  checkSpacing(graph, samples, bends, fail, memo?.spacing);
   result.layers = layers(lifted, conflicts);
   for (const link of graph.tramLinks) {
     result.trackConnections.set(link, trackConnection(graph, result, link));

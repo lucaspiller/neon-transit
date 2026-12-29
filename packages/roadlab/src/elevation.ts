@@ -82,11 +82,56 @@ function hermite(a: number, b: number, ga: number, gb: number, length: number): 
   };
 }
 
+// Ground lines already worked out, by the rows they ran along. Rows are only shared between
+// layouts through a LayoutMemo, which hands out the same rows for the same curve and never
+// changes them, so a line is reused only for the same rows, span, ends, type and terrain.
+const grounds = new WeakMap<
+  Station[],
+  {
+    terrain: Terrain;
+    from: number;
+    to: number;
+    ends: readonly [number, number];
+    type: RoadType;
+    line: Profile;
+  }[]
+>();
+
+function groundLine(
+  terrain: Terrain,
+  rows: Station[],
+  from: number,
+  to: number,
+  ends: readonly [number, number],
+  type: RoadType,
+): Profile {
+  let known = grounds.get(rows);
+  const hit = known?.find(
+    (k) =>
+      k.terrain === terrain &&
+      Object.is(k.from, from) &&
+      Object.is(k.to, to) &&
+      Object.is(k.ends[0], ends[0]) &&
+      Object.is(k.ends[1], ends[1]) &&
+      k.type === type,
+  );
+  if (hit !== undefined) return hit.line;
+  const line = freshGroundLine(terrain, rows, from, to, ends, type);
+  if (known === undefined) {
+    known = [];
+    grounds.set(rows, known);
+  }
+  // A few per rows: a road whose ends move again and again keeps only its latest.
+  if (known.length >= 4) known.shift();
+  known.push({ terrain, from, to, ends: [ends[0], ends[1]], type, line });
+  return line;
+}
+
 // The ground a road runs on, from `from` to `to` along its rows: the terrain where it is gentle
 // enough, else the gentlest line at the snap grade that clears it, so the road bridges a dip
 // instead of following it down. It starts and ends on the ground at its two nodes, climbing at up
 // to the grade limit where a node sits right by a slope.
-function groundLine(
+function freshGroundLine(
   terrain: Terrain,
   rows: Station[],
   from: number,

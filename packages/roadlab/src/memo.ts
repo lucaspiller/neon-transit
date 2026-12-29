@@ -1,11 +1,14 @@
 import { overlaps, simple, stations } from './math.ts';
 import type { Curve, Point, Station } from './math.ts';
+import { spacingMemo } from './spacing.ts';
+import type { SpacingMemo } from './spacing.ts';
 
 /**
  * Results kept between layouts of much the same network, as a generated city lays itself out
  * again after each round of fixes: curve samples by curve, and the self-crossing and overlap
- * tests by polygon. Polygons are matched point for point, so a result is only reused for an
- * identical shape. Everything handed out is shared between layouts and must not be changed.
+ * tests by polygon, and the spacing check's search by road. Polygons are matched point for
+ * point, so a result is only reused for an identical shape. Everything handed out is shared
+ * between layouts and must not be changed.
  */
 export interface LayoutMemo {
   stations(curve: Curve, step: number): Station[];
@@ -13,17 +16,19 @@ export interface LayoutMemo {
   id(poly: Point[]): number;
   simple(id: number): boolean;
   overlaps(a: number, b: number): boolean;
+  /** What the spacing check found beside each road shape. */
+  readonly spacing: SpacingMemo;
 }
 
 export function layoutMemo(): LayoutMemo {
-  const samples = new Map<string, Station[]>();
+  const samples = new Map<number, { curve: readonly Point[]; step: number; rows: Station[] }[]>();
   const buckets = new Map<number, number[]>();
   const polys: Point[][] = [];
   const simpleOf: (boolean | undefined)[] = [];
   const pairs = new Map<number, boolean>();
   const bits = new Float64Array(1);
   const words = new Uint32Array(bits.buffer);
-  const hash = (poly: Point[]): number => {
+  const hash = (poly: readonly Point[]): number => {
     let h = 0x811c9dc5 ^ poly.length;
     for (const { x, y } of poly) {
       bits[0] = x;
@@ -35,7 +40,7 @@ export function layoutMemo(): LayoutMemo {
     }
     return h;
   };
-  const same = (a: Point[], b: Point[]): boolean => {
+  const same = (a: readonly Point[], b: readonly Point[]): boolean => {
     if (a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
       const p = a[i];
@@ -48,13 +53,18 @@ export function layoutMemo(): LayoutMemo {
   };
   const shape = (id: number): Point[] => polys[id] ?? [];
   return {
+    spacing: spacingMemo(),
     stations(curve, step) {
-      const key = `${String(step)}:${curve.map(({ x, y }) => `${String(x)},${String(y)}`).join(':')}`;
-      let rows = samples.get(key);
-      if (rows === undefined) {
-        rows = stations(curve, step);
-        samples.set(key, rows);
+      bits[0] = step;
+      const h = Math.imul(hash(curve) ^ (words[0] ?? 0), 0x01000193) ^ (words[1] ?? 0);
+      const bucket = samples.get(h);
+      for (const known of bucket ?? []) {
+        if (Object.is(known.step, step) && same(known.curve, curve)) return known.rows;
       }
+      const rows = stations(curve, step);
+      const entry = { curve: curve.map(({ x, y }) => ({ x, y })), step, rows };
+      if (bucket === undefined) samples.set(h, [entry]);
+      else bucket.push(entry);
       return rows;
     },
     id(poly) {

@@ -4,7 +4,7 @@ import type { Centre } from './centres.ts';
 import type { Fields } from './fields.ts';
 import { MAX_BUILD_SLOPE } from './fields.ts';
 import type { Graph } from './graph.ts';
-import { growStep } from './insert.ts';
+import { full, growStep } from './insert.ts';
 import { MinHeap } from './terrain.ts';
 
 /**
@@ -243,7 +243,12 @@ function refill(
       ) {
         continue;
       }
-      const from = g.nearestNode(x, y, REFILL_REACH, (n) => g.degree(n) === 0 || used.has(n));
+      const from = g.nearestNode(
+        x,
+        y,
+        REFILL_REACH,
+        (n) => g.degree(n) === 0 || full(g, n) || used.has(n),
+      );
       if (from < 0) {
         continue;
       }
@@ -360,7 +365,7 @@ export function closeDeadEnds(g: Graph, f: Fields): void {
             nx + Math.cos(a) * r,
             ny + Math.sin(a) * r,
             20,
-            (o) => o === n || o === m,
+            (o) => o === n || o === m || full(g, o),
           );
           if (c < 0) {
             continue;

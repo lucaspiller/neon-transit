@@ -1,10 +1,11 @@
 import type { City } from '@neon-transit/core';
-import { roadTerrain, StreetFlag, streetNetwork } from '@neon-transit/core';
+import { roadTerrain, StreetFlag, StreetKind, streetNetwork } from '@neon-transit/core';
+import { MAX_ARMS } from '@neon-transit/roadlab/arms.ts';
 import { layout } from '@neon-transit/roadlab/geometry.ts';
 import type { Problem } from '@neon-transit/roadlab/geometry.ts';
 import { layoutMemo } from '@neon-transit/roadlab/memo.ts';
 import type { LayoutMemo } from '@neon-transit/roadlab/memo.ts';
-import { dropDeadBridges, foldEdge, keepMainComponent } from './cleanup.ts';
+import { dropDeadBridges, foldEdge, keepMainComponent, MIN_EDGE } from './cleanup.ts';
 import type { Fields } from './fields.ts';
 import type { Graph } from './graph.ts';
 import { clearOfWater } from './insert.ts';
@@ -23,9 +24,9 @@ export function fitRoadLab(
   size: number,
   keep: (e: number) => boolean = () => false,
   rounds = 24,
+  memo: LayoutMemo = layoutMemo(),
 ): Problem[] {
   const ground = roadTerrain(terrain, size);
-  const memo = layoutMemo();
   let problems: Problem[] = [];
   let last = '';
   // Once a fix has undone itself, problems go last first, so the ones it kept waiting get a turn.
@@ -169,6 +170,9 @@ function fix(
   if (message.startsWith('Roads too close')) {
     return separate(g, f, edges, keep);
   }
+  if (message.startsWith('Too many roads at one junction')) {
+    return problem.nodes.some((n) => thin(g, f, n, keep));
+  }
   return false;
 }
 
@@ -295,19 +299,7 @@ function untangle(
     (g.degree(g.a[e] ?? 0) === 1 || g.degree(g.b[e] ?? 0) === 1 ? 0 : 1e9) +
     (g.kind[e] ?? 0) * 1e6 +
     g.length(e);
-  for (const e of [...candidates].sort((p, q) => rank(p) - rank(q))) {
-    const a = g.a[e] ?? 0;
-    const b = g.b[e] ?? 0;
-    const kind = g.kind[e] ?? 0;
-    const flags = g.flags[e] ?? 0;
-    const deadEnd = g.degree(a) === 1 || g.degree(b) === 1;
-    g.removeEdge(e);
-    if (deadEnd || joined(g, a, b)) {
-      return true;
-    }
-    g.addEdge(a, b, kind, flags);
-  }
-  return false;
+  return [...candidates].sort((p, q) => rank(p) - rank(q)).some((e) => cut(g, e, keep));
 }
 
 /**
@@ -340,18 +332,145 @@ function separate(
       }
     }
   }
-  for (const e of candidates) {
-    const a = g.a[e] ?? 0;
-    const b = g.b[e] ?? 0;
-    const kind = g.kind[e] ?? 0;
-    const flags = g.flags[e] ?? 0;
-    g.removeEdge(e);
-    if (joined(g, a, b)) {
-      return true;
-    }
-    g.addEdge(a, b, kind, flags);
+  return candidates.some((e) => cut(g, e, keep));
+}
+
+/**
+ * A junction with more than MAX_ARMS streets: a side street goes, the one squeezed closest to the
+ * street beside it first, if the network stays joined without it or loses only a stub; else one
+ * moves onto the street beside it. Main roads and the airport loop stay.
+ */
+function thin(g: Graph, f: Fields, n: number, keep: (e: number) => boolean): boolean {
+  if (g.degree(n) <= MAX_ARMS) {
+    return false;
   }
+  const angle = (e: number): number => {
+    const o = g.other(e, n);
+    return Math.atan2((g.y[o] ?? 0) - (g.y[n] ?? 0), (g.x[o] ?? 0) - (g.x[n] ?? 0));
+  };
+  const turn = (p: number, q: number): number => {
+    const t = Math.abs(angle(p) - angle(q));
+    return Math.min(t, 2 * Math.PI - t);
+  };
+  // A street put back after a failed try comes back under a new id, so each pass reads the
+  // junction afresh.
+  const around = (): number[] => [...(g.adj[n] ?? [])].sort((p, q) => angle(p) - angle(q));
+  const side = (): number[] => {
+    const all = around();
+    // The smaller turn to the street either side.
+    const room = (e: number): number => {
+      const i = all.indexOf(e);
+      return Math.min(...[i - 1, i + 1].map((j) => turn(e, all.at(j % all.length) ?? e)));
+    };
+    return all
+      .filter((e) => !keep(e) && (g.kind[e] ?? 0) < StreetKind.avenue)
+      .sort((p, q) => (g.kind[p] ?? 0) - (g.kind[q] ?? 0) || room(p) - room(q));
+  };
+  return (
+    side().some((e) => cut(g, e, keep, false)) ||
+    side().some((e) => cut(g, e, keep, true)) ||
+    side().some((e) =>
+      around()
+        .filter((d) => d !== e)
+        .sort((p, q) => turn(e, p) - turn(e, q))
+        .some((d) => move(g, f, n, e, d, keep)),
+    )
+  );
+}
+
+/** The shortest street a street moved off a crowded junction may join, metres: it joins halfway. */
+const MOVE_ONTO = 80;
+/** The least angle a moved street meets the street it joins at, and its other streets at. */
+const MOVE_ANGLE = Math.PI / 6;
+
+/**
+ * Moves street e off junction n onto street d beside it: e's far end is joined to the middle of
+ * d instead, at a new junction, if that way is dry, crosses nothing and meets the streets at both
+ * ends at a fair angle. Bridges and kept streets stay. True when it moved.
+ */
+function move(
+  g: Graph,
+  f: Fields,
+  n: number,
+  e: number,
+  d: number,
+  keep: (e: number) => boolean,
+): boolean {
+  const o = g.other(e, n);
+  const m = g.other(d, n);
+  const length = g.length(d);
+  const bridge = (s: number): boolean => ((g.flags[s] ?? 0) & StreetFlag.bridge) !== 0;
+  if (keep(d) || bridge(d) || bridge(e) || m === o || length < MOVE_ONTO) {
+    return false;
+  }
+  const ox = g.x[o] ?? 0;
+  const oy = g.y[o] ?? 0;
+  const nx = g.x[n] ?? 0;
+  const ny = g.y[n] ?? 0;
+  const px = (nx + (g.x[m] ?? 0)) / 2;
+  const py = (ny + (g.y[m] ?? 0)) / 2;
+  const dx = px - ox;
+  const dy = py - oy;
+  const span = Math.hypot(dx, dy);
+  const along = Math.abs(dx * ((g.x[m] ?? 0) - nx) + dy * ((g.y[m] ?? 0) - ny)) / (span * length);
+  if (
+    span < 2 * MIN_EDGE ||
+    Math.acos(Math.min(1, along)) < MOVE_ANGLE ||
+    g.minAngleAt(o, dx, dy, e) < MOVE_ANGLE ||
+    !clearOfWater(f, ox, oy, px, py) ||
+    g.firstCrossing(ox, oy, px, py, o, -1, (c) => c === d || c === e) !== undefined
+  ) {
+    return false;
+  }
+  const kind = g.kind[e] ?? 0;
+  const flags = g.flags[e] ?? 0;
+  g.removeEdge(e);
+  g.addEdge(o, g.splitEdge(d, px, py), kind, flags);
+  return true;
+}
+
+/** The most junctions a street taken out may cut off from the rest; the cut-off piece goes too. */
+const STUB = 8;
+
+/**
+ * Takes street e out when the network stays joined without it, or (with `stubs`) when all it
+ * cuts off is a stub of at most STUB junctions without a kept street, which goes with it once the
+ * round is over. Otherwise e stays. True when it went.
+ */
+function cut(g: Graph, e: number, keep: (e: number) => boolean, stubs = true): boolean {
+  const a = g.a[e] ?? 0;
+  const b = g.b[e] ?? 0;
+  const kind = g.kind[e] ?? 0;
+  const flags = g.flags[e] ?? 0;
+  g.removeEdge(e);
+  if (joined(g, a, b) || (stubs && (stub(g, a, keep) || stub(g, b, keep)))) {
+    return true;
+  }
+  g.addEdge(a, b, kind, flags);
   return false;
+}
+
+/** True when the streets reached from n make up at most STUB junctions, none of them kept. */
+function stub(g: Graph, n: number, keep: (e: number) => boolean): boolean {
+  const seen = new Set([n]);
+  const queue = [n];
+  // The queue grows as it goes: for-of reaches what is pushed on the way.
+  for (const at of queue) {
+    for (const e of g.adj[at] ?? []) {
+      if (keep(e)) {
+        return false;
+      }
+      const o = g.other(e, at);
+      if (!seen.has(o)) {
+        seen.add(o);
+        queue.push(o);
+        if (queue.length > STUB) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 /** True when b can be reached from a along live streets. */

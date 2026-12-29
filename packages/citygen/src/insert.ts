@@ -1,4 +1,5 @@
 import { StreetFlag, StreetKind } from '@neon-transit/core';
+import { MAX_ARMS } from '@neon-transit/roadlab/arms.ts';
 import type { Fields } from './fields.ts';
 import type { Graph } from './graph.ts';
 
@@ -11,6 +12,11 @@ const NODE_SNAP = 10;
 const EDGE_SNAP = 7;
 /** Junctions closer than this to an existing node reuse it. */
 const JUNCTION_SNAP = 7;
+
+/** True when node n already has as many streets as a junction may: new ones join elsewhere. */
+export function full(g: Graph, n: number): boolean {
+  return g.degree(n) >= MAX_ARMS;
+}
 
 export function addEdgeOnce(g: Graph, a: number, b: number, kind: number, flags = 0): number {
   if (a === b) {
@@ -46,17 +52,18 @@ export function attach(g: Graph, x: number, y: number, skipNode = -1): number {
   return g.addNode(x, y);
 }
 
-/** A node on edge e at (x, y): one of its ends when close, else a split. */
-function junctionOn(g: Graph, e: number, x: number, y: number): number {
+/**
+ * A node on edge e at (x, y): one of its ends when close, else a split. With `spare`, -1 when the
+ * end is full: side streets keep off busy junctions, main roads still go through them.
+ */
+function junctionOn(g: Graph, e: number, x: number, y: number, spare = false): number {
   const a = g.a[e] ?? 0;
   const b = g.b[e] ?? 0;
   const da = Math.hypot((g.x[a] ?? 0) - x, (g.y[a] ?? 0) - y);
   const db = Math.hypot((g.x[b] ?? 0) - x, (g.y[b] ?? 0) - y);
-  if (da < JUNCTION_SNAP && da <= db) {
-    return a;
-  }
-  if (db < JUNCTION_SNAP) {
-    return b;
+  const end = da <= db ? a : b;
+  if (Math.min(da, db) < JUNCTION_SNAP) {
+    return spare && full(g, end) ? -1 : end;
   }
   return g.splitEdge(e, x, y);
 }
@@ -292,7 +299,10 @@ export function growStep(
     if (Math.acos(Math.min(cos, 1)) < minAngle) {
       return undefined;
     }
-    target = junctionOn(g, hit.edge, jx, jy);
+    target = junctionOn(g, hit.edge, jx, jy, true);
+    if (target < 0) {
+      return undefined;
+    }
     if (crosses(g, from, target)) {
       if (g.alive[hit.edge] !== true) {
         return undefined;
@@ -303,7 +313,12 @@ export function growStep(
     ty = g.y[target] ?? 0;
     joined = true;
   } else {
-    const n = g.nearestNode(x, y, snap, (m) => m === from || g.edgeBetween(from, m) >= 0);
+    const n = g.nearestNode(
+      x,
+      y,
+      snap,
+      (m) => m === from || full(g, m) || g.edgeBetween(from, m) >= 0,
+    );
     if (n >= 0) {
       target = n;
       joined = true;
@@ -313,7 +328,10 @@ export function growStep(
         if (Math.hypot(near.x - fx, near.y - fy) < 12) {
           return undefined;
         }
-        target = junctionOn(g, near.edge, near.x, near.y);
+        target = junctionOn(g, near.edge, near.x, near.y, true);
+        if (target < 0) {
+          return undefined;
+        }
         joined = true;
       }
     }

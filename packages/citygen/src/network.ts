@@ -176,12 +176,13 @@ export function linkDistricts(
       v = edges.from[e] === v ? (edges.to[e] ?? 0) : (edges.from[e] ?? 0);
     }
   };
-  const drivable = (n: number): boolean => (around[n] ?? []).some((e) => !isStairs(streets, e));
+  // A district joins at a node a main road can reach: one with a street that may be widened.
+  const reachable = (n: number): boolean => (around[n] ?? []).some((e) => upgrade(e) < Infinity);
 
   const count = centreX.length;
   const anchors = Array.from(
     { length: count },
-    (_, d) => nearestNode(streets, centreX[d] ?? 0, centreY[d] ?? 0, drivable).node,
+    (_, d) => nearestNode(streets, centreX[d] ?? 0, centreY[d] ?? 0, reachable).node,
   );
   const pairs: { a: number; b: number; straight: number }[] = [];
   for (let a = 0; a < count; a++) {

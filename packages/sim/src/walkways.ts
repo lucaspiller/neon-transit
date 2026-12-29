@@ -1,5 +1,5 @@
 import type { City, StreetKind } from '@neon-transit/core';
-import { cityRoads, PAVEMENT_CENTRE, StreetFlag } from '@neon-transit/core';
+import { cityRoads, PAVEMENT_CENTRE, surfaceAt } from '@neon-transit/core';
 import { end as zebraEnd, zebras } from '@neon-transit/roadlab/zebras.ts';
 import type { StreetLanes } from './lanes.ts';
 
@@ -19,7 +19,7 @@ import type { StreetLanes } from './lanes.ts';
  * they only change sides on a zebra.
  */
 
-/** A walker's drawn path: points in city space, and the deck height where on a bridge (NaN on the ground). */
+/** A walker's drawn path: points in city space, and the street surface under each (NaN off the streets). */
 export interface WalkPath {
   readonly x: number[];
   readonly y: number[];
@@ -213,13 +213,7 @@ export class Walkways {
     const place = this.lanes.atS(e, s, right);
     out.x.push(place.x);
     out.y.push(place.y);
-    if (((this.city.edges.flags[e] ?? 0) & StreetFlag.bridge) !== 0) {
-      const z = this.city.nodes.z;
-      const za = z[this.city.edges.from[e] ?? 0] ?? 0;
-      out.z.push(za + ((z[this.city.edges.to[e] ?? 0] ?? 0) - za) * place.t);
-    } else {
-      out.z.push(Number.NaN);
-    }
+    out.z.push(surfaceAt(this.city, e, place.t, place.x, place.y));
   }
 
   private pavement(e: number): number {

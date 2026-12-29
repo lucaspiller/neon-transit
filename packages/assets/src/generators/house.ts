@@ -3,6 +3,7 @@ import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
 import { centroid, edgeLength, inset } from '../kit/polygon.ts';
+import { shows, showsGlow } from '../kit/detail.ts';
 import { box, cap, loft, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -47,7 +48,10 @@ export function house(input: BuildingInput): AssetBuild {
 
   // Hipped roof: eaves overhang, then a slope up to a ridge ring.
   const tile: Paint = { color: scale(srgb(random.pick(TILE)), random.range(0.8, 1.2)) };
-  const eaves = inset(lot, -0.35);
+  // Past where the 35 cm overhang shows, the roof starts at the walls, and
+  // nothing is left to see under it.
+  const overhang = shows(0.35);
+  const eaves = overhang ? inset(lot, -0.35) : lot;
   const d = safeInset(lot, random.range(2.5, 4), 0.6);
   const ridge = inset(lot, d);
   const rise = Math.min(4, d * random.range(0.6, 0.9));
@@ -59,7 +63,7 @@ export function house(input: BuildingInput): AssetBuild {
         { polygon: ridge, z: wallTop + rise },
       ],
       tile,
-      { bottom: true, top: true },
+      { bottom: overhang, top: true },
     ),
   );
 
@@ -67,8 +71,10 @@ export function house(input: BuildingInput): AssetBuild {
   const width = edgeLength(lot, front);
   const t = random.pick([0.25, 0.5, 0.75]);
   if (width > 3) {
-    b.add('metal', box(1, 0.08, 2.1, { color: srgb(0x1a1412) }), edgeFrame(lot, front, t, 0, 0));
-    if (random.chance(0.7)) {
+    if (shows(1)) {
+      b.add('metal', box(1, 0.08, 2.1, { color: srgb(0x1a1412) }), edgeFrame(lot, front, t, 0, 0));
+    }
+    if (random.chance(0.7) && showsGlow(0.2, 0.25)) {
       b.add(
         'glow',
         box(0.2, 0.15, 0.25, { color: light(HEX.sodium, random.range(2, 3.5)) }),

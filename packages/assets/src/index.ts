@@ -18,7 +18,7 @@ export type { CarDetail, CarOptions, CarType } from './generators/car.ts';
 export { car, CAR_DETAILS, CAR_TYPES, CarLamp, carPaints } from './generators/car.ts';
 export { busStop } from './generators/stop.ts';
 export type { LampStyle } from './generators/lamp.ts';
-export { LAMP_STYLES, streetLamp } from './generators/lamp.ts';
+export { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 export type { AssetGenerator, GenerateOptions } from './registry.ts';
 export { detailsOf, findGenerator, GENERATORS } from './registry.ts';
 export type { AssetMaterial, MaterialNodes } from './materials.ts';
@@ -27,4 +27,15 @@ export { toGeometry, toObject3D } from './object.ts';
 export { Random } from './random.ts';
 export { boundsOf, hashBuild, sizeOf, summariseBuild } from './summary.ts';
 export { HEX, light, scale, srgb, USE_HEX } from './palette.ts';
-export { atDetail, isLowDetail, KIT_DETAILS, withLowDetail } from './kit/detail.ts';
+export type { Detail } from './kit/detail.ts';
+export {
+  atDetail,
+  DETAIL_FROM,
+  DETAILS,
+  isReducedDetail,
+  shows,
+  showsGlow,
+  showsLine,
+  smallestShown,
+  visibleUntil,
+} from './kit/detail.ts';

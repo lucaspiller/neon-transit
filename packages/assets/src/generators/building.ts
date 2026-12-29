@@ -4,7 +4,7 @@ import { AssetBuilder, place } from '../kit/build.ts';
 import type { Paint, Vec3 } from '../kit/mesh.ts';
 import type { Polygon, Vec2 } from '../kit/polygon.ts';
 import { bounds, ccw, contains, edgeLength, inset, shortestEdge } from '../kit/polygon.ts';
-import { atDetail } from '../kit/detail.ts';
+import { atDetail, shows } from '../kit/detail.ts';
 import { cap, walls } from '../kit/shapes.ts';
 import { usePair } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -128,6 +128,15 @@ export function flatRoof(
   roof: Paint,
   parapet = 0.9,
 ): void {
+  // Past where its 25 cm thickness shows, a parapet is the wall going on up.
+  // Lower than shows, it isn't there at all.
+  if (!shows(0.25)) {
+    if (shows(parapet)) {
+      b.add('stone', walls(polygon, z, z + parapet, wall));
+    }
+    b.add('roof', cap(polygon, z + (shows(parapet) ? parapet : 0), roof));
+    return;
+  }
   const inner = inset(polygon, 0.25);
   b.add('stone', walls(polygon, z, z + parapet, wall));
   b.add('stone', walls(inner, z, z + parapet, wall, { inward: true }));

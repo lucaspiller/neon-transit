@@ -3,6 +3,7 @@ import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
 import { edgeLength, inset } from '../kit/polygon.ts';
+import { shows } from '../kit/detail.ts';
 import { box, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -49,10 +50,10 @@ export function midrise(input: BuildingInput): AssetBuild {
 
   b.add('facade', walls(lot, ground, wallTop, paint, { vBase: 0 }));
   const base: Paint = { color: scale(concrete, 0.55) };
-  b.add(
-    'stone',
-    walls(lot, 0, ground, base, input.retail ? { edges: allBut(lot.length, front) } : {}),
-  );
+  // The shops stand 40 cm back between piers; past where that shows, the
+  // ground floor is a closed wall with the shops painted on it.
+  const recessed = input.retail && shows(0.4);
+  b.add('stone', walls(lot, 0, ground, base, recessed ? { edges: allBut(lot.length, front) } : {}));
 
   if (input.retail) {
     const width = edgeLength(lot, front);
@@ -64,16 +65,22 @@ export function midrise(input: BuildingInput): AssetBuild {
         shopfront(random, shopW - 0.6, ground - 0.2, color),
         edgeFrame(lot, front, (i + 0.5) / shops, 0),
       );
-      b.add('stone', box(0.6, 0.4, ground, base), edgeFrame(lot, front, i / shops, 0, -0.2));
+      if (recessed) {
+        b.add('stone', box(0.6, 0.4, ground, base), edgeFrame(lot, front, i / shops, 0, -0.2));
+      }
     }
-    b.add('stone', box(0.6, 0.4, ground, base), edgeFrame(lot, front, 1, 0, -0.2));
-    b.add(
-      'stone',
-      box(width, 0.1, ground, { color: scale(base.color, 0.5) }),
-      edgeFrame(lot, front, 0.5, 0, -1.8),
-    );
+    if (recessed) {
+      b.add('stone', box(0.6, 0.4, ground, base), edgeFrame(lot, front, 1, 0, -0.2));
+      b.add(
+        'stone',
+        box(width, 0.1, ground, { color: scale(base.color, 0.5) }),
+        edgeFrame(lot, front, 0.5, 0, -1.8),
+      );
+    }
     // A canopy over the shops.
-    b.add('stone', box(width, 1.2, 0.2, base), edgeFrame(lot, front, 0.5, ground - 0.2, 0.6));
+    if (shows(1.2)) {
+      b.add('stone', box(width, 1.2, 0.2, base), edgeFrame(lot, front, 0.5, ground - 0.2, 0.6));
+    }
   }
 
   // Balconies: a slab and a rail per floor on the street side.
@@ -84,6 +91,15 @@ export function midrise(input: BuildingInput): AssetBuild {
     for (let f = 1; f < floors; f++) {
       const z = ground + (f - 1) * floorH;
       const frame = edgeFrame(lot, front, 0.5, z, depth / 2);
+      if (!shows(depth)) {
+        // Too shallow to stand out: the facade's windows carry the floors.
+        continue;
+      }
+      if (!shows(0.18)) {
+        // Slab and rail as one block: a band per floor from far off.
+        b.add('stone', box(width, depth, 1.18, { color: scale(concrete, 1.2) }), frame);
+        continue;
+      }
       b.add('stone', box(width, depth, 0.18, { color: scale(concrete, 1.2) }), frame);
       b.add('metal', box(width, 0.05, 1, rail), frame.clone().multiply(place(0, depth / 2, 0.18)));
     }

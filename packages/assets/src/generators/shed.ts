@@ -4,6 +4,7 @@ import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
 import type { Polygon, Vec2 } from '../kit/polygon.ts';
 import { ccw, edgeLength, edgeNormal, inset } from '../kit/polygon.ts';
+import { showsGlow } from '../kit/detail.ts';
 import { box, cylinder, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
@@ -61,11 +62,10 @@ export function shed(input: BuildingInput): AssetBuild {
   for (let i = 0; i < doors; i++) {
     const t = (i + 0.5) / doors;
     b.add('metal', box(4, 0.12, 4.5, door), edgeFrame(lot, front, t, 0, 0.02));
-    b.add(
-      'glow',
-      box(0.5, 0.3, 0.15, { color: light(HEX.sodium, random.range(3, 5)) }),
-      edgeFrame(lot, front, t, 5, 0.2),
-    );
+    const lamp = light(HEX.sodium, random.range(3, 5));
+    if (showsGlow(0.5, 0.15)) {
+      b.add('glow', box(0.5, 0.3, 0.15, { color: lamp }), edgeFrame(lot, front, t, 5, 0.2));
+    }
     b.light(lightAt(lot, front, t, 5, 0.6));
   }
 

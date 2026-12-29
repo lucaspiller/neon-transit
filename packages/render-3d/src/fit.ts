@@ -1,13 +1,6 @@
-import type { AssetBuild, BuildingInput, Polygon, Vec2 } from '@neon-transit/assets';
-import {
-  house,
-  midrise,
-  polygon,
-  shed,
-  tenement,
-  tower,
-  withLowDetail,
-} from '@neon-transit/assets';
+import type { AssetBuild, BuildingInput, Detail, Polygon, Vec2 } from '@neon-transit/assets';
+import { atDetail } from '@neon-transit/assets';
+import { house, midrise, polygon, shed, tenement, tower } from '@neon-transit/assets';
 import type { City, LandUse } from '@neon-transit/core';
 import { dominantUse, LAND_USES, polygonRange } from '@neon-transit/core';
 
@@ -206,7 +199,6 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
   };
 }
 
-/** Builds a fitted lot's asset in its own space (origin at x, y), at city detail. */
 /** The edge whose midpoint is nearest (x, y). */
 function nearestEdge(ring: Polygon, x: number, y: number): number {
   let best = 0;
@@ -222,6 +214,7 @@ function nearestEdge(ring: Polygon, x: number, y: number): number {
   return best;
 }
 
-export function buildLot(fitted: FittedLot): AssetBuild {
-  return withLowDetail(() => GENERATE[fitted.archetype](fitted.input));
+/** Builds a fitted lot's asset in its own space (origin at x, y), at a level of detail. */
+export function buildLot(fitted: FittedLot, detail: Detail = 'medium'): AssetBuild {
+  return atDetail(detail, () => GENERATE[fitted.archetype](fitted.input));
 }

@@ -1,0 +1,570 @@
+import { checkGrades, clearance, layers, separation, surfaces as heights } from './elevation.ts';
+import {
+  required,
+  add,
+  atDistance,
+  cross,
+  dot,
+  frame,
+  hasBendRadius,
+  length,
+  mix,
+  mul,
+  normal,
+  offset,
+  overlaps,
+  simple,
+  stations,
+  sub,
+} from './math.ts';
+import type { Curve, Point, Station } from './math.ts';
+import { sameNetwork, types, verge } from './network.ts';
+import type { Network, RoadType, TramLink } from './network.ts';
+
+import { railDirections } from './rail.ts';
+import { trackConnection } from './tram.ts';
+import type { TrackConnection } from './tram.ts';
+
+const sidewalk = verge('street');
+const radius = 4;
+const tau = 2 * Math.PI;
+const insideBendRoom = (type: RoadType): number =>
+  types[type].lanes >= 6 ? 10 : types[type].lanes >= 4 ? 7 : 2.5;
+const roadBendRadius = (type: RoadType): number =>
+  types[type].half + verge(type) + insideBendRoom(type);
+interface Arm {
+  id: number;
+  start: boolean;
+  angle: number;
+  dir: Point;
+  half: number;
+  trim: number;
+  junction: boolean;
+  type: RoadType;
+}
+interface Corner {
+  a: Arm;
+  b: Arm;
+  from: number;
+  to: number;
+  handle: number;
+  outerHandle: number;
+}
+export interface Surface {
+  asphalt: Point[];
+  pavement: Point[];
+  kerbs: Point[][];
+}
+export type Street = Surface & {
+  rows: Station[];
+  fromJunction: boolean;
+  toJunction: boolean;
+  phase: number;
+  reverse: boolean;
+};
+export type Junction = Surface & { node: number; corners: Point[][] };
+// Where a bend or transition meets a road: the road, whether that road starts at the node, and the
+// distance along the road. Heights carry across the seam from here.
+export interface Seam {
+  road: number;
+  start: boolean;
+  s: number;
+}
+export type Transition = Junction &
+  Pick<Street, 'rows' | 'phase' | 'reverse'> & {
+    ends: readonly [Seam, Seam];
+    types: [RoadType, RoadType];
+    curve: Curve;
+    edgePaint: Point[][];
+  };
+export type Bend = Street & { type: RoadType; node: number; ends: readonly [Seam, Seam] };
+interface BendPlan {
+  node: number;
+  a: Arm;
+  b: Arm;
+  type: RoadType;
+  handle: number;
+}
+export interface Crossing {
+  road: number;
+  rail: number;
+  p: Point;
+}
+export class RoadClearanceError extends Error {}
+
+export interface Layout {
+  streets: Street[];
+  junctions: Junction[];
+  transitions: Transition[];
+  bends: Bend[];
+  samples: Station[][];
+  crossings: Crossing[];
+  trackConnections: Map<TramLink, TrackConnection>;
+  // Surfaces that pass over others, by key (see elevation.ts), and the layer each sits in.
+  layers: Map<string, number>;
+}
+
+function ring(a: Point[], b: Point[]): Point[] {
+  return [...a, ...b.toReversed()];
+}
+
+export function sweepEdge(rows: Station[], width: number): Point[] {
+  return rows.map(({ p, dir }) => offset(p, dir, width));
+}
+
+export function sweepStrip(rows: Station[], from: number, to: number): Point[] {
+  return ring(sweepEdge(rows, from), sweepEdge(rows, to));
+}
+
+function checkWidth(rows: Station[], half: number): void {
+  for (const [i, r] of rows.entries()) {
+    const q = rows[i + 1];
+    if (q !== undefined) {
+      const forward = add(r.dir, q.dir);
+      if (
+        [-half, half].some(
+          (w) => dot(sub(offset(q.p, q.dir, w), offset(r.p, r.dir, w)), forward) <= 0,
+        )
+      ) {
+        throw new Error('This bend is too tight for the road width.');
+      }
+    }
+  }
+}
+
+export function sweep(rows: Station[], type: RoadType, capStart = false, capEnd = false): Surface {
+  const half = types[type].half;
+  const border = verge(type);
+  const side = (width: number): Point[] => sweepEdge(rows, width);
+  const left = side(-half - border);
+  const right = side(half + border);
+  for (const edge of [left, right]) {
+    if (capStart) {
+      edge[0] = sub(required(edge[0]), mul(required(rows[0]).dir, border));
+    }
+    if (capEnd) {
+      edge[edge.length - 1] = add(required(edge.at(-1)), mul(required(rows.at(-1)).dir, border));
+    }
+  }
+  const l = side(-half);
+  const r = side(half);
+  const kerbs = [l, r];
+  if (capStart) {
+    kerbs.push([required(l[0]), required(r[0])]);
+  }
+  if (capEnd) {
+    kerbs.push([required(l.at(-1)), required(r.at(-1))]);
+  }
+  return { kerbs, asphalt: ring(l, r), pavement: ring(left, right) };
+}
+
+function bounds(poly: Point[]): [number, number, number, number] {
+  return poly.reduce<[number, number, number, number]>(
+    ([l, t, r, b], p) => [Math.min(l, p.x), Math.min(t, p.y), Math.max(r, p.x), Math.max(b, p.y)],
+    [Infinity, Infinity, -Infinity, -Infinity],
+  );
+}
+
+function crossing(road: Street, rail: Street, roadHalf: number): Point[] {
+  const hits: Point[] = [];
+  const trackHalf = types.rail.half + verge('rail');
+  for (const [i, a] of road.rows.entries()) {
+    const b = road.rows[i + 1];
+    if (b === undefined) {
+      break;
+    }
+    const ab = sub(b.p, a.p);
+    for (const [j, c] of rail.rows.entries()) {
+      const d = rail.rows[j + 1];
+      if (d === undefined) {
+        break;
+      }
+      const cd = sub(d.p, c.p);
+      const determinant = cross(ab, cd);
+      if (Math.abs(determinant) < 1e-8) {
+        continue;
+      }
+      const diff = sub(c.p, a.p);
+      const t = cross(diff, cd) / determinant;
+      const u = cross(diff, ab) / determinant;
+      if (t < -1e-8 || t > 1 + 1e-8 || u < -1e-8 || u > 1 + 1e-8) {
+        continue;
+      }
+      const p = mix(a.p, b.p, t);
+      // Adjacent sample chords can report the same crossing on their common endpoint.
+      if (hits.some((q) => length(sub(p, q)) < 1e-5)) {
+        continue;
+      }
+      const sin = Math.abs(determinant) / (length(ab) * length(cd));
+      const hasRoom = (street: Street, s: number, across: number): boolean =>
+        Math.min(s - required(street.rows[0]).s, required(street.rows.at(-1)).s - s) >
+        across / sin + 0.5;
+      if (
+        sin < 0.5 - 1e-8 ||
+        !hasRoom(road, a.s + (b.s - a.s) * t, trackHalf) ||
+        !hasRoom(rail, c.s + (d.s - c.s) * u, roadHalf + sidewalk)
+      ) {
+        throw new Error('Cross at 30° or more and extend both lines beyond the crossing.');
+      }
+      hits.push(p);
+    }
+  }
+  return hits;
+}
+
+export function layout(graph: Network): Layout {
+  const samples = graph.roads.map((road) => stations(road.curve, road.type === 'rail' ? 0.5 : 2));
+  const lengths = samples.map((rows) => required(rows[rows.length - 1]).s);
+  const seam = (arm: Arm): Seam => ({
+    road: arm.id,
+    start: arm.start,
+    s: arm.start ? arm.trim : required(lengths[arm.id]) - arm.trim,
+  });
+  const arms = graph.nodes.map((): Arm[] => []);
+  const ends = graph.roads.map((road, id) => {
+    const make = (start: boolean): Arm => {
+      const dir = mul(frame(road.curve, start ? 0 : 1).dir, start ? 1 : -1);
+      if (length(dir) < 0.5) {
+        throw new Error('Move the curve handle away from its endpoint.');
+      }
+      const arm = {
+        id,
+        start,
+        dir,
+        angle: Math.atan2(dir.y, dir.x),
+        half: types[road.type].half,
+        type: road.type,
+        trim: 0,
+        junction: false,
+      };
+      required(arms[start ? road.a : road.b]).push(arm);
+      return arm;
+    };
+    return [make(true), make(false)] as const;
+  });
+  if (graph.tramLinks.length > 0) {
+    railDirections(graph);
+  }
+  const continuation = new Map<Arm, Arm>();
+  const bendPlans: BendPlan[] = [];
+  const plans = arms.flatMap((list, node) => {
+    if (list.length < 2) {
+      return [];
+    }
+    list.sort((a, b) => a.angle - b.angle);
+    const [a, b] = list as [Arm, Arm, ...Arm[]];
+    const type = a.type;
+    if (list.some((arm) => !sameNetwork(arm.type, type))) {
+      throw new Error('A level crossing does not join railway and road nodes.');
+    }
+    if (type === 'rail' && list.length > 2) {
+      throw new Error('For a rail switch, leave a gap and use Tram → Link tracks.');
+    }
+    if (list.length === 2) {
+      continuation.set(a, b);
+      continuation.set(b, a);
+      const turn = Math.acos(Math.max(-1, Math.min(1, -dot(a.dir, b.dir))));
+      if (b.type !== type) {
+        if (turn > Math.PI / 6 + 1e-8) {
+          throw new Error(
+            'Change road type on a gentler stretch (30° or less). Keep the same type through the bend.',
+          );
+        }
+      } else {
+        if (turn > Math.PI - Math.PI / 12) {
+          throw new Error('Roads need at least 15° between approaches.');
+        }
+        if (turn > 1e-5) {
+          // Round the corner on the centreline, then sweep the whole road over it.
+          const bendRadius = type === 'rail' ? 10 : roadBendRadius(type);
+          a.trim = b.trim = bendRadius * Math.tan(turn / 2);
+          bendPlans.push({ node, a, b, type, handle: ((4 * bendRadius) / 3) * Math.tan(turn / 4) });
+        }
+        return [];
+      }
+    }
+    const corners = list.map((a, i): Corner => {
+      const b = required(list[(i + 1) % list.length]);
+      const gap = b.angle - a.angle + (i === list.length - 1 ? tau : 0);
+      if (gap < Math.PI / 12) {
+        throw new Error('Roads need at least 15° between approaches.');
+      }
+      let from = 6;
+      let to = 6;
+      let handle = 3.5;
+      let outerHandle = handle;
+      if (gap < Math.PI - 0.12) {
+        // Intersect the facing kerb rays, then advance by the fillet tangent length.
+        const diff = sub(mul(normal(b.dir), -b.half), mul(normal(a.dir), a.half));
+        const sin = cross(a.dir, b.dir);
+        const advance = radius / Math.tan(gap / 2);
+        from = Math.max(2, cross(diff, b.dir) / sin + advance);
+        to = Math.max(2, cross(diff, a.dir) / sin + advance);
+        handle = ((4 * radius) / 3) * Math.tan((Math.PI - gap) / 4);
+        outerHandle = (handle * (radius - sidewalk)) / radius;
+      }
+      a.trim = Math.max(a.trim, from);
+      b.trim = Math.max(b.trim, to);
+      a.junction = b.junction = list.length >= 3;
+      return { a, b, from, to, handle, outerHandle };
+    });
+    return [{ node, corners, junction: list.length >= 3 }];
+  });
+
+  function at(arm: Arm, distance: number, width: number): { p: Point; dir: Point } {
+    const row = atDistance(
+      required(graph.roads[arm.id]).curve,
+      required(samples[arm.id]),
+      arm.start ? distance : required(lengths[arm.id]) - distance,
+    );
+    const dir = mul(row.dir, arm.start ? 1 : -1);
+    return { p: offset(row.p, dir, width), dir };
+  }
+
+  function edge(arm: Arm, from: number, to: number, width: number): Point[] {
+    const rows = required(samples[arm.id]);
+    const distances = (arm.start ? rows : rows.toReversed()).map(({ s }) =>
+      arm.start ? s : required(lengths[arm.id]) - s,
+    );
+    return [from, ...distances.filter((s) => s > from && s < to), to].map(
+      (s) => at(arm, s, width).p,
+    );
+  }
+
+  function corner(c: Corner, outer: boolean, inset = 0): Point[] {
+    const extra = outer ? sidewalk : -inset;
+    const widthA = c.a.half + extra;
+    const widthB = -(c.b.half + extra);
+    const a = at(c.a, c.from, widthA);
+    const b = at(c.b, c.to, widthB);
+    const handle = outer ? c.outerHandle : c.handle;
+    const curve: Curve = [a.p, sub(a.p, mul(a.dir, handle)), sub(b.p, mul(b.dir, handle)), b.p];
+    return [
+      ...edge(c.a, c.from, c.a.trim, widthA).slice(1).reverse(),
+      ...stations(curve).map(({ p }) => p),
+      ...edge(c.b, c.to, c.b.trim, widthB).slice(1),
+    ];
+  }
+
+  const railPortals = new Set(
+    graph.tramLinks.flatMap(({ a, b }) =>
+      [a, b]
+        .filter(({ lane, t }) => lane === null && (t === 0 || t === 1))
+        .map(({ road, t }) => `${String(road)}:${String(t)}`),
+    ),
+  );
+  const streets = graph.roads.map((road, id): Street => {
+    const [a, b] = required(ends[id]);
+    const all = required(samples[id]);
+    const to = required(lengths[id]) - b.trim;
+    if (to - a.trim < 3) {
+      throw new RoadClearanceError(
+        types[road.type].lanes >= 4 && (continuation.has(a) || continuation.has(b))
+          ? 'This wide road needs a broader bend. Move the endpoint farther away or use a gentler angle.'
+          : 'Not enough road between junctions or bends. Move the endpoint farther away.',
+      );
+    }
+    const rows = [
+      atDistance(road.curve, all, a.trim),
+      ...all.filter(({ s }) => s > a.trim && s < to),
+      atDistance(road.curve, all, to),
+    ];
+    if (types[road.type].lanes >= 4 && !hasBendRadius(road.curve, roadBendRadius(road.type))) {
+      throw new Error(
+        'This wide road needs a broader curve. Move the bend handle or extend the road.',
+      );
+    }
+    checkWidth(all, a.half + verge(road.type));
+    return {
+      ...sweep(
+        rows,
+        road.type,
+        required(arms[road.a]).length === 1 && !railPortals.has(`${String(id)}:0`),
+        required(arms[road.b]).length === 1 && !railPortals.has(`${String(id)}:1`),
+      ),
+      rows,
+      fromJunction: a.junction,
+      toJunction: b.junction,
+      phase: 0,
+      reverse: false,
+    };
+  });
+  checkGrades(graph, samples, streets);
+  const seamAt = new Map<
+    Arm,
+    { seam: Pick<Street, 'rows' | 'phase' | 'reverse'>; reverse: boolean }
+  >();
+  const bends = bendPlans.map(({ node, a, b, type, handle }): Bend => {
+    const start = at(a, a.trim, 0);
+    const end = at(b, b.trim, 0);
+    const rows = stations(
+      [start.p, sub(start.p, mul(start.dir, handle)), sub(end.p, mul(end.dir, handle)), end.p],
+      type === 'rail' ? 0.5 : 2,
+    );
+    checkWidth(rows, a.half + verge(type));
+    const bend = {
+      ...sweep(rows, type),
+      type,
+      node,
+      ends: [seam(a), seam(b)] as const,
+      rows,
+      fromJunction: false,
+      toJunction: false,
+      phase: 0,
+      reverse: false,
+    };
+    seamAt.set(a, { seam: bend, reverse: false });
+    seamAt.set(b, { seam: bend, reverse: true });
+    return bend;
+  });
+
+  const junctions: Junction[] = [];
+  const transitions: Transition[] = [];
+  for (const { node, corners, junction } of plans) {
+    const kerbs = corners.map((c) => corner(c, false));
+    const surface = {
+      node,
+      kerbs,
+      corners: kerbs,
+      asphalt: kerbs.flat(),
+      pavement: corners.flatMap((c) => corner(c, true)),
+    };
+    if (junction) {
+      junctions.push(surface);
+      continue;
+    }
+    const { a, b } = required(corners[0]);
+    const start = at(a, a.trim, 0);
+    const end = at(b, b.trim, 0);
+    const handle = length(sub(end.p, start.p)) / 3;
+    const curve: Curve = [
+      start.p,
+      sub(start.p, mul(start.dir, handle)),
+      sub(end.p, mul(end.dir, handle)),
+      end.p,
+    ];
+    const transition: Transition = {
+      ...surface,
+      curve,
+      rows: stations(curve, 0.75),
+      ends: [seam(a), seam(b)] as const,
+      types: [a.type, b.type],
+      edgePaint: corners.map((c) => corner(c, false, 0.32)),
+      phase: 0,
+      reverse: false,
+    };
+    transitions.push(transition);
+    seamAt.set(a, { seam: transition, reverse: false });
+    seamAt.set(b, { seam: transition, reverse: true });
+  }
+
+  // Walk the visible chain, including rounded links, so dashes cross the seams.
+  const visited = new Set<number>();
+  function chain(entry: Arm): void {
+    let next: Arm | undefined = entry;
+    let phase = 0;
+    while (next !== undefined && !visited.has(next.id)) {
+      const { id, start } = next;
+      visited.add(id);
+      const street = required(streets[id]);
+      street.phase = phase;
+      street.reverse = !start;
+      phase += required(street.rows.at(-1)).s - required(street.rows[0]).s;
+      const exit = required(ends[id])[start ? 1 : 0];
+      const link = seamAt.get(exit);
+      if (link !== undefined) {
+        link.seam.phase = phase;
+        link.seam.reverse = link.reverse;
+        phase += required(link.seam.rows.at(-1)).s;
+      }
+      next = continuation.get(exit);
+    }
+  }
+  for (const arm of ends.flat()) {
+    if (!continuation.has(arm)) {
+      chain(arm);
+    }
+  }
+  ends.forEach(([arm]) => {
+    chain(arm);
+  });
+
+  // ponytail: validate the whole small demo; index the envelopes if large maps need it.
+  const surfaces = [...streets, ...bends, ...transitions, ...junctions];
+  const boxes = surfaces.map(({ pavement }) => bounds(pavement));
+  const kinds = [...graph.roads.map((road) => road.type), ...bends.map((bend) => bend.type)];
+  const crossings: Crossing[] = [];
+  const result: Layout = {
+    streets,
+    bends,
+    transitions,
+    junctions,
+    samples,
+    crossings,
+    trackConnections: new Map(),
+    layers: new Map(),
+  };
+  // Same order as `surfaces` above: streets, bends, transitions, junctions.
+  const lifted =
+    graph.terrain !== undefined || graph.nodes.some((node) => (node.h ?? 0) !== 0)
+      ? heights(graph, result).list
+      : [];
+  const conflicts: [number, number][] = [];
+  surfaces.forEach(({ pavement, asphalt }, i) => {
+    if (!simple(pavement) || !simple(asphalt)) {
+      throw new Error('The junction or bend folds over itself. Try more space or a gentler angle.');
+    }
+    const [l, t, r, b] = required(boxes[i]);
+    for (let j = 0; j < i; j++) {
+      const [x, y, right, bottom] = required(boxes[j]);
+      if (
+        l <= right &&
+        x <= r &&
+        t <= bottom &&
+        y <= b &&
+        overlaps(pavement, required(surfaces[j]).pavement)
+      ) {
+        // One passing over the other: a bridge, not a crossing, once there is headroom.
+        if (lifted.length > 0) {
+          const gap = separation(required(lifted[i]), required(lifted[j]));
+          if (gap >= clearance) {
+            conflicts.push([i, j]);
+            continue;
+          }
+          if (gap > 0.5) {
+            throw new Error(
+              `Too low to pass over: leave ${String(clearance)} m between the levels, or join the roads at one height.`,
+            );
+          }
+        }
+        const railI = kinds[i] === 'rail';
+        const railJ = kinds[j] === 'rail';
+        if (railI !== railJ) {
+          const rail = railI ? i : j;
+          const road = railI ? j : i;
+          const track = streets[rail];
+          const street = streets[road];
+          if (track !== undefined && street !== undefined) {
+            const hits = crossing(street, track, types[required(graph.roads[road]).type].half);
+            if (hits.length > 0) {
+              crossings.push(...hits.map((p) => ({ road, rail, p })));
+              continue;
+            }
+          }
+          throw new Error(
+            'Run the track across a road segment, clear of junctions, bends and endpoints.',
+          );
+        }
+        if (railI) {
+          throw new Error('Tracks overlap. Extend a track from its endpoint or leave more space.');
+        }
+        throw new Error('Roads overlap. Snap to a road to join it, or leave more space.');
+      }
+    }
+  });
+  result.layers = layers(lifted, conflicts);
+  for (const link of graph.tramLinks) {
+    result.trackConnections.set(link, trackConnection(graph, result, link));
+  }
+  return result;
+}

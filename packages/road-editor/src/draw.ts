@@ -1,0 +1,808 @@
+import {
+  deckDepth,
+  elevation,
+  nodeKey,
+  piers,
+  railRadius,
+  roadField,
+  roadKey,
+} from './elevation.ts';
+import { sweep, sweepStrip } from './geometry.ts';
+import { dot, group, label, line } from './marks.ts';
+import type { Mark } from './marks.ts';
+import type { Layout, Street, Transition } from './geometry.ts';
+import { straightLaneRanks } from './lanes.ts';
+import type { LaneLinks, LanePort } from './lanes.ts';
+import { required, add, atDistance, frame, length, mul, offset, sub } from './math.ts';
+import type { Curve, Point, Station } from './math.ts';
+import {
+  isReservationLane,
+  laneOffset,
+  laneWidth,
+  nodeLevel,
+  reservationHalf,
+  types,
+} from './network.ts';
+import type { Network, RoadType, TrackPoint } from './network.ts';
+import { linkTrack, reverseTrack, trackConnection, tramApron, visibleLaneTrack } from './tram.ts';
+
+// What to paint on the ground, as plain geometry: the 3D view builds meshes from it, so nothing
+// depends on screen-space masks. Each coat is the union of its fills and stroke outlines, kept
+// inside `keep` and with `cut` removed, painted in order.
+export interface Stroke {
+  points: Point[];
+  width: number;
+  dash?: readonly [number, number];
+  offset?: number;
+  marking?: 'M1' | 'M2' | 'M8';
+  group?: string;
+}
+
+export interface Coat {
+  id: string;
+  color: string;
+  fills: Point[][];
+  strokes: Stroke[];
+  keep?: Point[][];
+  cut?: Point[][];
+  // Heights in metres. A coat with a top above its base is built as a slab with walls.
+  base?: number;
+  top?: number;
+  ramp?: Ramp;
+}
+
+// Eases a coat's heights down to `base` and `top` where it meets the `from` region (only the part
+// inside `within`, if given) or the `near` lines, over `length` metres.
+export interface Ramp {
+  from?: Point[][];
+  within?: Point[][];
+  near?: Point[][];
+  length: number;
+  base: number;
+  top: number;
+  ease?: 'smooth' | 'vertical';
+}
+
+const vertical = { radius: railRadius };
+
+// Points along a track every `step` metres or closer.
+function resample(rows: Station[], step: number): Point[] {
+  return rows.flatMap(({ p }, i) => {
+    const q = rows[i + 1]?.p;
+    if (q === undefined) return [p];
+    const n = Math.max(1, Math.ceil(length(sub(q, p)) / step));
+    return Array.from({ length: n }, (_, k) => add(p, mul(sub(q, p), k / n)));
+  });
+}
+
+function inside(p: Point, polygon: Point[]): boolean {
+  let hit = false;
+  for (const [i, a] of polygon.entries()) {
+    const b = required(polygon[(i + polygon.length - 1) % polygon.length]);
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) {
+      hit = !hit;
+    }
+  }
+  return hit;
+}
+
+// Heights of the street furniture, from the ground up.
+const level = {
+  asphalt: 0.06,
+  kerb: 0.15,
+  ballast: 0.15,
+  sleeper: 0.05,
+  rail: 0.07,
+  trackBed: 0.03,
+};
+
+function markings(
+  street: Street,
+  roadType: RoadType,
+  source?: { curve: Curve; samples: Station[] },
+): Stroke[] {
+  const { rows, reverse } = street;
+  const start = required(rows[0]).s;
+  const end = required(rows.at(-1)).s;
+  const type = types[roadType];
+  const side = (width: number) => rows.map(({ p, dir }) => offset(p, dir, width));
+  const broken = (
+    width: number,
+    weight: number,
+    dash: number,
+    gap: number,
+    marking: 'M1' | 'M2',
+  ): Stroke => {
+    const points = side(width);
+    return {
+      points: reverse ? points.reverse() : points,
+      width: weight,
+      marking,
+      dash: [dash, gap],
+      offset: street.phase % (dash + gap),
+    };
+  };
+  // Swedish M1 lane lines, M2 edge lines, and double white M8 on wide undivided roads.
+  const lines = [
+    broken(-type.half + 0.32, 0.12, 2, 4, 'M2'),
+    broken(type.half - 0.32, 0.12, 2, 4, 'M2'),
+  ];
+  for (let lane = 1; lane < type.lanes; lane++) {
+    const width = lane * laneWidth - type.half;
+    const median = reservationHalf(roadType);
+    if (median > 0 && Math.abs(width) <= median) {
+      if (width !== 0) {
+        lines.push(broken(width + Math.sign(width) * 0.32, 0.12, 2, 4, 'M2'));
+      }
+    } else if (width === 0 && type.lanes >= 4) {
+      lines.push(
+        ...[-0.16, 0.16].map((w): Stroke => ({ points: side(w), width: 0.13, marking: 'M8' })),
+      );
+    } else {
+      lines.push(broken(width, 0.14, 2, width === 0 && !type.oneWay ? 6 : 2, 'M1'));
+    }
+  }
+  // No M13 stop line until the graph can actually mark an approach as stop-controlled.
+  if (type.oneWay && source !== undefined) {
+    for (let s = start + Math.min((end - start) / 2, 13); s <= end - 3; s += 27) {
+      const { p, dir } = atDistance(source.curve, source.samples, s);
+      for (let lane = 0; lane < type.lanes; lane++) {
+        const center = offset(p, dir, laneOffset(type.half, lane));
+        const tip = add(center, mul(dir, 1.3));
+        lines.push(
+          { points: [add(center, mul(dir, -1.5)), tip], width: 0.2 },
+          { points: [offset(center, dir, -0.6), tip, offset(center, dir, 0.6)], width: 0.2 },
+        );
+      }
+    }
+  }
+  return lines;
+}
+
+const ease = (t: number): number => t * t * (3 - 2 * t);
+const blend = (from: number, to: number, t: number): number => from + (to - from) * ease(t);
+const noseEnd = 0.5;
+
+function reservationNose(transition: Transition): Point[][] {
+  const starts = transition.types[0] === 'boulevard';
+  if (!starts && transition.types[1] !== 'boulevard') {
+    return [];
+  }
+  const samples = Array.from({ length: 25 }, (_, i) => {
+    const angle = ((starts ? i : 24 - i) * Math.PI) / 48;
+    const u = noseEnd * Math.sin(angle);
+    return { ...frame(transition.curve, starts ? u : 1 - u), half: laneWidth * Math.cos(angle) };
+  });
+  return [
+    [
+      ...samples.map(({ p, dir, half }) => offset(p, dir, -half)),
+      ...samples.toReversed().map(({ p, dir, half }) => offset(p, dir, half)),
+    ],
+  ];
+}
+
+function transitionMarkings(transition: Transition): Stroke[] {
+  const {
+    rows,
+    reverse,
+    types: [a, b],
+  } = transition;
+  const total = required(rows.at(-1)).s;
+  const dash = (
+    points: Point[],
+    start: number,
+    end: number,
+    kind: 'M1' | 'M2',
+    gap: number,
+  ): Stroke[] => {
+    if (points.length < 2) {
+      return [];
+    }
+    const phase = transition.phase + (reverse ? total - end : start);
+    return [
+      {
+        points: reverse ? points.toReversed() : points,
+        width: kind === 'M1' ? 0.14 : 0.12,
+        marking: kind,
+        dash: [2, gap],
+        offset: phase % (2 + gap),
+      },
+    ];
+  };
+  const trace = (
+    width: (t: number) => number,
+    lo = 0,
+    hi = 1,
+    style: 'M1' | 'M2' | 'M8' = 'M1',
+    gap = 2,
+  ): Stroke[] => {
+    const visible = rows.filter(({ t }) => t >= lo && t <= hi);
+    const points = visible.map(({ p, dir, t }) => offset(p, dir, width(t)));
+    if (visible.length < 2) {
+      return [];
+    }
+    return style === 'M8'
+      ? [{ points, width: 0.13, marking: 'M8' }]
+      : dash(points, required(visible[0]).s, required(visible.at(-1)).s, style, gap);
+  };
+  const edges = transition.edgePaint.flatMap((points, i) =>
+    dash(i === 0 ? points : points.toReversed(), 0, total, 'M2', 4),
+  );
+  if (types[a].oneWay || types[b].oneWay) {
+    return edges;
+  }
+  const halfA = reservationHalf(a);
+  const halfB = reservationHalf(b);
+  const countA = types[a].lanes / 2 - halfA / laneWidth;
+  const countB = types[b].lanes / 2 - halfB / laneWidth;
+  const lanePaint = (backwards: boolean): Stroke[] => {
+    const [inside, outside] = backwards ? [countB, countA] : [countA, countB];
+    const [fromHalf, toHalf] = backwards ? [halfB, halfA] : [halfA, halfB];
+    const ranks = (rank: number): number[] => straightLaneRanks(rank, inside, outside);
+    const matched = new Set<number>();
+    const marks: Stroke[] = [];
+    const divider = (from: number, to: number, lo: number, hi: number): Stroke[] =>
+      backwards
+        ? trace((t) => -blend(from, to, 1 - t), 1 - hi, 1 - lo)
+        : trace((t) => blend(from, to, t), lo, hi);
+    for (let rank = 1; rank < inside; rank++) {
+      const left = required(ranks(rank - 1).at(-1));
+      const right = required(ranks(rank)[0]);
+      const from = fromHalf + rank * laneWidth;
+      if (left < right) {
+        matched.add(right);
+        marks.push(...divider(from, toHalf + right * laneWidth, 0, 1));
+      } else {
+        marks.push(...divider(from, toHalf + (right + 0.5) * laneWidth, 0, 0.65));
+      }
+    }
+    for (let rank = 1; rank < outside; rank++) {
+      if (!matched.has(rank)) {
+        const source =
+          Array.from({ length: inside }, (_, i) => i).find((i) => ranks(i).includes(rank)) ?? 0;
+        marks.push(
+          ...divider(fromHalf + (source + 0.5) * laneWidth, toHalf + rank * laneWidth, 0.4, 1),
+        );
+      }
+    }
+    return marks;
+  };
+  const centers = (): Stroke[] => {
+    if (halfA > 0 || halfB > 0) {
+      const starts = halfA > 0;
+      const other = starts ? b : a;
+      const double = types[other].lanes >= 4;
+      return [
+        ...[-1, 1].flatMap((sign) => {
+          const width = (t: number): number => {
+            const u = starts ? t : 1 - t;
+            const nose = laneWidth * Math.sqrt(Math.max(0, 1 - (u / noseEnd) ** 2));
+            return (
+              sign *
+              Math.max(nose + blend(0.32, 0, u), blend(laneWidth + 0.32, double ? 0.16 : 0, u))
+            );
+          };
+          return [
+            ...trace(width, starts ? 0 : 0.5, starts ? 0.5 : 1, 'M2', 4),
+            ...(double ? trace(width, starts ? 0.5 : 0, starts ? 1 : 0.5, 'M8') : []),
+          ];
+        }),
+        ...(double ? [] : trace(() => 0, starts ? 0.5 : 0, starts ? 1 : 0.5, 'M1', 6)),
+      ];
+    }
+    const doubleA = types[a].lanes >= 4;
+    const doubleB = types[b].lanes >= 4;
+    if (!doubleA && !doubleB) {
+      return trace(() => 0, 0, 1, 'M1', 6);
+    }
+    return [-0.16, 0.16].flatMap((w) =>
+      trace((t) => blend(doubleA ? w : 0, doubleB ? w : 0, t), 0, 1, 'M8'),
+    );
+  };
+  return [...edges, ...lanePaint(false), ...lanePaint(true), ...centers()];
+}
+
+export function drawGraph(
+  graph: Network,
+  result: Layout,
+  mode: 'roads' | 'graph' | 'overlay',
+  zoom: number,
+  moving: boolean,
+  selected?: number,
+): Mark[] {
+  const raised = graph.terrain !== undefined || graph.nodes.some((node) => (node.h ?? 0) !== 0);
+  const marks: Mark[] =
+    mode === 'roads'
+      ? []
+      : result.samples.map((rows, i) =>
+          line(
+            rows.map(({ p }) => p),
+            required(graph.roads[i]).type === 'rail' ? '#efb582' : '#55eac5',
+            1.6,
+            {
+              screen: true,
+              ...(mode === 'overlay' && { dash: [5, 4] as const }),
+              data: { edge: String(i) },
+              ...(raised && { lift: roadField(graph, result, i).at }),
+            },
+          ),
+        );
+  if (mode === 'overlay') {
+    marks.push(
+      ...result.junctions.flatMap((j) => {
+        const h = nodeLevel(graph, j.node);
+        return j.corners.map((corner, i) =>
+          line(
+            [required(corner.at(-1)), required(required(j.corners[(i + 1) % j.corners.length])[0])],
+            '#f6c877',
+            1.4,
+            { screen: true, dash: [3, 3], lift: () => h },
+          ),
+        );
+      }),
+    );
+  }
+  if (mode !== 'roads') {
+    marks.push(
+      ...result.crossings.map(({ p, road }) =>
+        dot(p, 6 / zoom, undefined, {
+          ...(raised && { lift: roadField(graph, result, road).at }),
+          stroke: '#efb582',
+          width: 2,
+          screen: true,
+          data: { crossing: '' },
+        }),
+      ),
+    );
+  }
+  if (mode !== 'roads' || moving) {
+    marks.push(
+      ...graph.nodes.flatMap((p, i) => [
+        {
+          ...dot(
+            p,
+            (moving ? 8 : 4.5) / zoom,
+            i === selected ? '#f6c877' : moving ? '#1e4a46' : '#55eac5',
+            {
+              stroke: moving ? '#a7ffe5' : '#10242a',
+              width: 2,
+              screen: true,
+              data: { node: String(i) },
+            },
+          ),
+          lift: () => nodeLevel(graph, i),
+        },
+        { ...label(p, `N${String(i + 1)}`, zoom), lift: () => nodeLevel(graph, i) },
+      ]),
+    );
+  }
+  return marks;
+}
+
+function cubic(a: Point, b: Point, c: Point, d: Point, steps = 24): Point[] {
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const t = i / steps;
+    const u = 1 - t;
+    const [wa, wb, wc, wd] = [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t];
+    return {
+      x: wa * a.x + wb * b.x + wc * c.x + wd * d.x,
+      y: wa * a.y + wb * b.y + wc * c.y + wd * d.y,
+    };
+  });
+}
+
+const laneColors = [
+  '#90f6d2',
+  '#ffae82',
+  '#9acfff',
+  '#dfb1ff',
+  '#f7e28c',
+  '#fba7d0',
+  '#b6e783',
+  '#ff929e',
+];
+
+export function drawLaneLinks(plan: LaneLinks, zoom: number, selected?: LanePort): Mark[] {
+  const size = 1 / zoom;
+  const colors = new Map<string, string>();
+  const nextAtNode = new Map<number, number>();
+  for (const lane of plan.incoming) {
+    if (length(lane.dir) > 0 && (plan.exits.get(lane.id)?.length ?? 0) > 0) {
+      const index = nextAtNode.get(lane.node) ?? 0;
+      colors.set(lane.id, laneColors[index] ?? `hsl(${String((index * 137.5) % 360)} 82% 72%)`);
+      nextAtNode.set(lane.node, index + 1);
+    }
+  }
+  const active = new Set(
+    selected === undefined ? [] : (plan.exits.get(selected.id) ?? []).map(({ to }) => to.id),
+  );
+  const selectedColor = selected === undefined ? undefined : colors.get(selected.id);
+  const arrow = (p: Point, dir: Point, color: string): Mark => {
+    const back = sub(p, mul(dir, 5 * size));
+    return line([offset(back, dir, -3 * size), p, offset(back, dir, 3 * size)], color, 1.65, {
+      screen: true,
+      round: true,
+    });
+  };
+  const port = (lane: LanePort, incoming: boolean): Mark[] => {
+    const color =
+      (incoming ? colors.get(lane.id) : active.has(lane.id) ? selectedColor : undefined) ??
+      '#9aafbe';
+    const opacity =
+      selected !== undefined && lane.node !== selected.node && !active.has(lane.id) ? 0.37 : 1;
+    const from = sub(lane.p, mul(lane.dir, 5 * size));
+    const tip = add(lane.p, mul(lane.dir, 5 * size));
+    return group(
+      [
+        dot(lane.p, (lane === selected ? 8 : 6.5) * size, '#15232c', {
+          stroke: color,
+          width: lane === selected ? 1.9 : 0.85,
+          screen: true,
+        }),
+        ...(length(lane.dir) === 0
+          ? [dot(lane.p, 1.7 * size, color)]
+          : [line([from, tip], color, 1.4, { screen: true }), arrow(tip, lane.dir, color)]),
+      ],
+      { opacity, data: { [incoming ? 'incomingLane' : 'outgoingLane']: lane.id } },
+    );
+  };
+  const paths = (selected === undefined ? plan.incoming : [selected]).flatMap((source) =>
+    (plan.exits.get(source.id) ?? []).flatMap(({ to, turn, merge, path: centerline }) => {
+      const distance = length(sub(to.p, source.p));
+      const h = Math.min(20, distance * 0.42);
+      const pad = Math.min(6.5 * size, distance / 4);
+      const from = add(source.p, mul(source.dir, pad));
+      const end = sub(to.p, mul(to.dir, pad));
+      const color = colors.get(source.id) ?? '#9aafbe';
+      const points =
+        centerline ?? cubic(from, add(from, mul(source.dir, h)), sub(end, mul(to.dir, h)), end);
+      const dash = merge === true ? { dash: [5, 3] as const } : {};
+      const casing = line(points, '#17242c', selected === undefined ? 3.2 : 5, {
+        screen: true,
+        ...dash,
+      });
+      const stroke = line(points, color, selected === undefined ? 1.65 : 2.3, {
+        screen: true,
+        ...dash,
+        data: { role: 'lane-link' },
+      });
+      return group(
+        [casing, stroke, ...(centerline === undefined ? [arrow(end, to.dir, color)] : [])],
+        {
+          opacity: selected === undefined ? 0.8 : 1,
+          data: {
+            laneTurn: turn,
+            laneSource: source.id,
+            laneDestination: to.id,
+            ...(merge === true && { laneMerge: '' }),
+          },
+        },
+      );
+    }),
+  );
+  return [
+    ...paths,
+    ...plan.outgoing.flatMap((lane) => port(lane, false)),
+    ...plan.incoming.flatMap((lane) => port(lane, true)),
+  ];
+}
+
+export function drawTrams(graph: Network, result: Layout): Mark[] {
+  const track = (rows: Station[], kind: 'lane' | 'link'): Mark =>
+    line(
+      rows.map(({ p }) => p),
+      '#efb582',
+      1.8,
+      { screen: true, data: { tram: kind } },
+    );
+  return [
+    ...graph.tramLanes
+      .map((lane) => visibleLaneTrack(graph, result, lane))
+      .filter((rows) => rows.length > 1)
+      .map((rows) => track(rows, 'lane')),
+    ...graph.tramLinks.map((link) => track(linkTrack(graph, result, link), 'link')),
+  ];
+}
+
+// Layers that pass over one another are drawn one at a time (see `layers`), so the cuts and unions
+// of a bridge never reach the road below it.
+export function layers(result: Layout): number[] {
+  return [0, ...new Set(result.layers.values())].sort((a, b) => a - b);
+}
+
+// `only` keeps some surfaces, by key: a node drag redraws just the ones the node moves.
+export function draw(
+  graph: Network,
+  result: Layout,
+  layer?: number,
+  only?: (key: string) => boolean,
+): Coat[] {
+  const inLayer = (key: string): boolean =>
+    (layer === undefined || (result.layers.get(key) ?? 0) === layer) && (only?.(key) ?? true);
+  const onRoad = (road: number): boolean => inLayer(roadKey(road));
+  const atNode = ({ node }: { node: number }): boolean => inLayer(nodeKey(node));
+  const roads = result.streets.filter(
+    (_, i) => required(graph.roads[i]).type !== 'rail' && onRoad(i),
+  );
+  const bendsHere = result.bends.filter(atNode);
+  const transitionsHere = result.transitions.filter(atNode);
+  const roadBends = bendsHere.filter((bend) => bend.type !== 'rail');
+  const areas = [...roads, ...roadBends, ...transitionsHere, ...result.junctions.filter(atNode)];
+  const tracks = result.streets
+    .filter((_, i) => required(graph.roads[i]).type === 'rail' && onRoad(i))
+    .concat(bendsHere.filter((bend) => bend.type === 'rail'));
+  const lanesHere = graph.tramLanes.filter((lane) => onRoad(lane.road));
+  const crossingsHere = result.crossings.filter((crossing) => onRoad(crossing.road));
+  if (areas.length === 0 && tracks.length === 0) {
+    return [];
+  }
+  const pavement = areas.map((a) => a.pavement);
+  const links = graph.tramLinks
+    .filter(({ a }) => onRoad(a.road))
+    .map((link) => ({
+      link,
+      geometry: trackConnection(graph, result, link),
+    }));
+  // Orient the bed from lane to railway so the concrete always starts on the road side.
+  const exits = links.flatMap(({ link: { a, b }, geometry: { rows } }) =>
+    (a.lane === null) === (b.lane === null) ? [] : [a.lane === null ? reverseTrack(rows) : rows],
+  );
+  const switches = links.flatMap(({ link: { a, b }, geometry: { rows } }) =>
+    a.lane === null && b.lane === null ? [rows] : [],
+  );
+  const bed = (rows: Station[]): Point[] => sweep(rows, 'rail').pavement;
+  const exitBeds = exits.map(bed);
+  const switchBeds = switches.map(bed);
+  const concrete = exits.map((rows) => bed(tramApron(rows, pavement)));
+  const sleepers = (rows: Station[], phase = 0): Stroke => ({
+    points: rows.map(({ p }) => p),
+    width: 2.45,
+    dash: [0.24, 0.41],
+    offset: phase % 0.65,
+  });
+  const laneRows = lanesHere.map((lane) => visibleLaneTrack(graph, result, lane));
+  const reservation = [
+    ...graph.roads.flatMap(({ type }, i) =>
+      type === 'boulevard' && onRoad(i) ? [required(result.streets[i]).rows] : [],
+    ),
+    ...roadBends.flatMap((bend) => (bend.type === 'boulevard' ? [bend.rows] : [])),
+  ]
+    .map((rows) => sweepStrip(rows, -reservationHalf('boulevard'), reservationHalf('boulevard')))
+    .concat(transitionsHere.flatMap(reservationNose));
+  const onReservation = ({ road, lane }: Pick<TrackPoint, 'road' | 'lane'>): boolean =>
+    lane !== null && isReservationLane(required(graph.roads[road]).type, lane);
+  const reservationTracks = [
+    ...laneRows.filter((_, i) => onReservation(required(lanesHere[i]))),
+    ...links.flatMap(({ link, geometry }) =>
+      onReservation(link.a) || onReservation(link.b) ? [geometry.rows] : [],
+    ),
+  ].filter((rows) => rows.length > 1);
+  // Railway rails ride on the ballast, tram rails sit flush in the asphalt or on the boulevard.
+  const raisedRows = [...tracks.map(({ rows }) => rows), ...switches];
+  const streetRows = [
+    ...laneRows.filter((_, i) => !onReservation(required(lanesHere[i]))),
+    ...links.flatMap(({ link, geometry }) =>
+      link.a.lane === null || link.b.lane === null || onReservation(link.a) || onReservation(link.b)
+        ? []
+        : [geometry.rows],
+    ),
+  ];
+  // Tram track leaving the road for a railway: flush in the road, then up a concrete ramp.
+  const exitRows = links.flatMap(({ link, geometry }) =>
+    (link.a.lane === null) !== (link.b.lane === null) &&
+    !onReservation(link.a) &&
+    !onReservation(link.b)
+      ? [geometry.rows]
+      : [],
+  );
+  const profiles = (rowsList: Station[][], width: number): Point[][] =>
+    rowsList
+      .filter((rows) => rows.length > 1)
+      .flatMap((rows) =>
+        [-0.7175, 0.7175].map((center) => sweepStrip(rows, center - width / 2, center + width / 2)),
+      );
+  const ballast = tracks.map((track) => track.pavement);
+  const detailCuts = crossingsHere.length > 0 ? [...ballast, ...exitBeds] : exitBeds;
+  const crossingBeds = crossingsHere.length > 0 ? ballast : [];
+  const marks: Stroke[] = [
+    ...graph.roads.flatMap((road, i) =>
+      road.type === 'rail' || !onRoad(i)
+        ? []
+        : markings(required(result.streets[i]), road.type, {
+            curve: road.curve,
+            samples: required(result.samples[i]),
+          }),
+    ),
+    ...roadBends.flatMap((bend, i) =>
+      markings(bend, bend.type).map((stroke) => ({ ...stroke, group: `bend:${String(i)}` })),
+    ),
+    ...transitionsHere.flatMap((transition) =>
+      transitionMarkings(transition).map((stroke) => ({
+        ...stroke,
+        group: `transition:${String(transition.node)}`,
+      })),
+    ),
+  ];
+  const coat = (
+    id: string,
+    color: string,
+    fills: Point[][],
+    strokes: Stroke[] = [],
+    keep?: Point[][],
+    cut: Point[][] = [],
+    heights: Pick<Coat, 'base' | 'top' | 'ramp'> = {},
+  ): Coat => ({
+    id,
+    color,
+    fills,
+    strokes,
+    ...(keep && { keep }),
+    ...(cut.length > 0 && { cut }),
+    ...heights,
+  });
+  const flat = (top: number): { base: number; top: number } => ({ base: top, top });
+  const asphalt = areas.map((a) => a.asphalt);
+  const sleeperTop = level.ballast + level.sleeper;
+  const railTop = sleeperTop + level.rail;
+  const islandBed = level.kerb + level.trackBed;
+  const islandSleeper = islandBed + level.sleeper;
+  // Rails set the height. Where a track runs through the road or sidewalk it sits flush, and away
+  // from them it rises to full railway height along two vertical curves of `vertical.radius`. The
+  // rise depends only on where a point is, so rails, sleepers, bed and the concrete apron all agree
+  // wherever they meet, across segments and junctions.
+  const railTracks = [...raisedRows, ...exitRows];
+  const road = [...pavement, ...asphalt];
+  const flushLines = railTracks.flatMap((rows) => {
+    const lines: Point[][] = [[]];
+    for (const p of resample(rows, 0.5)) {
+      if (road.some((polygon) => inside(p, polygon))) required(lines.at(-1)).push(p);
+      else if (required(lines.at(-1)).length > 0) lines.push([]);
+    }
+    return lines.filter((line) => line.length > 0);
+  });
+  const rise = 2 * Math.sqrt((railTop - level.asphalt) * vertical.radius);
+  const lowered = (base: number, top: number): { ramp: Ramp } => ({
+    ramp: { near: flushLines, length: rise, base, top, ease: 'vertical' },
+  });
+  // Rails set into a surface are grooved: the head is flush and the dark rail body reads as a slot.
+  const groove = 0.035;
+  const grooves = profiles([...railTracks, ...streetRows], 0.38);
+  const rails = (
+    id: string,
+    rowsList: Station[][],
+    body: readonly [number, number],
+    head: readonly [number, number],
+    ramped = false,
+  ): Coat[] => [
+    coat(id, '#242523', profiles(rowsList, 0.38), [], undefined, [], {
+      base: body[0],
+      top: body[1],
+      ...(ramped && lowered(0, level.asphalt - groove)),
+    }),
+    coat(id.replace('rails', 'railheads'), '#e8cdb5', profiles(rowsList, 0.14), [], undefined, [], {
+      base: head[0],
+      top: head[1],
+      ...(ramped && lowered(level.asphalt - groove, level.asphalt)),
+    }),
+  ];
+  // At a level crossing the kerb and sidewalk drop to the road where the track crosses them.
+  const roadCut = crossingBeds.length > 0 ? pavement : [];
+  const crossingRamp = (base: number, top: number): Ramp => ({
+    from: pavement,
+    within: ballast,
+    length: 3,
+    base,
+    top,
+  });
+  const exitCut = [...concrete, ...asphalt];
+  // Raised roads stand on a deck, and the deck on piers once there is room underneath.
+  const lift = elevation(graph, result, layer);
+  const decks = lift.raised
+    ? [...areas.map((a) => a.pavement), ...tracks.map((t) => t.pavement)].filter((polygon) =>
+        polygon.some((q) => lift.at(q) - lift.ground(q) > 0.5),
+      )
+    : [];
+  return [
+    coat('deck', '#7b8187', decks, [], undefined, [], { base: -deckDepth, top: 0 }),
+    coat('piers', '#6c7278', piers(graph, result, onRoad), [], undefined, [], {
+      base: -1000,
+      top: -deckDepth,
+    }),
+    coat('bed', '#534c47', [...ballast, ...switchBeds], [], undefined, roadCut, {
+      top: level.ballast,
+      ...lowered(0, level.asphalt),
+    }),
+    coat('exit-bed', '#534c47', exitBeds, [], undefined, exitCut, {
+      top: level.ballast,
+      ...lowered(0, level.asphalt),
+    }),
+    coat(
+      'sleepers',
+      '#9c8068',
+      [],
+      tracks.map(({ rows, phase, reverse }) => sleepers(reverse ? rows.toReversed() : rows, phase)),
+      undefined,
+      roadCut,
+      { base: level.ballast, top: sleeperTop, ...lowered(level.asphalt, level.asphalt) },
+    ),
+    coat(
+      'switch-sleepers',
+      '#9c8068',
+      [],
+      switches.map((rows) => sleepers(rows)),
+      switchBeds,
+      [...ballast, ...roadCut],
+      { base: level.ballast, top: sleeperTop, ...lowered(level.asphalt, level.asphalt) },
+    ),
+    // Where a connector converges onto railway, keep only the railway's sleeper pattern.
+    coat(
+      'connector-sleepers',
+      '#9c8068',
+      [],
+      exits.map((rows) => sleepers(rows)),
+      exitBeds,
+      [...ballast, ...exitCut],
+      { base: level.ballast, top: sleeperTop, ...lowered(level.asphalt, level.asphalt) },
+    ),
+    // The apron is slab track: it carries the rails at sleeper height, rising with them.
+    coat('concrete', '#9c9b95', concrete, [], undefined, [...asphalt, ...grooves], {
+      top: sleeperTop,
+      ...lowered(0, level.asphalt),
+    }),
+    coat('pavement', '#596c76', pavement, [], undefined, [...exitBeds, ...asphalt, ...grooves], {
+      top: level.kerb,
+      ramp: crossingRamp(0, level.asphalt),
+    }),
+    coat('asphalt', '#303e4b', asphalt, [], undefined, grooves, { top: level.asphalt }),
+    coat('reservation', '#4b5c45', reservation, [], undefined, crossingBeds, { top: level.kerb }),
+    coat(
+      'reservation-track-bed',
+      '#534c47',
+      reservationTracks.map((rows) => sweepStrip(rows, -1.4, 1.4)),
+      [],
+      reservation,
+      crossingBeds,
+      { base: level.kerb, top: islandBed },
+    ),
+    coat(
+      'reservation-sleepers',
+      '#9c8068',
+      [],
+      reservationTracks.map((rows) => sleepers(rows)),
+      reservation,
+      crossingBeds,
+      { base: islandBed, top: islandSleeper },
+    ),
+    coat(
+      'kerbs',
+      '#a4b9bf',
+      [],
+      areas.flatMap((a) => a.kerbs.map((points) => ({ points, width: 0.25 }))),
+      undefined,
+      detailCuts,
+      { top: level.kerb + 0.02, ramp: crossingRamp(0, level.asphalt + 0.005) },
+    ),
+    coat(
+      'markings',
+      '#e6edf0',
+      [],
+      marks,
+      undefined,
+      [...detailCuts, ...grooves],
+      flat(level.asphalt),
+    ),
+    ...rails('rails', railTracks, [sleeperTop, railTop], [railTop, railTop], true),
+    ...rails(
+      'reservation-rails',
+      reservationTracks,
+      [islandSleeper, islandSleeper + level.rail],
+      [islandSleeper + level.rail, islandSleeper + level.rail],
+    ),
+    ...rails(
+      'street-rails',
+      streetRows,
+      [0, level.asphalt - groove],
+      [level.asphalt - groove, level.asphalt],
+    ),
+  ].filter(({ fills, strokes }) => fills.length > 0 || strokes.length > 0);
+}

@@ -1,0 +1,34 @@
+# Road Lab
+
+Road Lab is a standalone Vite and TypeScript sandbox for Neon Transit's road geometry. It opens on a mixed-width junction and a railway level crossing you can inspect and reshape.
+
+```sh
+yarn workspace @neon-transit/road-editor dev
+```
+
+Choose a road type and tap or click the two ends of a **Straight** road. In **Curve** mode, tap the start, a point to pull the bend toward, then the end. Tapping the middle of an existing road splits it to make a junction. Tapping the paved area of a junction reuses its node. If a split just outside that area would be too close, Road Lab tries the nearby node instead. Watch the prompt at the top of the map for the next step.
+
+**6 lane** roads have three traffic lanes each way. A **Boulevard** is the same 21 m wide (before sidewalks), with two traffic lanes each way and a 7 m centre reservation. The reservation has two directional slots for trams and is excluded from car lane links. Use **Tram → Lay track** on either half of the reservation, then link it like any other tram lane.
+
+Drawing or extending railway track does not set its direction. A tram connection sets one-way travel along the connected railway. To build a level crossing, select **Railway** and draw across a road with both track endpoints beyond the pavement. You can also draw the road across an existing track. Keep the crossing away from junctions and use an angle of at least 30°. The rails pass through the asphalt without adding a graph node, barriers or crossing markings.
+
+Select **Tram → Lay track**, then tap a road lane. Tracks placed separately stay disconnected. To join them, select **Link tracks** and tap the two lanes on adjoining segments. You can also tap a lane and then a nearby point on a standalone railway, or the other way round. The link lays any missing lane track as part of the same edit. A level crossing alone never connects the tracks. Tram lanes follow road traffic. Links only run from an incoming track to a compatible outgoing track, regardless of tap order. Use the same tool between two nearby railway segments to make an explicit switch. Links stretch along their approaches to keep bends at least 10 metres in radius. If the curve cannot fit, try giving the approaches more room.
+
+**Roads** shows the finished surfaces, **Graph** shows nodes and centrelines, and **Overlay** shows both plus the junction cuts. Select **Move** and drag a node to see the attached roads update. Releasing at an invalid position leaves the network where it was. With keyboard focus on the map, use the arrows to move the cursor and Enter to pick up or drop a node.
+
+**Lane links** is a read-only view of allowed car movements. Each connection line matches the colour of its incoming lane. Tap an incoming lane arrow to isolate its exits. At a junction, the inner lane can turn left, the outer lane can turn right, and both can continue straight if there's a through road. Arrows only end in lanes travelling away from the node. Where a straight route widens, each incoming lane gets its own group of exit lanes. Dashed links show lanes that share an exit when the road narrows. These are default right-hand traffic rules, separate from manual tram links.
+
+**Track links** shows travel arrows on tram lanes and oriented railways, dots on railways with no direction yet, and lines for connections that actually exist. Tap an incoming arrow to isolate its links.
+
+Joining two roads makes a through connection. Matching road types round the bend and carry lane and edge paint through it. At a two-road width transition, white dividers follow the lane groups, and the boulevard reservation rounds off into the centre markings. Three or more approaches make a junction, without turn paths painted across it. The road-level movement rules allow travel onto another road in the permitted direction and exclude returning along the incoming segment.
+
+The paint follows the white M1, M2 and M8 styles in Sweden's [Vägmärkesförordning, chapter 4](https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/vagmarkesforordning-200790_sfs-2007-90/). The demo doesn't model stop signs or signals, so it doesn't paint M13 stop lines.
+
+Drag empty space to pan and scroll or pinch to zoom. **Clear** and **Load example** can both be undone. Changes are kept in the current page only.
+
+`src/network.ts` owns the nodes and Bézier segments. `src/geometry.ts` takes that graph and produces trimmed road surfaces and junction boundaries with no browser or game dependencies. `src/draw.ts` paints those surfaces and their markings in SVG. This pass only handles flat, at-grade roads; elevation, bridges and lane routing are out of scope.
+
+```sh
+yarn test packages/road-editor/src/geometry.test.ts
+yarn workspace @neon-transit/road-editor build
+```

@@ -27,6 +27,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@countertype/clipper2-ts@npm:1.5.4-3.9a869ba":
+  version: 1.5.4-3.9a869ba
+  resolution: "@countertype/clipper2-ts@npm:1.5.4-3.9a869ba"
+  checksum: 10c0/11a575881c159f4ac19f0d13251a6e542cbd5a9bd2f81896917580e11d095ef3a615315b4ef73914c6015c6dd194ea42433af69065d4bbd250c139ed3689e0a2
+  languageName: node
+  linkType: hard
+
 "@dimforge/rapier3d-compat@npm:~0.21.0":
   version: 0.21.0
   resolution: "@dimforge/rapier3d-compat@npm:0.21.0"
@@ -279,6 +286,18 @@ __metadata:
     "@types/three": "npm:^0.188.0"
     three: "npm:^0.188.0"
     typescript7: "npm:typescript@7.1.2"
+  languageName: unknown
+  linkType: soft
+
+"@neon-transit/road-editor@workspace:packages/road-editor":
+  version: 0.0.0-use.local
+  resolution: "@neon-transit/road-editor@workspace:packages/road-editor"
+  dependencies:
+    "@countertype/clipper2-ts": "npm:1.5.4-3.9a869ba"
+    "@types/three": "npm:^0.188.0"
+    three: "npm:^0.188.0"
+    typescript7: "npm:typescript@7.1.2"
+    vite: "npm:^8.4.6"
   languageName: unknown
   linkType: soft
 

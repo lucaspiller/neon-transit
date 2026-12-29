@@ -27,6 +27,7 @@ import {
 } from './network.ts';
 import type { Network, RoadType, TrackPoint } from './network.ts';
 import { linkTrack, reverseTrack, trackConnection, tramApron, visibleLaneTrack } from './tram.ts';
+import { zebraBand, zebraDepth, zebraLine, zebras } from './zebras.ts';
 
 // What to paint on the ground, as plain geometry: the 3D view builds meshes from it, so nothing
 // depends on screen-space masks. Each coat is the union of its fills and stroke outlines, kept
@@ -36,7 +37,7 @@ export interface Stroke {
   width: number;
   dash?: readonly [number, number];
   offset?: number;
-  marking?: 'M1' | 'M8';
+  marking?: 'M1' | 'M8' | 'M10';
   group?: string;
 }
 
@@ -98,32 +99,79 @@ const level = {
   trackBed: 0.03,
 };
 
+// The rows of a street split into runs that leave out the spans `gaps` (metres along it).
+function runsOutside(rows: Station[], gaps: { from: number; to: number }[]): Station[][] {
+  if (gaps.length === 0) return [rows];
+  const inGap = (s: number): boolean => gaps.some((gap) => s > gap.from && s < gap.to);
+  const at = (a: Station, b: Station, s: number): Station => {
+    const t = b.s === a.s ? 0 : (s - a.s) / (b.s - a.s);
+    return {
+      t: a.t + (b.t - a.t) * t,
+      s,
+      p: { x: a.p.x + (b.p.x - a.p.x) * t, y: a.p.y + (b.p.y - a.p.y) * t },
+      dir: a.dir,
+    };
+  };
+  const out: Station[][] = [];
+  let run: Station[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = required(rows[i]);
+    const prev = rows[i - 1];
+    if (prev !== undefined) {
+      // Gap edges between the previous row and this one, in order.
+      const edges = gaps
+        .flatMap((gap) => [gap.from, gap.to])
+        .filter((s) => s > prev.s && s < row.s)
+        .sort((a, b) => a - b);
+      for (const s of edges) {
+        if (run.length > 0) {
+          run.push(at(prev, row, s));
+          out.push(run);
+          run = [];
+        } else {
+          run = [at(prev, row, s)];
+        }
+      }
+    }
+    if (!inGap(row.s)) run.push(row);
+  }
+  if (run.length > 0) out.push(run);
+  return out.filter((r) => r.length > 1);
+}
+
 function markings(
   street: Street,
   roadType: RoadType,
   source?: { curve: Curve; samples: Station[] },
+  gaps: { from: number; to: number }[] = [],
 ): Stroke[] {
   const { rows, reverse } = street;
   const start = required(rows[0]).s;
   const end = required(rows.at(-1)).s;
   const type = types[roadType];
-  const side = (width: number) => rows.map(({ p, dir }) => offset(p, dir, width));
+  // Lines stop short of pedestrian crossings.
+  const runs = runsOutside(rows, gaps);
+  const sides = (width: number): Point[][] =>
+    runs.map((run) => run.map(({ p, dir }) => offset(p, dir, width)));
   const broken = (
     width: number,
     weight: number,
     dash: number,
     gap: number,
     marking: 'M1',
-  ): Stroke => {
-    const points = side(width);
-    return {
-      points: reverse ? points.reverse() : points,
-      width: weight,
-      marking,
-      dash: [dash, gap],
-      offset: street.phase % (dash + gap),
-    };
-  };
+  ): Stroke[] =>
+    sides(width).map((points, i): Stroke => {
+      const run = required(runs[i]);
+      // Keep the dashes where they'd be without the gaps.
+      const skipped = reverse ? end - required(run.at(-1)).s : required(run[0]).s - start;
+      return {
+        points: reverse ? points.reverse() : points,
+        width: weight,
+        marking,
+        dash: [dash, gap],
+        offset: (street.phase + skipped) % (dash + gap),
+      };
+    });
   // Swedish M1 lane lines and double white M8 on wide undivided roads. No edge lines along the
   // kerbs, the parking or the median: they made the street hard to read.
   const lines: Stroke[] = [];
@@ -134,15 +182,19 @@ function markings(
       continue;
     } else if (width === 0 && type.lanes >= 4) {
       lines.push(
-        ...[-0.16, 0.16].map((w): Stroke => ({ points: side(w), width: 0.13, marking: 'M8' })),
+        ...[-0.16, 0.16].flatMap((w) =>
+          sides(w).map((points): Stroke => ({ points, width: 0.13, marking: 'M8' })),
+        ),
       );
     } else {
-      lines.push(broken(width, 0.14, 2, width === 0 && !type.oneWay ? 6 : 2, 'M1'));
+      lines.push(...broken(width, 0.14, 2, width === 0 && !type.oneWay ? 6 : 2, 'M1'));
     }
   }
   // No M13 stop line until the graph can actually mark an approach as stop-controlled.
   if (type.oneWay && source !== undefined) {
     for (let s = start + Math.min((end - start) / 2, 13); s <= end - 3; s += 27) {
+      // An arrow runs from 1.5 m behind s to 1.3 m ahead (either way along the road); none on a crossing.
+      if (gaps.some((gap) => s + 1.5 > gap.from - 1 && s - 1.5 < gap.to + 1)) continue;
       const { p, dir } = atDistance(source.curve, source.samples, s);
       for (let lane = 0; lane < type.lanes; lane++) {
         const center = offset(p, dir, laneOffset(roadType, lane));
@@ -528,6 +580,22 @@ interface Members {
 
 const memberCache = new WeakMap<Layout, Members>();
 
+// The layout's pedestrian crossings by road.
+const zebraCache = new WeakMap<Layout, Map<number, ReturnType<typeof zebras>['list']>>();
+function zebrasOf(graph: Network, result: Layout): Map<number, ReturnType<typeof zebras>['list']> {
+  let byRoad = zebraCache.get(result);
+  if (byRoad === undefined) {
+    byRoad = new Map();
+    for (const zebra of zebras(graph, result).list) {
+      const found = byRoad.get(zebra.road);
+      if (found === undefined) byRoad.set(zebra.road, [zebra]);
+      else found.push(zebra);
+    }
+    zebraCache.set(result, byRoad);
+  }
+  return byRoad;
+}
+
 function membersOf(graph: Network, result: Layout): Members {
   const cached = memberCache.get(result);
   if (cached?.graph === graph) return cached;
@@ -713,6 +781,11 @@ export function draw(
         [-0.7175, 0.7175].map((center) => sweepStrip(rows, center - width / 2, center + width / 2)),
       );
   const ballast = tracks.map((track) => track.pavement);
+  // Pedestrian crossings on the roads drawn: stripes across the carriageway, kerbs dropped.
+  const zebrasHere = roadIds.flatMap((road) =>
+    (zebrasOf(graph, result).get(road) ?? []).filter((zebra) => zebra.road === road),
+  );
+  const zebraBands = zebrasHere.map(zebraBand);
   const detailCuts = crossingsHere.length > 0 ? [...ballast, ...exitBeds] : exitBeds;
   const crossingBeds = crossingsHere.length > 0 ? ballast : [];
   const marks: Stroke[] = [
@@ -720,10 +793,20 @@ export function draw(
       const road = required(graph.roads[i]);
       return road.type === 'rail'
         ? []
-        : markings(required(result.streets[i]), road.type, {
-            curve: road.curve,
-            samples: required(result.samples[i]),
-          });
+        : markings(
+            required(result.streets[i]),
+            road.type,
+            { curve: road.curve, samples: required(result.samples[i]) },
+            // No paint across a crossing, nor between a junction's crossing and the junction.
+            (zebrasOf(graph, result).get(i) ?? []).map((zebra) => ({
+              from:
+                zebra.junction && zebra.node === road.a
+                  ? -Infinity
+                  : zebra.s - zebraDepth / 2 - 0.5,
+              to:
+                zebra.junction && zebra.node === road.b ? Infinity : zebra.s + zebraDepth / 2 + 0.5,
+            })),
+          );
     }),
     ...roadBends.flatMap((bend, i) =>
       markings(bend, bend.type).map((stroke) => ({ ...stroke, group: `bend:${String(i)}` })),
@@ -734,6 +817,15 @@ export function draw(
         group: `transition:${String(transition.node)}`,
       })),
     ),
+    // Swedish M10: 0.5 m stripes 0.5 m apart, as long as the crossing is deep.
+    ...zebrasHere.map((zebra): Stroke => ({
+      points: zebraLine(zebra),
+      width: zebraDepth,
+      dash: [0.5, 0.5],
+      // A stripe centred on the road.
+      offset: (1.25 - (zebra.half % 1)) % 1,
+      marking: 'M10',
+    })),
   ];
   const coat = (
     id: string,
@@ -797,11 +889,12 @@ export function draw(
       ...(ramped && lowered(level.asphalt - groove, level.asphalt)),
     }),
   ];
-  // At a level crossing the kerb and sidewalk drop to the road where the track crosses them.
+  // At a level crossing the kerb and sidewalk drop to the road where the track crosses them, and
+  // at a pedestrian crossing where people step off.
   const roadCut = crossingBeds.length > 0 ? pavement : [];
   const crossingRamp = (base: number, top: number): Ramp => ({
     from: pavement,
-    within: ballast,
+    within: [...ballast, ...zebraBands],
     length: 3,
     base,
     top,

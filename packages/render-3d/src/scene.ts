@@ -31,17 +31,11 @@ import type { Lamp, Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
 import { buildLightMap } from './lightmap.ts';
-import type { RoadPiece } from './roads.ts';
-import { ROAD_CHUNK, roadNormals } from './roads.ts';
+import { ROAD_CHUNK } from './roads.ts';
+import { RoadLayer } from './road-lod.ts';
 import { buildPartsInWorkers } from './parts.ts';
-import type { MeshStandardNodeMaterial } from 'three/webgpu';
-import {
-  groundMaterial,
-  lightBuildings,
-  roadMaterial,
-  streetLight,
-  waterMaterial,
-} from './surfaces.ts';
+import { TerrainLayer } from './terrain-lod.ts';
+import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
 
 /**
  * The whole city as a Three.js group: terrain, water, Road Lab's roads
@@ -69,6 +63,10 @@ export interface CityScene {
   setDay(on: boolean): void;
   /** See-through buildings, to look at the roads behind them. */
   setSeeThrough(on: boolean): void;
+  /** Picks each terrain chunk's and road block's level of detail for the camera at `eye`, city space (z up). */
+  update(eye: readonly [number, number, number]): void;
+  /** Debug: paint each terrain chunk and road block its detail level's colour. */
+  setDetailTint(on: boolean): void;
   dispose(): void;
 }
 
@@ -173,18 +171,11 @@ export async function createCityScene(
   };
 
   // Ground and water.
-  const { terrain } = parts;
-  const terrainGeometry = new BufferGeometry();
-  terrainGeometry.setAttribute('position', new BufferAttribute(terrain.positions, 3));
-  terrainGeometry.setAttribute('normal', new BufferAttribute(terrain.normals, 3));
-  terrainGeometry.setAttribute('uv', new BufferAttribute(terrain.uvs, 2));
-  terrainGeometry.setIndex(new BufferAttribute(terrain.index, 1));
-  terrainGeometry.computeBoundingSphere();
-  const ground = groundMaterial(lit);
-  owned.push(ground);
-  const terrainMesh = new Mesh(terrainGeometry, ground);
-  terrainMesh.name = 'terrain';
-  add(terrainMesh, countTriangles(terrainGeometry));
+  const terrain = new TerrainLayer(parts.terrain, lit);
+  root.add(terrain.root);
+  owned.push(terrain);
+  triangles += terrain.triangles;
+  drawables += parts.terrain.length;
 
   const water = waterMaterial();
   owned.push(water);
@@ -194,47 +185,12 @@ export async function createCityScene(
   waterMesh.position.set(city.size / 2, city.size / 2, WATER_SURFACE);
   add(waterMesh, 2);
 
-  // Roads: one mesh per Road Lab coat per block of chunks. Built in small
-  // chunks (quick), drawn in bigger blocks (fewer draws over the whole city).
-  const roadMaterials = new Map<string, MeshStandardNodeMaterial>();
-  const blocks = new Map<string, RoadPiece[]>();
-  const side = Math.ceil(city.size / ROAD_CHUNK);
-  for (const piece of parts.roads) {
-    const i = Math.floor((piece.chunk % side) / ROAD_BLOCK);
-    const j = Math.floor(Math.floor(piece.chunk / side) / ROAD_BLOCK);
-    const key = `${piece.coat}-${String(i)}-${String(j)}`;
-    const list = blocks.get(key);
-    if (list === undefined) {
-      blocks.set(key, [piece]);
-    } else {
-      list.push(piece);
-    }
-  }
-  for (const [key, list] of blocks) {
-    const coat = list[0]?.coat ?? 'pavement';
-    const positions = new Float32Array(list.reduce((n, p) => n + p.positions.length, 0));
-    const shades = new Float32Array(positions.length / 3);
-    let at = 0;
-    for (const piece of list) {
-      positions.set(piece.positions, at * 3);
-      shades.set(piece.shades, at);
-      at += piece.shades.length;
-    }
-    const geometry = new BufferGeometry();
-    geometry.setAttribute('position', new BufferAttribute(positions, 3));
-    geometry.setAttribute('shade', new BufferAttribute(shades, 1));
-    geometry.setAttribute('normal', new BufferAttribute(roadNormals(positions), 3));
-    geometry.computeBoundingSphere();
-    let material = roadMaterials.get(coat);
-    if (material === undefined) {
-      material = roadMaterial(lit, coat);
-      roadMaterials.set(coat, material);
-      owned.push(material);
-    }
-    const mesh = new Mesh(geometry, material);
-    mesh.name = `road-${key}`;
-    add(mesh, countTriangles(geometry));
-  }
+  // Roads, a level of detail per block of chunks.
+  const roads = new RoadLayer(parts.roads, Math.ceil(city.size / ROAD_CHUNK), ROAD_BLOCK, lit);
+  root.add(roads.root);
+  owned.push(roads);
+  triangles += roads.triangles;
+  drawables += roads.drawables;
 
   // Buildings, one mesh per material per tile.
   const pools: Pool[] = [];
@@ -333,6 +289,14 @@ export async function createCityScene(
     stats,
     setDay(on) {
       lit.day.value = on ? 1 : 0;
+    },
+    update(eye) {
+      terrain.update(eye);
+      roads.update(eye);
+    },
+    setDetailTint(on) {
+      terrain.detailTint = on;
+      roads.detailTint = on;
     },
     setSeeThrough(on) {
       for (const name of MATERIALS) {

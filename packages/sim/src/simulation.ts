@@ -4,8 +4,9 @@ import {
   Hasher,
   heightAt,
   SEA_LEVEL,
-  STREET_WIDTH,
+  PAVEMENT_CENTRE,
   StreetFlag,
+  surfaceAt,
   nextFloat,
   SECONDS_PER_TICK,
   TICKS_PER_HOUR,
@@ -54,6 +55,7 @@ import {
   SIGNAL_DELAY,
   START_MONEY,
 } from './tuning.ts';
+import { Walkways } from './walkways.ts';
 import { Zones } from './zones.ts';
 
 export interface SimStats {
@@ -111,7 +113,7 @@ export interface SimOutput extends BusOutput, FleetOutput {
    * a car's look).
    */
   readonly agentId: Int32Array;
-  /** Height in metres: the bridge deck (node heights along the edge) or the ground (at least sea level). */
+  /** Height in metres: the street surface as the 3D view draws it, or the ground (at least sea level) off the streets. */
   readonly agentZ: Float32Array;
   /** Travel direction in radians, atan2(dy, dx); 0 for someone waiting at a node. */
   readonly agentHeading: Float32Array;
@@ -166,12 +168,8 @@ const CAR_SPACING = 6.5;
 const MIN_CAR_SPACING = 5;
 /** Walkers take the pavement on their destination's side unless it is this nearly straight ahead. */
 const DEST_SIDE_SINE = 0.2;
-/** Drawn traffic stops this far short of the cross street's kerb. */
-const STOP_LINE_GAP = 1;
-/** Walkers walk this far outside the kerb, on the pavement the 3D streets draw. */
-const PAVEMENT_OFFSET = 1;
-/** On bridges the pavement is inside the parapets: this far in from the deck edge. */
-const BRIDGE_PAVEMENT_INSET = 0.5;
+/** Walkers look this many segments ahead along their route for the next node they can cross at. */
+const SIDE_LOOKAHEAD = 64;
 
 /** The ground or the sea surface, the same as the 3D view's streets and doors. */
 function groundAt(city: City, x: number, y: number): number {
@@ -180,25 +178,12 @@ function groundAt(city: City, x: number, y: number): number {
 
 /** Where a walker on a segment is drawn: see Simulation.drawPath. */
 interface DrawPath {
-  /** The lane or pavement's start (at the tail stop line) and direction. */
-  readonly x0: number;
-  readonly y0: number;
-  readonly ux: number;
-  readonly uy: number;
-  /** Metres from the tail node to the lane's start; the segment's length. */
-  readonly s0: number;
-  readonly street: number;
-  /** Metres of lane, then of crossing to (qx, qy); their sum. */
-  readonly lane: number;
-  readonly cross: number;
-  readonly length: number;
-  readonly qx: number;
-  readonly qy: number;
-  readonly bridge: boolean;
-  readonly nextBridge: boolean;
-  /** Tail and head node heights, for bridge decks. */
-  readonly z0: number;
-  readonly z1: number;
+  /** Points in city space; z is the street surface on a pavement, NaN off the streets (the ground). */
+  readonly x: Float64Array;
+  readonly y: Float64Array;
+  readonly z: Float64Array;
+  /** Metres along the path to each point; the last is its length. */
+  readonly at: Float64Array;
 }
 
 export class Simulation {
@@ -211,8 +196,10 @@ export class Simulation {
   private readonly parked: Int32Array;
   private readonly closed: Uint8Array;
   /** Drawing only: per node, how far back from it things stop. */
-  private clearance: Float64Array | undefined;
   private kerb: Float64Array | undefined;
+  private walkwaysCache: Walkways | undefined;
+  /** Walkers' drawn paths by (segment, side, next segment, next side); bounded by the street graph. */
+  private readonly pathCache = new Map<number, DrawPath>();
   private readonly load: Int32Array;
   private readonly demandOut: Float32Array;
   private readonly demandIn: Float32Array;
@@ -630,40 +617,43 @@ export class Simulation {
       agentHeading[i] = place.heading;
     }
 
-    // Walkers go along a pavement from the tail junction's stop line to the
-    // head's, then across the junction to where the next segment of their
-    // route starts (or the corner their door leg leaves from).
+    // Walkers go along a pavement, and through a node round its corners and over its crossings to
+    // where the next segment of their route starts (or the corner their door leg leaves from).
     for (const i of onEdge) {
       if (agentKind[i] !== AgentKind.walker) {
         continue;
       }
       const path = this.drawPath(agentId[i] ?? 0, drawEdge[i] ?? 0);
-      const u = (drawAlong[i] ?? 0) * path.length;
-      let x: number;
-      let y: number;
-      let z: number;
-      if (u <= path.lane || path.cross <= 0) {
-        x = path.x0 + path.ux * u;
-        y = path.y0 + path.uy * u;
-        agentHeading[i] = Math.atan2(path.uy, path.ux);
-        if (path.bridge) {
-          const t = Math.min(Math.max((path.s0 + u) / path.street, 0), 1);
-          z = path.z0 + (path.z1 - path.z0) * t;
-        } else {
-          z = groundAt(this.city, x, y);
-        }
-      } else {
-        const f = Math.min((u - path.lane) / path.cross, 1);
-        const x1 = path.x0 + path.ux * path.lane;
-        const y1 = path.y0 + path.uy * path.lane;
-        x = x1 + (path.qx - x1) * f;
-        y = y1 + (path.qy - y1) * f;
-        agentHeading[i] = Math.atan2(path.qy - y1, path.qx - x1);
-        z = path.bridge || path.nextBridge ? path.z1 : groundAt(this.city, x, y);
+      const last = path.at.length - 1;
+      const u = (drawAlong[i] ?? 0) * (path.at[last] ?? 0);
+      let k = 1;
+      while (k < last && (path.at[k] ?? 0) < u) {
+        k++;
       }
+      const x0 = path.x[k - 1] ?? 0;
+      const y0 = path.y[k - 1] ?? 0;
+      const x1 = path.x[k] ?? x0;
+      const y1 = path.y[k] ?? y0;
+      const a0 = path.at[k - 1] ?? 0;
+      const span = (path.at[k] ?? a0) - a0;
+      const f = span > 0 ? Math.min(Math.max((u - a0) / span, 0), 1) : 0;
+      const x = x0 + (x1 - x0) * f;
+      const y = y0 + (y1 - y0) * f;
+      const z0 = path.z[k - 1] ?? Number.NaN;
+      const z1 = path.z[k] ?? Number.NaN;
       agentX[i] = x;
       agentY[i] = y;
-      agentZ[i] = z;
+      agentZ[i] =
+        Number.isNaN(z0) || Number.isNaN(z1)
+          ? Number.isNaN(z0) && Number.isNaN(z1)
+            ? groundAt(this.city, x, y)
+            : Number.isNaN(z0)
+              ? z1
+              : z0
+          : z0 + (z1 - z0) * f;
+      if (span > 0) {
+        agentHeading[i] = Math.atan2(y1 - y0, x1 - x0);
+      }
     }
 
     const parkedPerEdge = previous?.parkedPerEdge ?? new Uint16Array(net.edgeCount);
@@ -741,15 +731,9 @@ export class Simulation {
     return { x: place.x, y: place.y, z: this.laneZ(place), heading: place.heading };
   }
 
-  /** Height of the street under a spot on a lane: the deck on a bridge, else the ground. */
+  /** Height of the street under a spot on a lane, as the 3D view draws it (cuttings, embankments, bridges). */
   private laneZ(place: LanePlace): number {
-    const street = place.edge;
-    if (((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) === 0) {
-      return groundAt(this.city, place.x, place.y);
-    }
-    const nodeZ = this.city.nodes.z;
-    const az = nodeZ[this.city.edges.from[street] ?? 0] ?? 0;
-    return az + ((nodeZ[this.city.edges.to[street] ?? 0] ?? 0) - az) * place.t;
+    return surfaceAt(this.city, place.edge, place.t, place.x, place.y);
   }
 
   /** The directed edge citizen c drives on after d, or -1 at their destination's node. */
@@ -777,9 +761,8 @@ export class Simulation {
     const dx = net.x(b) - ax;
     const dy = net.y(b) - ay;
     const len = Math.hypot(dx, dy) || 1;
-    const half = STREET_WIDTH[(this.city.edges.kind[stop.edge] ?? 0) as StreetKind] / 2;
     // (-dy, dx) is left of from → to; a stop's side is 1 on the right kerb.
-    const side = -stop.side * (half + PAVEMENT_OFFSET);
+    const side = -stop.side * PAVEMENT_CENTRE[(this.city.edges.kind[stop.edge] ?? 0) as StreetKind];
     // Up to 6 m either side of the stop, by citizen.
     const spread = ((Math.imul(c, 0x9e3779b1) >>> 0) / 0x100000000 - 0.5) * 12;
     const t = Math.min(Math.max(stop.t + spread / len, 0), 1);
@@ -788,96 +771,90 @@ export class Simulation {
     return { x, y, z: groundAt(this.city, x, y) };
   }
 
-  private drawSpan(e: number): { start: number; end: number } {
-    const net = this.network;
-    const a = net.tail[e] ?? 0;
-    const b = net.head[e] ?? 0;
-    const len = Math.hypot(net.x(b) - net.x(a), net.y(b) - net.y(a));
-    const clear = this.junctionClearance();
-    const start = clear[a] ?? 0;
-    const end = clear[b] ?? 0;
-    // Short segments share what length there is.
-    const scale = Math.min(1, (len * 0.9) / Math.max(start + end, 1e-6));
-    return { start: start * scale, end: len - end * scale };
+  private walkways(): Walkways {
+    this.walkwaysCache ??= new Walkways(this.city, this.network.lanes);
+    return this.walkwaysCache;
   }
 
   /**
-   * The path walker c is drawn on while on directed segment e: its pavement
-   * between the stop lines, then the crossing to the next segment of its
-   * route. Stateless: the next segment comes from the route table, so two
-   * outputs agree wherever they are taken.
+   * The path walker c is drawn on while on directed segment e: its pavement,
+   * then round the head node to the next segment of its route. Stateless:
+   * the next segment comes from the route table, so two outputs agree
+   * wherever they are taken.
    */
   private drawPath(c: number, e: number): DrawPath {
     const net = this.network;
-    const ctz = this.citizens;
-    const a = net.tail[e] ?? 0;
     const b = net.head[e] ?? 0;
-    const ax = net.x(a);
-    const ay = net.y(a);
-    const street = Math.hypot(net.x(b) - ax, net.y(b) - ay) || 1;
-    const ux = (net.x(b) - ax) / street;
-    const uy = (net.y(b) - ay) / street;
-    const span = this.drawSpan(e);
-    const off = this.drawOffset(c, e);
-    const x0 = ax + ux * span.start - uy * off;
-    const y0 = ay + uy * span.start + ux * off;
-    const lane = Math.max(span.end - span.start, 0);
-    const x1 = x0 + ux * lane;
-    const y1 = y0 + uy * lane;
-    const dest = ctz.dest[c] ?? 0;
-    const dz = this.zones.lotZone[dest] ?? 0;
-    const there = this.zones.nodeZone[b] === dz;
-    const next = there ? -1 : (this.routes.nextWalk[dz * net.nodeCount + b] ?? -1);
-    let qx: number;
-    let qy: number;
-    if (next < 0) {
-      ({ x: qx, y: qy } = this.cornerToward(b, dest));
-    } else {
-      const nb = net.head[next] ?? 0;
-      const nl = Math.hypot(net.x(nb) - net.x(b), net.y(nb) - net.y(b)) || 1;
-      const nux = (net.x(nb) - net.x(b)) / nl;
-      const nuy = (net.y(nb) - net.y(b)) / nl;
-      const start = this.drawSpan(next).start;
-      const noff = this.drawOffset(c, next);
-      qx = net.x(b) + nux * start - nuy * noff;
-      qy = net.y(b) + nuy * start + nux * noff;
+    const next = this.nextWalkFrom(c, b);
+    const side = this.walkSide(c, e);
+    const nextSide = next >= 0 ? this.walkSide(c, next) : 0;
+    const key = ((e * (2 * net.edgeCount + 1) + next + 1) * 3 + side + 1) * 3 + nextSide + 1;
+    let path = this.pathCache.get(key);
+    if (path === undefined) {
+      const walk = this.walkways().path(e, side, next, nextSide);
+      if (next < 0) {
+        // Off the street towards the door leg's corner.
+        const corner = this.cornerToward(b, this.citizens.dest[c] ?? 0);
+        walk.x.push(corner.x);
+        walk.y.push(corner.y);
+        walk.z.push(Number.NaN);
+      }
+      const at = new Float64Array(walk.x.length);
+      for (let k = 1; k < walk.x.length; k++) {
+        at[k] =
+          (at[k - 1] ?? 0) +
+          Math.hypot(
+            (walk.x[k] ?? 0) - (walk.x[k - 1] ?? 0),
+            (walk.y[k] ?? 0) - (walk.y[k - 1] ?? 0),
+          );
+      }
+      path = {
+        x: Float64Array.from(walk.x),
+        y: Float64Array.from(walk.y),
+        z: Float64Array.from(walk.z),
+        at,
+      };
+      // Door-leg paths depend on the lot too: keep only the street ones.
+      if (next >= 0) {
+        this.pathCache.set(key, path);
+      }
     }
-    const cross = Math.hypot(qx - x1, qy - y1);
-    const flags = this.city.edges.flags;
-    const nodeZ = this.city.nodes.z;
-    return {
-      x0,
-      y0,
-      ux,
-      uy,
-      s0: span.start,
-      street,
-      lane,
-      cross,
-      length: lane + cross,
-      qx,
-      qy,
-      bridge: ((flags[e >> 1] ?? 0) & StreetFlag.bridge) !== 0,
-      nextBridge: next >= 0 && ((flags[next >> 1] ?? 0) & StreetFlag.bridge) !== 0,
-      z0: nodeZ[a] ?? 0,
-      z1: nodeZ[b] ?? 0,
-    };
+    return path;
+  }
+
+  /** The walk segment out of node b on c's route, -1 when c's door is there. */
+  private nextWalkFrom(c: number, b: number): number {
+    const dz = this.zones.lotZone[this.citizens.dest[c] ?? 0] ?? 0;
+    return this.zones.nodeZone[b] === dz
+      ? -1
+      : (this.routes.nextWalk[dz * this.network.nodeCount + b] ?? -1);
   }
 
   /**
-   * Sideways from segment e's centre line, + to the left of travel. Walkers
-   * take the pavement on the side their destination is on, or, when it is
-   * about straight ahead, their own side (by citizen), so they cross a road
-   * only when the way on needs the other pavement.
+   * Which pavement walker c takes on directed segment e: +1 right of travel,
+   * -1 left. Walkers only change sides at a node they can cross at, so the
+   * side is the one they want at the end of the run: on the side their
+   * destination is on, or, when it is about straight ahead, their own side
+   * (by citizen), so they cross a road only when the way on needs it.
    */
-  private drawOffset(c: number, e: number): number {
-    const street = e >> 1;
-    const half = STREET_WIDTH[(this.city.edges.kind[street] ?? 0) as StreetKind] / 2;
+  private walkSide(c: number, e: number): number {
     const net = this.network;
-    const bridge = ((this.city.edges.flags[street] ?? 0) & StreetFlag.bridge) !== 0;
-    const pavement = bridge ? half - BRIDGE_PAVEMENT_INSET : half + PAVEMENT_OFFSET;
-    const a = net.tail[e] ?? 0;
-    const b = net.head[e] ?? 0;
+    const crossing = this.walkways().crossing;
+    let d = e;
+    for (let k = 0; k < SIDE_LOOKAHEAD; k++) {
+      const b = net.head[d] ?? 0;
+      if (crossing[b] === 1) {
+        break;
+      }
+      const next = this.nextWalkFrom(c, b);
+      if (next < 0 || next === (d ^ 1)) {
+        break;
+      }
+      d = next;
+    }
+    // Through nodes without a crossing keep right as right.
+    const a = net.tail[d] ?? 0;
+    const b = net.head[d] ?? 0;
     const dx = net.x(b) - net.x(a);
     const dy = net.y(b) - net.y(a);
     const lot = this.citizens.dest[c] ?? 0;
@@ -888,7 +865,7 @@ export class Simulation {
       Math.abs(cross) > DEST_SIDE_SINE * Math.hypot(dx, dy) * Math.hypot(tx, ty)
         ? cross > 0
         : (c & 1) === 1;
-    return left ? pavement : -pavement;
+    return left ? -1 : 1;
   }
 
   /** Where door legs meet a node: on the pavement of its widest street, on the side of the lot. */
@@ -903,39 +880,20 @@ export class Simulation {
     return d > 0 ? { x: nx + (dx / d) * r, y: ny + (dy / d) * r } : { x: nx, y: ny };
   }
 
-  /** Per node: half the widest street meeting there plus a gap; less where a street just bends. */
-  private junctionClearance(): Float64Array {
-    this.junctionKerb();
-    return this.clearance ?? new Float64Array(0);
-  }
-
-  /** Per node: half the widest street meeting there plus the pavement offset. */
+  /** Per node: the middle of the pavement of the widest street meeting there. */
   private junctionKerb(): Float64Array {
-    if (this.clearance === undefined || this.kerb === undefined) {
+    if (this.kerb === undefined) {
       const { from, to, kind, flags } = this.city.edges;
-      const clear = new Float64Array(this.network.nodeCount);
-      const degree = new Int32Array(this.network.nodeCount);
+      const kerb = new Float64Array(this.network.nodeCount);
       for (let e = 0; e < from.length; e++) {
         if (((flags[e] ?? 0) & StreetFlag.stairs) !== 0) {
           continue;
         }
-        const half = STREET_WIDTH[(kind[e] ?? 0) as StreetKind] / 2;
+        const pavement = PAVEMENT_CENTRE[(kind[e] ?? 0) as StreetKind];
         for (const node of [from[e] ?? 0, to[e] ?? 0]) {
-          clear[node] = Math.max(clear[node] ?? 0, half + STOP_LINE_GAP);
-          degree[node] = (degree[node] ?? 0) + 1;
+          kerb[node] = Math.max(kerb[node] ?? 0, pavement);
         }
       }
-      const kerb = new Float64Array(clear.length);
-      for (let node = 0; node < clear.length; node++) {
-        kerb[node] = (clear[node] ?? 0) - STOP_LINE_GAP + PAVEMENT_OFFSET;
-        const d = degree[node] ?? 0;
-        if (d <= 2) {
-          // A bend: half a car's spacing either side, so the last car of
-          // one segment and the first of the next don't meet at the node.
-          clear[node] = d === 2 ? CAR_SPACING / 2 : 0;
-        }
-      }
-      this.clearance = clear;
       this.kerb = kerb;
     }
     return this.kerb;

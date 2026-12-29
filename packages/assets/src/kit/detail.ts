@@ -20,6 +20,17 @@ export function withLowDetail<T>(build: () => T): T {
   }
 }
 
+/**
+ * The two levels as a generator's `details`: `full` as modelled, `low` as
+ * the city builds it.
+ */
+export const KIT_DETAILS = ['full', 'low'] as const;
+
+/** Builds at the named level: low inside `withLowDetail`, anything else as modelled. */
+export function atDetail<T>(detail: string | undefined, build: () => T): T {
+  return detail === 'low' ? withLowDetail(build) : build();
+}
+
 /** Sides for a round shape: a third of them at low detail, never under 4. */
 export function sides(segments: number): number {
   return low ? Math.max(4, Math.round(segments / 3)) : segments;

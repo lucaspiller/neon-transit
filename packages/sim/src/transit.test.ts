@@ -638,7 +638,7 @@ describe('a line in a city', () => {
     return sim;
   }
 
-  const end = 9 * TICKS_PER_HOUR;
+  const end = 12 * TICKS_PER_HOUR;
 
   test('fills, takes fares and keeps its books straight', () => {
     const sim = fresh();

@@ -30,6 +30,8 @@ import {
   ACESFilmicToneMapping,
   DirectionalLight,
   HemisphereLight,
+  InstancedMesh,
+  Mesh,
   PerspectiveCamera,
   Raycaster,
   RenderPipeline,
@@ -38,6 +40,7 @@ import {
   Vector3,
   WebGPURenderer,
 } from 'three/webgpu';
+import type { BufferGeometry, Node } from 'three/webgpu';
 import { pass } from 'three/tsl';
 import { CityControls } from './controls.ts';
 
@@ -92,10 +95,26 @@ export class CityView {
   private readonly nightLights: readonly DirectionalLight[];
   private dayOn: boolean;
   private seeThroughOn: boolean;
+  private detailTintOn: boolean;
+  private bloomOn: boolean;
+  private fogOn: boolean;
+  /** Canvas pixels per device pixel, up to 1: below 1 renders smaller and scales up. */
+  private scale: number;
+  /** The scene's fog, kept while it's turned off. */
+  private readonly fogNode: Scene['fogNode'];
+  private readonly sceneColor: Node<'vec4'>;
+  private readonly bloomed: Node<'vec4'>;
+  private width = 1;
+  private height = 1;
+  private lastDrawn: FrameDrawn = {
+    drawCalls: 0,
+    triangles: 0,
+    lightDrawCalls: 0,
+    lightTriangles: 0,
+  };
 
   constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
     const renderer = new WebGPURenderer({ canvas, antialias: true });
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1;
     this.renderer = renderer;
@@ -112,18 +131,28 @@ export class CityView {
     // Three space, y up: high and a little south-west.
     this.sun.position.set(-0.4, 3, -1);
     this.scene.add(this.sun, this.sky);
-    // The page's address can turn either off: ?night=1, ?solid=1.
+    // The page's address can turn either off: ?night=1, ?solid=1; ?lod=1 colours cars by detail level.
     const params = new URLSearchParams(window.location.search);
+    this.detailTintOn = params.get('lod') === '1';
     this.dayOn = options.day ?? params.get('night') !== '1';
     this.seeThroughOn = options.seeThrough ?? params.get('solid') !== '1';
+    // Debug: ?bloom=0, ?fog=0, ?scale=0.75 (render smaller and scale up).
+    this.bloomOn = params.get('bloom') !== '0';
+    this.fogOn = params.get('fog') !== '0';
+    this.scale = clampScale(Number(params.get('scale') ?? '1'));
+    renderer.setPixelRatio(this.pixelRatio());
+    this.fogNode = this.scene.fogNode;
     this.setDay(this.dayOn);
 
     this.pipeline = new RenderPipeline(renderer);
     const scenePass = pass(this.scene, this.camera);
     const sceneColor = scenePass.getTextureNode();
+    this.sceneColor = sceneColor;
     // TSL's typings build nodes as intersections, which this rule can't follow.
     // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
-    this.pipeline.outputNode = sceneColor.add(bloom(sceneColor, 0.7, 0.45, 0.85));
+    this.bloomed = sceneColor.add(bloom(sceneColor, 0.7, 0.45, 0.85));
+    this.setBloom(this.bloomOn);
+    this.setFog(this.fogOn);
 
     this.controls = new CityControls(this.camera, canvas, {
       leftRotates: options.leftRotates ?? true,
@@ -182,6 +211,7 @@ export class CityView {
     this.current = { city, built, agents, overlay, transit, cleared, top: groundTop(city) };
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
+    this.setDetailTint(this.detailTintOn);
     return built;
   }
 
@@ -199,6 +229,10 @@ export class CityView {
     }
     this.glow.setDay(on);
     this.current?.built.setDay(on);
+    if (this.current !== undefined) {
+      this.current.agents.day = on;
+      this.current.transit.day = on;
+    }
   }
 
   get seeThrough(): boolean {
@@ -245,7 +279,51 @@ export class CityView {
     this.current?.transit.setSelection(selection);
   }
 
+  get bloom(): boolean {
+    return this.bloomOn;
+  }
+
+  /** The glow round bright lights; off skips its passes outright. */
+  setBloom(on: boolean): void {
+    this.bloomOn = on;
+    this.pipeline.outputNode = on ? this.bloomed : this.sceneColor;
+    this.pipeline.needsUpdate = true;
+  }
+
+  get fog(): boolean {
+    return this.fogOn;
+  }
+
+  /** The haze that fades the far city into the sky. Switching rebuilds every material once. */
+  setFog(on: boolean): void {
+    this.fogOn = on;
+    this.scene.fogNode = on ? this.fogNode : null;
+  }
+
+  get renderScale(): number {
+    return this.scale;
+  }
+
+  /** Renders at this fraction of the screen's resolution (0.25 to 1) and scales up. */
+  setRenderScale(scale: number): void {
+    this.scale = clampScale(scale);
+    this.renderer.setPixelRatio(this.pixelRatio());
+    this.renderer.setSize(this.width, this.height, false);
+  }
+
+  /** Pixels the scene is drawn at, width × height. */
+  get drawingSize(): { width: number; height: number } {
+    const size = this.renderer.getDrawingBufferSize(new Vector2());
+    return { width: size.x, height: size.y };
+  }
+
+  private pixelRatio(): number {
+    return Math.min(2, window.devicePixelRatio) * this.scale;
+  }
+
   resize(width: number, height: number): void {
+    this.width = width;
+    this.height = height;
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -316,15 +394,69 @@ export class CityView {
   /** Moves the camera by held keys and the agents to `now`, then draws. */
   frame(now: number, dt: number): void {
     this.controls.update(dt);
-    this.current?.agents.update(now);
+    this.current?.agents.update(now, this.eye());
     this.current?.transit.update(now);
     this.render();
   }
 
+  get detailTint(): boolean {
+    return this.detailTintOn;
+  }
+
+  /** Debug: paint each car, terrain chunk and road block its detail level's colour, to see where levels switch. */
+  setDetailTint(on: boolean): void {
+    this.detailTintOn = on;
+    if (this.current !== undefined) {
+      this.current.agents.detailTint = on;
+      this.current.built.setDetailTint(on);
+    }
+  }
+
+  /** What the last render() drew, for the debug panel. */
+  get drawn(): FrameDrawn {
+    return this.lastDrawn;
+  }
+
+  /**
+   * Triangles in what's shown now: every visible mesh, instances counted,
+   * before the camera culls anything; only meshes whose name starts with
+   * `prefix` if given. Walks the scene, so not every frame.
+   */
+  sceneTriangles(prefix = ''): number {
+    let triangles = 0;
+    this.scene.traverseVisible((object) => {
+      if (!(object instanceof Mesh) || !object.name.startsWith(prefix)) {
+        return;
+      }
+      const geometry = object.geometry as BufferGeometry;
+      const vertices = geometry.index?.count ?? geometry.getAttribute('position').count;
+      const instances = object instanceof InstancedMesh ? object.count : 1;
+      triangles += (vertices / 3) * instances;
+    });
+    return Math.round(triangles);
+  }
+
+  /** Picks the terrain's and roads' levels of detail for where the camera is; render() does it first. */
+  updateDetail(): void {
+    this.current?.built.update(this.eye());
+  }
+
   /** Draws a frame: the car light map, then the scene. */
   render(): void {
+    this.updateDetail();
+    const { info } = this.renderer;
+    info.autoReset = false;
+    info.reset();
     this.renderCarLights();
+    const lightTriangles = info.render.triangles;
+    const lightCalls = info.render.drawCalls;
     this.pipeline.render();
+    this.lastDrawn = {
+      drawCalls: info.render.drawCalls - lightCalls,
+      triangles: info.render.triangles - lightTriangles,
+      lightDrawCalls: lightCalls,
+      lightTriangles,
+    };
   }
 
   /** Redraws the car light map round the camera; render() does it first. */
@@ -334,6 +466,20 @@ export class CityView {
       this.carLights.update(this.renderer, this.camera, (x, y) => ground(city, x, y));
     }
   }
+}
+
+/** Draw calls and triangles one frame sent to the GPU, after culling. */
+export interface FrameDrawn {
+  /** The scene and its post-processing. */
+  readonly drawCalls: number;
+  readonly triangles: number;
+  /** The car light map, drawn first. */
+  readonly lightDrawCalls: number;
+  readonly lightTriangles: number;
+}
+
+function clampScale(scale: number): number {
+  return Number.isFinite(scale) ? Math.min(1, Math.max(0.25, scale)) : 1;
 }
 
 /** City space to three space: x stays, z becomes up, north becomes -z. */

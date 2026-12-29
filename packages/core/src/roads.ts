@@ -1,10 +1,11 @@
+import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import { layout } from '@neon-transit/roadlab/geometry.ts';
 import type { Layout, Problem } from '@neon-transit/roadlab/geometry.ts';
 import type { Point } from '@neon-transit/roadlab/math.ts';
 import type { Network, Road } from '@neon-transit/roadlab/network.ts';
 import type { Terrain as RoadTerrain } from '@neon-transit/roadlab/terrain.ts';
 import type { City, StreetKind } from './city.ts';
-import { ROAD_TYPE, SEA_LEVEL } from './city.ts';
+import { ROAD_TYPE, SEA_LEVEL, StreetFlag } from './city.ts';
 
 /**
  * The city's streets as a Road Lab network: one road per street edge, numbered the same, and one
@@ -40,6 +41,7 @@ export function streetNetwork(
     readonly from: ArrayLike<number>;
     readonly to: ArrayLike<number>;
     readonly kind: ArrayLike<number>;
+    readonly flags?: ArrayLike<number>;
   },
   terrain: RoadTerrain | undefined,
 ): Network {
@@ -54,6 +56,7 @@ export function streetNetwork(
       b,
       type: ROAD_TYPE[(edges.kind[e] ?? 0) as StreetKind],
       curve: [p, { x: p.x + third.x, y: p.y + third.y }, { x: q.x - third.x, y: q.y - third.y }, q],
+      ...(((edges.flags?.[e] ?? 0) & StreetFlag.bridge) !== 0 && { bridge: true }),
     };
   });
   return { nodes: points, roads, tramLanes: [], tramLinks: [], ...(terrain && { terrain }) };
@@ -82,4 +85,16 @@ export function cityRoads(city: City): CityRoads {
     cache.set(city, roads);
   }
   return roads;
+}
+
+/**
+ * Height of an edge's road line at `t` from its start (0 to 1, node to
+ * node), as Road Lab raises it over the terrain and across rivers: what the
+ * road meshes are built from. The road is level across, but a junction on a
+ * hill tilts, so inside one the point (`x`, `y`) gives its height there.
+ */
+export function surfaceAt(city: City, edge: number, t: number, x?: number, y?: number): number {
+  const { network, layout: roadLayout } = cityRoads(city);
+  const at = x === undefined || y === undefined ? undefined : toRoadLab(x, y);
+  return roadField(network, roadLayout, edge).road(edge, Math.min(1, Math.max(0, t)), at);
 }

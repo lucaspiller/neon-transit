@@ -55,6 +55,18 @@ export const STREET_WIDTH: Readonly<Record<StreetKind, number>> = {
   4: fullWidth('sixLane'),
 };
 
+/** Metres from a street's centre line to the middle of its pavements, where people walk and wait. */
+export const PAVEMENT_CENTRE: Readonly<Record<StreetKind, number>> = {
+  0: pavementCentre('lane'),
+  1: pavementCentre('street'),
+  2: pavementCentre('avenue'),
+  3: pavementCentre('boulevard'),
+  4: pavementCentre('sixLane'),
+};
+function pavementCentre(type: RoadType): number {
+  return types[type].half + verge(type) / 2;
+}
+
 /** Bit flags in StreetEdges.flags. */
 export const StreetFlag = {
   /** Crosses water on its own level; ends on land at both ends. */

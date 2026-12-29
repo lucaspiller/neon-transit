@@ -65,7 +65,12 @@ export type Street = Surface & {
   phase: number;
   reverse: boolean;
 };
-export type Junction = Surface & { node: number; corners: Point[][] };
+// arms: the roads meeting at the node, in corner order: corner i runs from arm i to arm i + 1.
+export type Junction = Surface & {
+  node: number;
+  corners: Point[][];
+  arms: { road: number; start: boolean }[];
+};
 // Where a bend or transition meets a road: the road, whether that road starts at the node, and the
 // distance along the road. Heights carry across the seam from here.
 export interface Seam {
@@ -350,7 +355,8 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       a.junction = b.junction = list.length >= 3;
       return { a, b, from, to, handle, outerHandle };
     });
-    return [{ node, corners, junction: list.length >= 3 }];
+    const ring = list.map(({ id, start }) => ({ road: id, start }));
+    return [{ node, corners, ring, junction: list.length >= 3 }];
   });
 
   function at(arm: Arm, distance: number, width: number): { p: Point; dir: Point } {
@@ -474,10 +480,11 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
 
   const junctions: Junction[] = [];
   const transitions: Transition[] = [];
-  for (const { node, corners, junction } of plans) {
+  for (const { node, corners, ring, junction } of plans) {
     const kerbs = corners.map((c) => corner(c, false));
     const surface = {
       node,
+      arms: ring,
       kerbs,
       corners: kerbs,
       asphalt: kerbs.flat(),

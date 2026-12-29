@@ -31,13 +31,40 @@
         white-space: pre;
         pointer-events: none;
       }
-      #info[hidden] {
-        display: none;
+      [hidden] {
+        display: none !important;
+      }
+      #grid {
+        display: grid;
+        gap: 4px;
+        padding: 0 4px;
+        justify-content: center;
+      }
+      .cell {
+        position: relative;
+      }
+      .cell canvas {
+        image-rendering: pixelated;
+      }
+      .caption {
+        position: absolute;
+        left: 6px;
+        bottom: 4px;
+        color: #b8fbff;
+        font:
+          11px ui-monospace,
+          'SF Mono',
+          Menlo,
+          monospace;
+        background: rgb(0 0 0 / 55%);
+        padding: 1px 4px;
+        pointer-events: none;
       }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
+    <div id="grid" hidden></div>
     <div id="info"></div>
     <script type="module" src="/src/asset/main.ts"></script>
   </body>

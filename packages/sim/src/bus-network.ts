@@ -2,7 +2,7 @@ import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
   cityRoads,
   SECONDS_PER_TICK,
-  STREET_WIDTH,
+  PAVEMENT_CENTRE,
   stopDirected,
   TICKS_PER_DAY,
   TICKS_PER_HOUR,
@@ -268,8 +268,6 @@ interface Meet {
 const seconds = (s: number): number => Math.max(1, Math.round(s * TICKS_PER_SECOND));
 /** Stops on one street closer than this are refused. */
 const MIN_STOP_GAP = 25;
-/** Metres past the carriageway's edge a stop stands: the same pavement line people wait on. */
-const KERB_OFFSET = 1;
 
 /**
  * The player's stops, lines and buses, the passengers on them and the
@@ -2480,9 +2478,7 @@ export class BusNetwork {
       const a = net.tail[2 * s.edge] ?? 0;
       const b = net.head[2 * s.edge] ?? 0;
       const za = z[a] ?? 0;
-      const out =
-        s.side *
-        (STREET_WIDTH[(this.host.city.edges.kind[s.edge] ?? 0) as StreetKind] / 2 + KERB_OFFSET);
+      const out = s.side * PAVEMENT_CENTRE[(this.host.city.edges.kind[s.edge] ?? 0) as StreetKind];
       return {
         id: s.id,
         x,

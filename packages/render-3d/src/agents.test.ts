@@ -12,7 +12,7 @@ beforeAll(() => {
 
 /** Where the one car is drawn, city space, and the way it faces (radians). */
 function drawn(layer: AgentLayer): { x: number; y: number; h: number } {
-  const mesh = layer.root.children.find((child) => 'instanceMatrix' in child);
+  const mesh = layer.root.children.find((child) => 'instanceMatrix' in child && child.visible);
   if (mesh === undefined || !('instanceMatrix' in mesh)) {
     throw new Error('no instanced mesh');
   }
@@ -53,6 +53,26 @@ describe('AgentLayer', () => {
     expect(mid.x - mid.y).toBeGreaterThan(1);
     layer.update(300);
     expect(drawn(layer).h).toBeCloseTo(Math.PI / 2, 3);
+    layer.dispose();
+  });
+
+  test('a car is drawn at the detail level for its distance from the camera', () => {
+    const layer = new AgentLayer(city, createMaterials(), 64);
+    layer.setFrame(frame(0, 0, 0), 0);
+    const levelAt = (distance: number): number => {
+      layer.update(0, [distance, 0, 0]);
+      return layer.stats.carsByDetail.indexOf(1);
+    };
+    expect(levelAt(5)).toBe(0);
+    expect(levelAt(150)).toBe(1);
+    expect(levelAt(250)).toBe(2);
+    expect(levelAt(800)).toBe(3);
+    // Just back inside a band's edge it holds, so a car on the line doesn't flicker.
+    expect(levelAt(296)).toBe(3);
+    expect(levelAt(240)).toBe(2);
+    // Without a camera, the standard level.
+    layer.update(0);
+    expect(layer.stats.carsByDetail).toEqual([0, 1, 0, 0]);
     layer.dispose();
   });
 });

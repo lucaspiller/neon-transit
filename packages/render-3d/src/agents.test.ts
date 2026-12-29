@@ -64,12 +64,12 @@ describe('AgentLayer', () => {
       return layer.stats.carsByDetail.indexOf(1);
     };
     expect(levelAt(5)).toBe(0);
-    expect(levelAt(40)).toBe(1);
-    expect(levelAt(100)).toBe(2);
-    expect(levelAt(400)).toBe(3);
+    expect(levelAt(80)).toBe(1);
+    expect(levelAt(200)).toBe(2);
+    expect(levelAt(800)).toBe(3);
     // Just back inside a band's edge it holds, so a car on the line doesn't flicker.
-    expect(levelAt(148)).toBe(3);
-    expect(levelAt(120)).toBe(2);
+    expect(levelAt(296)).toBe(3);
+    expect(levelAt(240)).toBe(2);
     // Without a camera, the standard level.
     layer.update(0);
     expect(layer.stats.carsByDetail).toEqual([0, 1, 0, 0]);

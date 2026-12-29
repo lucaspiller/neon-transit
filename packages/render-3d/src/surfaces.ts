@@ -151,7 +151,9 @@ export function roadMaterial(lit: StreetLight, coat: string): MeshStandardNodeMa
     .mul(GROUND_GAIN)
     .add(puddles.mul(0.15).add(GROUND_FLOOR))
     .mul(lit.light);
-  material.roughnessNode = mix(float(coat === 'markings' ? 0.6 : 0.42), float(0.05), puddles);
+  // Dry, rough as the ground: a glossier road catches the sun so tightly that a street sloping
+  // a degree or two more than the junction it meets reads as a lighter patch, edged at the seam.
+  material.roughnessNode = mix(float(coat === 'markings' ? 0.7 : 0.85), float(0.05), puddles);
   material.metalnessNode = mix(float(0.05), float(0.35), puddles);
   // Road Lab's slabs don't keep one winding, so both sides draw and light.
   material.side = DoubleSide;

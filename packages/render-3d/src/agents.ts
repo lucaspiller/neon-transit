@@ -19,8 +19,21 @@ import {
   InstancedMesh,
   MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
+  PlaneGeometry,
 } from 'three/webgpu';
-import { attribute, float, fract, mix, step, uniform } from 'three/tsl';
+import {
+  abs,
+  attribute,
+  float,
+  fract,
+  mix,
+  pow,
+  smoothstep,
+  step,
+  uniform,
+  uv,
+  vec3,
+} from 'three/tsl';
 import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
@@ -115,6 +128,19 @@ const MIN_BEND = 0.1;
 const SURFACE_REFRESH = 8;
 /** How far an agent can be from a street's centre line and still be on it. */
 const ON_STREET = 7;
+/**
+ * By day, a soft dark blob under every car and walker: no shadow map, one
+ * flat quad each, two draws in all. Metres: length and width of the car's
+ * blob, a walker's across, and how far above the street they float, so a car
+ * on a slope (drawn level) doesn't bury its own.
+ */
+const CAR_SHADOW_LENGTH = 6;
+const CAR_SHADOW_WIDTH = 3;
+const CAR_SHADOW_LIFT = 0.15;
+const WALKER_SHADOW = 1.1;
+const WALKER_SHADOW_LIFT = 0.04;
+/** Darkness at a blob's middle, 0 to 1. */
+const SHADOW_DARKNESS = 0.55;
 
 /** One car model at one detail level: its meshes and the per-car buffers they share. */
 interface CarBatch {
@@ -148,6 +174,11 @@ export class AgentLayer {
   /** 1 paints every car its detail level's colour (DETAIL_TINT), lit up. */
   private readonly tint = uniform(0);
   private readonly walkerMesh: InstancedMesh;
+  /** Every car's blob shadow, by day; its own matrices, as cars are spread over many batches. */
+  private readonly carShadows: InstancedMesh;
+  /** Every walker's, sharing the walkers' matrices. */
+  private readonly walkerShadows: InstancedMesh;
+  private dayOn = false;
   private readonly perVariant: number;
   private readonly walkerCapacity: number;
   private readonly owned: { dispose(): void }[] = [];
@@ -219,6 +250,43 @@ export class AgentLayer {
     this.walkerMesh.name = 'walkers';
     this.root.add(this.walkerMesh);
     carLights?.add(this.lights);
+
+    const shadow = shadowMaterial();
+    const carBlob = new PlaneGeometry(CAR_SHADOW_LENGTH, CAR_SHADOW_WIDTH).translate(
+      0,
+      0,
+      CAR_SHADOW_LIFT,
+    );
+    const walkerBlob = new PlaneGeometry(WALKER_SHADOW, WALKER_SHADOW).translate(
+      0,
+      0,
+      WALKER_SHADOW_LIFT,
+    );
+    this.owned.push(shadow, carBlob, walkerBlob);
+    this.carShadows = new InstancedMesh(carBlob, shadow, capacity);
+    this.carShadows.name = 'car-shadows';
+    this.walkerShadows = new InstancedMesh(walkerBlob, shadow, capacity);
+    this.walkerShadows.instanceMatrix = this.walkerMesh.instanceMatrix;
+    this.walkerShadows.name = 'walker-shadows';
+    for (const mesh of [this.carShadows, this.walkerShadows]) {
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      // After the road's own see-through coats, which would otherwise paint over them.
+      mesh.renderOrder = 1;
+      this.root.add(mesh);
+    }
+  }
+
+  /** Day: blob shadows under cars and walkers. Night has none. */
+  get day(): boolean {
+    return this.dayOn;
+  }
+
+  set day(on: boolean) {
+    this.dayOn = on;
+    this.carShadows.visible = on && this.carShadows.count > 0;
+    this.walkerShadows.visible = on && this.walkerShadows.count > 0;
   }
 
   /** Debug: paint every car its detail level's colour, to see where levels switch. */
@@ -372,6 +440,9 @@ export class AgentLayer {
     const levels = CAR_DETAILS.length;
     const carCounts = new Array<number>(this.carBatches.length * levels).fill(0);
     const walkerArray = this.walkerMesh.instanceMatrix.array;
+    const shadowArray = this.carShadows.instanceMatrix.array;
+    const shadowRoom = this.carShadows.instanceMatrix.count;
+    let shadows = 0;
     let walkers = 0;
     let dropped = 0;
     for (let k = 0; k < this.activeCount; k++) {
@@ -389,6 +460,9 @@ export class AgentLayer {
           continue;
         }
         writeMatrix(batch.matrices.array, n, x, y, z, Math.cos(h), Math.sin(h));
+        if (this.dayOn && shadows < shadowRoom) {
+          writeMatrix(shadowArray, shadows++, x, y, z, Math.cos(h), Math.sin(h));
+        }
         this.writeLooks(batch, v, level, n, id);
         carCounts[slot] = n + 1;
       } else {
@@ -421,6 +495,13 @@ export class AgentLayer {
       });
     });
     this.walkerMesh.count = walkers;
+    this.carShadows.count = shadows;
+    this.carShadows.visible = shadows > 0;
+    this.walkerShadows.count = walkers;
+    this.walkerShadows.visible = this.dayOn && walkers > 0;
+    if (shadows > 0) {
+      upload(this.carShadows.instanceMatrix, shadows * 16);
+    }
     if (walkers > 0) {
       const matrices = this.walkerMesh.instanceMatrix;
       matrices.clearUpdateRanges();
@@ -685,6 +766,23 @@ function carPaint(
 }
 
 /** Uploads the first `count` floats of an instance buffer this frame. */
+/**
+ * A soft black rounded rectangle filling its quad: dark out to about where
+ * a car's body ends, then fading to nothing at the quad's edge.
+ */
+function shadowMaterial(): MeshBasicNodeMaterial {
+  const material = new MeshBasicNodeMaterial();
+  const d = abs(uv().sub(0.5).mul(2));
+  const corner = pow(pow(d.x, 4).add(pow(d.y, 4)), 0.25);
+  material.colorNode = vec3(0, 0, 0);
+  material.opacityNode = float(1)
+    .sub(smoothstep(0.6, 1, corner))
+    .mul(SHADOW_DARKNESS);
+  material.transparent = true;
+  material.depthWrite = false;
+  return material;
+}
+
 function upload(buffer: InstancedBufferAttribute | undefined, count: number): void {
   if (buffer === undefined) {
     return;

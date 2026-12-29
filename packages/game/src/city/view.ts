@@ -229,6 +229,9 @@ export class CityView {
     }
     this.glow.setDay(on);
     this.current?.built.setDay(on);
+    if (this.current !== undefined) {
+      this.current.agents.day = on;
+    }
   }
 
   get seeThrough(): boolean {

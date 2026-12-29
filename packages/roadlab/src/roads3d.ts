@@ -426,9 +426,9 @@ export function solidGeometry({ positions, shades }: Solid): THREE.BufferGeometr
   return geometry;
 }
 
-// Whether the triangles cover exactly the polygon's area. Earcut bridges straight across a hole
-// that touches the outline (asphalt running up to where a chunk cuts the pavement off), which
-// covers more.
+// Whether the triangles cover exactly the polygon's area. Where a hole touches the outline
+// (asphalt running up to where a chunk cuts the pavement off), or the outline touches itself,
+// earcut can lay triangles across the gap, which covers more.
 function covers(
   points: Point[],
   faces: readonly number[][],
@@ -441,8 +441,8 @@ function covers(
   return Math.abs(got - want) <= 1e-4 * want + 1e-3;
 }
 
-// Shrunk by a millimetre and grown back: a strip of no width between a hole and the outline goes,
-// so the hole opens onto the outside.
+// Shrunk by a millimetre and grown back: a strip of no width between a hole and the outline, or
+// between two parts of the outline, goes, so the hole opens onto the outside and the parts split.
 const opened = (paths: PathsD): PathsD =>
   inflatePathsD(
     inflatePathsD(paths, -1e-3, JoinType.Miter, EndType.Polygon, 4, precision),
@@ -476,7 +476,7 @@ function roof(region: PathsD, zone?: Zone): { points: Point[]; index: number[] }
       const points = [...contour, ...holes.flat()];
       const v = (path: PathD): THREE.Vector2[] => path.map((p) => new THREE.Vector2(p.x, p.y));
       const faces = THREE.ShapeUtils.triangulateShape(v(contour), holes.map(v));
-      if (retry && holes.length > 0 && !covers(points, faces, contour, holes)) {
+      if (retry && !covers(points, faces, contour, holes)) {
         add(opened([contour, ...holes]), false);
         continue;
       }

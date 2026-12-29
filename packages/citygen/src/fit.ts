@@ -231,20 +231,24 @@ function untangle(
       }
     }
   }
-  const rank = (e: number): number => (g.kind[e] ?? 0) * 1e6 + g.length(e);
-  const weakest = candidates.reduce((a, b) => (rank(b) < rank(a) ? b : a));
-  const a = g.a[weakest] ?? 0;
-  const b = g.b[weakest] ?? 0;
-  if (g.degree(a) === 1 || g.degree(b) === 1) {
-    g.removeEdge(weakest);
-    return true;
+  // Dead ends go first, then the least important street whose loss keeps the network joined.
+  const rank = (e: number): number =>
+    (g.degree(g.a[e] ?? 0) === 1 || g.degree(g.b[e] ?? 0) === 1 ? 0 : 1e9) +
+    (g.kind[e] ?? 0) * 1e6 +
+    g.length(e);
+  for (const e of [...candidates].sort((p, q) => rank(p) - rank(q))) {
+    const a = g.a[e] ?? 0;
+    const b = g.b[e] ?? 0;
+    const kind = g.kind[e] ?? 0;
+    const flags = g.flags[e] ?? 0;
+    const deadEnd = g.degree(a) === 1 || g.degree(b) === 1;
+    g.removeEdge(e);
+    if (deadEnd || joined(g, a, b)) {
+      return true;
+    }
+    g.addEdge(a, b, kind, flags);
   }
-  g.removeEdge(weakest);
-  if (!joined(g, a, b)) {
-    g.addEdge(a, b, g.kind[weakest] ?? 0, g.flags[weakest] ?? 0);
-    return false;
-  }
-  return true;
+  return false;
 }
 
 /** True when b can be reached from a along live streets. */

@@ -30,6 +30,11 @@ export interface AssetGenerator {
   readonly details?: readonly string[];
   /** The level the city draws when it doesn't ask for one; one of `details`. */
   readonly detail?: string;
+  /**
+   * Metres from the camera at which each of `details` takes over, nearest
+   * first: the closest each level is seen, so the distance to judge it at.
+   */
+  readonly detailFrom?: readonly number[];
   generate(seed: number, options?: GenerateOptions): AssetBuild;
 }
 
@@ -106,6 +111,8 @@ export const GENERATORS: readonly AssetGenerator[] = [
     variants: CAR_TYPES,
     details: CAR_DETAILS,
     detail: 'standard',
+    // Low holds up from about 60 m and lowest from about 150 m (side by side at those distances).
+    detailFrom: [0, 20, 60, 150],
     generate: carBuild,
   },
   {

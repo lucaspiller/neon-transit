@@ -80,6 +80,14 @@ describe.each(LEVELS)('%s', (name, generate, generator: AssetGenerator) => {
   });
 });
 
+test('detail levels take over further and further away', () => {
+  for (const g of GENERATORS.filter((generator) => generator.detailFrom !== undefined)) {
+    const from = g.detailFrom ?? [];
+    expect(from).toHaveLength(g.details?.length ?? 0);
+    expect(from.every((d, i) => i === 0 || d > (from[i - 1] ?? 0))).toBe(true);
+  }
+});
+
 test('generator output is pinned, so an accidental change shows up', () => {
   const pinned = Object.fromEntries(
     LEVELS.map(([name, generate]) => [name, hashBuild(generate(1))]),

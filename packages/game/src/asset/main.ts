@@ -2,7 +2,8 @@
 // (or on dry asphalt by day, with ?day=1), in the real renderer. `yarn shot asset` drives it through window.assetPage;
 // people open /asset.html?asset=tenement&seed=3 and orbit with the mouse.
 // With ?grid=1 (or g) it draws every detail level at night, by day and in
-// one debug view side by side, all from the same camera.
+// one debug view side by side, all from the same camera; with ?real=1 (or
+// v) each level is lit from the distance the city starts drawing it at.
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import {
   AssetBuilder,
@@ -37,6 +38,7 @@ import {
   RenderPipeline,
   Scene,
   Sphere,
+  Vector3,
   WebGPURenderer,
 } from 'three/webgpu';
 import { packNormalToRGB, float, normalView, pass, positionView, uniform, vec3 } from 'three/tsl';
@@ -68,11 +70,19 @@ export interface ShowRequest {
    * is beauty, in `view`, all from one camera.
    */
   readonly grid?: boolean;
+  /**
+   * Draw the lit looks from the distance each detail level takes over at
+   * (the generator's `detailFrom`), through a longer lens so the asset fills
+   * the frame, at the resolution a city screen would give it there.
+   */
+  readonly real?: boolean;
 }
 
 /** One cell of the picture: a detail level drawn one way. */
 export interface CellResult {
   readonly detail?: string;
+  /** Metres it was drawn from, when drawn at its real distance. */
+  readonly distance?: number;
   readonly look: string;
   readonly triangles: number;
 }
@@ -108,6 +118,8 @@ declare global {
   }
 }
 
+/** The city camera's vertical field of view, in degrees (see game/src/city/view.ts). */
+const CITY_FOV = 45;
 const BACKGROUND = 0x0b0e1c;
 const FOG = 0x0b0d1c;
 /** The city's daytime horizon (see render-3d's atmosphere), for sky and haze. */
@@ -125,6 +137,8 @@ const gridElement = element('#grid', HTMLDivElement);
 const info = element('#info', HTMLDivElement);
 const params = new URLSearchParams(window.location.search);
 const scripted = params.get('hud') === '0';
+/** Screen pixels from top to bottom that real-distance cells are judged against. */
+const SCREEN_HEIGHT = Number(params.get('screen') ?? '1080');
 info.hidden = scripted;
 
 const renderer = new WebGPURenderer({ canvas, antialias: true });
@@ -306,6 +320,8 @@ interface Cell {
   readonly root: Group;
   readonly target: CanvasTarget;
   readonly triangles: number;
+  /** Metres to draw from, for a real-distance cell. */
+  readonly distance?: number;
 }
 
 /** A grid cell's canvas and caption, kept from one asset to the next. */
@@ -353,18 +369,57 @@ function layout(): void {
     gridElement.style.paddingTop = `${String(top)}px`;
     gridElement.style.gridTemplateColumns = `repeat(${String(columns)}, ${String(width)}px)`;
   }
-  const targets = grid ? cells.map((cell) => cell.target) : [mainTarget];
-  for (const target of targets) {
-    renderer.setCanvasTarget(target);
-    renderer.setPixelRatio(window.devicePixelRatio);
-    renderer.setSize(width, height, grid);
-  }
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
+  laidOutAt = viewDistance();
+  for (const cell of grid ? cells : cells.slice(0, 1)) {
+    renderer.setCanvasTarget(cell.target);
+    renderer.setPixelRatio(pixelRatio(cell.distance, height));
+    renderer.setSize(width, height, grid);
+  }
+}
+
+/** Where the camera looks: the orbit's centre. */
+const focus = new Vector3();
+/** The camera's distance when the canvases were last sized, to size them again on a zoom. */
+let laidOutAt = 0;
+
+function viewDistance(): number {
+  return camera.position.distanceTo(controls?.target ?? focus);
+}
+
+/**
+ * Canvas pixels per CSS pixel for a cell. A real-distance cell gets as many
+ * pixels as the frame would cover on a city screen `distance` metres away,
+ * shown blocky, so a far level is judged at the size it's really seen.
+ */
+function pixelRatio(distance: number | undefined, height: number): number {
+  const full = window.devicePixelRatio;
+  if (distance === undefined) {
+    return full;
+  }
+  const tan = (degrees: number): number => Math.tan((degrees * Math.PI) / 360);
+  // Metres the frame spans at the asset, then the pixels that span gets in the city.
+  const span = 2 * viewDistance() * tan(camera.fov);
+  const pixels = (span / (2 * distance * tan(CITY_FOV))) * SCREEN_HEIGHT;
+  return Math.min(full, Math.max(1, pixels) / height);
 }
 
 function renderCells(): void {
+  const position = camera.position.clone();
+  const { fov, near: nearPlane, far: farPlane } = camera;
+  const center = controls?.target ?? focus;
+  const from = position.distanceTo(center);
   for (const cell of cells) {
+    if (cell.distance !== undefined) {
+      // Back along the same line, with a longer lens that keeps the framing.
+      camera.position.copy(position).sub(center).setLength(cell.distance).add(center);
+      camera.fov =
+        (2 * Math.atan((Math.tan((fov * Math.PI) / 360) * from) / cell.distance) * 180) / Math.PI;
+      camera.near = Math.max(0.05, cell.distance - lastRadius * 2);
+      camera.far = cell.distance + lastRadius * 4 + 200;
+      camera.updateProjectionMatrix();
+    }
     for (const other of cells) {
       if (other.stage === cell.stage) {
         other.root.visible = other === cell;
@@ -373,6 +428,13 @@ function renderCells(): void {
     renderer.setCanvasTarget(cell.target);
     renderer.toneMapping = cell.stage.lit ? ACESFilmicToneMapping : NoToneMapping;
     cell.pipeline.render();
+    if (cell.distance !== undefined) {
+      camera.position.copy(position);
+      camera.fov = fov;
+      camera.near = nearPlane;
+      camera.far = farPlane;
+      camera.updateProjectionMatrix();
+    }
   }
 }
 
@@ -398,6 +460,9 @@ function frameCamera(
 ): void {
   const fov = (camera.fov * Math.PI) / 180;
   const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * camera.aspect));
+  if (!hold || controls === undefined) {
+    focus.copy(sphere.center);
+  }
   const ratio = sphere.radius / Math.max(lastRadius, 1e-6);
   lastRadius = sphere.radius;
   if (hold && controls !== undefined && ratio > 0.8 && ratio < 1.25) {
@@ -473,6 +538,7 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
       : undefined;
   const detail = detailFor(generator, request.detail);
   const details = grid ? detailsOf(generator) : [detail];
+  const real = request.real === true;
   const looks: Look[] = grid
     ? ['night', 'day', ...(view === 'beauty' ? [] : [view])]
     : [lookOf(view, day)];
@@ -514,6 +580,9 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
       }
       stage.scene.add(root);
       const target = grid ? slot(row * looks.length + column).target : mainTarget;
+      const at = level === undefined ? -1 : (generator.details?.indexOf(level) ?? -1);
+      const from = generator.detailFrom?.[at] ?? 0;
+      const distance = real && stage.lit && from > 0 ? from : undefined;
       cells.push({
         stage,
         pipeline: pipelineFor(stage, row),
@@ -522,6 +591,7 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
         root,
         target,
         triangles: triangleCount(build),
+        ...(distance === undefined ? {} : { distance }),
       });
     });
   });
@@ -530,11 +600,10 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
     s.box.hidden = cell === undefined;
     if (cell !== undefined) {
       const level = cell.detail === undefined ? '' : `${cell.detail} · `;
-      s.caption.textContent = `${level}${cell.look} · ${cell.triangles.toLocaleString('en')} tris`;
+      const metres = cell.distance === undefined ? '' : ` · ${String(cell.distance)} m`;
+      s.caption.textContent = `${level}${cell.look} · ${cell.triangles.toLocaleString('en')} tris${metres}`;
     }
   });
-  layout();
-
   // Framed on the first column: every detail level, so none is cut off.
   const box = new Box3();
   for (const cell of cells.filter((_, index) => index % columns === 0)) {
@@ -548,6 +617,8 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
     request.zoom,
     hold,
   );
+  // After framing: a real-distance cell's resolution depends on the camera's distance.
+  layout();
 
   for (const look of new Set(looks)) {
     await renderer.compileAsync(stageFor(look).scene, camera);
@@ -577,10 +648,14 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
       ...(cell.detail === undefined ? {} : { detail: cell.detail }),
       look: cell.look,
       triangles: cell.triangles,
+      ...(cell.distance === undefined ? {} : { distance: cell.distance }),
     })),
   };
   const name = [result.asset, variant, grid ? undefined : detail].filter((p) => p !== undefined);
-  const how = grid ? `grid · ${looks.join(', ')}` : `${view}${day ? ' · day' : ''}`;
+  const how = [
+    grid ? `grid · ${looks.join(', ')}` : `${view}${day ? ' · day' : ''}`,
+    ...(real ? [`real distance on a ${String(SCREEN_HEIGHT)} px screen`] : []),
+  ].join(' · ');
   const keys = [
     '1-6 view',
     '[ ] seed',
@@ -589,6 +664,7 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
     ...(generator.variants === undefined ? [] : ['t type']),
     ...(generator.details === undefined || grid ? [] : ['l detail']),
     'g grid',
+    ...(generator.detailFrom === undefined ? [] : ['v real distance']),
     'r spin',
   ];
   info.textContent = [
@@ -628,6 +704,7 @@ async function start(): Promise<void> {
       pitch: Number(params.get('pitch') ?? '25'),
       day: params.get('day') === '1',
       grid,
+      real: params.get('real') === '1',
       ...(params.get('type') === null ? {} : { variant: params.get('type') ?? '' }),
       ...(params.get('detail') === null ? {} : { detail: params.get('detail') ?? '' }),
     });
@@ -637,6 +714,14 @@ async function start(): Promise<void> {
     controls.autoRotate = params.get('spin') === '1';
     const loop = (): void => {
       controls.update();
+      // A zoom changes how many pixels a real-distance cell would get.
+      const distance = viewDistance();
+      if (
+        cells.some((cell) => cell.distance !== undefined) &&
+        Math.abs(distance / laidOutAt - 1) > 0.03
+      ) {
+        layout();
+      }
       renderCells();
       requestAnimationFrame(loop);
     };
@@ -689,6 +774,8 @@ function onKey(key: string): void {
     if (!grid) {
       next = { ...next, view: 'beauty' };
     }
+  } else if (key === 'v') {
+    next = { ...request, real: request.real !== true };
   } else if (key === 'r' && controls !== undefined) {
     controls.autoRotate = !controls.autoRotate;
   } else if (key === 'd') {

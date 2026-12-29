@@ -1,10 +1,11 @@
 // yarn shot asset <name> [--seed N] [--sheet N | --seeds 1-20 | --turntable N | --views | --grid]
 //                        [--view beauty] [--tile 480] [--cols 5] [--pitch 25] [--yaw 0]
-//                        [--distance M] [--day] [--type T] [--detail D] [--out <png>]
+//                        [--distance M] [--day] [--type T] [--detail D] [--real] [--out <png>]
 // Renders a generator in the asset viewer (asset.html) on WebGPU: one tile,
 // a contact sheet of seeds, a turntable of one seed, every debug view, or
 // the viewer's grid: every detail level at night, by day and in --view
-// (wireframe unless given).
+// (wireframe unless given); --real draws each lit level from the distance
+// the city starts drawing it at.
 import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -35,7 +36,7 @@ const USAGE = [
   'usage: yarn shot asset <name> [--seed N] [--sheet N | --seeds 1-20 | --turntable N | --views | --grid]',
   '                              [--view beauty|albedo|emissive|normals|depth|wireframe]',
   '                              [--tile 480] [--cols 5] [--pitch 25] [--yaw 0]',
-  '                              [--distance M] [--day] [--type T] [--detail D] [--out <png>]',
+  '                              [--distance M] [--day] [--type T] [--detail D] [--real] [--out <png>]',
 ].join('\n');
 
 /** What the page's show() returns (see packages/game/src/asset/main.ts). */
@@ -77,6 +78,7 @@ export async function asset(args: string[]): Promise<void> {
       type: { type: 'string' },
       detail: { type: 'string' },
       grid: { type: 'boolean', default: false },
+      real: { type: 'boolean', default: false },
       out: { type: 'string' },
     },
   });
@@ -118,6 +120,7 @@ export async function asset(args: string[]): Promise<void> {
         pitch,
         ...(distance === undefined ? {} : { distance }),
         grid: true,
+        real: values.real,
         ...extra,
       },
       values.out,

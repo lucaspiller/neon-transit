@@ -219,9 +219,19 @@ function untangle(
       }
     }
   }
-  const candidates = edges.filter((e) => !keep(e));
+  // Kept streets (the airport's) stay: the streets at the named junctions give way instead.
+  const kept = edges.filter((e) => !keep(e));
+  const candidates =
+    kept.length > 0 ? kept : problem.nodes.flatMap((n) => g.adj[n] ?? []).filter((e) => !keep(e));
   if (candidates.length === 0) {
     return false;
+  }
+  // A dead end goes before anything else is reshaped.
+  for (const e of candidates) {
+    if (g.degree(g.a[e] ?? 0) === 1 || g.degree(g.b[e] ?? 0) === 1) {
+      g.removeEdge(e);
+      return true;
+    }
   }
   // Or a bend at the end of a street involved.
   for (const e of candidates) {

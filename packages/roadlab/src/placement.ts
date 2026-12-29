@@ -95,6 +95,8 @@ export function placeRoad(
   type: RoadType,
   handle?: Point,
   preview = false,
+  // Lays out a candidate, throwing when it breaks a rule: a RoadClearanceError for lack of room.
+  build: (graph: Network) => Layout = layout,
 ): Placement {
   const nearbyEnds = (target: Target): Target[] => {
     if (target.edge === undefined) {
@@ -110,7 +112,7 @@ export function placeRoad(
   const tryPlace = (a: Target, b: Target, validate: boolean): Placement => {
     const next = addRoad(graph, a, b, type, handle);
     return validate
-      ? { graph: next, layout: layout(next), start: a, end: b }
+      ? { graph: next, layout: build(next), start: a, end: b }
       : { graph: next, start: a, end: b };
   };
   try {

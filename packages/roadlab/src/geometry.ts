@@ -98,6 +98,8 @@ export interface Problem {
   message: string;
   nodes: number[];
   roads: number[];
+  // Set when the rule is about room between junctions, which a nearby node can sometimes fix.
+  clearance?: true;
 }
 export interface LayoutOptions {
   // When given, rule breaks are collected here and layout carries on with its best guess.
@@ -113,7 +115,7 @@ function failer(problems: Problem[] | undefined): Fail {
     if (problems === undefined) {
       throw clearance ? new RoadClearanceError(message) : new Error(message);
     }
-    problems.push({ message, nodes, roads });
+    problems.push(clearance ? { message, nodes, roads, clearance } : { message, nodes, roads });
   };
 }
 

@@ -27,9 +27,13 @@
         <section>
           <h2>01 <span>Build type</span></h2>
           <div class="types" role="group" aria-label="Build type">
+            <button data-type="lane" aria-pressed="false">
+              <i class="swatch lane" aria-hidden="true"></i
+              ><span>Lane<small>6 m · two-way</small></span>
+            </button>
             <button data-type="street" aria-pressed="true">
               <i class="swatch street" aria-hidden="true"></i
-              ><span>2 lane<small>7 m · two-way</small></span>
+              ><span>Street<small>12 m · two-way, parking</small></span>
             </button>
             <button data-type="avenue" aria-pressed="false">
               <i class="swatch avenue" aria-hidden="true"></i
@@ -91,6 +95,10 @@
             <button data-view="lanes" aria-pressed="false">Lane links</button>
             <button data-view="tracks" aria-pressed="false">Track links</button>
           </div>
+        </section>
+        <section id="problems" hidden>
+          <h2>04 <span>Rule breaks</span></h2>
+          <ol class="problems" id="problem-list"></ol>
         </section>
         <section class="guide">
           <h2>FIELD NOTES</h2>

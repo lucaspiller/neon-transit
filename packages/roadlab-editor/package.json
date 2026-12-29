@@ -16,6 +16,8 @@
   },
   "dependencies": {
     "@countertype/clipper2-ts": "1.5.4-3.9a869ba",
+    "@neon-transit/citygen": "workspace:*",
+    "@neon-transit/core": "workspace:*",
     "@neon-transit/roadlab": "workspace:*",
     "three": "^0.188.0"
   }

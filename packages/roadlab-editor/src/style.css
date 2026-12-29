@@ -150,6 +150,13 @@ h2 span {
   inset: 50% 0 auto;
   border-top: 1px dashed #e6edf0;
 }
+.swatch.lane {
+  height: 13px;
+}
+.swatch.street {
+  height: 21px;
+  background: linear-gradient(#45525b 0 20%, #303e48 20% 80%, #45525b 80%);
+}
 .swatch.avenue {
   height: 23px;
   background: linear-gradient(
@@ -429,4 +436,27 @@ h2 span {
     min-height: 44px;
     padding-inline: 5px;
   }
+}
+
+.problems {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.problems button {
+  width: 100%;
+  text-align: left;
+  border-color: #6b3a33;
+  color: #ffd6cc;
+}
+.problems button[aria-pressed='true'] {
+  border-color: #ff8a7a;
+  background: #3a2320;
+}
+.problems small {
+  display: block;
+  color: var(--muted);
+  margin-top: 2px;
 }

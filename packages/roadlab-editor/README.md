@@ -6,9 +6,11 @@ Road Lab is a standalone Vite and TypeScript sandbox for Neon Transit's road geo
 yarn workspace @neon-transit/roadlab-editor dev
 ```
 
+Add `?seed=1` to the address to open a generated city instead, laid on its terrain. By default it opens the roads within 600 m of the city centre. Use `&r=` to change the radius, or `&r=0` for the whole city, which takes about a minute to draw. Use `&x=` and `&y=` (city metres) to centre the window elsewhere. **Rule breaks** lists what the city's layout breaks, such as roads that overlap or meet at too sharp an angle. These are marked in red on the map, and tapping one in the list centres the view on it. You can edit the city like any other network. Edits that would add a new rule break are refused, but the ones the city already has don't block you.
+
 Choose a road type and tap or click the two ends of a **Straight** road. In **Curve** mode, tap the start, a point to pull the bend toward, then the end. Tapping the middle of an existing road splits it to make a junction. Tapping the paved area of a junction reuses its node. If a split just outside that area would be too close, Road Lab tries the nearby node instead. Watch the prompt at the top of the map for the next step.
 
-**6 lane** roads have three traffic lanes each way. A **Boulevard** is the same 21 m wide (before sidewalks), with two traffic lanes each way and a 7 m centre reservation. The reservation has two directional slots for trams and is excluded from car lane links. Use **Tram → Lay track** on either half of the reservation, then link it like any other tram lane.
+A **Lane** is 6 m with one lane each way. A **Street** is 12 m with a lane each way and parking. **6 lane** roads have three traffic lanes each way. A **Boulevard** is the same 21 m wide (before sidewalks), with two traffic lanes each way and a 7 m centre reservation. The reservation has two directional slots for trams and is excluded from car lane links. Use **Tram → Lay track** on either half of the reservation, then link it like any other tram lane.
 
 Drawing or extending railway track does not set its direction. A tram connection sets one-way travel along the connected railway. To build a level crossing, select **Railway** and draw across a road with both track endpoints beyond the pavement. You can also draw the road across an existing track. Keep the crossing away from junctions and use an angle of at least 30°. The rails pass through the asphalt without adding a graph node, barriers or crossing markings.
 

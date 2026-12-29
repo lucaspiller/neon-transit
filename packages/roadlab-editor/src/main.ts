@@ -1,15 +1,13 @@
 import './style.css';
 import { empty, example } from '@neon-transit/roadlab/demo.ts';
 import {
-  draw,
   drawGraph,
   drawLaneLinks,
   drawTrams,
   layers as levels,
 } from '@neon-transit/roadlab/draw.ts';
-import type { Coat } from '@neon-transit/roadlab/draw.ts';
-import { layout } from '@neon-transit/roadlab/geometry.ts';
-import type { Layout } from '@neon-transit/roadlab/geometry.ts';
+import { layout, RoadClearanceError } from '@neon-transit/roadlab/geometry.ts';
+import type { Layout, Problem } from '@neon-transit/roadlab/geometry.ts';
 import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
 import { dot, label, line } from '@neon-transit/roadlab/marks.ts';
 import type { Mark } from '@neon-transit/roadlab/marks.ts';
@@ -48,11 +46,13 @@ import {
   roadKey,
   step as heightStep,
 } from '@neon-transit/roadlab/elevation.ts';
-import type { Elevation } from '@neon-transit/roadlab/elevation.ts';
 import { railDirections } from '@neon-transit/roadlab/rail.ts';
 import { RoadMeshes } from '@neon-transit/roadlab/roads3d.ts';
 import { GroundMesh } from '@neon-transit/roadlab/terrain3d.ts';
 import { Scene3D } from './scene3d.ts';
+import { boxOf, ChunkedRoads, meets, roadCoats } from './chunks.ts';
+import type { Box } from './chunks.ts';
+import { cityRequest, loadCity } from './city.ts';
 import { groundAt, hills } from '@neon-transit/roadlab/terrain.ts';
 import { trackLinks } from '@neon-transit/roadlab/tracks.ts';
 import {
@@ -68,17 +68,21 @@ import {
 const byId = (id: string): HTMLElement => required(document.getElementById(id));
 const map = byId('map');
 const scene = new Scene3D(map);
-// Roads are meshes from the geometry; the editing overlays are drawn on top of them.
+// Roads are meshes from the geometry, built chunk by chunk; the editing overlays are drawn on top.
+const base = new ChunkedRoads();
+scene.scene.add(base.group);
+// During a node drag, the surfaces the node reshapes; the base shows the rest.
 const roads = new RoadMeshes();
 scene.scene.add(roads.group);
-// During a node drag, the roads the drag leaves alone, built once when it starts.
-const still = new RoadMeshes();
-scene.scene.add(still.group);
 const earth = new GroundMesh();
 scene.scene.add(earth.group);
 const ink = scene.layer(10);
 const topology = scene.layer(1_000_000);
 const overlay = scene.layer(2_000_000);
+// The rule breaks the network already has, outlined above the roads.
+const alerts = scene.layer(1_500_000);
+// The rule breaks each layout found, for the edit that installs it.
+const problemsOf = new WeakMap<Layout, Problem[]>();
 const status = byId('status');
 const step = byId('step');
 const counts = byId('counts');
@@ -91,6 +95,8 @@ const tramModes = byId('tram-modes');
 const typeButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-type]')];
 const elevationButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-elevation]')];
 const elevationOutput = required(document.querySelector<HTMLOutputElement>('#elevation'));
+const problemSection = byId('problems');
+const problemList = byId('problem-list');
 
 type Mode = 'straight' | 'curve' | 'move' | 'delete' | 'tram';
 type TramMode = 'lay' | 'link';
@@ -106,8 +112,18 @@ interface Move {
 let moving: Move | undefined;
 // The node the move tool last grabbed: the elevation buttons raise and lower it.
 let selectedNode: number | undefined;
-let graph = example();
-let result = layout(graph);
+// A seeded city from the address (?seed=1&x=..&y=..&r=..), else the example.
+const request = cityRequest(location.search);
+const city = request === undefined ? undefined : loadCity(request);
+let graph = city?.graph ?? example();
+// Rules the network already breaks: a generated city can arrive with a few. Edits are refused
+// when they add a new one, but the ones there are don't block editing elsewhere.
+const laidOut = performance.now();
+const first = tolerant(graph);
+const layoutTime = performance.now() - laidOut;
+let result = first.layout;
+let problems = first.problems;
+let selectedProblem: number | undefined;
 let lanePlan: LaneLinks | undefined;
 let selectedLane: LanePort | undefined;
 const history: Network[] = [];
@@ -127,6 +143,48 @@ let zoom = 4;
 const isInspector = (view = layer): boolean => view === 'lanes' || view === 'tracks';
 
 const count = (n: number, noun: string): string => `${String(n)} ${noun}${n === 1 ? '' : 's'}`;
+
+/** The layout of a network that may break rules, with the rules it breaks. */
+function tolerant(g: Network): { layout: Layout; problems: Problem[] } {
+  const found: Problem[] = [];
+  const built = layout(g, { problems: found });
+  problemsOf.set(built, found);
+  return { layout: built, problems: found };
+}
+// Where a problem is: round its nodes and the curves of its roads.
+function problemBox(g: Network, problem: Problem): Box {
+  return boxOf([
+    ...problem.nodes.flatMap((id) => {
+      const node = g.nodes[id];
+      return node === undefined ? [] : [node];
+    }),
+    ...problem.roads.flatMap((id) => g.roads[id]?.curve ?? []),
+  ]);
+}
+/**
+ * Lays out an edited network, throwing like a strict layout when the edit breaks a rule the
+ * network didn't already break. Edits renumber nodes and roads, so a problem counts as one the
+ * network had when one with the same message was in the same place.
+ */
+function checked(next: Network): { layout: Layout; problems: Problem[] } {
+  const built = tolerant(next);
+  const known = problems.map((problem) => ({
+    message: problem.message,
+    box: problemBox(graph, problem),
+  }));
+  const added = built.problems.find((problem) => {
+    const box = problemBox(next, problem);
+    const near = { minX: box.minX - 2, maxX: box.maxX + 2, minY: box.minY - 2, maxY: box.maxY + 2 };
+    return !known.some((old) => old.message === problem.message && meets(old.box, near));
+  });
+  if (added !== undefined) {
+    throw added.clearance === true
+      ? new RoadClearanceError(added.message)
+      : new Error(added.message);
+  }
+  return built;
+}
+const build = (next: Network): Layout => checked(next).layout;
 
 function paintGraph(): void {
   if (layer === 'lanes' || layer === 'tracks') {
@@ -148,18 +206,8 @@ function paintGraph(): void {
   );
 }
 
-let built:
-  { graph: Network; layout: Layout; hidden: boolean; around: Set<string> | undefined } | undefined;
-let stillFor: Set<string> | undefined;
-const roadCoats = (
-  g: Network,
-  l: Layout,
-  only?: (key: string) => boolean,
-): { coats: Coat[]; height: Elevation }[] =>
-  levels(l).map((level) => ({
-    coats: draw(g, l, l.layers.size > 0 ? level : undefined, only),
-    height: elevation(g, l, l.layers.size > 0 ? level : -1),
-  }));
+// What the drag meshes and the ground were last built for.
+let built: { graph: Network; layout: Layout; around: Set<string> | undefined } | undefined;
 
 // What moving a node can reshape: the node, its roads, the junctions or bends at their far ends,
 // and the other roads there, whose visible stretch those ends trim.
@@ -189,26 +237,19 @@ function paintRoads(): void {
       : layer === 'tracks'
         ? trackLinks(visibleGraph, visible)
         : undefined;
-  roads.group.visible = layer !== 'graph';
   const lift = elevation(visibleGraph, visible);
-  // Rebuilding the meshes takes a good part of a second on a big network, so switching tools or
-  // road types, which changes no road, keeps the ones there are.
+  // The road meshes take a while to build on a big network: switching tools or road types, which
+  // changes no road, keeps the ones there are, and an edit rebuilds only the chunks it changed.
   const hidden = layer === 'graph';
+  base.group.visible = roads.group.visible = !hidden;
   const around = draft === undefined ? undefined : moving?.around;
-  if (stillFor !== around) {
-    stillFor = around;
-    still.build(
-      around === undefined || hidden ? [] : roadCoats(graph, result, (key) => !around.has(key)),
-    );
+  if (around === undefined) {
+    base.build(graph, result);
+  } else {
+    base.build(graph, result, (key) => !around.has(key), around);
   }
-  still.group.visible = !hidden;
-  if (
-    built?.graph !== visibleGraph ||
-    built.layout !== visible ||
-    built.hidden !== hidden ||
-    built.around !== around
-  ) {
-    built = { graph: visibleGraph, layout: visible, hidden, around };
+  if (built?.graph !== visibleGraph || built.layout !== visible || built.around !== around) {
+    built = { graph: visibleGraph, layout: visible, around };
     // The ground is earthworked to the roads: slow on a big map, so not on every drag frame.
     if (around === undefined) {
       earth.build(
@@ -223,31 +264,119 @@ function paintRoads(): void {
       scene.grid = visibleGraph.terrain === undefined;
     }
     roads.build(
-      hidden
-        ? []
-        : roadCoats(
-            visibleGraph,
-            visible,
-            around === undefined ? undefined : (key) => around.has(key),
-          ),
+      around === undefined ? [] : roadCoats(visibleGraph, visible, (key) => around.has(key)),
     );
   }
-  ink.height = topology.height = overlay.height = lift.raised ? lift.at : undefined;
+  ink.height = topology.height = overlay.height = alerts.height = lift.raised ? lift.at : undefined;
   ink.marks = layer === 'graph' ? drawTrams(visibleGraph, visible) : [];
   paintGraph();
+  paintProblems();
+  listProblems();
   counts.textContent = [
     count(graph.roads.length, 'segment'),
     count(graph.nodes.length, 'node'),
     count(visible.junctions.length, 'junction'),
     ...(visible.crossings.length > 0 ? [count(visible.crossings.length, 'level crossing')] : []),
+    ...(problems.length > 0 ? [count(problems.length, 'rule break')] : []),
     ...(graph.tramLanes.length > 0
       ? [count(graph.tramLanes.length, 'tram lane'), count(graph.tramLinks.length, 'track link')]
       : []),
   ].join(' · ');
 }
 
+// The surfaces a problem concerns: its roads and the junctions or bends at its nodes.
+function problemAreas(problem: Problem): Point[][] {
+  const nodes = new Set(problem.nodes);
+  return [
+    ...problem.roads.flatMap((road) => {
+      const street = result.streets[road];
+      return street === undefined ? [] : [street.pavement];
+    }),
+    ...[...result.junctions, ...result.bends, ...result.transitions]
+      .filter(({ node }) => nodes.has(node))
+      .map(({ pavement }) => pavement),
+  ];
+}
+function problemPoints(problem: Problem): Point[] {
+  return [
+    ...problem.nodes.flatMap((id) => {
+      const node = graph.nodes[id];
+      return node === undefined ? [] : [node];
+    }),
+    ...problemAreas(problem).flat(),
+  ];
+}
+// Red outlines over every rule break, brighter on the one picked in the list.
+function paintProblems(): void {
+  alerts.marks =
+    isInspector() || moving?.draft !== undefined
+      ? []
+      : problems.flatMap((problem, i) => {
+          const picked = i === selectedProblem;
+          const color = picked ? '#ffb199' : '#ff6b57';
+          return [
+            ...problemAreas(problem).map((polygon): Mark => ({
+              kind: 'area',
+              polygon,
+              fill: color,
+              fillOpacity: picked ? 0.45 : 0.28,
+              stroke: color,
+              width: 0.4,
+            })),
+            ...problem.nodes.flatMap((id): Mark[] => {
+              const node = graph.nodes[id];
+              return node === undefined
+                ? []
+                : [
+                    dot(node, (picked ? 16 : 11) / zoom, undefined, {
+                      stroke: color,
+                      screen: true,
+                    }),
+                  ];
+            }),
+          ];
+        });
+}
+// The list of rule breaks in the panel.
+function listProblems(): void {
+  problemSection.hidden = problems.length === 0;
+  const items = problems.map((problem, i) => {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    const where = [
+      ...problem.nodes.map((id) => `N${String(id + 1)}`),
+      ...problem.roads.map((id) => `R${String(id + 1)}`),
+    ].join(' ');
+    button.textContent = problem.message;
+    const small = document.createElement('small');
+    small.textContent = where;
+    button.append(small);
+    button.setAttribute('aria-pressed', String(i === selectedProblem));
+    button.addEventListener('click', () => {
+      focusProblem(i);
+    });
+    item.append(button);
+    return item;
+  });
+  problemList.replaceChildren(...items);
+}
+// Centre the view on a rule break and pick it in the list.
+function focusProblem(i: number): void {
+  const problem = problems[i];
+  if (problem === undefined) return;
+  selectedProblem = i;
+  const points = problemPoints(problem);
+  if (points.length > 0) {
+    const sum = points.reduce((a, b) => add(a, b), point(0, 0));
+    center = mul(sum, 1 / points.length);
+    zoom = Math.max(zoom, 3);
+  }
+  listProblems();
+  view();
+}
+
 function refresh(): void {
-  roads.fade = still.fade = isInspector() ? 0.24 : 0;
+  roads.fade = base.fade = isInspector() ? 0.24 : 0;
   paintRoads();
   map.classList.toggle('moving', mode === 'move' && !isInspector());
   map.classList.toggle('lane-view', isInspector());
@@ -274,6 +403,7 @@ function view(): void {
   scene.view.zoom = zoom;
   ink.rezoom();
   paintGraph();
+  paintProblems();
   preview();
   scene.render();
 }
@@ -722,7 +852,7 @@ function preview(): void {
     ) {
       try {
         // Build it in full while hovering, so the guide turns red as soon as it can't be placed.
-        const placement = placeRoad(graph, start, target, type, handle);
+        const placement = placeRoad(graph, start, target, type, handle, false, build);
         start = placement.start;
         target = placement.end;
         draft = placement.graph;
@@ -843,10 +973,12 @@ function cancel(): void {
   preview();
 }
 
-function apply(next: Network, nextLayout = layout(next)): void {
+function apply(next: Network, nextLayout = build(next)): void {
   history.push(graph);
   graph = next;
   result = nextLayout;
+  problems = problemsOf.get(nextLayout) ?? [];
+  selectedProblem = undefined;
   cancel();
   refresh();
 }
@@ -855,7 +987,8 @@ function undo(): void {
   const previous = history.pop();
   if (previous !== undefined) {
     graph = previous;
-    result = layout(graph);
+    ({ layout: result, problems } = tolerant(graph));
+    selectedProblem = undefined;
     cancel();
     refresh();
   }
@@ -942,7 +1075,7 @@ function place(local: Point): void {
       handle = p;
     } else {
       const target = snap(p);
-      const built = placeRoad(graph, origin, target, type, handle);
+      const built = placeRoad(graph, origin, target, type, handle, false, build);
       const reused = built.end.node ?? (built.start !== origin ? built.start.node : undefined);
       apply(built.graph, built.layout);
       if (reused !== undefined) {
@@ -983,7 +1116,7 @@ function updateMove(p: Point): void {
   const position = add(toWorld(p, nodeLevel(graph, move.id)), move.anchor);
   try {
     const next = moveNode(graph, move.id, position);
-    move.draft = { graph: next, layout: layout(next) };
+    move.draft = { graph: next, layout: build(next) };
     move.around ??= movedSurfaces(graph, move.id);
     delete move.rejected;
     message = undefined;
@@ -1282,5 +1415,17 @@ new ResizeObserver(() => {
   scene.resize();
   view();
 }).observe(map);
+const drawing = performance.now();
 refresh();
+const drawTime = performance.now() - drawing;
 fit();
+if (city !== undefined) {
+  const eyebrow = document.querySelector('.eyebrow');
+  if (eyebrow !== null) eyebrow.textContent = `NEON TRANSIT / ${city.title.toUpperCase()}`;
+  document.title = `Road Lab · ${city.title}`;
+  message = {
+    text: `${city.title}: generated in ${String(Math.round(city.generated))} ms, laid out in ${String(Math.round(layoutTime))} ms, drawn in ${String(Math.round(drawTime))} ms.${problems.length > 0 ? ` ${count(problems.length, 'rule break')} to fix.` : ''}`,
+    error: false,
+  };
+  preview();
+}

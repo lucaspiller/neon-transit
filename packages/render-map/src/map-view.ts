@@ -1,15 +1,22 @@
-import type { City, StreetKind } from '@neon-transit/core';
+import type { City, CityRoads, StreetKind } from '@neon-transit/core';
 import {
   BlockKind,
+  cityRoads,
   dominantUse,
+  fromRoadLab,
   LAND_USES,
   lotCells,
   polygonCount,
   polygonRange,
+  STREET_KIND_NAMES,
   STREET_WIDTH,
   StreetFlag,
 } from '@neon-transit/core';
 import type { LandUse } from '@neon-transit/core';
+import { draw } from '@neon-transit/roadlab/draw.ts';
+import type { Coat } from '@neon-transit/roadlab/draw.ts';
+import type { Surface } from '@neon-transit/roadlab/geometry.ts';
+import type { Point, Station } from '@neon-transit/roadlab/math.ts';
 import type { Blending } from 'three';
 import {
   AdditiveBlending,
@@ -171,17 +178,20 @@ const DISTRICT_COLORS = [
   0xff7aa8,
 ];
 
-/** Streets by kind: centre line width as a share of the carriageway, brightness, minimum pixels. */
-const STREET_STYLE: Readonly<Record<StreetKind, { share: number; light: number; px: number }>> = {
-  0: { share: 0.4, light: 0.5, px: 0.7 },
-  1: { share: 0.4, light: 0.65, px: 0.9 },
-  2: { share: 0.45, light: 0.8, px: 1.3 },
-  3: { share: 0.45, light: 1, px: 2 },
-  4: { share: 0.5, light: 1, px: 1.8 },
+/** Streets by kind: asphalt and glow brightness, and the traffic line's minimum pixels. */
+const STREET_STYLE: Readonly<Record<StreetKind, { light: number; px: number }>> = {
+  0: { light: 0.5, px: 0.7 },
+  1: { light: 0.65, px: 0.9 },
+  2: { light: 0.8, px: 1.3 },
+  3: { light: 1, px: 2 },
+  4: { light: 1, px: 1.8 },
 };
 const STREET_COLOR = 0xc8e6ff;
 const STREET_GLOW = 0x2f6bff;
 const STREET_MINOR = 0x5a8cff;
+const PAVEMENT_COLOR = 0x2a3456;
+const MEDIAN_COLOR = 0x1d4a34;
+const MARKING_COLOR = 0x0a1024;
 const BRIDGE_CASING = 0xf4f8ff;
 const STAIRS_COLOR = 0x9d8cff;
 const BOUNDARY_COLOR = 0xe6dcff;
@@ -209,14 +219,15 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
   const ground = createGround(city);
   const blocks = createBlocks(city);
   const lots = createLots(city);
-  const streets = createStreetLayers(city);
+  const streetGeometry = { city, roads: cityRoads(city) };
+  const streets = createStreetLayers(streetGeometry);
   const boundaries = createSegments(districtBoundaries(city), {
     profile: 'solid',
     widthScale: 1,
     opacity: 0.4,
   });
   const demand = createDemand(city);
-  const traffic = createTraffic(city);
+  const traffic = createTraffic(streetGeometry);
   const agents = createAgents();
   const transit = createTransit();
   const layers = [
@@ -612,6 +623,8 @@ interface Segment {
   color: Vector3;
   /** Dashed in screen space. */
   dashed: boolean;
+  /** How far along its line the segment starts, in metres, so dashes run on across segments. */
+  start?: number;
 }
 
 interface SegmentStyle {
@@ -623,103 +636,272 @@ interface SegmentStyle {
   cap?: number;
 }
 
-function streetSegments(
-  city: City,
+/** The city's street centre lines and surfaces as Road Lab lays them out. */
+interface StreetGeometry {
+  readonly city: City;
+  readonly roads: CityRoads;
+}
+
+/** A polyline from Road Lab stations in city coordinates, dropping points on straight runs. */
+function cityLine(rows: readonly Station[]): Vector2[] {
+  const out: Vector2[] = [];
+  rows.forEach(({ p, dir }, i) => {
+    const before = rows[i - 1]?.dir;
+    const after = rows[i + 1];
+    // A point between two that run the same way adds nothing.
+    if (
+      before !== undefined &&
+      after !== undefined &&
+      Math.abs(before.x * dir.y - before.y * dir.x) < 1e-5 &&
+      Math.abs(after.dir.x * dir.y - after.dir.y * dir.x) < 1e-5 &&
+      before.x * dir.x + before.y * dir.y > 0
+    ) {
+      return;
+    }
+    const q = fromRoadLab(p);
+    out.push(new Vector2(q.x, q.y));
+  });
+  return out;
+}
+
+/** A polyline as segments; each starts where the last ended along the line, so dashes run on. */
+function lineSegments(
+  points: readonly Vector2[],
+  style: Omit<Segment, 'ax' | 'ay' | 'bx' | 'by' | 'start'>,
+): Segment[] {
+  const out: Segment[] = [];
+  let start = 0;
+  points.forEach((a, i) => {
+    const b = points[i + 1];
+    if (b === undefined) {
+      return;
+    }
+    out.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y, start, ...style });
+    start += a.distanceTo(b);
+  });
+  return out;
+}
+
+/**
+ * Each street's centre line from node to node, as Road Lab curves it, for
+ * the streets `pick` styles; `trimmed` stops it where the street's own
+ * surface ends at a junction or bend. `edges` holds the street edge of each
+ * segment.
+ */
+function streetLines(
+  { city, roads }: StreetGeometry,
   pick: (
     edge: number,
     kind: StreetKind,
     flags: number,
-  ) => Omit<Segment, 'ax' | 'ay' | 'bx' | 'by'> | undefined,
-): Segment[] {
-  const { from, to, kind, flags } = city.edges;
-  const { x, y } = city.nodes;
-  const out: Segment[] = [];
-  for (let e = 0; e < from.length; e++) {
+  ) => Omit<Segment, 'ax' | 'ay' | 'bx' | 'by' | 'start'> | undefined,
+  trimmed = false,
+): { segments: Segment[]; edges: number[] } {
+  const { kind, flags } = city.edges;
+  const segments: Segment[] = [];
+  const edges: number[] = [];
+  const lines = trimmed ? roads.layout.streets.map(({ rows }) => rows) : roads.layout.samples;
+  lines.forEach((rows, e) => {
     const style = pick(e, (kind[e] ?? 0) as StreetKind, flags[e] ?? 0);
     if (style === undefined) {
+      return;
+    }
+    const pieces = lineSegments(cityLine(rows), style);
+    segments.push(...pieces);
+    edges.push(...pieces.map(() => e));
+  });
+  return { segments, edges };
+}
+
+/** The street kind of a Road Lab road type. */
+function kindOf(type: string): StreetKind {
+  return Math.max(
+    0,
+    STREET_KIND_NAMES.indexOf(type as (typeof STREET_KIND_NAMES)[number]),
+  ) as StreetKind;
+}
+
+/** Asphalt colour per kind: minor streets lean blue and dim, so the major ones read brightest. */
+function asphaltColor(kind: StreetKind): Vector3 {
+  const { light } = STREET_STYLE[kind];
+  return rgb(STREET_COLOR)
+    .lerp(rgb(STREET_MINOR), 1 - light)
+    .multiplyScalar(light);
+}
+
+/**
+ * Road Lab's road surfaces, flat: pavements, then asphalt coloured by street
+ * kind, then boulevard medians. Junctions take the colour of their biggest
+ * street. Stairs have no surface; they are drawn as dashes.
+ */
+function createRoadSurfaces(
+  { city, roads }: StreetGeometry,
+  coats: readonly Coat[],
+): Mesh<BufferGeometry, ShaderMaterial> {
+  const { layout, network } = roads;
+  const { from, to, kind, flags } = city.edges;
+  const isStairs = (e: number): boolean => ((flags[e] ?? 0) & StreetFlag.stairs) !== 0;
+  // Per node, the biggest street kind meeting there; -1 for stairs only.
+  const nodeKind = new Int8Array(network.nodes.length).fill(-1);
+  for (let e = 0; e < from.length; e++) {
+    if (isStairs(e)) {
       continue;
     }
-    const a = from[e] ?? 0;
-    const b = to[e] ?? 0;
-    out.push({ ax: x[a] ?? 0, ay: y[a] ?? 0, bx: x[b] ?? 0, by: y[b] ?? 0, ...style });
+    for (const n of [from[e] ?? 0, to[e] ?? 0]) {
+      nodeKind[n] = Math.max(nodeKind[n] ?? -1, kind[e] ?? 0);
+    }
+  }
+  const areas: { surface: Surface; kind: StreetKind }[] = [];
+  layout.streets.forEach((surface, e) => {
+    if (!isStairs(e)) {
+      areas.push({ surface, kind: (kind[e] ?? 0) as StreetKind });
+    }
+  });
+  for (const bend of layout.bends) {
+    if (!bend.ends.some(({ road }) => isStairs(road))) {
+      areas.push({ surface: bend, kind: kindOf(bend.type) });
+    }
+  }
+  for (const transition of layout.transitions) {
+    const [a, b] = transition.types;
+    areas.push({ surface: transition, kind: Math.max(kindOf(a), kindOf(b)) as StreetKind });
+  }
+  for (const junction of layout.junctions) {
+    const k = nodeKind[junction.node] ?? -1;
+    if (k >= 0) {
+      areas.push({ surface: junction, kind: k as StreetKind });
+    }
+  }
+  const out = emptyFill();
+  const fill = (polygon: readonly Point[], color: Vector3): void => {
+    const contour = polygon.map((p) => {
+      const q = fromRoadLab(p);
+      return new Vector2(q.x, q.y);
+    });
+    if (contour.length < 3) {
+      return;
+    }
+    const first = out.rim.length;
+    for (const p of contour) {
+      pushVertex(out, p.x, p.y, color, color, 0);
+    }
+    for (const [i, j, k] of ShapeUtils.triangulateShape(contour, [])) {
+      out.index.push(first + (i ?? 0), first + (j ?? 0), first + (k ?? 0));
+    }
+  };
+  const pavement = rgb(PAVEMENT_COLOR);
+  for (const { surface } of areas) {
+    fill(surface.pavement, pavement);
+  }
+  const asphalt = STREET_KIND_NAMES.map((_, k) => asphaltColor(k as StreetKind));
+  for (const { surface, kind: k } of areas) {
+    fill(surface.asphalt, asphalt[k] ?? pavement);
+  }
+  const median = rgb(MEDIAN_COLOR);
+  for (const polygon of coats.find(({ id }) => id === 'reservation')?.fills ?? []) {
+    fill(polygon, median);
+  }
+  const mesh = fillMesh(out, 0);
+  // Opaque meshes draw before every transparent one; this has to sit between the glow and the paint.
+  mesh.material.transparent = true;
+  return mesh;
+}
+
+/** Road Lab's lane and edge lines, dashes cut on the CPU since their gaps are in metres. */
+function markingSegments(coats: readonly Coat[]): Segment[] {
+  const color = rgb(MARKING_COLOR);
+  const out: Segment[] = [];
+  for (const stroke of coats.find(({ id }) => id === 'markings')?.strokes ?? []) {
+    const style = { width: stroke.width, minPixels: 0, color, dashed: false };
+    const points = stroke.points.map((p) => {
+      const q = fromRoadLab(p);
+      return new Vector2(q.x, q.y);
+    });
+    if (stroke.dash === undefined) {
+      out.push(...lineSegments(points, style));
+      continue;
+    }
+    const [dash, gap] = stroke.dash;
+    const period = dash + gap;
+    // Distance into the pattern at the line's start.
+    let phase = stroke.offset ?? 0;
+    points.forEach((a, i) => {
+      const b = points[i + 1];
+      if (b === undefined) {
+        return;
+      }
+      const length = a.distanceTo(b);
+      let at = 0;
+      while (at < length) {
+        const into = (((phase + at) % period) + period) % period;
+        const step =
+          into < dash ? Math.min(dash - into, length - at) : Math.min(period - into, length - at);
+        if (into < dash && step > 1e-3) {
+          const p = a.clone().lerp(b, at / length);
+          const q = a.clone().lerp(b, (at + step) / length);
+          out.push({ ax: p.x, ay: p.y, bx: q.x, by: q.y, ...style });
+        }
+        at += Math.max(step, 1e-3);
+      }
+      phase += length;
+    });
   }
   return out;
 }
 
 /**
- * Bottom to top: a glow under the major streets, a bright casing and a dark
- * deck for bridges, the street centre lines, then stairs as dashes.
+ * Bottom to top: a glow under the major streets, a bright casing under
+ * bridges, Road Lab's road surfaces, their painted lines, then stairs as
+ * dashes along the centre line.
  */
-function createStreetLayers(city: City): Mesh<BufferGeometry, ShaderMaterial>[] {
+function createStreetLayers(streets: StreetGeometry): Mesh<BufferGeometry, ShaderMaterial>[] {
   const isStairs = (flags: number): boolean => (flags & StreetFlag.stairs) !== 0;
   const isBridge = (flags: number): boolean => (flags & StreetFlag.bridge) !== 0;
-  const core = rgb(STREET_COLOR);
-  const minor = rgb(STREET_MINOR);
+  const coats = draw(streets.roads.network, streets.roads.layout);
   const glow = createSegments(
-    streetSegments(city, (_e, kind, flags) =>
+    streetLines(streets, (_e, kind, flags) =>
       kind < 2 || isStairs(flags)
         ? undefined
         : {
-            width: STREET_WIDTH[kind] * 2.6,
+            width: STREET_WIDTH[kind] * 2.2,
             minPixels: 7,
             color: rgb(STREET_GLOW).multiplyScalar(STREET_STYLE[kind].light),
             dashed: false,
           },
-    ),
+    ).segments,
     { profile: 'glow', widthScale: 1, opacity: 0.35 },
   );
   const casing = createSegments(
-    streetSegments(city, (_e, kind, flags) =>
-      isBridge(flags)
-        ? {
-            width: STREET_WIDTH[kind] + 8,
-            minPixels: STREET_STYLE[kind].px + 4,
-            color: rgb(BRIDGE_CASING),
-            dashed: false,
-          }
-        : undefined,
-    ),
+    streetLines(
+      streets,
+      (_e, kind, flags) =>
+        isBridge(flags)
+          ? {
+              width: STREET_WIDTH[kind] + 6,
+              minPixels: 3,
+              color: rgb(BRIDGE_CASING),
+              dashed: false,
+            }
+          : undefined,
+      true,
+    ).segments,
     { profile: 'solid', widthScale: 1, opacity: 1, cap: 0 },
   );
-  const deck = createSegments(
-    streetSegments(city, (_e, kind, flags) =>
-      isBridge(flags)
-        ? {
-            width: STREET_WIDTH[kind] + 3,
-            minPixels: STREET_STYLE[kind].px + 2,
-            color: rgb(WATER_DEEP),
-            dashed: false,
-          }
-        : undefined,
-    ),
-    { profile: 'solid', widthScale: 1, opacity: 1, cap: 0 },
-  );
-  const centre = createSegments(
-    streetSegments(city, (_e, kind, flags) =>
-      isStairs(flags)
-        ? undefined
-        : {
-            width: STREET_WIDTH[kind] * STREET_STYLE[kind].share,
-            minPixels: STREET_STYLE[kind].px,
-            // Minor streets lean blue, so the major ones read as the brightest.
-            color: core
-              .clone()
-              .lerp(minor, 1 - STREET_STYLE[kind].light)
-              .multiplyScalar(STREET_STYLE[kind].light),
-            dashed: false,
-          },
-    ),
-    { profile: 'solid', widthScale: 1, opacity: 1, cap: 1 },
-  );
+  const surfaces = createRoadSurfaces(streets, coats);
+  const markings = createSegments(markingSegments(coats), {
+    profile: 'solid',
+    widthScale: 1,
+    opacity: 0.8,
+  });
   const stairs = createSegments(
-    streetSegments(city, (_e, _kind, flags) =>
+    streetLines(streets, (_e, _kind, flags) =>
       isStairs(flags)
         ? { width: 2.5, minPixels: 1, color: rgb(STAIRS_COLOR), dashed: true }
         : undefined,
-    ),
+    ).segments,
     { profile: 'solid', widthScale: 1, opacity: 0.9, cap: 0 },
   );
-  return [glow, casing, deck, centre, stairs];
+  return [glow, casing, surfaces, markings, stairs];
 }
 
 /**
@@ -778,10 +960,10 @@ function createSegments(
     const dy = (s.by - s.ay) / length;
     // Corners: start-left, start-right, end-right, end-left.
     const corners = [
-      [s.ax, s.ay, 1, -1, 0],
-      [s.ax, s.ay, -1, -1, 0],
-      [s.bx, s.by, -1, 1, length],
-      [s.bx, s.by, 1, 1, length],
+      [s.ax, s.ay, 1, -1, s.start ?? 0],
+      [s.ax, s.ay, -1, -1, s.start ?? 0],
+      [s.bx, s.by, -1, 1, (s.start ?? 0) + length],
+      [s.bx, s.by, 1, 1, (s.start ?? 0) + length],
     ] as const;
     corners.forEach(([cx, cy, sideSign, end, d], k) => {
       const v = e * 4 + k;
@@ -1022,27 +1204,22 @@ function createAgents(): {
 }
 
 /** Every street (not stairs) coloured by how full it is. */
-function createTraffic(city: City): {
+function createTraffic(streets: StreetGeometry): {
   mesh: Mesh<BufferGeometry, ShaderMaterial>;
   set: (edgeLoad: Float32Array) => void;
 } {
-  const edges: number[] = [];
   const free = rgb(TRAFFIC_FREE);
-  const mesh = createSegments(
-    streetSegments(city, (e, kind, flags) => {
-      if ((flags & StreetFlag.stairs) !== 0) {
-        return undefined;
-      }
-      edges.push(e);
-      return {
-        width: STREET_WIDTH[kind] * 0.7,
-        minPixels: STREET_STYLE[kind].px + 1.5,
-        color: free,
-        dashed: false,
-      };
-    }),
-    { profile: 'solid', widthScale: 1, opacity: 0.95, cap: 1 },
+  const { segments, edges } = streetLines(streets, (_e, kind, flags) =>
+    (flags & StreetFlag.stairs) !== 0
+      ? undefined
+      : {
+          width: STREET_WIDTH[kind] * 0.5,
+          minPixels: STREET_STYLE[kind].px + 1.5,
+          color: free,
+          dashed: false,
+        },
   );
+  const mesh = createSegments(segments, { profile: 'solid', widthScale: 1, opacity: 0.95, cap: 1 });
   const tint = mesh.geometry.getAttribute('tint') as BufferAttribute;
   const colors = tint.array as Float32Array;
   const busy = rgb(TRAFFIC_BUSY);

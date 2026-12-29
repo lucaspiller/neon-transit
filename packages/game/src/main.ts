@@ -9,7 +9,7 @@ import {
 } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
 import type { AgentStats, CityOverlayName, StopGhost, TransitDraft } from '@neon-transit/render-3d';
-import { CITY_OVERLAYS } from '@neon-transit/render-3d';
+import { CITY_OVERLAYS, fitShed } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
@@ -758,7 +758,7 @@ function show(city: City, generateMs: number | null): void {
   streets = new StreetIndex(city);
   planner = new DraftPlanner(city);
   view?.dispose();
-  view = createMapView(canvas, city);
+  view = createMapView(canvas, city, { shedFit: fitShed });
   view.setOverlay(overlay ?? 'landuse');
   view.setFocus(focus);
   if (lastOutput !== undefined) {

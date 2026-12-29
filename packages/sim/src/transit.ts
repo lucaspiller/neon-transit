@@ -127,6 +127,12 @@ export const BUS_FIELDS = {
   hold: Int32Array,
   /** Ticks waited to get onto a full segment. */
   wait: Int32Array,
+  /**
+   * Ticks left driving across the depot yard, between the shed at the lot's
+   * centre and the kerb by the gate: above 0 pulling out, below 0 pulling in
+   * (parked when it reaches 0), 0 on the road.
+   */
+  yard: Int32Array,
   /** BusFlag bits. */
   flags: Uint8Array,
   /** Passengers on board. */

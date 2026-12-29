@@ -69,6 +69,7 @@ import {
   WEAR_PER_KM,
   WORN_RIDE_PENALTY,
   WORN_SPEED_SHARE,
+  YARD_SECONDS,
   MAX_FARE,
   MAX_STOP_WAIT,
   SIGNAL_DELAY,
@@ -857,6 +858,28 @@ export class BusNetwork {
     return [(net.x(a) + net.x(b)) / 2, (net.y(a) + net.y(b)) / 2];
   }
 
+  /** Where buses park: the depot lot's centre, at the height of the street it fronts. */
+  private shed(depot: DepotState): { x: number; y: number; z: number } {
+    const lots = this.host.city.lots.polygons;
+    const net = this.host.network;
+    const heights = this.host.city.nodes.z;
+    let x = 0;
+    let y = 0;
+    const a = lots.start[depot.lot] ?? 0;
+    const e = lots.start[depot.lot + 1] ?? 0;
+    for (let k = a; k < e; k++) {
+      x += lots.x[k] ?? 0;
+      y += lots.y[k] ?? 0;
+    }
+    const corners = Math.max(e - a, 1);
+    const ends = [net.tail[2 * depot.edge] ?? 0, net.head[2 * depot.edge] ?? 0];
+    return {
+      x: x / corners,
+      y: y / corners,
+      z: ((heights[ends[0] ?? 0] ?? 0) + (heights[ends[1] ?? 0] ?? 0)) / 2,
+    };
+  }
+
   private freeTime(): (d: number) => number {
     return busTime(this.host.network, this.host.closed);
   }
@@ -1070,12 +1093,17 @@ export class BusNetwork {
       const way = this.wayTo(before, along, target);
       best = way === undefined ? undefined : { ...way, along };
     }
+    const wasParked = b.mode[i] === BusMode.depot;
+    const yard = b.yard[i] ?? 0;
     b.line[i] = line.id;
     b.dwell[i] = 0;
     b.hold[i] = 0;
     b.wait[i] = 0;
     b.flags[i] = 0;
+    // Out of the shed from the start, or turned round partway in.
+    b.yard[i] = wasParked ? seconds(YARD_SECONDS) : yard < 0 ? seconds(YARD_SECONDS) + yard : yard;
     if (best === undefined) {
+      b.yard[i] = 0;
       this.trips.delete(b.id[i] ?? -1);
       b.mode[i] = BusMode.line;
       b.seg[i] = joinSeg;
@@ -1145,6 +1173,18 @@ export class BusNetwork {
     }
     const net = this.host.network;
     const along = b.along[i] ?? 0;
+    const yard = b.yard[i] ?? 0;
+    if (yard > 0) {
+      // Still in the yard on the way out: turn round and drive back in.
+      const id = b.id[i] ?? -1;
+      this.trips.set(id, { bus: id, edges: Int32Array.of(before), endAlong: along, seg: -1 });
+      b.mode[i] = BusMode.back;
+      b.seg[i] = 0;
+      b.yard[i] = yard - seconds(YARD_SECONDS);
+      b.flags[i] = 0;
+      this.changed();
+      return;
+    }
     let best: { edges: Int32Array; seconds: number; g: number } | undefined;
     for (const g of [2 * depot.edge, 2 * depot.edge + 1]) {
       const way = this.wayTo(before, along, g);
@@ -1166,6 +1206,12 @@ export class BusNetwork {
     this.changed();
   }
 
+  /** At the gate on the way back: off the street and across the yard into the shed. */
+  private pullIn(i: number): void {
+    // It keeps its place on the street until parked, like one pulling out.
+    this.buses.yard[i] = -seconds(YARD_SECONDS);
+  }
+
   /** Into the depot: off the road, on no line, servicing from now. */
   private park(i: number): void {
     const b = this.buses;
@@ -1180,6 +1226,7 @@ export class BusNetwork {
     b.dwell[i] = 0;
     b.hold[i] = 0;
     b.wait[i] = 0;
+    b.yard[i] = 0;
     b.load[i] = 0;
     b.flags[i] = (b.condition[i] ?? 1) < DUE_CONDITION ? BusFlag.servicing : 0;
     this.changed();
@@ -1367,6 +1414,15 @@ export class BusNetwork {
       this.service(i);
       return;
     }
+    const yard = b.yard[i] ?? 0;
+    if (yard !== 0) {
+      this.statsNow.emptySeconds += SECONDS_PER_TICK;
+      b.yard[i] = yard > 0 ? yard - 1 : yard + 1;
+      if (yard === -1) {
+        this.park(i);
+      }
+      return;
+    }
     const dwell = b.dwell[i] ?? 0;
     if (dwell > 0) {
       b.dwell[i] = dwell - 1;
@@ -1414,7 +1470,7 @@ export class BusNetwork {
       return;
     }
     if (along >= end) {
-      this.park(i);
+      this.pullIn(i);
       return;
     }
     if (along < length) {
@@ -1433,7 +1489,7 @@ export class BusNetwork {
       }
       if (along >= end) {
         b.along[i] = end;
-        this.park(i);
+        this.pullIn(i);
         return;
       }
       if (along < length) {
@@ -1962,19 +2018,9 @@ export class BusNetwork {
         ).slice(),
       };
     });
-    const lots = this.host.city.lots.polygons;
     const depots = this.depots.map((d): DepotView => {
-      let x = 0;
-      let y = 0;
-      const a = lots.start[d.lot] ?? 0;
-      const e = lots.start[d.lot + 1] ?? 0;
-      for (let k = a; k < e; k++) {
-        x += lots.x[k] ?? 0;
-        y += lots.y[k] ?? 0;
-      }
-      const corners = Math.max(e - a, 1);
+      const centre = this.shed(d);
       const [gateX, gateY] = this.gate(d);
-      const ends = [net.tail[2 * d.edge] ?? 0, net.head[2 * d.edge] ?? 0];
       let buses = 0;
       let inDepot = 0;
       let spares = 0;
@@ -1991,9 +2037,7 @@ export class BusNetwork {
       return {
         id: d.id,
         lot: d.lot,
-        x: x / corners,
-        y: y / corners,
-        z: ((z[ends[0] ?? 0] ?? 0) + (z[ends[1] ?? 0] ?? 0)) / 2,
+        ...centre,
         edge: d.edge,
         gateX,
         gateY,
@@ -2052,6 +2096,12 @@ export class BusNetwork {
     };
     const net = this.host.network;
     const kinds = this.host.city.edges.kind;
+    const sheds = new Map<number, { x: number; y: number; z: number }>();
+    if (slots.some((i) => (b.yard[i] ?? 0) !== 0)) {
+      for (const d of this.depots) {
+        sheds.set(d.id, this.shed(d));
+      }
+    }
     slots.forEach((i, k) => {
       const seg = b.seg[i] ?? 0;
       const d = Math.max(this.edgeOf(i), 0);
@@ -2068,6 +2118,20 @@ export class BusNetwork {
       out.busY[k] = place.y;
       out.busZ[k] = place.z;
       out.busHeading[k] = place.heading;
+      const yard = b.yard[i] ?? 0;
+      const shed = yard === 0 ? undefined : sheds.get(b.depot[i] ?? -1);
+      if (shed !== undefined) {
+        // Across the yard: 0 in the shed, 1 at the kerb, eased at both ends.
+        const t = Math.abs(yard) / seconds(YARD_SECONDS);
+        const f = yard > 0 ? 1 - t : t;
+        const e = f * f * (3 - 2 * f);
+        out.busX[k] = shed.x + (place.x - shed.x) * e;
+        out.busY[k] = shed.y + (place.y - shed.y) * e;
+        out.busZ[k] = shed.z + (place.z - shed.z) * e;
+        const dx = place.x - shed.x;
+        const dy = place.y - shed.y;
+        out.busHeading[k] = yard > 0 ? Math.atan2(dy, dx) : Math.atan2(-dy, -dx);
+      }
       out.busDwelling[k] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
     });
     return out;

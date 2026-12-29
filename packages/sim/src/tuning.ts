@@ -215,6 +215,8 @@ export const DEFAULT_PROFILE = [1, 1.5, 2, 3] as const;
  * trip, and holding at stops spreads the buses out.
  */
 export const MIN_DISPATCH_SHARE = 0.25;
+/** Seconds a bus takes to drive between the depot shed and the street, each way. */
+export const YARD_SECONDS = 8;
 /** Buses a new depot holds. */
 export const DEPOT_SPACES = 20;
 /** A depot site's price: this plus DEPOT_ACCESS_COST × the lot's accessibility (0 to 1). */

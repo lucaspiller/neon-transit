@@ -222,7 +222,28 @@ const CONTOUR_STEP = 5;
 /** Slope (rise over run) above which ground is drawn as too steep to build on. */
 const STEEP = 0.35;
 
-export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
+/**
+ * How big a depot's garage is, from its lot outline, its centre and the
+ * unit direction to its gate: render-3d's fitShed, passed in so the map and
+ * the 3D view draw the same shed.
+ */
+export type ShedFitter = (
+  ring: readonly (readonly [number, number])[],
+  cx: number,
+  cy: number,
+  ux: number,
+  uy: number,
+) => { readonly halfLength: number; readonly halfWidth: number };
+
+export interface MapViewOptions {
+  readonly shedFit?: ShedFitter | undefined;
+}
+
+export function createMapView(
+  canvas: HTMLCanvasElement,
+  city: City,
+  options: MapViewOptions = {},
+): MapView {
   const renderer = new WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(window.devicePixelRatio);
   renderer.setClearColor(BACKGROUND);
@@ -247,7 +268,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
   const demand = createDemand(city);
   const traffic = createTraffic(city);
   const agents = createAgents();
-  const transit = createTransit(city);
+  const transit = createTransit(city, options.shedFit);
   const layers = [
     ground,
     blocks,
@@ -1243,6 +1264,8 @@ const DEPOT_MARKED = 0xff40d8;
 const DEPOT_GHOST = 0xffd400;
 /** A bus with no line (driving home from one removed). */
 const NO_LINE = 0x8a8fa3;
+/** The garage's bay door, metres wide (render-3d's DOOR_WIDTH). */
+const SHED_DOOR = 5.2;
 /** Buses driving between their depot and their line, against ones on it. */
 const OFF_LINE_DIM = 0.45;
 
@@ -1251,7 +1274,10 @@ const OFF_LINE_DIM = 0.45;
  * stroke in its colour, stops as rings that swell with the queue, buses as
  * small oriented bodies that fill up from the back as they load.
  */
-function createTransit(city: City): {
+function createTransit(
+  city: City,
+  shedFit: ShedFitter | undefined,
+): {
   group: Group;
   set: (state: MapTransitState) => void;
   setDraft: (draft: MapDraft | undefined) => void;
@@ -1355,7 +1381,7 @@ function createTransit(city: City): {
   const buses = new Points(busGeometry, busMaterial);
   buses.frustumCulled = false;
 
-  // A depot's glyph: a rounded square with a garage door, on its lot.
+  // A depot's glyph: a rounded square with a garage door, at the lot centre.
   const depotGeometry = new BufferGeometry();
   const depotMaterial = new ShaderMaterial({
     uniforms: { pixelRatio: { value: 1 }, metresPerPixel: { value: 1 } },
@@ -1364,7 +1390,8 @@ function createTransit(city: City): {
       attribute vec3 tint;
       varying vec3 vColor;
       void main() {
-        gl_PointSize = max(18.0 / metresPerPixel, 16.0) * pixelRatio;
+        // A fixed size, so up close it sits small inside the garage's footprint.
+        gl_PointSize = 16.0 * pixelRatio;
         vColor = tint;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
@@ -1432,7 +1459,59 @@ function createTransit(city: City): {
     return out;
   }
 
-  /** Each depot's lot outlined, a drive to its gate, and its glyph. */
+  /**
+   * The garage's footprint as the 3D view builds it, its front broken by
+   * the bay door with a bright post either side. Returns how far the front
+   * stands from the lot centre (0 with no shed fitter).
+   */
+  function shedOutline(
+    depot: NonNullable<MapTransitState['transit']['depots']>[number],
+    color: Vector3,
+    out: Segment[],
+  ): number {
+    if (shedFit === undefined) {
+      return 0;
+    }
+    const len = Math.hypot(depot.gateX - depot.x, depot.gateY - depot.y) || 1;
+    const ux = (depot.gateX - depot.x) / len;
+    const uy = (depot.gateY - depot.y) / len;
+    const { polygons } = city.lots;
+    const [begin, end] = polygonRange(polygons, depot.lot);
+    const ring: [number, number][] = [];
+    for (let k = begin; k < end; k++) {
+      ring.push([polygons.x[k] ?? 0, polygons.y[k] ?? 0]);
+    }
+    const { halfLength: L, halfWidth: W } = shedFit(ring, depot.x, depot.y, ux, uy);
+    const door = Math.min(SHED_DOOR / 2, W - 1);
+    const at = (a: number, c: number): [number, number] => [
+      depot.x + ux * a - uy * c,
+      depot.y + uy * a + ux * c,
+    ];
+    const wall = color.clone().multiplyScalar(0.75);
+    const line = (p: [number, number], q: [number, number], c: Vector3, width: number): void => {
+      out.push({
+        ax: p[0],
+        ay: p[1],
+        bx: q[0],
+        by: q[1],
+        width,
+        minPixels: 1.5,
+        color: c,
+        dashed: false,
+      });
+    };
+    line(at(-L, -W), at(-L, W), wall, 1.4);
+    line(at(-L, W), at(L, W), wall, 1.4);
+    line(at(L, -W), at(-L, -W), wall, 1.4);
+    line(at(L, W), at(L, door), wall, 1.4);
+    line(at(L, -door), at(L, -W), wall, 1.4);
+    // Door posts, sticking out a little so the opening reads at any zoom.
+    line(at(L - 1.5, door), at(L + 1.5, door), color, 2.2);
+    line(at(L - 1.5, -door), at(L + 1.5, -door), color, 2.2);
+    return L;
+  }
+
+  /** Each depot's lot outlined, its garage, a drive to its gate, and its glyph. */
   function buildDepots(state: MapTransitState): void {
     for (const mesh of depotLines) {
       group.remove(mesh);
@@ -1449,10 +1528,14 @@ function createTransit(city: City): {
       const color = rgb(depot.id === selectedDepot ? DEPOT_MARKED : DEPOT_COLOR);
       glows.push(...lotOutline(depot.lot, color.clone().multiplyScalar(0.45), 8, false));
       cores.push(...lotOutline(depot.lot, color, 1.6, false));
-      // The drive out to the street, ending in a tick across it at the gate.
+      const front = shedOutline(depot, color, cores);
+      const ux0 = depot.gateX - depot.x;
+      const uy0 = depot.gateY - depot.y;
+      const u0 = Math.hypot(ux0, uy0) || 1;
+      // The drive from the shed's door out to the street, ending in a tick across it at the gate.
       cores.push({
-        ax: depot.x,
-        ay: depot.y,
+        ax: depot.x + (ux0 / u0) * front,
+        ay: depot.y + (uy0 / u0) * front,
         bx: depot.gateX,
         by: depot.gateY,
         width: 1.6,

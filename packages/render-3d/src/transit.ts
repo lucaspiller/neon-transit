@@ -21,9 +21,11 @@ import {
   RingGeometry,
   Vector3,
 } from 'three/webgpu';
-import { abs, attribute, float, fract, mix, oneMinus, smoothstep, time } from 'three/tsl';
+import { abs, attribute, float, fract, mix, oneMinus, smoothstep, time, uniform } from 'three/tsl';
 import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
+import type { Triangles } from './depot-shed.ts';
+import { buildShed, DOOR_WIDTH, fitShed } from './depot-shed.ts';
 import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
 
 /**
@@ -68,6 +70,8 @@ export interface TransitFrame {
           readonly lot: number;
           readonly x: number;
           readonly y: number;
+          /** The floor's height: buses park here, inside the garage. */
+          readonly z: number;
           readonly edge: number;
           readonly gateX: number;
           readonly gateY: number;
@@ -160,13 +164,19 @@ const DEPOT_COLOUR = 0xf4f8ff;
 const DEPOT_GHOST = 0xffd400;
 const DEPOT_GLOW = 1.3;
 /** The sign pylon by a depot's gate: height to the sign's foot, and the sign's size, metres. */
-const PYLON_HEIGHT = 18;
-const SIGN_WIDTH = 32;
-const SIGN_HEIGHT = 8;
+const PYLON_HEIGHT = 13;
+const SIGN_WIDTH = 20;
+const SIGN_HEIGHT = 5;
 /** Over 1 so the sign's letters catch the bloom. */
 const SIGN_GLOW = 1.6;
 /** A bus with no line (driving home from one removed). */
 const NO_LINE = 0x8a8fa3;
+/** The shed's lit trim, and its door light idle and with a bus in the doorway. */
+const SHED_GLOW = 1.4;
+const DOOR_IDLE = 0.8;
+const DOOR_BUSY = 2.6;
+/** A bus this near the door, metres, is in the doorway. */
+const DOORWAY = 9;
 
 interface Glide {
   fx: number;
@@ -214,6 +224,19 @@ export class TransitLayer {
   private readonly signMarked: SpriteNodeMaterial;
   private readonly poleMaterial: MeshBasicNodeMaterial;
   private readonly poleGeometry = new BoxGeometry(0.6, 0.6, PYLON_HEIGHT);
+  private readonly shedBody: MeshBasicNodeMaterial;
+  private readonly shedGlow: MeshBasicNodeMaterial;
+  private readonly sheds = new Group();
+  private shedMeshes: Mesh[] = [];
+  /** Each shed's door light, brightened while a bus is in the doorway. */
+  private doors: {
+    x: number;
+    y: number;
+    level: { value: number };
+    material: MeshBasicNodeMaterial;
+  }[] = [];
+  /** Where the buses are drawn this frame, x y pairs, for the door lights. */
+  private readonly drawn: number[] = [];
   private readonly fleets = new Map<number, Fleet>();
   private readonly glides = new Map<number, Glide>();
   private version = -1;
@@ -264,6 +287,12 @@ export class TransitLayer {
     this.poleMaterial = new MeshBasicNodeMaterial({ color: 0x15161f });
     this.signs.name = 'depot-signs';
     this.root.add(this.signs);
+    this.shedBody = new MeshBasicNodeMaterial();
+    this.shedBody.colorNode = attribute('color', 'vec3');
+    this.shedBody.side = DoubleSide;
+    this.shedGlow = glowMaterial(SHED_GLOW);
+    this.sheds.name = 'depot-sheds';
+    this.root.add(this.sheds);
   }
 
   /** Takes a sim output, `now` in milliseconds (performance.now()). */
@@ -362,6 +391,7 @@ export class TransitLayer {
   update(now: number): void {
     const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
     const used = new Map<number, number>();
+    this.drawn.length = 0;
     for (const [, g] of this.glides) {
       const fleet = this.fleets.get(g.line);
       if (fleet === undefined) {
@@ -375,6 +405,7 @@ export class TransitLayer {
       const h = g.fh + angleTo(g.fh, g.th) * alpha;
       this.turn.setFromAxisAngle(this.up, h);
       this.at.set(lerp(g.fx, g.tx, alpha), lerp(g.fy, g.ty, alpha), lerp(g.fz, g.tz, alpha));
+      this.drawn.push(this.at.x, this.at.y);
       this.matrix.compose(this.at, this.turn, this.one);
       fleet.meshes[0]?.setMatrixAt(slot, this.matrix);
     }
@@ -387,6 +418,15 @@ export class TransitLayer {
       if (first !== undefined) {
         first.instanceMatrix.needsUpdate = true;
       }
+    }
+    for (const door of this.doors) {
+      let busy = false;
+      for (let i = 0; i < this.drawn.length && !busy; i += 2) {
+        busy =
+          Math.hypot((this.drawn[i] ?? 0) - door.x, (this.drawn[i + 1] ?? 0) - door.y) < DOORWAY;
+      }
+      // Eases up and down rather than flicking.
+      door.level.value += ((busy ? DOOR_BUSY : DOOR_IDLE) - door.level.value) * 0.15;
     }
   }
 
@@ -401,6 +441,8 @@ export class TransitLayer {
       this.signMarked,
       this.poleMaterial,
       this.poleGeometry,
+      this.shedBody,
+      this.shedGlow,
     ]) {
       thing.dispose();
     }
@@ -566,6 +608,15 @@ export class TransitLayer {
       this.depots = undefined;
     }
     this.signs.clear();
+    for (const mesh of this.shedMeshes) {
+      mesh.geometry.dispose();
+    }
+    this.shedMeshes = [];
+    this.sheds.clear();
+    for (const door of this.doors) {
+      door.material.dispose();
+    }
+    this.doors = [];
   }
 
   /** A glowing band round the lot, `half` either side of its edge, just over the ground. */
@@ -597,8 +648,9 @@ export class TransitLayer {
   }
 
   /**
-   * Each depot: its lot ringed in light, a drive down to the gate, and a
-   * sign on a pylon by the street, the picked one pink.
+   * Each depot: its lot ringed in light, a bus garage on it with its bay
+   * door facing the gate, a drive from the door to the street, and a sign
+   * on a pylon beside the drive, the picked one pink.
    */
   private buildDepots(frame: TransitFrame): void {
     this.clearDepots();
@@ -614,14 +666,19 @@ export class TransitLayer {
       const len = Math.hypot(depot.gateX - depot.x, depot.gateY - depot.y) || 1;
       const ux = (depot.gateX - depot.x) / len;
       const uy = (depot.gateY - depot.y) / len;
-      // The pylon stands just off the street, on the lot side of the gate.
-      const back = halfWidth(this.city, depot.edge) + 2;
-      const px = depot.gateX - ux * back;
-      const py = depot.gateY - uy * back;
+      const shed = this.buildShed(depot, ux, uy);
+      // The drive runs from the door to the kerb; the pylon stands beside
+      // it, just off the street, where buses don't drive through it.
+      const back = halfWidth(this.city, depot.edge) + 1;
+      const kx = depot.gateX - ux * back;
+      const ky = depot.gateY - uy * back;
+      const aside = DOOR_WIDTH / 2 + 3;
+      const px = kx - ux * 1.5 - uy * aside;
+      const py = ky - uy * 1.5 + ux * aside;
       out.strip(
         [
-          [depot.x, depot.y],
-          [px, py],
+          [depot.x + ux * shed, depot.y + uy * shed],
+          [kx, ky],
         ],
         1.2,
         0,
@@ -639,6 +696,51 @@ export class TransitLayer {
     this.depots = out.mesh(this.depotMaterial);
     this.depots.name = 'depot-lots';
     this.root.add(this.depots);
+  }
+
+  /** The depot's garage; returns how far its front stands from the lot centre. */
+  private buildShed(
+    depot: { readonly lot: number; readonly x: number; readonly y: number; readonly z: number },
+    ux: number,
+    uy: number,
+  ): number {
+    const { polygons } = this.city.lots;
+    const [begin, end] = polygonRange(polygons, depot.lot);
+    const ring: [number, number][] = [];
+    for (let k = begin; k < end; k++) {
+      ring.push([polygons.x[k] ?? 0, polygons.y[k] ?? 0]);
+    }
+    const fit = fitShed(ring, depot.x, depot.y, ux, uy);
+    let base = ground(this.city, depot.x, depot.y);
+    for (const a of [-1, 1]) {
+      for (const c of [-1, 1]) {
+        base = Math.min(
+          base,
+          ground(
+            this.city,
+            depot.x + ux * fit.halfLength * a - uy * fit.halfWidth * c,
+            depot.y + uy * fit.halfLength * a + ux * fit.halfWidth * c,
+          ),
+        );
+      }
+    }
+    const shed = buildShed(fit, { x: depot.x, y: depot.y, z: depot.z, ux, uy, base });
+    const level = uniform(DOOR_IDLE);
+    const doorMaterial = new MeshBasicNodeMaterial();
+    doorMaterial.colorNode = attribute('color', 'vec3').mul(level);
+    doorMaterial.side = DoubleSide;
+    for (const [part, material, name] of [
+      [shed.body, this.shedBody, 'body'],
+      [shed.glow, this.shedGlow, 'glow'],
+      [shed.door, doorMaterial, 'door'],
+    ] as const) {
+      const mesh = new Mesh(trianglesGeometry(part), material);
+      mesh.name = `depot-shed-${name}`;
+      this.sheds.add(mesh);
+      this.shedMeshes.push(mesh);
+    }
+    this.doors.push({ x: shed.doorX, y: shed.doorY, level, material: doorMaterial });
+    return shed.front;
   }
 
   /** Rings the lot the Depot tool would take; undefined hides it. */
@@ -1111,6 +1213,14 @@ function glowMaterial(glow: number): MeshBasicNodeMaterial {
   material.polygonOffsetFactor = -3;
   material.polygonOffsetUnits = -6;
   return material;
+}
+
+function trianglesGeometry(part: Triangles): BufferGeometry {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(part.positions), 3));
+  geometry.setAttribute('color', new BufferAttribute(new Float32Array(part.colors), 3));
+  geometry.computeBoundingSphere();
+  return geometry;
 }
 
 /** "DEPOT" in neon on a dark panel, for the signs. */

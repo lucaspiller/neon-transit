@@ -132,6 +132,7 @@ function fromVersion5(sim: SimSnapshot): SimSnapshot {
     depot: new Int32Array(n).fill(-1),
     mode: new Uint8Array(n).fill(BusMode.line),
     condition: new Float32Array(n).fill(1),
+    yard: new Int32Array(n),
   } as Buses;
   return {
     ...sim,

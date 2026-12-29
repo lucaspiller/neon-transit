@@ -13,7 +13,7 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
  * through its tools, so they exercise the same path a click does:
  *
  *   # comment               a # then a space; #id stays a selector
- *   tool line                 select | stop | line | close
+ *   tool line                 select | stop | line | close | depot
  *   click 1980 662 [shift]    a click with the tool at a map point, metres
  *   tap 800 600 [shift]       a real mouse click at a screen point, CSS pixels
  *   key Enter                 Enter, Escape, Backspace, or 1-4 for the tools
@@ -22,6 +22,7 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
  *   until 17:30               runs on to the next time of day
  *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
  *   mode map | city
+ *   look 1590,1370,20 1630,1396,8   (city mode) camera eye and target, city metres, z up
  *   shot [name]               a screenshot, and a line of the state
  */
 export type PlayStep =
@@ -37,6 +38,11 @@ export type PlayStep =
       readonly focus: { x: number; y: number; span: number } | undefined;
     }
   | { readonly kind: 'mode'; readonly mode: 'map' | 'city' }
+  | {
+      readonly kind: 'look';
+      readonly eye: readonly [number, number, number];
+      readonly target: readonly [number, number, number];
+    }
   | { readonly kind: 'shot'; readonly name: string | undefined };
 
 const TOOLS = ['select', 'stop', 'line', 'close', 'depot'];
@@ -121,6 +127,24 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         steps.push({ kind: 'view', focus: { x, y, span } });
         return;
       }
+      case 'look': {
+        const point = (arg: string | undefined): [number, number, number] | undefined => {
+          const [x, y, z] = (arg ?? '').split(',').map(Number);
+          return x === undefined ||
+            y === undefined ||
+            z === undefined ||
+            [x, y, z].some(Number.isNaN)
+            ? undefined
+            : [x, y, z];
+        };
+        const eye = point(args[0]);
+        const target = point(args[1]);
+        if (eye === undefined || target === undefined) {
+          return fail('look needs an eye and a target, each x,y,z in metres');
+        }
+        steps.push({ kind: 'look', eye, target });
+        return;
+      }
       case 'mode':
         if (args[0] !== 'map' && args[0] !== 'city') {
           fail('mode must be map or city');
@@ -132,7 +156,7 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         return;
       default:
         fail(
-          `"${word}" isn't a step (known: tool, click, tap, key, press, wait, until, view, mode, shot)`,
+          `"${word}" isn't a step (known: tool, click, tap, key, press, wait, until, view, mode, look, shot)`,
         );
     }
   });
@@ -239,6 +263,11 @@ export async function play(args: string[]): Promise<void> {
           }
           case 'view':
             await page.evaluate(`neonTransit.setView(${JSON.stringify(step.focus)})`);
+            break;
+          case 'look':
+            await page.evaluate(
+              `neonTransit.look(${JSON.stringify(step.eye)}, ${JSON.stringify(step.target)})`,
+            );
             break;
           case 'mode':
             await page.evaluate(`neonTransit.setMode(${JSON.stringify(step.mode)})`);

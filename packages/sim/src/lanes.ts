@@ -254,10 +254,10 @@ export class StreetLanes {
         const list = pairs.get(key) ?? [];
         list.push(port.rank, move.to.rank);
         pairs.set(key, list);
-        // Road Lab draws y down, so its left is the city's right.
+        // The city has Road Lab's axes, so its left is the driver's left (checked against how cars turn: yarn probe).
         this.turnKinds.set(
           key,
-          move.turn === 'straight' ? Turn.straight : move.turn === 'left' ? Turn.right : Turn.left,
+          move.turn === 'straight' ? Turn.straight : move.turn === 'left' ? Turn.left : Turn.right,
         );
       }
     }

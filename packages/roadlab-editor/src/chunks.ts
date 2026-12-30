@@ -1,8 +1,14 @@
 import * as THREE from 'three';
 import { draw, layers as levels } from '@neon-transit/roadlab/draw.ts';
 import type { Coat } from '@neon-transit/roadlab/draw.ts';
-import { elevation, nodeKey, roadKey } from '@neon-transit/roadlab/elevation.ts';
-import type { Elevation } from '@neon-transit/roadlab/elevation.ts';
+import {
+  elevation,
+  heightOn,
+  nodeKey,
+  roadKey,
+  surfaces,
+} from '@neon-transit/roadlab/elevation.ts';
+import type { Elevation, Surface } from '@neon-transit/roadlab/elevation.ts';
 import type { Layout } from '@neon-transit/roadlab/geometry.ts';
 import type { Point, Station } from '@neon-transit/roadlab/math.ts';
 import type { Network } from '@neon-transit/roadlab/network.ts';
@@ -198,19 +204,28 @@ class Hash {
   }
 }
 
+// Each surface's own heights, by key. A chunk is signed by these rather than by the height field,
+// whose lookups are cached by the millimetre: what it gives for a point can depend on which point
+// near it was looked up first, and a chunk nothing changed in would be built again.
+const ownOf = new WeakMap<Layout, Map<string, Surface>>();
+function ownHeights(g: Network, l: Layout): Map<string, Surface> {
+  let found = ownOf.get(l);
+  if (found === undefined) {
+    found = new Map();
+    for (const surface of surfaces(g, l).list) {
+      if (!found.has(surface.key)) found.set(surface.key, surface);
+    }
+    ownOf.set(l, found);
+  }
+  return found;
+}
+
 // Everything that shapes a chunk's meshes: its surfaces' outlines, lanes and paint, their heights,
 // layers and track, but not road or node numbers, which an edit elsewhere can change.
 function signature(g: Network, l: Layout, chunk: Chunk, only: (key: string) => boolean): string {
   const hash = new Hash();
-  const fields = new Map<number, Elevation>();
-  const field = (layer: number): Elevation => {
-    let found = fields.get(layer);
-    if (found === undefined) {
-      found = elevation(g, l, l.layers.size > 0 ? layer : -1);
-      fields.set(layer, found);
-    }
-    return found;
-  };
+  const raised = g.terrain !== undefined || g.nodes.some((node) => (node.h ?? 0) !== 0);
+  const heights = ownHeights(g, l);
   const { junctions, bends, transitions, crossings } = indexFor(l);
   const { lanes: tramLanes, links: tramLinks } = tramsFor(g);
   const points = (list: readonly Point[]): void => {
@@ -252,8 +267,12 @@ function signature(g: Network, l: Layout, chunk: Chunk, only: (key: string) => b
     if (transition !== undefined) {
       hash.text(transition.types.join());
     }
-    const lift = field(layer);
-    if (lift.raised) for (const p of surface.pavement) hash.add(lift.at(p));
+    const own = raised ? heights.get(key) : undefined;
+    if (own?.rows === undefined) {
+      if (own !== undefined) for (const p of surface.pavement) hash.add(heightOn(own, p));
+    } else {
+      for (const { s } of own.rows) hash.add(own.height(s));
+    }
     if (road === undefined) continue;
     const info = g.roads[road];
     if (info !== undefined) hash.text(info.type);

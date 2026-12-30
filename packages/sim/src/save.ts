@@ -10,7 +10,7 @@ import { DEFAULT_PROFILE, START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 11;
+export const SAVE_VERSION = 12;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -98,6 +98,9 @@ export function decodeSave(text: string): Save {
   }
   if (version <= 10) {
     upgraded = withParking(upgraded);
+  }
+  if (version <= 11) {
+    upgraded = withLooked(upgraded);
   }
   return { city: record['city'] as City, sim: upgraded };
 }
@@ -238,6 +241,14 @@ function withParking(sim: SimSnapshot): SimSnapshot {
       aim: new Int32Array(count),
       car: new Int32Array(count),
     },
+  };
+}
+
+/** Version 12 keeps where each driver last looked for a space: nobody has looked yet. */
+function withLooked(sim: SimSnapshot): SimSnapshot {
+  return {
+    ...sim,
+    citizens: { ...sim.citizens, looked: new Int32Array(sim.citizens.count) },
   };
 }
 

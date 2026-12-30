@@ -20,10 +20,11 @@ export interface WalkTree {
   readonly dist: Float32Array;
 }
 
-/** A walking tree over a small area, as `keys` (indices into a full tree) and their `next`. */
+/** A walking tree over a small area, as `keys` (indices into a full tree), their `next` and seconds to the goal from them. */
 export interface NearTree {
   readonly keys: Int32Array;
   readonly next: Int32Array;
+  readonly dist: Float32Array;
 }
 
 /**
@@ -119,7 +120,13 @@ export class WalkTrees {
       }
     }
     const keys = Int32Array.from(found).sort();
-    const tree = { keys, next: keys.map((i) => next[i] ?? -1) };
+    const tree = {
+      keys,
+      next: keys.map((i) => next[i] ?? -1),
+      dist: Float32Array.from(keys, (i) =>
+        i < N ? (this.nodeDist[i] ?? Infinity) : (this.stateDist[i - N] ?? Infinity),
+      ),
+    };
     this.clear(nodes);
     for (const t of this.touched) {
       next[N + t] = -1;
@@ -269,6 +276,25 @@ export function nearNext(tree: NearTree, i: number): number {
     }
   }
   return -2;
+}
+
+/** Seconds to the goal of a near tree from the start of its index `i`; Infinity where it doesn't reach. */
+export function nearDist(tree: NearTree, i: number): number {
+  let lo = 0;
+  let hi = tree.keys.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const key = tree.keys[mid] ?? 0;
+    if (key === i) {
+      return tree.dist[mid] ?? Infinity;
+    }
+    if (key < i) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return Infinity;
 }
 
 /** Entries per walking tree. */

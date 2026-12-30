@@ -78,7 +78,7 @@ import {
   START_MONEY,
 } from './tuning.ts';
 import type { NearTree } from './walk-routes.ts';
-import { nearNext, walkState, WalkTrees } from './walk-routes.ts';
+import { nearDist, nearNext, walkState, WalkTrees } from './walk-routes.ts';
 import { Walkways } from './walkways.ts';
 import { Zones } from './zones.ts';
 
@@ -235,6 +235,44 @@ function groundAt(city: City, x: number, y: number): number {
 }
 
 /** Where a walker on a segment is drawn: see Simulation.drawPath. */
+/** The point a share `t` of the way along polyline `leg` (x, y pairs), and the heading there. */
+function alongLeg(leg: readonly number[], t: number): { x: number; y: number; heading: number } {
+  let total = 0;
+  for (let k = 2; k < leg.length; k += 2) {
+    total += Math.hypot((leg[k] ?? 0) - (leg[k - 2] ?? 0), (leg[k + 1] ?? 0) - (leg[k - 1] ?? 0));
+  }
+  let left = t * total;
+  for (let k = 2; k < leg.length; k += 2) {
+    const dx = (leg[k] ?? 0) - (leg[k - 2] ?? 0);
+    const dy = (leg[k + 1] ?? 0) - (leg[k - 1] ?? 0);
+    const span = Math.hypot(dx, dy);
+    if (left <= span || k + 2 >= leg.length) {
+      const f = span > 0 ? Math.min(left / span, 1) : 0;
+      return {
+        x: (leg[k - 2] ?? 0) + dx * f,
+        y: (leg[k - 1] ?? 0) + dy * f,
+        heading: Math.atan2(dy, dx),
+      };
+    }
+    left -= span;
+  }
+  return { x: leg[0] ?? 0, y: leg[1] ?? 0, heading: 0 };
+}
+
+/**
+ * Walking's pavements, crossings and trees, which depend only on the city
+ * (walk times never change in a run). Every simulation of the same City
+ * object shares them, so the second one (a test, a reload) skips building
+ * them. A road edit makes a new City, and with it new ones.
+ */
+interface Walking {
+  readonly ways: Walkways;
+  readonly trees: WalkTrees;
+  /** Per destination lot, walked to: the walking tree to its front pavement round it. */
+  readonly nearLots: Map<number, NearTree>;
+}
+const sharedWalking = new WeakMap<City, Walking>();
+
 interface DrawPath {
   /** Points in city space; z is the street surface on a pavement, NaN off the streets (the ground). */
   readonly x: Float64Array;
@@ -260,17 +298,12 @@ export class Simulation {
   private readonly parking: Parking;
   /** Per driveway (see Parking): cars in it setting off (driving, CitizenFlag.driveway); one at a time. Rebuilt from the citizens. */
   private drivewayBusy: Uint8Array;
-  /** Per citizen, not saved: the directed edge they last looked for a space to pull in to on. */
-  private parkLooked: Int32Array;
   private readonly closed: Uint8Array;
   /** Drawing only: per node, how far back from it things stop. */
   private kerb: Float64Array | undefined;
-  private walkwaysCache: Walkways | undefined;
-  private walkTreesCache: WalkTrees | undefined;
+  private walkingCache: Walking | undefined;
   /** Drawing only: the street's height under each parking space. */
   private parkedZ: Float32Array | undefined;
-  /** Per destination lot, walked to: the walking tree to its front pavement round it. */
-  private readonly nearLots = new Map<number, NearTree>();
   /** Scratch for move: who walks or drives this tick. */
   private readonly moving: Int32Array;
   /** Walkers' drawn paths by (segment, side, next segment, next side); bounded by the street graph. */
@@ -384,7 +417,6 @@ export class Simulation {
     this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
     this.walkCost = options.walkCost ?? 1;
     this.carSlot = new Int32Array(this.citizens.count).fill(-1);
-    this.parkLooked = new Int32Array(this.citizens.count).fill(-1);
     this.drivewayBusy = new Uint8Array(this.parking.driveway.length);
     for (let c = 0; c < this.citizens.count; c++) {
       const ctz = this.citizens;
@@ -654,39 +686,19 @@ export class Simulation {
       if (phase === Phase.wait) {
         ({ x, y, z } = this.placeWaiting(c));
       } else if (phase === Phase.doorOut || phase === Phase.doorIn) {
-        const lot = phase === Phase.doorOut ? (ctz.lot[c] ?? 0) : (ctz.dest[c] ?? 0);
-        let ox: number;
-        let oy: number;
-        const space = (ctz.space[c] ?? 0) - 1;
-        if (((ctz.flags[c] ?? 0) & CitizenFlag.byCar) !== 0) {
-          // To or from the car's kerb side; a car gone up a driveway left its driver where it turned off.
-          if (space >= 0) {
-            ox = p.doorX[space] ?? 0;
-            oy = p.doorY[space] ?? 0;
-          } else {
-            const e = ctz.edge[c] ?? 0;
-            ({ x: ox, y: oy } = net.lanes.onLane(e, ctz.along[c] ?? 0, net.lanes.pulledIn(e)));
-          }
-        } else if (((ctz.flags[c] ?? 0) & CitizenFlag.direct) !== 0) {
-          ox = zones.lotX[ctz.lot[c] ?? 0] ?? 0;
-          oy = zones.lotY[ctz.lot[c] ?? 0] ?? 0;
-        } else if (((ctz.flags[c] ?? 0) & CitizenFlag.frontDoor) !== 0) {
-          ({ x: ox, y: oy } = this.frontPoint(lot));
-        } else {
-          ({ x: ox, y: oy } = this.cornerToward(ctz.node[c] ?? 0, lot));
-        }
-        const lx = zones.lotX[lot] ?? 0;
-        const ly = zones.lotY[lot] ?? 0;
+        const leg = this.doorLeg(c);
         const start = ctz.legStart[c] ?? 0;
         const span = Math.max((ctz.wake[c] ?? 0) - start, 1);
         const t = Math.min(Math.max((this.tickNow - start) / span, 0), 1);
-        // Out: door to node. In: node (or the origin door) to the door.
-        const s = phase === Phase.doorOut ? t : 1 - t;
-        x = lx + (ox - lx) * s;
-        y = ly + (oy - ly) * s;
+        // Out: from the door along the leg. In: along it to the door.
+        const placed = alongLeg(leg, phase === Phase.doorOut ? t : 1 - t);
+        x = placed.x;
+        y = placed.y;
         z = groundAt(this.city, x, y);
         heading =
-          phase === Phase.doorOut ? Math.atan2(oy - ly, ox - lx) : Math.atan2(ly - oy, lx - ox);
+          phase === Phase.doorOut
+            ? placed.heading
+            : Math.atan2(-Math.sin(placed.heading), -Math.cos(placed.heading));
       } else {
         const e = ctz.edge[c] ?? -1;
         if (e < 0) {
@@ -1013,14 +1025,27 @@ export class Simulation {
 
   /** Walking trees, kept across route rebuilds. */
   walkTrees(): WalkTrees {
-    this.walkTreesCache ??= new WalkTrees(this.network, this.walkways());
-    return this.walkTreesCache;
+    return this.walking().trees;
   }
 
   /** Pavements and crossings, for drawing walkers and routing them. */
   walkways(): Walkways {
-    this.walkwaysCache ??= new Walkways(this.city, this.network.lanes);
-    return this.walkwaysCache;
+    return this.walking().ways;
+  }
+
+  /** What walking needs that depends on the city alone, shared by every simulation of it. */
+  private walking(): Walking {
+    let walking = this.walkingCache;
+    if (walking === undefined) {
+      walking = sharedWalking.get(this.city);
+      if (walking === undefined) {
+        const ways = new Walkways(this.city, this.network.lanes);
+        walking = { ways, trees: new WalkTrees(this.network, ways), nearLots: new Map() };
+        sharedWalking.set(this.city, walking);
+      }
+      this.walkingCache = walking;
+    }
+    return walking;
   }
 
   /**
@@ -1109,7 +1134,7 @@ export class Simulation {
     if (front < 0) {
       return undefined;
     }
-    let tree = this.nearLots.get(lot);
+    let tree = this.walking().nearLots.get(lot);
     if (tree === undefined) {
       // Along either way of the pavement, to the lot.
       const d = front >> 1;
@@ -1131,7 +1156,7 @@ export class Simulation {
         }
       }
       tree = this.walkTrees().near(ends, costs, NEAR_WALK, into, 1e5);
-      this.nearLots.set(lot, tree);
+      this.walking().nearLots.set(lot, tree);
     }
     return tree;
   }
@@ -1155,6 +1180,97 @@ export class Simulation {
       : state === (front ^ 3)
         ? this.network.lengthOf(e) - along
         : Infinity;
+  }
+
+  /**
+   * The way citizen c's door leg is drawn, as x, y pairs from the door of
+   * the lot (the origin going out, the destination coming in): out to the
+   * pavement in front, and along it to a car at the kerb there.
+   */
+  private doorLeg(c: number): number[] {
+    const ctz = this.citizens;
+    const zones = this.zones;
+    const out = ctz.phase[c] === Phase.doorOut;
+    const lot = out ? (ctz.lot[c] ?? 0) : (ctz.dest[c] ?? 0);
+    const leg = [zones.doorX[lot] ?? 0, zones.doorY[lot] ?? 0];
+    const flags = ctz.flags[c] ?? 0;
+    if ((flags & CitizenFlag.direct) !== 0) {
+      // In from the origin's door, across the zone's own ground.
+      const origin = ctz.lot[c] ?? 0;
+      leg.push(zones.doorX[origin] ?? 0, zones.doorY[origin] ?? 0);
+      return leg;
+    }
+    const front = zones.frontState[lot] ?? -1;
+    if ((flags & (CitizenFlag.frontDoor | CitizenFlag.byCar)) !== 0 && front >= 0) {
+      const f = this.frontPoint(lot);
+      leg.push(f.x, f.y);
+      const space = (ctz.space[c] ?? 0) - 1;
+      if ((flags & CitizenFlag.byCar) !== 0 && space >= 0) {
+        // Along the pavement to the car, then across to its door.
+        const p = this.parking;
+        const d = p.edge[space] ?? 0;
+        const share = this.network.lanes.shareOf(d, p.along[space] ?? 0);
+        const at = this.walkways().pavementAt(d, 1, share);
+        leg.push(at.x, at.y, p.doorX[space] ?? 0, p.doorY[space] ?? 0);
+      }
+      return leg;
+    }
+    const corner = this.cornerToward(ctz.node[c] ?? 0, lot);
+    leg.push(corner.x, corner.y);
+    return leg;
+  }
+
+  /** Seconds to walk citizen c's door leg. */
+  private doorLegSeconds(c: number): number {
+    const leg = this.doorLeg(c);
+    let metres = 0;
+    for (let k = 2; k < leg.length; k += 2) {
+      metres += Math.hypot(
+        (leg[k] ?? 0) - (leg[k - 2] ?? 0),
+        (leg[k + 1] ?? 0) - (leg[k - 1] ?? 0),
+      );
+    }
+    return metres / WALK_SPEED;
+  }
+
+  /**
+   * Puts walker c `along` metres into pavement state `state`, facing
+   * whichever way along it is the shorter walk to their door (when the
+   * door's walking tree reaches here; otherwise the way it runs).
+   */
+  private setOffOnPavement(c: number, state: number, along: number): void {
+    const ctz = this.citizens;
+    const net = this.network;
+    const e = state >> 1;
+    const length = net.lengthOf(e);
+    const walk = net.walkTime[e] ?? 0;
+    const dest = ctz.dest[c] ?? 0;
+    const tree = this.nearLot(dest);
+    let pick = state;
+    let at = along;
+    if (tree !== undefined && length > 0 && ((ctz.flags[c] ?? 0) & CitizenFlag.toStop) === 0) {
+      const front = this.zones.frontState[dest] ?? -1;
+      const door = this.zones.frontAlong[dest] ?? 0;
+      const cost = (s: number, a: number): number => {
+        if (s === front && a <= door) {
+          return ((door - a) / length) * walk;
+        }
+        return ((length - a) / length) * walk + nearDist(tree, net.nodeCount + s);
+      };
+      if (cost(state ^ 3, length - along) < cost(state, along)) {
+        pick = state ^ 3;
+        at = length - along;
+      }
+    }
+    ctz.edge[c] = pick >> 1;
+    ctz.side[c] = (pick & 1) === 1 ? -1 : 1;
+    ctz.along[c] = at;
+  }
+
+  /** The kerb (directed edge, parked on its right) along lot's front pavement; -1 for none. */
+  private frontKerb(lot: number): number {
+    const front = this.zones.frontState[lot] ?? -1;
+    return front < 0 ? -1 : (front & 1) === 0 ? front >> 1 : (front >> 1) ^ 1;
   }
 
   /** Where the door leg of a lot meets its front pavement. */
@@ -1429,10 +1545,7 @@ export class Simulation {
       ctz.flags[c] = CitizenFlag.byCar | CitizenFlag.driveway;
       // A car of their own out of the lot: a look nobody parked has yet, as like as not.
       ctz.car[c] = (Math.imul(c + 1, 0x9e3779b1) ^ this.tickNow) & 0x7fffffff;
-      const lanes = this.network.lanes;
-      const at = lanes.onLane(out, ctz.along[c] ?? 0, lanes.pulledIn(out));
-      const metres = Math.hypot(at.x - (zones.lotX[origin] ?? 0), at.y - (zones.lotY[origin] ?? 0));
-      this.schedule(c, this.tickNow + seconds((metres * DOOR_DETOUR) / WALK_SPEED));
+      this.schedule(c, this.tickNow + seconds(this.doorLegSeconds(c)));
       return;
     }
     if (space >= 0) {
@@ -1443,16 +1556,12 @@ export class Simulation {
       ctz.edge[c] = p.edge[space] ?? 0;
       ctz.along[c] = p.along[space] ?? 0;
       ctz.flags[c] = CitizenFlag.byCar;
-      const metres = Math.hypot(
-        (p.doorX[space] ?? 0) - (zones.lotX[origin] ?? 0),
-        (p.doorY[space] ?? 0) - (zones.lotY[origin] ?? 0),
-      );
-      this.schedule(c, this.tickNow + seconds((metres * DOOR_DETOUR) / WALK_SPEED));
+      this.schedule(c, this.tickNow + seconds(this.doorLegSeconds(c)));
       return;
     }
     // Out onto the pavement in front; drivers walk along it to their car at its end.
     const front = zones.frontState[origin] ?? -1;
-    if (front >= 0 && (!drive || this.network.head[front >> 1] === ctz.node[c])) {
+    if (front >= 0 && (!drive || this.network.drivable[this.network.head[front >> 1] ?? 0] === 1)) {
       ctz.flags[c] = drive ? CitizenFlag.frontDoor | CitizenFlag.toCar : CitizenFlag.frontDoor;
       this.schedule(c, this.tickNow + seconds(zones.frontDoor[origin] ?? 0));
     } else {
@@ -1507,10 +1616,16 @@ export class Simulation {
       const lot = ctz.lot[c] ?? 0;
       const front = this.zones.frontState[lot] ?? 0;
       ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.frontDoor;
-      ctz.edge[c] = front >> 1;
-      ctz.side[c] = (front & 1) === 1 ? -1 : 1;
-      ctz.along[c] = this.zones.frontAlong[lot] ?? 0;
       this.kerbEdge[c] = -1;
+      const along = this.zones.frontAlong[lot] ?? 0;
+      if (((ctz.flags[c] ?? 0) & CitizenFlag.toCar) !== 0) {
+        // To the car at the end of the pavement: that way.
+        ctz.edge[c] = front >> 1;
+        ctz.side[c] = (front & 1) === 1 ? -1 : 1;
+        ctz.along[c] = along;
+      } else {
+        this.setOffOnPavement(c, front, along);
+      }
     }
     if (ctz.mode[c] === Mode.bus && !this.transit.startWalkToStop(c)) {
       // The bus way went in a rebuild since the choice: walk it.
@@ -1637,9 +1752,11 @@ export class Simulation {
     let carCost = CAR_WALK;
     let free = -1;
     let freeCost = CAR_WALK;
+    // Only along the lot's own pavement: no one crosses the road to a car.
+    const kerb = this.frontKerb(lot);
     p.near(lx, ly, CAR_WALK, (i) => {
       const state = p.state[i];
-      if (state !== Space.parked && state !== Space.empty) {
+      if ((state !== Space.parked && state !== Space.empty) || (kerb >= 0 && p.edge[i] !== kerb)) {
         return;
       }
       const walk = Math.hypot((p.doorX[i] ?? 0) - lx, (p.doorY[i] ?? 0) - ly);
@@ -1871,8 +1988,8 @@ export class Simulation {
       this.findWay(c, e);
     }
     const next = this.wayNext[c] ?? -1;
-    if ((ctz.goal[c] ?? 0) === 0 && (ctz.park[c] ?? 0) === 0 && this.parkLooked[c] !== e) {
-      this.parkLooked[c] = e;
+    if ((ctz.goal[c] ?? 0) === 0 && (ctz.park[c] ?? 0) === 0 && ctz.looked[c] !== e + 1) {
+      ctz.looked[c] = e + 1;
       this.lookForSpace(c, e, next < 0);
     }
     const goal = ctz.goal[c] ?? 0;
@@ -2371,7 +2488,7 @@ export class Simulation {
     }
     ctz.aim[c] = best + 1;
     this.wayEdge[c] = -1;
-    this.parkLooked[c] = -1;
+    ctz.looked[c] = 0;
   }
 
   /** Citizen c's car is pulled in at its goal on e: left in its space (or gone up a driveway), and they walk to the door. */
@@ -2398,10 +2515,21 @@ export class Simulation {
     ctz.speed[c] = 0;
     ctz.wait[c] = 0;
     ctz.node[c] = this.network.head[e] ?? 0;
+    const net = this.network;
+    if ((this.zones.frontState[dest] ?? -1) >= 0 && (net.walkTime[e] ?? Infinity) !== Infinity) {
+      // Out onto the pavement by the car, and along the pavements to the door.
+      const along = space >= 0 ? (p.along[space] ?? 0) : (ctz.along[c] ?? 0);
+      ctz.space[c] = 0;
+      ctz.flags[c] = (ctz.flags[c] ?? 0) & ~(CitizenFlag.byCar | CitizenFlag.anyKerb);
+      ctz.phase[c] = Phase.walk;
+      this.kerbEdge[c] = -1;
+      this.setOffOnPavement(c, walkState(e, 1), net.lanes.shareOf(e, along) * net.lengthOf(e));
+      return;
+    }
     ctz.phase[c] = Phase.doorIn;
     ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.byCar;
     ctz.legStart[c] = this.tickNow;
-    const metres = Math.hypot((this.zones.lotX[dest] ?? 0) - x, (this.zones.lotY[dest] ?? 0) - y);
+    const metres = Math.hypot((this.zones.doorX[dest] ?? 0) - x, (this.zones.doorY[dest] ?? 0) - y);
     this.schedule(c, this.tickNow + seconds((metres * DOOR_DETOUR) / WALK_SPEED));
   }
 

@@ -159,6 +159,8 @@ export const CITIZEN_FIELDS = {
    * nearest free one they drive to instead, plus one; 0 for none.
    */
   aim: Int32Array,
+  /** Driving: the directed edge they last looked along for a kerb space to pull in to, plus one; 0 for none. */
+  looked: Int32Array,
   /** Driving: which car they're in, its look (model and colour; see SimOutput.agentLook). */
   car: Int32Array,
 } as const;

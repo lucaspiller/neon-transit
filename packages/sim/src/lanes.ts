@@ -465,6 +465,14 @@ export class StreetLanes {
     return Math.max(0, (this.laneEnd[e] ?? 0) - (this.laneStart[e] ?? 0));
   }
 
+  /** The share of its street, from → to, level with `along` metres into directed edge d's lane (alongOf's inverse). */
+  shareOf(d: number, along: number): number {
+    const e = d >> 1;
+    const length = Math.max(this.roadLength[e] ?? 0, 1e-9);
+    const s = (d & 1) === 0 ? (this.laneStart[e] ?? 0) + along : (this.laneEnd[e] ?? 0) - along;
+    return Math.min(Math.max((d & 1) === 0 ? s / length : 1 - s / length, 0), 1);
+  }
+
   /** Metres along directed edge d's lane level with share `t` of its street, from → to. */
   alongOf(d: number, t: number): number {
     const e = d >> 1;

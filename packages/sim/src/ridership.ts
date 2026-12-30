@@ -1,4 +1,4 @@
-import { gameMinutes } from '@neon-transit/core';
+import { gameMinutes, StreetKind } from '@neon-transit/core';
 import { Mode, Phase } from './citizens.ts';
 import type { Command } from './commands.ts';
 import type { Simulation } from './simulation.ts';
@@ -250,4 +250,108 @@ export function busiestCommute(
     }
   }
   return best;
+}
+
+/** Options for `corridorTram`. */
+export interface CorridorTramOptions {
+  /** Game minutes between trams. */
+  readonly headway?: number;
+  readonly trams?: number;
+  /** Metres between stops along the boulevard. */
+  readonly spacing?: number;
+  /** Stops, depots and lines placed before it: its own ids follow on. */
+  readonly after?: { readonly stops: number; readonly depots: number; readonly lines: number };
+}
+
+/**
+ * The commands for a tram line on the corridor map: both ways along the
+ * boulevard on its own track, turning at each end round the block with the
+ * south street, a stop every `spacing` metres each way, and a tram depot
+ * beside the first.
+ */
+export function corridorTram(sim: Simulation, options: CorridorTramOptions = {}): Command[] {
+  const net = sim.network;
+  const edges = sim.city.edges;
+  const after = options.after ?? { stops: 0, depots: 0, lines: 0 };
+  const node = (x: number, y: number): number => {
+    for (let n = 0; n < net.nodeCount; n++) {
+      if (Math.abs(net.x(n) - x) < 1 && Math.abs(net.y(n) - y) < 1) {
+        return n;
+      }
+    }
+    throw new Error(`no node at ${String(x)}, ${String(y)}`);
+  };
+  // One leg of the loop: the street from a to b, and which way along it that is.
+  type Leg = { road: number; forward: boolean };
+  const leg = (ax: number, ay: number, bx: number, by: number): Leg => {
+    const a = node(ax, ay);
+    const b = node(bx, by);
+    for (let e = 0; e < edges.from.length; e++) {
+      if (edges.from[e] === a && edges.to[e] === b) {
+        return { road: e, forward: true };
+      }
+      if (edges.from[e] === b && edges.to[e] === a) {
+        return { road: e, forward: false };
+      }
+    }
+    throw new Error(`no street from ${String(ax)}, ${String(ay)} to ${String(bx)}, ${String(by)}`);
+  };
+  const cols = Array.from({ length: 17 }, (_, i) => 100 + 150 * i);
+  const [south, boulevard] = [400, 550];
+  const west = cols[0] ?? 0;
+  const west2 = cols[1] ?? 0;
+  const east = cols[16] ?? 0;
+  const east2 = cols[15] ?? 0;
+  const legs: Leg[] = [];
+  // East along the boulevard from the second cross street, round the east block, back west, round the west block.
+  for (let c = 1; c < 16; c++) {
+    legs.push(leg(cols[c] ?? 0, boulevard, cols[c + 1] ?? 0, boulevard));
+  }
+  legs.push(leg(east, boulevard, east, south), leg(east, south, east2, south), leg(east2, south, east2, boulevard));
+  for (let c = 15; c > 0; c--) {
+    legs.push(leg(cols[c] ?? 0, boulevard, cols[c - 1] ?? 0, boulevard));
+  }
+  legs.push(leg(west, boulevard, west, south), leg(west, south, west2, south), leg(west2, south, west2, boulevard));
+  // Road Lab's lanes from the right-hand kerb: forward ones in the right half. On a boulevard the
+  // tram slots are the middle two; on a street, the one lane each way.
+  const lane = ({ road, forward }: Leg): number => {
+    const blvd = edges.kind[road] === StreetKind.boulevard;
+    return blvd ? (forward ? 3 : 2) : forward ? 1 : 0;
+  };
+  const commands: Command[] = [];
+  for (let i = 0; i < legs.length; i++) {
+    const a = legs[i] as Leg;
+    const b = legs[(i + 1) % legs.length] as Leg;
+    commands.push({
+      type: 'linkTrack',
+      from: { road: a.road, lane: lane(a), t: a.forward ? 1 : 0 },
+      to: { road: b.road, lane: lane(b), t: b.forward ? 0 : 1 },
+    });
+  }
+  // Stops along the boulevard, mid-block, east then west: on the blocks trams run both ways.
+  const spacing = options.spacing ?? 350;
+  const blocks = Math.max(1, Math.round(spacing / 150));
+  const xs: number[] = [];
+  for (let c = 1; c < 15; c += blocks) {
+    xs.push(((cols[c] ?? 0) + (cols[c + 1] ?? 0)) / 2);
+  }
+  const outbound = (x: number): Leg => leg(x - 75, boulevard, x + 75, boulevard);
+  for (const x of xs) {
+    commands.push({ type: 'placeStop', x, y: boulevard, side: outbound(x).forward ? 1 : -1 });
+  }
+  for (const x of [...xs].reverse()) {
+    commands.push({ type: 'placeStop', x, y: boulevard, side: outbound(x).forward ? -1 : 1 });
+  }
+  const first = xs[0] ?? 0;
+  commands.push(
+    { type: 'placeDepot', x: first, y: boulevard + 32, mode: 'tram' },
+    { type: 'buyBuses', depot: after.depots, count: options.trams ?? 20 },
+    {
+      type: 'createLine',
+      stops: Array.from({ length: 2 * xs.length }, (_, i) => after.stops + i),
+      mode: 'tram',
+    },
+    { type: 'setLineHeadway', line: after.lines, headway: gameMinutes(options.headway ?? 10) },
+  );
+  return commands;
 }

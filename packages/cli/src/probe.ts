@@ -41,7 +41,7 @@ runMain(async (args) => {
       : new Simulation(
           TEST_MAPS[map](),
           undefined,
-          testMapOptions(values.population === '25000' ? undefined : population),
+          testMapOptions(values.population === '25000' ? undefined : population, map),
         );
   // Internals, for debugging only.
   const s = sim as unknown as {

@@ -69,6 +69,8 @@ export const CitizenFlag = {
   anyKerb: 512,
   /** Setting off in a car out of the lot's driveway (not a parking space): one car at a time at it, from getting in till out in the lane. */
   driveway: 1024,
+  /** Has boarded a bus this trip: a change to another line isn't another bus trip. */
+  rode: 2048,
 } as const;
 
 /**

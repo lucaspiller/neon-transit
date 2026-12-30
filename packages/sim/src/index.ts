@@ -5,6 +5,7 @@ export * from './commands.ts';
 export * from './depots.ts';
 export * from './lanes.ts';
 export * from './network.ts';
+export * from './ridership.ts';
 export * from './router.ts';
 export * from './save.ts';
 export * from './simulation.ts';

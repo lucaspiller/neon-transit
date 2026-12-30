@@ -565,6 +565,11 @@ export class Simulation {
     return this.stats;
   }
 
+  /** Everyone's state, to read only; for tests and tools such as `yarn ridership`. */
+  get people(): Readonly<Citizens> {
+    return this.citizens;
+  }
+
   /** Queue a command. It applies before `tick` is stepped. */
   enqueue(stamped: StampedCommand): void {
     if (!Number.isInteger(stamped.tick) || stamped.tick < this.tickNow) {
@@ -2020,6 +2025,9 @@ export class Simulation {
       const kerb = (ctz.goal[c] ?? 0) === 0 && (ctz.park[c] ?? 0) >= 1;
       this.parking.set(space, kerb ? Space.parked : Space.empty);
     }
+    // Still pulling out of a driveway (see driveStep): it won't finish now, so the next car may come.
+    const park = Math.min(ctz.park[c] ?? 0, 1);
+    this.leaveDriveway(c, ctz.edge[c] ?? 0, (ctz.along[c] ?? 0) - PULL_OUT_LENGTH * (1 - park));
     ctz.space[c] = 0;
     ctz.goal[c] = 0;
     ctz.park[c] = 0;

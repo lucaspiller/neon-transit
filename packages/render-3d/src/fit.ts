@@ -3,6 +3,7 @@ import { atDetail } from '@neon-transit/assets';
 import { house, midrise, polygon, shed, tenement, tower } from '@neon-transit/assets';
 import type { City, LandUse } from '@neon-transit/core';
 import {
+  BlockKind,
   dominantUse,
   frontSetback,
   HOUSE_DENSITY,
@@ -167,10 +168,14 @@ export function quarterSeed(city: City, x: number, y: number): number {
 /** Smallest footprint, m², worth a building. */
 const MIN_FOOTPRINT = 20;
 
-/** Fits a lot, or undefined for an empty one or a sliver. */
+/**
+ * Fits a lot, or undefined for an empty one, a sliver or one in a park: a
+ * park's lots are its leisure for the simulation, and the park itself is
+ * drawn over the whole block (see park-sites.ts).
+ */
 export function fitLot(city: City, lot: number): FittedLot | undefined {
   const use = dominantUse(city.lots, lot);
-  if (use === undefined) {
+  if (use === undefined || city.blocks.kind[city.lots.block[lot] ?? -1] === BlockKind.park) {
     return undefined;
   }
   let ring = polygon.ccw(polygon.simplify(lotRing(city, lot), 1));

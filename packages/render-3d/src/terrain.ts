@@ -2,7 +2,7 @@ import type { City } from '@neon-transit/core';
 import { cityRoads } from '@neon-transit/core';
 import { layers } from '@neon-transit/roadlab/draw.ts';
 import { elevation } from '@neon-transit/roadlab/elevation.ts';
-import { earthworkRows, groundSize } from '@neon-transit/roadlab/terrain3d.ts';
+import { earthworkArea, earthworkRows, groundSize } from '@neon-transit/roadlab/terrain3d.ts';
 
 /**
  * The terrain as square chunks of an even grid, z up, earthworked to the
@@ -51,7 +51,25 @@ export interface TerrainJobs {
   chunk(chunk: number, level: number): TerrainChunk;
 }
 
-export function terrainJobs(city: City): TerrainJobs {
+/** What earthworking the city's ground needs, set up once per city. */
+interface Earthworks {
+  readonly terrain: Parameters<typeof earthworkRows>[0];
+  readonly fields: Parameters<typeof earthworkRows>[1];
+  readonly paved: Parameters<typeof earthworkRows>[2];
+  readonly cols: number;
+  readonly rows: number;
+  readonly x0: number;
+  /** Metres between the ground mesh's vertices. */
+  readonly spacing: number;
+}
+
+const earthworksCache = new WeakMap<City, Earthworks>();
+
+function cityEarthworks(city: City): Earthworks {
+  const known = earthworksCache.get(city);
+  if (known !== undefined) {
+    return known;
+  }
   const { network, layout } = cityRoads(city);
   const terrain = network.terrain;
   if (terrain === undefined) {
@@ -66,8 +84,68 @@ export function terrainJobs(city: City): TerrainJobs {
     ...layout.transitions,
   ].map(({ pavement }) => pavement);
   const { cols, rows } = groundSize(terrain);
-  const { x0 } = terrain;
   const spacing = (terrain.spacing * (terrain.cols - 1)) / (cols - 1);
+  const works = { terrain, fields, paved, cols, rows, x0: terrain.x0, spacing };
+  earthworksCache.set(city, works);
+  return works;
+}
+
+/**
+ * The ground's height as the terrain mesh has it (earthworked to the roads)
+ * over a box of the city, bilinear between the mesh's vertices: for anything
+ * laid on the ground near a road, where the natural ground (heightAt) can be
+ * a metre off the cut or filled ground drawn. Outside the box, clamped to it.
+ */
+export function earthworkedGround(
+  city: City,
+  bx0: number,
+  by0: number,
+  bx1: number,
+  by1: number,
+): (x: number, y: number) => number {
+  const { terrain, fields, paved, cols, rows, x0, spacing } = cityEarthworks(city);
+  const i0 = Math.max(0, Math.floor((bx0 - x0) / spacing) - 1);
+  const i1 = Math.min(cols - 1, Math.ceil((bx1 - x0) / spacing) + 1);
+  const j0 = Math.max(0, Math.floor(by0 / spacing) - 1);
+  const j1 = Math.min(rows - 1, Math.ceil(by1 / spacing) + 1);
+  // Road Lab's rows run south from the north edge; mesh row j is Road Lab's rows - 1 - j.
+  const from = rows - 1 - j1;
+  const to = rows - j0;
+  const w = i1 + 1 - i0;
+  // Only the roads near enough to bank the ground here: earthworking looks at every outline given.
+  const reach = 30;
+  const near = paved.filter((outline) => {
+    let [minX, maxX, minY, maxY] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const p of outline) {
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
+      // Road Lab's y runs south.
+      minY = Math.min(minY, -p.y);
+      maxY = Math.max(maxY, -p.y);
+    }
+    return maxX >= bx0 - reach && minX <= bx1 + reach && maxY >= by0 - reach && minY <= by1 + reach;
+  });
+  const heights = earthworkArea(terrain, fields, near, i0, i1 + 1, from, to);
+  const at = (i: number, j: number): number => {
+    const ci = Math.min(i1, Math.max(i0, i));
+    const cj = Math.min(j1, Math.max(j0, j));
+    return heights[(rows - 1 - cj - from) * w + (ci - i0)] ?? 0;
+  };
+  return (x, y) => {
+    const gx = Math.min(i1, Math.max(i0, (x - x0) / spacing));
+    const gy = Math.min(j1, Math.max(j0, y / spacing));
+    const i = Math.min(i1 - 1, Math.floor(gx));
+    const j = Math.min(j1 - 1, Math.floor(gy));
+    const fx = gx - i;
+    const fy = gy - j;
+    const south = at(i, j) * (1 - fx) + at(i + 1, j) * fx;
+    const north = at(i, j + 1) * (1 - fx) + at(i + 1, j + 1) * fx;
+    return south * (1 - fy) + north * fy;
+  };
+}
+
+export function terrainJobs(city: City): TerrainJobs {
+  const { terrain, fields, paved, cols, rows, x0, spacing } = cityEarthworks(city);
   const across = Math.ceil((cols - 1) / CHUNK);
   // Per row of chunks, its ground heights: earthworking is most of the cost, and a
   // worker building one chunk at a time comes back to the same rows.

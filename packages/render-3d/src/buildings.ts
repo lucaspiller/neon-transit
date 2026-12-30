@@ -7,6 +7,7 @@ import { buildLot, fitLot } from './fit.ts';
 import { fitFrontage } from './frontage.ts';
 import type { PackedMesh, TileMesh } from './pack.ts';
 import { BuildBatch } from './pack.ts';
+import { tileSources } from './tile-sources.ts';
 
 /** Side of a building tile in metres: one merged mesh per material per tile. */
 export const TILE_SIZE = 300;
@@ -18,7 +19,10 @@ export const TILE_SIZE = 300;
  */
 export const TILE_DETAILS: readonly Detail[] = ['lowest'];
 
-/** Every building whose footprint centre falls in one square of the city. */
+/**
+ * Every building whose footprint centre falls in one square of the city,
+ * and what else the tile sources put there (parks).
+ */
 export interface BuildingTile {
   readonly ix: number;
   readonly iy: number;
@@ -29,6 +33,8 @@ export interface BuildingTile {
   /** The buildings' own lights (shed door lamps and the like), city space. */
   readonly lights: readonly LightSpec[];
   readonly buildings: number;
+  /** Per tile source, how many of its things the tile has. */
+  readonly extras: Readonly<Record<string, number>>;
   /** At the nearest level. */
   readonly triangles: number;
 }
@@ -37,6 +43,8 @@ export interface BuildingStats {
   readonly buildings: number;
   readonly triangles: number;
   readonly byArchetype: Readonly<Record<Archetype, number>>;
+  /** Per tile source, how many things it drew (parks). */
+  readonly extras: Readonly<Record<string, number>>;
 }
 
 /** Plinth colour: dark stone, under every building on a slope. */
@@ -84,6 +92,7 @@ export function tileJobs(city: City): TileJobs {
     byTile[iy * cols + ix]?.push(fitted.length);
     fitted.push(fit);
   }
+  const sources = tileSources(city, TILE_SIZE, cols);
   const batchesAt = (t: number, details: readonly Detail[], byArchetype = noneYet()) => {
     const batches = details.map(() => new BuildBatch());
     for (const index of byTile[t] ?? []) {
@@ -116,12 +125,27 @@ export function tileJobs(city: City): TileJobs {
       });
       byArchetype[fit.archetype]++;
     }
+    for (const source of sources) {
+      details.forEach((detail, level) => {
+        const batch = batches[level];
+        if (batch !== undefined) {
+          source.add(t, detail, batch);
+        }
+      });
+    }
     return batches;
   };
   const build = (t: number): TileDone => {
     const byArchetype = noneYet();
     const members = byTile[t] ?? [];
-    if (members.length === 0) {
+    const extras: Record<string, number> = {};
+    let others = 0;
+    for (const source of sources) {
+      const n = source.count(t);
+      extras[source.name] = n;
+      others += n;
+    }
+    if (members.length === 0 && others === 0) {
       return { byArchetype };
     }
     const batches = batchesAt(t, TILE_DETAILS, byArchetype);
@@ -134,6 +158,7 @@ export function tileJobs(city: City): TileJobs {
       // Every level has the same lights: none are left out below full.
       lights: batches[0]?.lights ?? [],
       buildings: members.length,
+      extras,
       triangles: batches[0]?.triangles ?? 0,
     };
     return { tile, byArchetype };
@@ -180,14 +205,18 @@ function boundsOf(meshes: Iterable<PackedMesh>): number[] {
 /** The tiles' stats, from their jobs. */
 export function tileStats(buildings: number, done: readonly TileDone[]): BuildingStats {
   const byArchetype = noneYet();
+  const extras: Record<string, number> = {};
   let triangles = 0;
   for (const { tile, byArchetype: counts } of done) {
     triangles += tile?.triangles ?? 0;
+    for (const [name, n] of Object.entries(tile?.extras ?? {})) {
+      extras[name] = (extras[name] ?? 0) + n;
+    }
     for (const kind of Object.keys(byArchetype) as Archetype[]) {
       byArchetype[kind] += counts[kind];
     }
   }
-  return { buildings, triangles, byArchetype };
+  return { buildings, triangles, byArchetype, extras };
 }
 
 /**

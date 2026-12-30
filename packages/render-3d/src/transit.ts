@@ -78,7 +78,11 @@ export interface TransitFrame {
       /** The kerb it's on: 1 right of from → to, -1 left (core's stopSide). */
       readonly side: 1 | -1;
       /** Its build-out over the parking strip, metres along the street (see the sim's StopView). */
-      readonly buildOut?: { readonly from: number; readonly to: number } | null;
+      readonly buildOut?: {
+        readonly from: number;
+        readonly to: number;
+        readonly island?: true;
+      } | null;
     }[];
     readonly lines: readonly {
       readonly id: number;

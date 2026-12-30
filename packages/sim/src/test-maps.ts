@@ -233,8 +233,13 @@ export const TEST_MAP_SETUP: Partial<Record<TestMapName, readonly Command[]>> = 
     { type: 'placeDepot', x: 300, y: 460 },
     { type: 'createLine', stops: [2, 3] },
     { type: 'buyBuses', depot: 1, count: 3 },
-    // A stop on the boulevard: no parking, so no build-out.
+    // A second tram line, cutting across the square along the boulevard's middle one way only:
+    // its stop there gets an island in the free half.
+    { type: 'linkTrack', from: { road: 4, lane: 1, t: 1 }, to: { road: 6, lane: 3, t: 0 } },
+    { type: 'linkTrack', from: { road: 6, lane: 3, t: 1 }, to: { road: 2, lane: 1, t: 0 } },
     { type: 'placeStop', x: 300, y: 300, side: 1 },
+    { type: 'createLine', stops: [4, 1], mode: 'tram' },
+    { type: 'buyBuses', depot: 0, count: 1 },
   ],
 };
 

@@ -195,9 +195,14 @@ export interface StopView {
   /**
    * Its build-out, where kerb parking is: the pavement brought out over the
    * parking strip, metres along the street as Road Lab measures it, from → to.
-   * Null on a street without parking.
+   * Or at a tram stop on a boulevard, an island platform in its planted
+   * middle (`island`). Null where there's neither.
    */
-  readonly buildOut: { readonly from: number; readonly to: number } | null;
+  readonly buildOut: {
+    readonly from: number;
+    readonly to: number;
+    readonly island?: true;
+  } | null;
 }
 
 /** A line as the views draw it. */
@@ -328,19 +333,29 @@ export function stopStretch(network: RoadNetwork, stop: StopState, tram: boolean
 /**
  * A stop's build-out: its stretch of kerb (stopStretch) as metres along
  * its street as Road Lab measures it, from → to, kept to the street's lanes
- * so it stays clear of junctions and crossings. Null on a street without a
- * parking strip, or where too little of it fits.
+ * so it stays clear of junctions and crossings. On a street with a parking
+ * strip, the kerb brought out over it. At a tram stop on a boulevard's
+ * planted middle, an island platform beside the tram in the middle's other
+ * half, if no track is laid there (`island`). Otherwise null, as where too
+ * little of it fits.
  */
 export function stopBuildOut(
   network: RoadNetwork,
   stop: StopState,
   tram: boolean,
-): { from: number; to: number } | null {
+  track: TrackState = NO_TRACK,
+): StopView['buildOut'] {
   const lanes = network.lanes;
-  if ((lanes.parkingRight[stop.edge] ?? 0) <= 0) {
+  const { d, from, to } = stopStretch(network, stop, tram);
+  // The middle's two track slots: 3 runs from → to, 2 back (Road Lab's lane numbers).
+  const other = (d & 1) === 0 ? 2 : 3;
+  const island =
+    tram &&
+    reservedTrack(network, d) &&
+    !track.lanes.some((lane) => lane.road === stop.edge && lane.lane === other);
+  if (!island && (lanes.parkingRight[stop.edge] ?? 0) <= 0) {
     return null;
   }
-  const { d, from, to } = stopStretch(network, stop, tram);
   const a = Math.max(from, 0);
   const b = Math.min(to, lanes.laneLength(d));
   if (b - a < 2 * STOP_BAY_MARGIN) {
@@ -356,7 +371,10 @@ export function stopBuildOut(
     sb,
     (lanes.roadLength[e] ?? 0) - (lanes.crossFar[2 * e + 1] ?? 0) - CROSSING_RAMP,
   );
-  return hi - lo < 2 * STOP_BAY_MARGIN ? null : { from: lo, to: hi };
+  if (hi - lo < 2 * STOP_BAY_MARGIN) {
+    return null;
+  }
+  return island ? { from: lo, to: hi, island: true } : { from: lo, to: hi };
 }
 
 /**
@@ -2917,7 +2935,7 @@ export class BusNetwork {
   }
 
   private buildOutOf(stop: StopState, tramStops: Set<number>): StopView['buildOut'] {
-    return stopBuildOut(this.host.network, stop, tramStops.has(stop.id));
+    return stopBuildOut(this.host.network, stop, tramStops.has(stop.id), this.track);
   }
 
   stopById(id: number): StopState | undefined {

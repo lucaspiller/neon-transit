@@ -5,7 +5,7 @@ import type { Parking } from './parking.ts';
 import { Space } from './parking.ts';
 import { decodeSave, encodeSave } from './save.ts';
 import { Simulation } from './simulation.ts';
-import { TEST_MAPS, testMapOptions } from './test-maps.ts';
+import { TEST_MAPS, testMapOptions, testMapSimulation } from './test-maps.ts';
 
 function run(sim: Simulation, commands: readonly Command[]): void {
   for (const command of commands) {
@@ -79,5 +79,17 @@ describe('stops close the kerb beside them to parking', () => {
     run(sim, [{ type: 'placeStop', x: 170, y: 250, side: 1 }]);
     expect(sim.transit.transitView().stops.at(-1)?.buildOut).toBeNull();
     expect(closedSpaces(sim)).toEqual({ closed: 0, parked: 0, other: 0 });
+  });
+});
+
+describe('island platforms', () => {
+  test('a tram stop on the middle of a boulevard gets an island while its other track slot is free', () => {
+    const sim = testMapSimulation('stops', 200);
+    const island = (): unknown =>
+      sim.transit.transitView().stops.find((s) => s.edge === 6)?.buildOut?.island;
+    expect(island()).toBe(true);
+    // Track the other way along the middle: no room left.
+    run(sim, [{ type: 'layTrack', road: 6, lane: 2 }]);
+    expect(island()).toBeUndefined();
   });
 });

@@ -203,7 +203,72 @@ function expectClean(city: City): void {
   expect(report.joint).toBeLessThan(0.045);
 }
 
+/** Every island a tram stop on a boulevard could get, a stop every EVERY metres each way, with no track laid. */
+function everyIsland(city: City): BuildOut[] {
+  const network = new RoadNetwork(city);
+  const { network: roads } = cityRoads(city);
+  const outs: BuildOut[] = [];
+  roads.roads.forEach((road, edge) => {
+    if (road.type !== 'boulevard') {
+      return;
+    }
+    const length = network.lanes.roadLength[edge] ?? 0;
+    for (const side of [1, -1] as const) {
+      for (let s = 0; s < length; s += EVERY) {
+        const out = stopBuildOut(network, { id: 0, edge, t: s / length, side }, true);
+        if (out !== null) {
+          outs.push({ edge, side, ...out });
+        }
+      }
+    }
+  });
+  return outs;
+}
+
+/**
+ * Islands' slab tops (their pavement) against the road meshes: each corner
+ * over the boulevard's planted middle, not under it, at most the island's
+ * height over it, and no other coat (a crossing, another road) near.
+ */
+function checkIslands(city: City): { outs: number; problems: string[] } {
+  const outs = everyIsland(city);
+  const tops = new Tops(buildRoads(city));
+  const problems: string[] = [];
+  for (const out of outs) {
+    expect(out.island).toBe(true);
+    const where = `edge ${String(out.edge)} side ${String(out.side)} ${out.from.toFixed(1)}–${out.to.toFixed(1)}`;
+    const p = buildOutMeshes(city, [out]).pavement.positions;
+    expect(p.length).toBeGreaterThan(0);
+    for (let i = 0; i + 2 < p.length; i += 3) {
+      const [x, y, z] = [p[i] ?? 0, p[i + 1] ?? 0, p[i + 2] ?? 0];
+      const under = tops.at(x, y).filter((t) => Math.abs(t.z - z) < 1);
+      const middle = under.filter((t) => t.coat === 'reservation');
+      const here = `${where} at ${x.toFixed(2)},${y.toFixed(2)}`;
+      if (middle.length === 0) {
+        problems.push(`${here}: off the middle`);
+        continue;
+      }
+      const over = Math.min(...middle.map((t) => z - t.z));
+      if (over < -0.01 || over > 0.18) {
+        problems.push(`${here}: ${over.toFixed(3)} over the middle`);
+      }
+      for (const t of under) {
+        if (!['reservation', 'asphalt', 'markings'].includes(t.coat)) {
+          problems.push(`${here}: ${t.coat}`);
+        }
+      }
+    }
+  }
+  return { outs: outs.length, problems };
+}
+
 describe('build-outs', () => {
+  test('islands at tram stops on a boulevard stand on its planted middle, clear of crossings', () => {
+    const { outs, problems } = checkIslands(decodeSave(demo).city);
+    expect(outs).toBeGreaterThan(10);
+    expect(firstOf(problems)).toEqual([]);
+  }, 300_000);
+
   test('at every kerb a stop could take, sit on their street at its height, clear of junctions, crossings and other roads', () => {
     expectClean(decodeSave(demo).city);
   }, 300_000);

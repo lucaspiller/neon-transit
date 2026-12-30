@@ -70,7 +70,7 @@ describe('crossings', () => {
     const inside = sim as unknown as {
       citizens: Citizens;
       crossings: Crossings;
-      carConnector: (c: number, from: number, to: number) => { length: number };
+      driving: { carConnector: (c: number, from: number, to: number) => { length: number } };
     };
     const ctz = inside.citizens;
     const ways = sim.walkways();
@@ -103,7 +103,7 @@ describe('crossings', () => {
         const from = ctz.from[c] ?? -1;
         const to = ctz.edge[c] ?? -1;
         if (ctz.phase[c] !== Phase.drive || from < 0 || to < 0 || from === to) continue;
-        const connector = inside.carConnector(c, from, to).length;
+        const connector = inside.driving.carConnector(c, from, to).length;
         const bits = inside.crossings.over(from, to, ctz.along[c] ?? 0, connector, CAR_BODY);
         if ((bits & Half.in) !== 0 && held[2 * (from ^ 1)] === 1) conflicts++;
         if ((bits & Half.out) !== 0 && held[2 * to + 1] === 1) conflicts++;

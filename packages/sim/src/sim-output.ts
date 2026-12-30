@@ -5,7 +5,7 @@ import type {
   LineLedgerView,
   TransitView,
 } from './bus-network.ts';
-import type { DrawPath } from './simulation.ts';
+import type { DrawPath } from './sim-shared.ts';
 import { heightAt, SEA_LEVEL, TICKS_PER_SECOND } from '@neon-transit/core';
 import { TRAM_BODY } from './tuning.ts';
 import type { City, StreetKind } from '@neon-transit/core';
@@ -13,21 +13,13 @@ import { PAVEMENT_CENTRE, surfaceAt, SECONDS_PER_TICK, PortableMath } from '@neo
 import type { VehiclePlace } from './bus-network.ts';
 import type { BusNetwork } from './bus-network.ts';
 import { type Drawn, Doorways } from './boarding.ts';
-import type {} from './citizen-detail.ts';
-import type {} from './building-detail.ts';
-import {} from './building-detail.ts';
-import {} from './citizen-detail.ts';
 import type { Citizens } from './citizens.ts';
 import { CitizenFlag, Phase } from './citizens.ts';
-import {} from './commands.ts';
-import {} from './heap.ts';
 import type { Parking } from './parking.ts';
 import { Space } from './parking.ts';
 import type { Connector, LanePlace } from './lanes.ts';
 import { Turn } from './lanes.ts';
 import type { RoadNetwork } from './network.ts';
-import {} from './planner.ts';
-import {} from './route-refresh.ts';
 import type { Traffic } from './traffic.ts';
 import { changeSpan } from './traffic.ts';
 import { coverageGrid } from './transit.ts';
@@ -39,9 +31,7 @@ import {
   ZONE_SIZE,
   CAR_BODY,
 } from './tuning.ts';
-import type {} from './walk-routes.ts';
 import { kerbKey, stopKey, walkLine, type WaitPlace, WaitSpots } from './waiting.ts';
-import {} from './walkways.ts';
 import type { Zones } from './zones.ts';
 
 /** Kinds of moving thing in SimOutput.agentKind. People on a bus aren't agents: they're in busLoad. */

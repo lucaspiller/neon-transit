@@ -264,6 +264,11 @@ export const CHOICE_SPREAD = 60;
 export const ZONE_SIZE = 150;
 /** The route table is rebuilt every this many game hours, for traffic and parking. */
 export const ROUTE_REFRESH_HOURS = 1;
+/**
+ * Ticks before a refresh that its table is started, from the streets then,
+ * and built a slice at a time, so no one frame builds it all.
+ */
+export const ROUTE_SPREAD_TICKS = 100;
 /** Work is picked by gravity: weight falls by e every this many metres. */
 export const WORK_DISTANCE_SCALE = 900;
 export const SCHOOL_DISTANCE_SCALE = 500;

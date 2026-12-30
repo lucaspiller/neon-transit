@@ -47,8 +47,10 @@ import type { Connector, LanePlace } from './lanes.ts';
 import { Turn } from './lanes.ts';
 import { RoadNetwork } from './network.ts';
 import { Planner } from './planner.ts';
+import { CarPlans, type CarPlansSnapshot } from './car-plans.ts';
+import { RouteRefresh } from './route-refresh.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
-import { buildRouteTable } from './router.ts';
+import { buildRouteTable, RouteBuild } from './router.ts';
 import { changeSpan, MAX_AHEAD, PICK_LANE, SHORT_STREET, Traffic, VehicleKind } from './traffic.ts';
 import type { StopState, TransitSnapshot } from './transit.ts';
 import { coverageGrid, emptyTransit } from './transit.ts';
@@ -136,6 +138,10 @@ export interface SimSnapshot {
   readonly driveSeconds?: Float32Array;
   readonly driveLeft?: Int32Array;
   readonly nextRouteTick: number;
+  /** What the refresh under way, due at nextRouteTick, is built from (see RouteRefresh). */
+  readonly nextRouteInputs?: RouteInputs;
+  /** Drivers' plans made with the route table in use. Old saves have none: they plan again. */
+  readonly carPlans?: CarPlansSnapshot;
   readonly stats: SimStats;
   readonly pending: readonly StampedCommand[];
   /** Stops, lines, buses and money. */
@@ -581,7 +587,7 @@ export class Simulation {
   private readonly driveSeconds: Float32Array;
   private readonly driveLeft: Int32Array;
   private routes: RouteTable;
-  private nextRouteTick: number;
+  private readonly refresh: RouteRefresh;
   private rebuildNow = false;
   /** The transit network version the kerb parking was last closed for (see closeStopKerbs). */
   private kerbsFor = -1;
@@ -598,16 +604,8 @@ export class Simulation {
   /** Per citizen: their car's slot in traffic this tick, -1 for none. */
   private carSlot: Int32Array;
   private readonly walkCost: number;
-  /** Per citizen, findWay's answer: for which edge, destination and route build, the next edge and those after. */
-  private wayEdge: Int32Array;
-  private wayDest: Int32Array;
-  private wayRoutes: Int32Array;
-  private wayNext: Int32Array;
-  private wayCount: Uint8Array;
-  private wayAfter: Int32Array;
-  /** And the lanes to be in for it, on this edge and the next (Traffic.routeMasks). */
-  private wayMask: Int32Array;
-  private wayWant: Int32Array;
+  /** Per citizen, findWay's answer: the way on their car plans from the street it is on. */
+  private readonly plans: CarPlans;
   /**
    * Per street aimed at, its search (see toAim), most recently used last;
    * for the route build `aimRoutes`.
@@ -651,6 +649,7 @@ export class Simulation {
         : Int32Array.from(snapshot.driveLeft);
     this.crossings = new Crossings(this.network.lanes);
     this.traffic = new Traffic(this.network, this.crossings);
+    let nextRouteTick: number;
     if (snapshot === undefined) {
       this.tickNow = 0;
       this.rng = createRng(city.seed);
@@ -680,7 +679,7 @@ export class Simulation {
       };
       this.pending = [];
       this.routeInputs = this.captureRouteInputs();
-      this.nextRouteTick = Math.round(ROUTE_REFRESH_HOURS * TICKS_PER_HOUR);
+      nextRouteTick = Math.round(ROUTE_REFRESH_HOURS * TICKS_PER_HOUR);
     } else {
       this.tickNow = snapshot.tick;
       this.rng = Uint32Array.from(snapshot.rng);
@@ -704,7 +703,7 @@ export class Simulation {
         driveTime: Float32Array.from(snapshot.routeInputs.driveTime),
         parkingPenalty: Float32Array.from(snapshot.routeInputs.parkingPenalty),
       };
-      this.nextRouteTick = snapshot.nextRouteTick;
+      nextRouteTick = snapshot.nextRouteTick;
     }
     this.transit = new BusNetwork(
       this.transitHost(),
@@ -713,6 +712,11 @@ export class Simulation {
     this.closeStopKerbs();
     this.routes = this.build(this.routeInputs);
     this.routesBuilt++;
+    this.refresh = new RouteRefresh(
+      nextRouteTick,
+      (inputs) => new RouteBuild(this.network, this.walkTrees(), this.zones, inputs),
+      snapshot?.nextRouteInputs,
+    );
     this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
     this.walkCost = options.walkCost ?? snapshot?.walkCost ?? 1;
     this.carSlot = new Int32Array(this.citizens.count).fill(-1);
@@ -729,18 +733,17 @@ export class Simulation {
         this.drivewayBusy[i] = (this.drivewayBusy[i] ?? 0) + 1;
       }
     }
-    this.wayEdge = new Int32Array(this.citizens.count).fill(-1);
-    this.wayDest = new Int32Array(this.citizens.count);
-    this.wayRoutes = new Int32Array(this.citizens.count).fill(-1);
+    this.plans = new CarPlans(this.citizens.count);
+    if (snapshot?.carPlans !== undefined) {
+      this.plans.load(snapshot.carPlans, this.routesBuilt, (e, next, after, count) => {
+        const mask = this.traffic.routeMasks(e, next, after, count);
+        return { mask, want: this.traffic.routeWant };
+      });
+    }
     this.scaleKey = new Int32Array(this.citizens.count).fill(-1);
     this.scaleDest = new Int32Array(this.citizens.count);
     this.scaleRoutes = new Int32Array(this.citizens.count).fill(-1);
     this.scaleOf = new Float64Array(this.citizens.count);
-    this.wayNext = new Int32Array(this.citizens.count);
-    this.wayCount = new Uint8Array(this.citizens.count);
-    this.wayAfter = new Int32Array(this.citizens.count * MAX_AHEAD);
-    this.wayMask = new Int32Array(this.citizens.count);
-    this.wayWant = new Int32Array(this.citizens.count);
     this.moving = new Int32Array(this.citizens.count);
     this.kerbShare = new Float64Array(this.citizens.count);
     this.planner = new Planner(this.citizens, this.zones, this.rng, () => this.routes);
@@ -803,16 +806,24 @@ export class Simulation {
   step(): void {
     const ctz = this.citizens;
     this.applyDue();
-    if (this.rebuildNow || this.tickNow >= this.nextRouteTick) {
+    if (this.rebuildNow) {
       this.routeInputs = this.captureRouteInputs();
       this.routes = this.build(this.routeInputs);
       this.routesBuilt++;
       this.kerbEdge.fill(-1);
       this.stats.routeBuilds++;
-      if (this.tickNow >= this.nextRouteTick) {
-        this.nextRouteTick += Math.round(ROUTE_REFRESH_HOURS * TICKS_PER_HOUR);
-      }
+      this.refresh.rebuilt(this.tickNow);
       this.rebuildNow = false;
+    } else {
+      const done = this.refresh.step(this.tickNow, () => this.captureRouteInputs());
+      if (done !== undefined) {
+        this.routeInputs = done.inputs;
+        this.routes = done.finish(this.transit.inputs(done.inputs.driveTime));
+        this.routesBuilt++;
+        this.plans.keepOnStreet(this.citizens, this.routesBuilt);
+        this.kerbEdge.fill(-1);
+        this.stats.routeBuilds++;
+      }
     }
     while (this.wakes.peekKey() <= this.tickNow) {
       const key = this.wakes.peekKey();
@@ -876,7 +887,16 @@ export class Simulation {
       },
       driveSeconds: Float32Array.from(this.driveSeconds),
       driveLeft: Int32Array.from(this.driveLeft),
-      nextRouteTick: this.nextRouteTick,
+      nextRouteTick: this.refresh.nextTick,
+      ...(this.refresh.inputs === undefined
+        ? {}
+        : {
+            nextRouteInputs: {
+              driveTime: Float32Array.from(this.refresh.inputs.driveTime),
+              parkingPenalty: Float32Array.from(this.refresh.inputs.parkingPenalty),
+            },
+          }),
+      carPlans: this.plans.snapshot(this.routesBuilt),
       stats: { ...this.stats },
       pending: [...this.pending],
       transit: this.transit.snapshot(),
@@ -920,7 +940,12 @@ export class Simulation {
       .bytes(this.routeInputs.parkingPenalty)
       .bytes(this.driveSeconds)
       .bytes(this.driveLeft)
-      .number(this.nextRouteTick);
+      .number(this.refresh.nextTick);
+    const next = this.refresh.inputs;
+    h.number(next === undefined ? 0 : 1);
+    if (next !== undefined) {
+      h.bytes(next.driveTime).bytes(next.parkingPenalty);
+    }
     for (const value of Object.values(this.stats) as number[]) {
       h.number(value);
     }
@@ -2715,28 +2740,28 @@ export class Simulation {
       if (after < 0) {
         break;
       }
-      this.wayAfter[c * MAX_AHEAD + count++] = after;
+      this.plans.after[c * MAX_AHEAD + count++] = after;
       if (net.lanes.laneLength(after) >= SHORT_STREET) {
         break;
       }
       at = after;
     }
-    this.wayEdge[c] = e;
-    this.wayDest[c] = this.citizens.dest[c] ?? 0;
-    this.wayRoutes[c] = this.routesBuilt;
-    this.wayNext[c] = next;
-    this.wayCount[c] = count;
+    this.plans.edge[c] = e;
+    this.plans.dest[c] = this.citizens.dest[c] ?? 0;
+    this.plans.routes[c] = this.routesBuilt;
+    this.plans.next[c] = next;
+    this.plans.count[c] = count;
     if (next >= 0) {
-      this.wayMask[c] = this.traffic.routeMasks(
+      this.plans.mask[c] = this.traffic.routeMasks(
         e,
         next,
-        this.wayAfter.subarray(c * MAX_AHEAD),
+        this.plans.after.subarray(c * MAX_AHEAD),
         count,
       );
-      this.wayWant[c] = this.traffic.routeWant;
+      this.plans.want[c] = this.traffic.routeWant;
     } else {
-      this.wayMask[c] = 0;
-      this.wayWant[c] = 0;
+      this.plans.mask[c] = 0;
+      this.plans.want[c] = 0;
     }
   }
 
@@ -2745,14 +2770,10 @@ export class Simulation {
     const ctz = this.citizens;
     const e = ctz.edge[c] ?? 0;
     const spec = this.traffic.spec;
-    if (
-      this.wayEdge[c] !== e ||
-      this.wayRoutes[c] !== this.routesBuilt ||
-      this.wayDest[c] !== ctz.dest[c]
-    ) {
+    if (!this.plans.holds(c, e, ctz.dest[c] ?? 0, this.routesBuilt)) {
       this.findWay(c, e);
     }
-    const next = this.wayNext[c] ?? -1;
+    const next = this.plans.next[c] ?? -1;
     if ((ctz.goal[c] ?? 0) === 0 && (ctz.park[c] ?? 0) === 0 && ctz.looked[c] !== e + 1) {
       ctz.looked[c] = e + 1;
       this.lookForSpace(c, e, next < 0);
@@ -2772,16 +2793,16 @@ export class Simulation {
     spec.body = CAR_BODY;
     spec.top = Infinity;
     spec.next = next;
-    const count = this.wayCount[c] ?? 0;
+    const count = this.plans.count[c] ?? 0;
     for (let k = 0; k < count; k++) {
-      spec.after[k] = this.wayAfter[c * MAX_AHEAD + k] ?? -1;
+      spec.after[k] = this.plans.after[c * MAX_AHEAD + k] ?? -1;
     }
     spec.afterCount = count;
     spec.nextLane = PICK_LANE;
     spec.connector = 0;
     spec.fromConnector = 0;
-    spec.mask = this.wayMask[c] ?? 0;
-    spec.nextMask = this.wayWant[c] ?? 0;
+    spec.mask = this.plans.mask[c] ?? 0;
+    spec.nextMask = this.plans.want[c] ?? 0;
     spec.stop = goal > 0 ? goal : Infinity;
     spec.waited = (ctz.wait[c] ?? 0) * SECONDS_PER_TICK;
     spec.reroute = true;
@@ -3403,7 +3424,7 @@ export class Simulation {
     }
     ctz.aim[c] = best + 1;
     aimers[best] = (aimers[best] ?? 0) + 1;
-    this.wayEdge[c] = -1;
+    this.plans.edge[c] = -1;
     ctz.looked[c] = 0;
   }
 

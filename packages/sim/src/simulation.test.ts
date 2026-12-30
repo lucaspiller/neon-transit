@@ -66,6 +66,25 @@ describe('determinism', () => {
     expect(resumed.hash()).toBe(sim.hash());
   });
 
+  test('saving while the next route table is built, or just after it comes in, changes nothing', () => {
+    // Before 08:00 the table due then is built a slice a tick; after, drivers
+    // keep their plans from the old one to the end of their street.
+    const options = testMapOptions(population);
+    const sim = new Simulation(city, undefined, options);
+    const later = 8 * TICKS_PER_HOUR + 1200;
+    const resumed: Simulation[] = [];
+    for (const at of [8 * TICKS_PER_HOUR - 40, 8 * TICKS_PER_HOUR + 30]) {
+      sim.runUntil(at);
+      const save = decodeSave(encodeSave({ city: sim.city, sim: sim.snapshot() }));
+      resumed.push(new Simulation(save.city, save.sim));
+    }
+    sim.runUntil(later);
+    for (const other of resumed) {
+      other.runUntil(later);
+      expect(other.hash()).toBe(sim.hash());
+    }
+  });
+
   test('a command changes the state from its tick on', () => {
     const sim = new Simulation(city, undefined, { population });
     sim.runUntil(100);

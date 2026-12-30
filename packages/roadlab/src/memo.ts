@@ -169,6 +169,6 @@ export function memoSize(memo: LayoutMemo): MemoSize {
     streets: count(memo.streets),
     nodes: count(memo.nodes),
     surfaces: memo.pieces.size,
-    spacing: memo.spacing.shapes.length,
+    spacing: memo.spacing.current.length,
   };
 }

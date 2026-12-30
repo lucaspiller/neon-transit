@@ -113,16 +113,44 @@ function bent(
   return next;
 }
 
-/** What the check looks at on one road, kept for as long as its samples and bend ends last. */
-interface Coarse {
+/**
+ * What the check looks at on one road, kept for as long as its samples and bend ends last: every
+ * STEP-th sample of its centreline and the last, the box of each chord between them and of each
+ * block of chords, and what it found beside it.
+ */
+interface Line {
   ends: readonly BendEnd[];
-  /** Every STEP-th sample of its centreline and the last: x, y, s. */
-  data: Float64Array;
+  xs: Float64Array;
+  ys: Float64Array;
+  ss: Float64Array;
+  cl: Float64Array;
+  cr: Float64Array;
+  cb: Float64Array;
+  ct: Float64Array;
+  bl: Float64Array;
+  br: Float64Array;
+  bb: Float64Array;
+  bt: Float64Array;
+  left: number;
+  right: number;
+  bottom: number;
+  top: number;
+  /** The length of its road. */
+  length: number;
   reach: number;
   room: number;
-  shape: number;
-  /** The memo generation the shape number belongs to. */
-  generation: number;
+  /** The last check it was in, and its road then. */
+  round: number;
+  road: number;
+  /** In this check: searched in full, near a line come or gone. */
+  whole: number;
+  beside: number;
+  /** The last search that visited it, so each visits it once. */
+  seen: number;
+  inGrid: boolean;
+  /** What it found beside it, in the check `found`. */
+  hits: Hits | undefined;
+  found: number;
 }
 
 type Fail = (message: string, where: { nodes?: number[]; roads?: number[] }) => void;
@@ -136,37 +164,50 @@ interface Closest {
 
 /**
  * What one road found beside it: for each sample near another road, the sample (counted along
- * its road), the other road's shape, the distance to its nearest point and how far along it that
+ * its road), the other road's line, the distance to its nearest point and how far along it that
  * is, and where the scan round the sample first came within reach of it.
  */
 interface Hits {
   a: Int32Array;
-  shape: Int32Array;
+  other: Line[];
   d: Float64Array;
   t: Float64Array;
   rank: Int32Array;
+  /** What the report made of them, kept while the roads' ends stay the same. */
+  report?: Report;
+}
+
+/**
+ * The hits the report doesn't let off as part of a junction. Which those are rests on the hits
+ * and on which nodes the roads join, so it holds while every road joins the same nodes.
+ */
+interface Report {
+  /** The memo's count of changes to the nodes roads join, when it was made. */
+  joins: number;
+  open: Int32Array;
 }
 
 const NONE: Hits = {
   a: new Int32Array(0),
-  shape: new Int32Array(0),
+  other: [],
   d: new Float64Array(0),
   t: new Float64Array(0),
   rank: new Int32Array(0),
 };
 
 /**
- * The hits of `old` against roads still here, and `added`, in order along the road. Within one
+ * The hits of `old` against lines still here, and `added`, in order along the road. Within one
  * sample their order doesn't matter: the report sorts what is new there.
  */
-function merged(old: Hits, added: Hits, here: (shape: number) => boolean): Hits {
+function merged(old: Hits, added: Hits, round: number): Hits {
+  const here = (line: Line): boolean => line.round === round;
   let n = added.a.length;
-  for (let h = 0; h < old.a.length; h++) {
-    n += here(old.shape[h] ?? 0) ? 1 : 0;
+  for (const line of old.other) {
+    n += here(line) ? 1 : 0;
   }
   const out: Hits = {
     a: new Int32Array(n),
-    shape: new Int32Array(n),
+    other: [],
     d: new Float64Array(n),
     t: new Float64Array(n),
     rank: new Int32Array(n),
@@ -174,7 +215,7 @@ function merged(old: Hits, added: Hits, here: (shape: number) => boolean): Hits 
   let p = 0;
   let q = 0;
   for (let at = 0; at < n;) {
-    while (p < old.a.length && !here(old.shape[p] ?? 0)) {
+    while (p < old.a.length && !here(required(old.other[p]))) {
       p++;
     }
     const fromOld =
@@ -182,7 +223,7 @@ function merged(old: Hits, added: Hits, here: (shape: number) => boolean): Hits 
     const from = fromOld ? old : added;
     const h = fromOld ? p++ : q++;
     out.a[at] = from.a[h] ?? 0;
-    out.shape[at] = from.shape[h] ?? 0;
+    out.other.push(required(from.other[h]));
     out.d[at] = from.d[h] ?? 0;
     out.t[at] = from.t[h] ?? 0;
     out.rank[at] = from.rank[h] ?? 0;
@@ -192,90 +233,144 @@ function merged(old: Hits, added: Hits, here: (shape: number) => boolean): Hits 
 }
 
 /**
- * The search kept between layouts: each road shape seen, as its pavement and room and its
- * samples (x, y, s), and what each road shape found beside it last time. A road whose shape is
- * unchanged, with no shape come or gone within reach of it, finds the same again, so only roads
- * near a change are searched.
+ * The search kept between checks: each road's line, by its samples; the lines of the last check,
+ * filed by grid cell; and the corner and reach their hits were found with. A line unchanged, with
+ * no line come or gone within reach of it, finds the same again, so only roads near a change are
+ * searched. Only the last check's lines are held.
  */
 export interface SpacingMemo {
-  buckets: Map<number, number[]>;
-  shapes: Float64Array[];
-  found: Map<number, Hits>;
-  /** What the check looks at on each road, by its samples. */
-  coarse: WeakMap<readonly Station[], Coarse>;
-  /** The grid and reach the hits were found with. */
+  round: number;
+  lines: WeakMap<readonly Station[], Line>;
+  current: Line[];
+  grid: Map<number, Line[]>;
   key: string;
-  /** Counts the times the shapes were forgotten, which renumbers them. */
-  generation: number;
+  stamp: number;
+  /** The nodes at the ends of each road in the last check, and how often they changed. */
+  ends: Int32Array;
+  joins: number;
 }
 
 export function spacingMemo(): SpacingMemo {
   return {
-    buckets: new Map(),
-    shapes: [],
-    found: new Map(),
-    coarse: new WeakMap(),
+    round: 0,
+    lines: new WeakMap(),
+    current: [],
+    grid: new Map(),
     key: '',
-    generation: 0,
+    stamp: 0,
+    ends: new Int32Array(0),
+    joins: 0,
   };
 }
 
-const bits = new Float64Array(1);
-const words = new Uint32Array(bits.buffer);
-const mix = (h: number, v: number): number => {
-  bits[0] = v;
-  return Math.imul(Math.imul(h ^ (words[0] ?? 0), 0x01000193) ^ (words[1] ?? 0), 0x01000193);
-};
-
-/** A number for the road's shape: its pavement, room and samples from..to. Equal shapes share it. */
-function shapeOf(
-  memo: SpacingMemo,
-  reach: number,
-  room: number,
-  xs: Float64Array,
-  ys: Float64Array,
-  ss: Float64Array,
-  from: number,
-  to: number,
-): number {
-  let h = mix(mix(0x811c9dc5 ^ (to - from), reach), room);
-  for (let k = from; k < to; k++) {
-    h = mix(mix(mix(h, xs[k] ?? 0), ys[k] ?? 0), ss[k] ?? 0);
+function sameInts(p: Int32Array, q: Int32Array): boolean {
+  if (p.length !== q.length) return false;
+  for (let k = 0; k < p.length; k++) {
+    if (p[k] !== q[k]) return false;
   }
-  const bucket = memo.buckets.get(h) ?? [];
-  for (const id of bucket) {
-    const data = memo.shapes[id];
-    if (data?.length !== 2 + 3 * (to - from) || !Object.is(data[0], reach)) {
-      continue;
-    }
-    let same = Object.is(data[1], room);
-    for (let k = from, at = 2; same && k < to; k++, at += 3) {
-      same =
-        Object.is(data[at], xs[k]) &&
-        Object.is(data[at + 1], ys[k]) &&
-        Object.is(data[at + 2], ss[k]);
-    }
-    if (same) {
-      return id;
-    }
-  }
-  const data = new Float64Array(2 + 3 * (to - from));
-  data[0] = reach;
-  data[1] = room;
-  for (let k = from, at = 2; k < to; k++, at += 3) {
-    data[at] = xs[k] ?? 0;
-    data[at + 1] = ys[k] ?? 0;
-    data[at + 2] = ss[k] ?? 0;
-  }
-  const id = memo.shapes.length;
-  memo.shapes.push(data);
-  bucket.push(id);
-  memo.buckets.set(h, bucket);
-  return id;
+  return true;
 }
 
 /** How many of n samples the check looks at: every STEP-th, and the last. */
 const coarseCount = (n: number): number => (n <= 0 ? 0 : Math.ceil((n - 1) / STEP) + 1);
+
+function makeLine(
+  ends: readonly BendEnd[],
+  own: readonly Station[],
+  type: RoadType,
+  halves: Map<readonly Station[], Station[][]>,
+): Line {
+  let line: readonly { p: Point; s: number }[] = own;
+  for (const { rows, side, start, seam } of ends) {
+    let both = halves.get(rows);
+    if (both === undefined) {
+      both = [halfOf(rows, 0), halfOf(rows, 1)];
+      halves.set(rows, both);
+    }
+    line = bent(line, both[side] ?? [], start, seam);
+  }
+  const n = coarseCount(line.length);
+  const xs = new Float64Array(n);
+  const ys = new Float64Array(n);
+  const ss = new Float64Array(n);
+  for (let index = 0, k = 0; k < n; index = Math.min(index + STEP, line.length - 1), k++) {
+    const { p, s } = required(line[index]);
+    xs[k] = p.x;
+    ys[k] = p.y;
+    ss[k] = s;
+  }
+  // The box of the chord from each sample to the next, and of each run of BLOCK chords, to pass
+  // over a long road's far stretches at once.
+  const chords = Math.max(0, n - 1);
+  const cl = new Float64Array(chords);
+  const cr = new Float64Array(chords);
+  const cb = new Float64Array(chords);
+  const ct = new Float64Array(chords);
+  const blocks = (chords >> BLOCK_BITS) + 1;
+  const bl = new Float64Array(blocks).fill(Infinity);
+  const br = new Float64Array(blocks).fill(-Infinity);
+  const bb = new Float64Array(blocks).fill(Infinity);
+  const bt = new Float64Array(blocks).fill(-Infinity);
+  for (let k = 0; k < chords; k++) {
+    cl[k] = Math.min(xs[k] ?? 0, xs[k + 1] ?? 0);
+    cr[k] = Math.max(xs[k] ?? 0, xs[k + 1] ?? 0);
+    cb[k] = Math.min(ys[k] ?? 0, ys[k + 1] ?? 0);
+    ct[k] = Math.max(ys[k] ?? 0, ys[k + 1] ?? 0);
+    const block = k >> BLOCK_BITS;
+    bl[block] = Math.min(bl[block] ?? 0, cl[k] ?? 0);
+    br[block] = Math.max(br[block] ?? 0, cr[k] ?? 0);
+    bb[block] = Math.min(bb[block] ?? 0, cb[k] ?? 0);
+    bt[block] = Math.max(bt[block] ?? 0, ct[k] ?? 0);
+  }
+  let left = Infinity;
+  let right = -Infinity;
+  let bottom = Infinity;
+  let top = -Infinity;
+  for (let k = 0; k < n; k++) {
+    left = Math.min(left, xs[k] ?? 0);
+    right = Math.max(right, xs[k] ?? 0);
+    bottom = Math.min(bottom, ys[k] ?? 0);
+    top = Math.max(top, ys[k] ?? 0);
+  }
+  return {
+    ends,
+    xs,
+    ys,
+    ss,
+    cl,
+    cr,
+    cb,
+    ct,
+    bl,
+    br,
+    bb,
+    bt,
+    left,
+    right,
+    bottom,
+    top,
+    length: own.at(-1)?.s ?? 0,
+    reach: reach(type),
+    room: roomBeside(type),
+    round: 0,
+    road: -1,
+    whole: 0,
+    beside: 0,
+    seen: 0,
+    inGrid: false,
+    hits: undefined,
+    found: 0,
+  };
+}
+
+/** The grid cells a box covers, on a grid fixed in space so it can be kept between checks. */
+function cellsOf(l: number, r: number, b: number, t: number, visit: (cell: number) => void): void {
+  for (let cy = Math.floor(b / ROAD_CELL); cy <= Math.floor(t / ROAD_CELL); cy++) {
+    for (let cx = Math.floor(l / ROAD_CELL); cx <= Math.floor(r / ROAD_CELL); cx++) {
+      visit((cy + 32768) * 65536 + cx + 32768);
+    }
+  }
+}
 
 /**
  * Roads too close together: two roads that don't meet keep a building's depth between their
@@ -291,15 +386,7 @@ export function checkSpacing(
 ): void {
   const roads = graph.roads;
   const count = roads.length;
-  // Shapes of roads long gone pile up as a network is edited: once they far outnumber the roads,
-  // start again, which costs one search in full.
-  if (memo.shapes.length > 8 * count + 64) {
-    memo.buckets.clear();
-    memo.shapes = [];
-    memo.found = new Map();
-    memo.key = '';
-    memo.generation++;
-  }
+  const round = ++memo.round;
   // The bend ends on each road, in the order they round it off.
   const endsOf: BendEnd[][] = [];
   const halves = new Map<readonly Station[], Station[][]>();
@@ -317,340 +404,206 @@ export function checkSpacing(
         e.start === q[k].start &&
         Object.is(e.seam, q[k].seam),
     );
-  const coarse: Coarse[] = [];
-  const skip = new Uint8Array(count);
-  const reachOf = new Float64Array(count);
-  const roomOf = new Float64Array(count);
-  const lengths = new Float64Array(count);
-  const first = new Int32Array(count + 1);
+
+  // Each road's line. Two roads alike share their samples: the second gets a copy of its own,
+  // kept for this check only.
+  const lineOf: (Line | undefined)[] = [];
+  const current: Line[] = [];
   let maxReach = 0;
   let maxRoom = 0;
-  for (let id = 0; id < count; id++) {
-    const road = required(roads[id]);
-    const raised = (graph.nodes[road.a]?.h ?? 0) !== 0 || (graph.nodes[road.b]?.h ?? 0) !== 0;
-    skip[id] = road.type === 'rail' || raised ? 1 : 0;
-    reachOf[id] = reach(road.type);
-    roomOf[id] = roomBeside(road.type);
-    const own = samples[id] ?? [];
-    lengths[id] = own.at(-1)?.s ?? 0;
-    maxReach = Math.max(maxReach, reachOf[id] ?? 0);
-    maxRoom = Math.max(maxRoom, roomOf[id] ?? 0);
-    const ends = endsOf[id] ?? [];
-    let known = memo.coarse.get(own);
-    if (known === undefined || !same(known.ends, ends)) {
-      let line: readonly { p: Point; s: number }[] = own;
-      for (const { rows, side, start, seam } of ends) {
-        let both = halves.get(rows);
-        if (both === undefined) {
-          both = [halfOf(rows, 0), halfOf(rows, 1)];
-          halves.set(rows, both);
-        }
-        line = bent(line, both[side] ?? [], start, seam);
-      }
-      const data = new Float64Array(3 * coarseCount(line.length));
-      for (
-        let index = 0, at = 0;
-        at < data.length;
-        index = Math.min(index + STEP, line.length - 1)
-      ) {
-        const { p, s } = required(line[index]);
-        data[at++] = p.x;
-        data[at++] = p.y;
-        data[at++] = s;
-      }
-      known = { ends, data, reach: 0, room: 0, shape: -1, generation: memo.generation };
-      memo.coarse.set(own, known);
-    }
-    coarse[id] = known;
-    first[id + 1] = (first[id] ?? 0) + known.data.length / 3;
-  }
-  // Every STEP-th sample and the last, in flat arrays: where it is and how far along its road.
-  // Chords between them stand for the road, within a few centimetres on a bend.
-  const total = first[count] ?? 0;
-  if (total === 0) {
-    return;
-  }
-  const xs = new Float64Array(total);
-  const ys = new Float64Array(total);
-  const ss = new Float64Array(total);
   let minX = Infinity;
   let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
   for (let id = 0; id < count; id++) {
-    const data = required(coarse[id]).data;
-    for (let k = first[id] ?? 0, at = 0; at < data.length; k++, at += 3) {
-      const x = data[at] ?? 0;
-      const y = data[at + 1] ?? 0;
-      xs[k] = x;
-      ys[k] = y;
-      ss[k] = data[at + 2] ?? 0;
-      minX = Math.min(minX, x);
-      minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x);
-      maxY = Math.max(maxY, y);
+    const road = required(roads[id]);
+    const own = samples[id] ?? [];
+    const ends = endsOf[id] ?? [];
+    let line = memo.lines.get(own);
+    if (
+      line?.reach !== reach(road.type) ||
+      line.room !== roomBeside(road.type) ||
+      !same(line.ends, ends)
+    ) {
+      line = makeLine(ends, own, road.type, halves);
+      memo.lines.set(own, line);
     }
-  }
-  // The box of the chord from each sample to the next.
-  const cl = new Float64Array(total);
-  const cr = new Float64Array(total);
-  const cb = new Float64Array(total);
-  const ct = new Float64Array(total);
-  for (let k = 0; k + 1 < total; k++) {
-    cl[k] = Math.min(xs[k] ?? 0, xs[k + 1] ?? 0);
-    cr[k] = Math.max(xs[k] ?? 0, xs[k + 1] ?? 0);
-    cb[k] = Math.min(ys[k] ?? 0, ys[k + 1] ?? 0);
-    ct[k] = Math.max(ys[k] ?? 0, ys[k + 1] ?? 0);
-  }
-  // The box of each run of BLOCK chords, to pass over a long road's far stretches at once.
-  const blocks = (total >> BLOCK_BITS) + 1;
-  const bl = new Float64Array(blocks).fill(Infinity);
-  const br = new Float64Array(blocks).fill(-Infinity);
-  const bb = new Float64Array(blocks).fill(Infinity);
-  const bt = new Float64Array(blocks).fill(-Infinity);
-  for (let k = 0; k + 1 < total; k++) {
-    const block = k >> BLOCK_BITS;
-    bl[block] = Math.min(bl[block] ?? 0, cl[k] ?? 0);
-    br[block] = Math.max(br[block] ?? 0, cr[k] ?? 0);
-    bb[block] = Math.min(bb[block] ?? 0, cb[k] ?? 0);
-    bt[block] = Math.max(bt[block] ?? 0, ct[k] ?? 0);
-  }
-  /** True when no chord of k's block comes within reach of (x, y). */
-  const blockOut = (k: number, x: number, y: number, reach: number): boolean => {
-    const block = k >> BLOCK_BITS;
-    return (
-      x - (br[block] ?? 0) >= reach ||
-      (bl[block] ?? 0) - x >= reach ||
-      y - (bt[block] ?? 0) >= reach ||
-      (bb[block] ?? 0) - y >= reach
-    );
-  };
-  const blockEnd = (k: number): number => (((k >> BLOCK_BITS) + 1) << BLOCK_BITS) - 1;
-
-  // Each road's shape, and the road with each shape now. Two roads alike can't be told apart:
-  // then each counts as its own shape, and nothing is kept for next time.
-  const shape = new Int32Array(count).fill(-1);
-  const roadOf = new Map<number, number>();
-  let alike = false;
-  for (let id = 0; id < count && !alike; id++) {
-    if (skip[id] === 0) {
-      const known = required(coarse[id]);
-      if (
-        known.shape < 0 ||
-        known.generation !== memo.generation ||
-        known.reach !== reachOf[id] ||
-        known.room !== roomOf[id]
-      ) {
-        known.generation = memo.generation;
-        known.reach = reachOf[id] ?? 0;
-        known.room = roomOf[id] ?? 0;
-        known.shape = shapeOf(
-          memo,
-          known.reach,
-          known.room,
-          xs,
-          ys,
-          ss,
-          first[id] ?? 0,
-          first[id + 1] ?? 0,
-        );
-      }
-      const own = known.shape;
-      alike = roadOf.has(own);
-      shape[id] = own;
-      roadOf.set(own, id);
+    // Railways and raised roads aren't checked, but still set the scan's corner and reach.
+    maxReach = Math.max(maxReach, line.reach);
+    maxRoom = Math.max(maxRoom, line.room);
+    if (line.xs.length > 0) {
+      minX = Math.min(minX, line.left);
+      minY = Math.min(minY, line.bottom);
     }
-  }
-  if (alike) {
-    roadOf.clear();
-    for (let id = 0; id < count; id++) {
-      if (skip[id] === 0) {
-        shape[id] = -1 - id;
-        roadOf.set(-1 - id, id);
-      }
+    const raised = (graph.nodes[road.a]?.h ?? 0) !== 0 || (graph.nodes[road.b]?.h ?? 0) !== 0;
+    if (road.type === 'rail' || raised) {
+      lineOf.push(undefined);
+      continue;
     }
+    if (line.round === round) {
+      line = { ...line, round: 0, inGrid: false, hits: undefined, found: 0 };
+    }
+    line.round = round;
+    line.road = id;
+    lineOf.push(line);
+    current.push(line);
   }
   const key = `${String(minX)},${String(minY)},${String(maxReach)},${String(maxRoom)}`;
-  const kept = !alike && key === memo.key ? memo.found : new Map<number, Hits>();
+  const keep = key === memo.key;
+  memo.key = key;
 
-  // Each road's box, and the roads by grid cell (counting sort).
-  const left = new Float64Array(count);
-  const right = new Float64Array(count);
-  const bottom = new Float64Array(count);
-  const top = new Float64Array(count);
-  const cols = Math.floor((maxX - minX) / ROAD_CELL) + 1;
-  const rowsOfGrid = Math.floor((maxY - minY) / ROAD_CELL) + 1;
-  const cellX = (x: number): number =>
-    Math.max(0, Math.min(cols - 1, Math.floor((x - minX) / ROAD_CELL)));
-  const cellY = (y: number): number =>
-    Math.max(0, Math.min(rowsOfGrid - 1, Math.floor((y - minY) / ROAD_CELL)));
-  const start = new Int32Array(cols * rowsOfGrid + 1);
-  const cells = (
-    l: number,
-    r: number,
-    b: number,
-    t: number,
-    visit: (cell: number) => void,
-  ): void => {
-    for (let cy = cellY(b); cy <= cellY(t); cy++) {
-      for (let cx = cellX(l); cx <= cellX(r); cx++) {
-        visit(cy * cols + cx);
-      }
-    }
-  };
-  for (let id = 0; id < count; id++) {
-    let l = Infinity;
-    let r = -Infinity;
-    let b = Infinity;
-    let t = -Infinity;
-    for (let k = first[id] ?? 0; k < (first[id + 1] ?? 0); k++) {
-      l = Math.min(l, xs[k] ?? 0);
-      r = Math.max(r, xs[k] ?? 0);
-      b = Math.min(b, ys[k] ?? 0);
-      t = Math.max(t, ys[k] ?? 0);
-    }
-    left[id] = l;
-    right[id] = r;
-    bottom[id] = b;
-    top[id] = t;
-    if (skip[id] === 0 && l <= r) {
-      cells(l, r, b, t, (cell) => {
-        start[cell + 1] = (start[cell + 1] ?? 0) + 1;
+  // The lines of the last check that are gone drop out of the grid, and the new ones go in.
+  const grid = memo.grid;
+  const gone: Line[] = [];
+  for (const line of memo.current) {
+    if (line.round === round) continue;
+    gone.push(line);
+    line.hits = undefined;
+    if (line.inGrid) {
+      line.inGrid = false;
+      cellsOf(line.left, line.right, line.bottom, line.top, (cell) => {
+        const list = grid.get(cell);
+        if (list === undefined) return;
+        const at = list.indexOf(line);
+        if (at >= 0) list.splice(at, 1);
+        if (list.length === 0) grid.delete(cell);
       });
     }
   }
-  for (let c = 0; c < cols * rowsOfGrid; c++) {
-    start[c + 1] = (start[c + 1] ?? 0) + (start[c] ?? 0);
+  for (const line of current) {
+    if (line.inGrid || line.xs.length === 0) continue;
+    line.inGrid = true;
+    cellsOf(line.left, line.right, line.bottom, line.top, (cell) => {
+      const list = grid.get(cell);
+      if (list === undefined) grid.set(cell, [line]);
+      else list.push(line);
+    });
   }
-  const fill = start.slice(0, -1);
-  const inCell = new Int32Array(start[cols * rowsOfGrid] ?? 0);
-  for (let id = 0; id < count; id++) {
-    if (skip[id] === 0 && (left[id] ?? 0) <= (right[id] ?? 0)) {
-      cells(left[id] ?? 0, right[id] ?? 0, bottom[id] ?? 0, top[id] ?? 0, (cell) => {
-        const at = fill[cell] ?? 0;
-        inCell[at] = id;
-        fill[cell] = at + 1;
-      });
-    }
-  }
-  /** Each road whose box comes within pad of the box l..r, b..t. */
-  const roadsNear = (
+  memo.current = current;
+  let stamp = 0;
+  /** Each line whose box comes within pad of the box l..r, b..t. */
+  const linesNear = (
     l: number,
     r: number,
     b: number,
     t: number,
     pad: number,
-    visit: (j: number) => void,
+    visit: (line: Line) => void,
   ): void => {
-    cells(l - pad, r + pad, b - pad, t + pad, (cell) => {
-      for (let c = start[cell] ?? 0; c < (start[cell + 1] ?? 0); c++) {
-        const j = inCell[c] ?? 0;
+    stamp = ++memo.stamp;
+    cellsOf(l - pad, r + pad, b - pad, t + pad, (cell) => {
+      for (const line of grid.get(cell) ?? []) {
         if (
-          (left[j] ?? 0) - r <= pad &&
-          l - (right[j] ?? 0) <= pad &&
-          (bottom[j] ?? 0) - t <= pad &&
-          b - (top[j] ?? 0) <= pad
+          line.left - r <= pad &&
+          l - line.right <= pad &&
+          line.bottom - t <= pad &&
+          b - line.top <= pad
         ) {
-          visit(j);
+          visit(line);
         }
       }
     });
   };
-
-  // Searched in full: roads of a new shape. Searched again beside those: roads within reach of
-  // one. What a road found beside a road now gone is dropped.
-  const roadAt = new Int32Array(memo.shapes.length).fill(-1);
-  for (const [own, id] of roadOf) {
-    if (own >= 0) {
-      roadAt[own] = id;
-    }
-  }
-  const isNew = new Uint8Array(count);
-  const beside = new Uint8Array(count);
-  const reachAll = 2 * maxReach + maxRoom;
-  const mark = (j: number): void => {
-    beside[j] = 1;
+  // A line in several cells is visited once per call.
+  const once = (visit: (line: Line) => void) => (line: Line) => {
+    if (line.seen === stamp) return;
+    line.seen = stamp;
+    visit(line);
   };
-  for (let id = 0; id < count; id++) {
-    if (skip[id] === 0 && !kept.has(shape[id] ?? 0)) {
-      isNew[id] = 1;
-      roadsNear(left[id] ?? 0, right[id] ?? 0, bottom[id] ?? 0, top[id] ?? 0, reachAll, mark);
+
+  // Searched in full: lines with nothing found last time. Searched again beside those: lines
+  // within reach of one. What a line found beside a line now gone is dropped.
+  const reachAll = 2 * maxReach + maxRoom;
+  const whole: Line[] = [];
+  for (const line of current) {
+    if (!keep || line.found !== round - 1 || line.hits === undefined) {
+      whole.push(line);
     }
   }
+  const besides = new Set<Line>();
+  for (const line of [...whole, ...gone]) {
+    linesNear(
+      line.left,
+      line.right,
+      line.bottom,
+      line.top,
+      reachAll,
+      once((other) => besides.add(other)),
+    );
+  }
+  for (const line of whole) line.whole = round;
+  for (const line of besides) line.beside = round;
 
   const orderX = (x: number): number => Math.floor((x - minX) / CELL);
   const orderY = (y: number): number => Math.floor((y - minY) / CELL);
-  const stamp = new Int32Array(count).fill(-1);
-  const near: number[] = [];
-  const keep = new Map<number, Hits>();
-  const found: Hits[] = [];
-  for (let i = 0; i < count; i++) {
-    if (skip[i] === 1) {
+  const near: Line[] = [];
+  for (const line of current) {
+    const all = line.whole === round;
+    const old = all ? NONE : (line.hits ?? NONE);
+    line.found = round;
+    if (!all && line.beside !== round) {
       continue;
     }
-    const whole = isNew[i] === 1;
-    const old = whole ? NONE : (kept.get(shape[i] ?? 0) ?? NONE);
-    let stale = false;
-    for (let h = 0; h < old.shape.length && !stale; h++) {
-      stale = (roadAt[old.shape[h] ?? 0] ?? -1) < 0;
-    }
-    if (!whole && beside[i] === 0 && !stale) {
-      keep.set(shape[i] ?? 0, old);
-      found[i] = old;
-      continue;
-    }
-    const reachI = reachOf[i] ?? 0;
-    const roomI = roomOf[i] ?? 0;
+    const reachI = line.reach;
+    const roomI = line.room;
     // No road can break the rule beside this one from farther than this.
     const far = reachI + maxReach + maxRoom;
     near.length = 0;
-    if (whole || beside[i] === 1) {
-      roadsNear(left[i] ?? 0, right[i] ?? 0, bottom[i] ?? 0, top[i] ?? 0, far, (j) => {
-        if (j !== i && stamp[j] !== i && (whole || isNew[j] === 1)) {
-          stamp[j] = i;
-          near.push(j);
-        }
-      });
-    }
+    linesNear(
+      line.left,
+      line.right,
+      line.bottom,
+      line.top,
+      far,
+      once((other) => {
+        if (other !== line && (all || other.whole === round)) near.push(other);
+      }),
+    );
     const hitA: number[] = [];
-    const hitShape: number[] = [];
+    const hitOther: Line[] = [];
     const hitD: number[] = [];
     const hitT: number[] = [];
     const hitRank: number[] = [];
-    for (let a = first[i] ?? 0; a < (first[i + 1] ?? 0); a++) {
+    const { xs, ys } = line;
+    for (let a = 0; a < xs.length; a++) {
       const px = xs[a] ?? 0;
       const py = ys[a] ?? 0;
       const ox = orderX(px);
       const oy = orderY(py);
-      // The first of the nine cells round the sample, row by row, that holds chord k of road j,
-      // then k along j: where the scan met it.
-      const rankOf = (k: number, from: number): number => {
-        const x = Math.max(orderX(cl[k] ?? 0), ox - 1);
-        const y = Math.max(orderY(cb[k] ?? 0), oy - 1);
-        return ((y - oy + 1) * 3 + x - ox + 1) * RANKS + k - from;
-      };
       for (const j of near) {
         // Past this the pair keeps its room; a little over, so the rule itself decides.
-        const limit = (reachI + (reachOf[j] ?? 0) + Math.max(roomI, roomOf[j] ?? 0)) * (1 + 1e-9);
+        const limit = (reachI + j.reach + Math.max(roomI, j.room)) * (1 + 1e-9);
         if (
-          px - (right[j] ?? 0) >= limit ||
-          (left[j] ?? 0) - px >= limit ||
-          py - (top[j] ?? 0) >= limit ||
-          (bottom[j] ?? 0) - py >= limit
+          px - j.right >= limit ||
+          j.left - px >= limit ||
+          py - j.top >= limit ||
+          j.bottom - py >= limit
         ) {
           continue;
         }
-        const from = first[j] ?? 0;
-        const to = (first[j + 1] ?? 0) - 1;
+        const { cl, cr, cb, ct, bl, br, bb, bt } = j;
+        // The first of the nine cells round the sample, row by row, that holds chord k of j,
+        // then k along j: where the scan met it.
+        const rankOf = (k: number): number => {
+          const x = Math.max(orderX(cl[k] ?? 0), ox - 1);
+          const y = Math.max(orderY(cb[k] ?? 0), oy - 1);
+          return ((y - oy + 1) * 3 + x - ox + 1) * RANKS + k;
+        };
         let bestD = Infinity;
         let bestT = 0;
         let bestRank = Infinity;
-        // Where the scan first came within reach of j: the old order pairs are reported in.
+        // Where the scan first came within reach of j: the order pairs are reported in.
         let firstRank = Infinity;
-        for (let k = from; k < to; k++) {
-          if ((k === from || (k & ((1 << BLOCK_BITS) - 1)) === 0) && blockOut(k, px, py, far)) {
-            k = blockEnd(k);
-            continue;
+        for (let k = 0; k < cl.length; k++) {
+          if ((k & ((1 << BLOCK_BITS) - 1)) === 0) {
+            const block = k >> BLOCK_BITS;
+            if (
+              px - (br[block] ?? 0) >= far ||
+              (bl[block] ?? 0) - px >= far ||
+              py - (bt[block] ?? 0) >= far ||
+              (bb[block] ?? 0) - py >= far
+            ) {
+              k += (1 << BLOCK_BITS) - 1;
+              continue;
+            }
           }
           if (
             px - (cr[k] ?? 0) >= far ||
@@ -660,10 +613,10 @@ export function checkSpacing(
           ) {
             continue;
           }
-          const ax = xs[k] ?? 0;
-          const ay = ys[k] ?? 0;
-          const abx = (xs[k + 1] ?? 0) - ax;
-          const aby = (ys[k + 1] ?? 0) - ay;
+          const ax = j.xs[k] ?? 0;
+          const ay = j.ys[k] ?? 0;
+          const abx = (j.xs[k + 1] ?? 0) - ax;
+          const aby = (j.ys[k + 1] ?? 0) - ay;
           const l2 = abx * abx + aby * aby;
           const u = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / l2)) : 0;
           const dx = ax + abx * u - px;
@@ -676,27 +629,27 @@ export function checkSpacing(
           const most = Math.min(limit, far, bestD);
           const sure = dd < far * far * (1 - 1e-9);
           if (sure && dd > most * most * (1 + 1e-9)) {
-            firstRank = Math.min(firstRank, rankOf(k, from));
+            firstRank = Math.min(firstRank, rankOf(k));
             continue;
           }
           const d = Math.hypot(dx, dy);
           if (d >= far) {
             continue;
           }
-          const rank = rankOf(k, from);
+          const rank = rankOf(k);
           firstRank = Math.min(firstRank, rank);
           // Of two equally near, the one the scan met first.
           if (d < limit && (d < bestD || (d === bestD && rank < bestRank))) {
             bestD = d;
             bestRank = rank;
-            bestT = (ss[k] ?? 0) + ((ss[k + 1] ?? 0) - (ss[k] ?? 0)) * u;
+            bestT = (j.ss[k] ?? 0) + ((j.ss[k + 1] ?? 0) - (j.ss[k] ?? 0)) * u;
           }
         }
         if (bestRank === Infinity) {
           continue;
         }
-        hitA.push(a - (first[i] ?? 0));
-        hitShape.push(shape[j] ?? 0);
+        hitA.push(a);
+        hitOther.push(j);
         hitD.push(bestD);
         hitT.push(bestT);
         hitRank.push(firstRank);
@@ -704,25 +657,75 @@ export function checkSpacing(
     }
     const added: Hits = {
       a: Int32Array.from(hitA),
-      shape: Int32Array.from(hitShape),
+      other: hitOther,
       d: Float64Array.from(hitD),
       t: Float64Array.from(hitT),
       rank: Int32Array.from(hitRank),
     };
-    const hits = whole ? added : merged(old, added, (other) => (roadAt[other] ?? -1) >= 0);
-    keep.set(shape[i] ?? 0, hits);
-    found[i] = hits;
+    line.hits = all ? added : merged(old, added, round);
   }
-  memo.found = alike ? new Map<number, Hits>() : keep;
-  memo.key = alike ? '' : key;
 
-  const neighbours = graph.nodes.map((): number[] => []);
-  for (const road of roads) {
-    neighbours[road.a]?.push(road.b);
-    neighbours[road.b]?.push(road.a);
+  // Which nodes are joined, only worked out when some pair is too close.
+  let neighbours: number[][] | undefined;
+  const joined = (n: number, m: number): boolean => {
+    if (neighbours === undefined) {
+      const list = graph.nodes.map((): number[] => []);
+      for (const road of roads) {
+        list[road.a]?.push(road.b);
+        list[road.b]?.push(road.a);
+      }
+      neighbours = list;
+    }
+    return neighbours[n]?.includes(m) === true;
+  };
+  // Reports hold while every road joins the same nodes.
+  const ends = new Int32Array(2 * count);
+  roads.forEach(({ a, b }, id) => {
+    ends[2 * id] = a;
+    ends[2 * id + 1] = b;
+  });
+  if (!sameInts(ends, memo.ends)) {
+    memo.joins++;
   }
-  const endA = Int32Array.from(roads, (road) => road.a);
-  const endB = Int32Array.from(roads, (road) => road.b);
+  memo.ends = ends;
+  const reportOf = (line: Line, hits: Hits, ia: number, ib: number): Report => {
+    if (hits.report?.joins === memo.joins) {
+      return hits.report;
+    }
+    const length = line.length;
+    const open: number[] = [];
+    for (let h = 0; h < hits.a.length; h++) {
+      const other = required(hits.other[h]);
+      const j = other.road;
+      const room = Math.max(line.room, other.room);
+      const span = line.reach + other.reach;
+      if ((hits.d[h] ?? 0) - span >= room) {
+        continue;
+      }
+      // How far this sample is from each end of its road, and the nearest point from each end
+      // of the other: a junction may be tight close to itself.
+      const s = line.ss[hits.a[h] ?? 0] ?? 0;
+      const t = hits.t[h] ?? 0;
+      const { a: ja, b: jb } = required(roads[j]);
+      let close = false;
+      for (let e = 0; e < 2; e++) {
+        const n = e === 0 ? ia : ib;
+        const from = e === 0 ? s : length - s;
+        if (n === ja || n === jb) {
+          close ||= from < OPENING * (span + room);
+          continue;
+        }
+        close ||=
+          (from < span + room && t < span + room && joined(n, ja)) ||
+          (from < span + room && other.length - t < span + room && joined(n, jb));
+      }
+      if (!close) {
+        open.push(h);
+      }
+    }
+    hits.report = { joins: memo.joins, open: Int32Array.from(open) };
+    return hits.report;
+  };
   const worst = new Map<number, Closest>();
   const fresh: { j: number; rank: number; pair: number; closest: Closest }[] = [];
   // Pairs new at a sample are reported in the order the scan round it came within reach of each.
@@ -739,17 +742,15 @@ export function checkSpacing(
     fresh.length = 0;
   };
   for (let i = 0; i < count; i++) {
-    const hits = found[i];
-    if (hits === undefined || hits.a.length === 0) {
+    const line = lineOf[i];
+    const hits = line?.hits;
+    if (line === undefined || hits === undefined || hits.a.length === 0) {
       continue;
     }
-    const ia = endA[i] ?? 0;
-    const ib = endB[i] ?? 0;
-    const length = lengths[i] ?? 0;
-    const reachI = reachOf[i] ?? 0;
-    const roomI = roomOf[i] ?? 0;
+    const { a: ia, b: ib } = required(roads[i]);
+    const report = reportOf(line, hits, ia, ib);
     let at = -1;
-    for (let h = 0; h < hits.a.length; h++) {
+    for (const h of report.open) {
       const a = hits.a[h] ?? 0;
       if (a !== at) {
         if (fresh.length > 0) {
@@ -757,46 +758,19 @@ export function checkSpacing(
         }
         at = a;
       }
-      const other = hits.shape[h] ?? 0;
-      const j = other < 0 ? -1 - other : (roadAt[other] ?? -1);
-      const room = Math.max(roomI, roomOf[j] ?? 0);
-      const span = reachI + (reachOf[j] ?? 0);
-      const gap = (hits.d[h] ?? 0) - span;
-      if (gap >= room) {
-        continue;
-      }
-      // How far this sample is from each end of its road, and the nearest point from each end
-      // of the other: a junction may be tight close to itself.
-      const s = ss[(first[i] ?? 0) + a] ?? 0;
-      const t = hits.t[h] ?? 0;
-      const ja = endA[j] ?? 0;
-      const jb = endB[j] ?? 0;
-      const otherLength = lengths[j] ?? 0;
-      let shared = -1;
-      let close = false;
-      for (let e = 0; e < 2; e++) {
-        const n = e === 0 ? ia : ib;
-        const from = e === 0 ? s : length - s;
-        if (n === ja || n === jb) {
-          shared = n;
-          close ||= from < OPENING * (span + room);
-          continue;
-        }
-        close ||=
-          (from < span + room && t < span + room && neighbours[n]?.includes(ja) === true) ||
-          (from < span + room &&
-            otherLength - t < span + room &&
-            neighbours[n]?.includes(jb) === true);
-      }
-      if (close) {
-        continue;
-      }
+      const other = required(hits.other[h]);
+      const j = other.road;
+      const room = Math.max(line.room, other.room);
+      const gap = (hits.d[h] ?? 0) - line.reach - other.reach;
+      const { a: ja, b: jb } = required(roads[j]);
+      const shared = ia === ja || ia === jb ? ia : -1;
+      const node = ib === ja || ib === jb ? ib : shared;
       const pair = Math.min(i, j) * count + Math.max(i, j);
       const seen = worst.get(pair);
       if (seen === undefined) {
-        fresh.push({ j, rank: hits.rank[h] ?? 0, pair, closest: { gap, room, node: shared } });
+        fresh.push({ j, rank: hits.rank[h] ?? 0, pair, closest: { gap, room, node } });
       } else if (gap < seen.gap) {
-        worst.set(pair, { gap, room, node: shared });
+        worst.set(pair, { gap, room, node });
       }
     }
     flush();

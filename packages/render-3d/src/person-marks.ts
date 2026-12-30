@@ -24,6 +24,14 @@ const BEAM_HEIGHT = 260;
 const BEAM_RADIUS = 1.6;
 /** Camera metres per metre of growth: far off, the beams widen so they still read zoomed out. */
 const BEAM_REACH = 500;
+/**
+ * The beam over the person is faint up close, so it doesn't hide them:
+ * BEAM_NEAR of its brightness with the camera BEAM_CLOSE metres off or
+ * nearer, full from BEAM_CLEAR on.
+ */
+const BEAM_NEAR = 0.15;
+const BEAM_CLOSE = 60;
+const BEAM_CLEAR = 250;
 
 /**
  * What PersonMarks shows, lots by index: the citizen (drawn in neon by
@@ -57,12 +65,14 @@ export class PersonMarks {
   private readonly beams: Mesh[];
   /** Lot + 1 lit in each colour; -1 is none. */
   private readonly lit = [uniform(-1), uniform(-1), uniform(-1)];
+  /** Each beam's brightness, 0 to 1: the person's fades up close. */
+  private readonly strength = [uniform(1), uniform(1), uniform(1)];
 
   constructor(city: City, materials: Readonly<Record<MaterialName, AssetMaterial>>) {
     this.city = city;
     this.root.name = 'person-marks';
-    this.beams = [DEST_COLOUR, PLACE_COLOUR, HERE_COLOUR].map((colour) => {
-      const beam = new Mesh(beamGeometry(), beamMaterial(colour));
+    this.beams = [DEST_COLOUR, PLACE_COLOUR, HERE_COLOUR].map((colour, k) => {
+      const beam = new Mesh(beamGeometry(), beamMaterial(colour, this.strength[k] ?? float(1)));
       beam.name = 'person-beam';
       beam.renderOrder = 11;
       beam.visible = false;
@@ -108,7 +118,13 @@ export class PersonMarks {
       const at = k === 2 ? state.at : lot === undefined ? undefined : lotMiddle(this.city, lot);
       beam.visible = at !== undefined;
       if (at !== undefined) {
-        const r = Math.max(1, far(at[0], at[1], at[2]) / BEAM_REACH);
+        const d = far(at[0], at[1], at[2]);
+        const r = Math.max(1, d / BEAM_REACH);
+        const strength = this.strength[k];
+        if (k === 2 && strength !== undefined) {
+          const t = Math.min(1, Math.max(0, (d - BEAM_CLOSE) / (BEAM_CLEAR - BEAM_CLOSE)));
+          strength.value = BEAM_NEAR + (1 - BEAM_NEAR) * t * t * (3 - 2 * t);
+        }
         beam.position.set(at[0], at[1], at[2]);
         beam.scale.set(r, r, 1);
       }
@@ -153,7 +169,7 @@ function beamGeometry(): CylinderGeometry {
 }
 
 /** Bright at the foot, fading out to the top. */
-function beamMaterial(colour: number): MeshBasicNodeMaterial {
+function beamMaterial(colour: number, strength: Node<'float'>): MeshBasicNodeMaterial {
   const c = new Color(colour);
   const material = new MeshBasicNodeMaterial({
     transparent: true,
@@ -163,6 +179,6 @@ function beamMaterial(colour: number): MeshBasicNodeMaterial {
   });
   material.colorNode = vec3(c.r, c.g, c.b).mul(2);
   // rotateX(+90°) turns the cylinder's top (uv y = 1) to +z.
-  material.opacityNode = float(1).sub(uv().y).pow(1.5).mul(0.85);
+  material.opacityNode = float(1).sub(uv().y).pow(1.5).mul(0.85).mul(strength);
   return material;
 }

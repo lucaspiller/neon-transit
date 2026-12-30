@@ -63,6 +63,8 @@ export const CitizenFlag = {
   frontDoor: 64,
   /** Driving, on foot so far: walking the pavement in front of the lot to the car at its end. */
   toCar: 128,
+  /** The door leg runs between the lot and a car in a kerb space (`space`), not a node. */
+  byCar: 256,
 } as const;
 
 /**
@@ -100,7 +102,7 @@ export const CITIZEN_FIELDS = {
   /** A Mode for the current trip. */
   mode: Uint8Array,
   /** CitizenFlag bits. */
-  flags: Uint8Array,
+  flags: Uint16Array,
   /** Street node they stand at when not on a segment. */
   node: Int32Array,
   /** Directed edge they're on, or -1. */
@@ -139,6 +141,15 @@ export const CITIZEN_FIELDS = {
   line: Int32Array,
   alight: Int32Array,
   bus: Int32Array,
+  /**
+   * Driving: the kerb parking space (see parking.ts) they walk to the car in,
+   * sit in it at, or are pulling in to, plus one; 0 for none.
+   */
+  space: Int32Array,
+  /** Driving: metres into the lane they pull in to the kerb at (a space, or a driveway with `space` 0); 0 for not. */
+  goal: Float32Array,
+  /** Driving: how far over to the kerb they are, 0 in the lane to 1 pulled in. */
+  park: Float32Array,
 } as const;
 
 type FieldName = keyof typeof CITIZEN_FIELDS;

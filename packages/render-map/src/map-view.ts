@@ -127,7 +127,7 @@ export interface MapSimState extends MapTransitState {
   /** Positions in metres; the first agentCount entries are drawn. */
   readonly agentX: Float32Array;
   readonly agentY: Float32Array;
-  /** The sim's AgentKind: 1 walker, 2 car, 3 car held at a full street, 4 waiting at a stop. */
+  /** The sim's AgentKind: 1 walker, 2 car, 3 car held at a full street, 4 waiting at a stop, 5 parked car. */
   readonly agentKind: Uint8Array;
   /** Per street edge: vehicles over capacity in the fuller direction, 0 to 1; -1 when closed. */
   readonly edgeLoad: Float32Array;
@@ -1197,7 +1197,7 @@ function createLabels(canvas: HTMLCanvasElement, city: City): Labels {
 
 /**
  * Everyone moving, one point each: walkers small and pale, cars larger and
- * amber, cars held at a full street red. Points grow a little as you zoom
+ * amber, cars held at a full street red, parked cars dim amber. Points grow a little as you zoom
  * in, so a car reads as a car up close and the crowd as a glow far out.
  */
 function createAgents(): {
@@ -1223,23 +1223,27 @@ function createAgents(): {
       uniform vec3 walker, car, stuck;
       attribute float kind;
       varying vec3 vColor;
+      varying float vBright;
       void main() {
         // Walkers, and people waiting at a stop (kind 4).
-        bool isWalker = kind < 1.5 || kind > 3.5;
+        bool isWalker = kind < 1.5 || (kind > 3.5 && kind < 4.5);
         // Metres across: a person, a car; never smaller than a few pixels.
         float metres = isWalker ? 2.0 : 5.0;
         float floorPx = isWalker ? 2.0 : 3.5;
         gl_PointSize = max(metres / metresPerPixel, floorPx) * pixelRatio;
-        vColor = isWalker ? walker : (kind < 2.5 ? car : stuck);
+        vColor = isWalker ? walker : (kind < 2.5 || kind > 4.5 ? car : stuck);
+        // Parked cars (kind 5) dim, so the moving traffic still reads.
+        vBright = kind > 4.5 ? 0.3 : 1.0;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
       varying vec3 vColor;
+      varying float vBright;
       void main() {
         float r = length(gl_PointCoord - 0.5) * 2.0;
         if (r > 1.0) discard;
         vec3 c = mix(vec3(1.0), vColor, smoothstep(0.0, 0.5, r));
-        gl_FragColor = vec4(c, 1.0 - smoothstep(0.6, 1.0, r));
+        gl_FragColor = vec4(c * vBright, 1.0 - smoothstep(0.6, 1.0, r));
       }`,
     transparent: true,
     depthTest: false,

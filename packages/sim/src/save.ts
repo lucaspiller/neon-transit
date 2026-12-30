@@ -10,7 +10,7 @@ import { DEFAULT_PROFILE, START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 10;
+export const SAVE_VERSION = 11;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -26,6 +26,7 @@ const TYPED_ARRAYS = {
   Int16Array,
   Int8Array,
   Uint32Array,
+  Uint16Array,
   Uint8Array,
 } as const;
 type TypedArrayName = keyof typeof TYPED_ARRAYS;
@@ -94,6 +95,9 @@ export function decodeSave(text: string): Save {
   }
   if (version <= 9) {
     upgraded = withLanes(upgraded);
+  }
+  if (version <= 10) {
+    upgraded = withParking(upgraded);
   }
   return { city: record['city'] as City, sim: upgraded };
 }
@@ -216,6 +220,21 @@ function withLanes(sim: SimSnapshot): SimSnapshot {
       laneTo: new Int8Array(count).fill(-1),
       laneShift: new Float32Array(count),
       fromLane: new Int8Array(count),
+    },
+  };
+}
+
+/** Version 11 put parked cars in kerb spaces: nobody has one yet, and the sim spreads `parked` over the spaces. */
+function withParking(sim: SimSnapshot): SimSnapshot {
+  const count = sim.citizens.count;
+  return {
+    ...sim,
+    citizens: {
+      ...sim.citizens,
+      flags: Uint16Array.from(sim.citizens.flags),
+      space: new Int32Array(count),
+      goal: new Float32Array(count),
+      park: new Float32Array(count),
     },
   };
 }

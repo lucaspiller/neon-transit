@@ -83,6 +83,8 @@ const CHOOSE_EVERY = 10;
 export const SHORT_STREET = 3 * LANE_CHANGE_MIN;
 /** At most this many streets past the next are looked at for the lane to be in (VehicleSpec.after). */
 export const MAX_AHEAD = 6;
+/** Seconds of the speed of a car coming up behind that one pulling out from the kerb wants clear. */
+const PULL_OUT_LOOK = 2.5;
 const DT = SECONDS_PER_TICK;
 
 /** What the owner tells traffic about a vehicle when adding it (see Traffic.spec). */
@@ -223,6 +225,8 @@ export class Traffic {
   /** What held it back most this tick (Held), for stats and tests. */
   outHeld = new Uint8Array(0);
 
+  /** Per lane key this tick: where cars waiting at the kerb beside it are let out from, their back less a gap (keepAt). */
+  private readonly kept = new Map<number, number[]>();
   /** Per lane key: where its entries start (CSR), front first. */
   private readonly laneStart: Int32Array;
   private laneFill: Int32Array;
@@ -273,6 +277,37 @@ export class Traffic {
   begin(tick: number): void {
     this.tick = tick;
     this.count = 0;
+    this.kept.clear();
+  }
+
+  /**
+   * Before run(): a car waiting at the kerb beside lane `rank` of d, `along`
+   * metres in, to pull out. Whoever comes up behind it in that lane stops
+   * short and lets it out (see pullOutAt), unless too close to stop.
+   */
+  keepAt(d: number, rank: number, along: number, body: Body): void {
+    const key = this.lanes.key(d, rank);
+    const list = this.kept.get(key);
+    const back = along - body.back - CAR_DRIVE.gap;
+    if (list === undefined) {
+      this.kept.set(key, [back]);
+    } else {
+      list.push(back);
+    }
+  }
+
+  /** The nearest place a car at the kerb is let out from (keepAt) ahead of a front `head` metres into lane key, Infinity for none. */
+  private keptAhead(key: number, head: number): number {
+    const list = this.kept.get(key);
+    let best = Infinity;
+    if (list !== undefined) {
+      for (const at of list) {
+        if (at >= head && at < best) {
+          best = at;
+        }
+      }
+    }
+    return best;
   }
 
   /** Adds the vehicle in `spec`; returns its slot for this tick. */
@@ -597,6 +632,34 @@ export class Traffic {
     return true;
   }
 
+  /**
+   * After run(): whether a car standing at the kerb `along` metres into lane
+   * `rank` of d, beside it, has room to pull out into it: clear of the car
+   * ahead, and of the one behind with PULL_OUT_LOOK seconds of its speed to spare.
+   */
+  pullOutAt(d: number, rank: number, along: number, body: Body): boolean {
+    const key = this.lanes.key(d, rank);
+    if (!this.isTouched(key)) {
+      return true;
+    }
+    const gap = CAR_DRIVE.gap;
+    for (let k = this.laneStart[key] ?? 0; k < this.endOf(key); k++) {
+      const l = this.entrySlot[k] ?? 0;
+      const pos = this.entryPos[k] ?? 0;
+      if (pos >= along) {
+        if (pos - (this.back[l] ?? 0) < along + body.front + gap) {
+          return false;
+        }
+      } else if (
+        pos + (this.front[l] ?? 0) + (this.speed[l] ?? 0) * PULL_OUT_LOOK + gap >
+        along - body.back
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private usedOf(key: number): number {
     return this.usedTick[key] === this.tick ? (this.used[key] ?? 0) : 0;
   }
@@ -630,7 +693,13 @@ export class Traffic {
     const gate = Math.max(0, length - front);
     const mask = this.mask[s] ?? ALL;
     const count = lanes.lanes(d);
-    if (v === 0 && rank >= 0 && to === rank && along >= 0 && this.queued(s, d, rank, along, front, gate, style, fixed, mask, count)) {
+    if (
+      v === 0 &&
+      rank >= 0 &&
+      to === rank &&
+      along >= 0 &&
+      this.queued(s, d, rank, along, front, gate, style, fixed, mask, count)
+    ) {
       return;
     }
 
@@ -853,6 +922,15 @@ export class Traffic {
     if (own < stopAt) {
       stopAt = own;
       why = Held.stop;
+    }
+    if (this.kept.size > 0 && rank >= 0) {
+      // Letting a car out from the kerb ahead, if it can still stop for it.
+      const kept = this.keptAhead(lanes.key(d, rank), along + front);
+      const room = kept - front - along;
+      if (kept < Infinity && room >= (v * v) / (2 * style.brake) && kept - front < stopAt) {
+        stopAt = kept - front;
+        why = Held.following;
+      }
     }
     if (along < 0 && from >= 0) {
       const wait = x.waitAt(d, body);
@@ -1739,4 +1817,3 @@ function idm(v: number, v0: number, gap: number, dv: number, style: DriveStyle):
   const q = want / s;
   return style.accel * (free - q * q);
 }
-

@@ -2,7 +2,7 @@ import { TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import type { StampedCommand } from './commands.ts';
 import { decodeSave, encodeSave, SAVE_VERSION } from './save.ts';
-import { Simulation } from './simulation.ts';
+import { AgentKind, Simulation } from './simulation.ts';
 import { TEST_MAP_POPULATION, TEST_MAPS } from './test-maps.ts';
 
 const city = TEST_MAPS.grid();
@@ -80,7 +80,16 @@ describe('people', () => {
     }
     expect(counts.parked).toBeLessThanOrEqual(spaces);
     const output = sim.output();
-    expect(output.agentCount).toBe(counts.walking + counts.driving);
+    // Then the cars standing empty in kerb spaces, after the people.
+    let standing = 0;
+    for (let i = 0; i < output.agentCount; i++) {
+      if (output.agentKind[i] === AgentKind.parkedCar) {
+        standing++;
+      }
+    }
+    expect(standing).toBeGreaterThan(0);
+    expect(standing).toBeLessThanOrEqual(counts.parked);
+    expect(output.agentCount).toBe(counts.walking + counts.driving + standing);
     const ids = new Set<number>();
     for (let i = 0; i < output.agentCount; i++) {
       expect(output.agentX[i]).toBeGreaterThanOrEqual(-50);

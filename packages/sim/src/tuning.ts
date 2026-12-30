@@ -428,3 +428,14 @@ export const TRACK_RESALE = 0.25;
 /** Fare a new line starts with, and the most a line may charge. */
 export const DEFAULT_FARE = 2;
 export const MAX_FARE = 10;
+
+/** Metres from a junction's node kept free of kerb parking, so parked cars and those pulling in and out don't block it. */
+export const PARKING_JUNCTION_CLEAR = 20;
+/** Furthest someone walks to a parked car, metres in a straight line; past that one appears for them in a space by the door. */
+export const CAR_WALK = 150;
+/** On the way: a driver takes a free space this near the destination, metres in a straight line; on the last street, any within CAR_WALK. */
+export const PARK_NEAR = 60;
+/** Seconds to pull in to the kerb from the lane, or out from it. */
+export const PULL_SECONDS = 2.5;
+/** Metres of a car's walk counted against a parked car that faces away from the way it's going. */
+export const FACING_AWAY = 40;

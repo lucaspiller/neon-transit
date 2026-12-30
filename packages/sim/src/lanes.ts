@@ -64,6 +64,8 @@ export interface LaneTurn {
 const PORT_INSET = 2.4;
 /** Where a pedestrian crossing spans the street, the lane stops this far short of it. */
 export const ZEBRA_STOP_GAP = 1;
+/** Metres past the kerb lane a car turning into a driveway goes before it's gone. */
+const PULL_IN_DRIVEWAY = 2.5;
 /** Where a street has no zebra at a node, walkers cross a strip this wide where it starts. */
 const PLAIN_CROSSING = 2;
 /** Fastest a vehicle takes a connector `length` metres long turning through `bend` radians. */
@@ -117,6 +119,8 @@ export class StreetLanes {
   readonly crossNear: Float64Array;
   readonly crossFar: Float64Array;
   readonly laneFromNode: Float64Array;
+  /** Per street edge: metres right of travel (either way) to the middle of its kerb parking strip; 0 for no strip. */
+  readonly parkingRight: Float64Array;
   /** Per street edge, CSR: the trimmed street's rows, in Road Lab space. */
   private readonly rowStart: Int32Array;
   private readonly rowS: Float64Array;
@@ -170,6 +174,7 @@ export class StreetLanes {
     this.crossNear = new Float64Array(2 * m);
     this.crossFar = new Float64Array(2 * m);
     this.laneFromNode = new Float64Array(2 * m);
+    this.parkingRight = new Float64Array(m);
     const rows: { s: number; x: number; y: number; dx: number; dy: number }[] = [];
     const rights: number[] = [];
     // Vehicles wait behind a pedestrian crossing, not on it.
@@ -218,6 +223,7 @@ export class StreetLanes {
       // The lanes each way, as Road Lab's lane links number them: inside first, tram slots left out.
       const type = network.roads[e]?.type ?? 'street';
       const spec = types[type];
+      this.parkingRight[e] = spec.parking > 0 ? spec.half - spec.parking / 2 : 0;
       const each = spec.oneWay ? spec.lanes : spec.lanes / 2;
       for (const forward of [true, false]) {
         if (!forward && spec.oneWay) {
@@ -441,6 +447,16 @@ export class StreetLanes {
   /** The kerb lane of directed edge d, metres right of travel. */
   kerb(d: number): number {
     return this.right(d, this.lanes(d) - 1);
+  }
+
+  /**
+   * Where a car pulled in to the kerb of directed edge d stands, metres right
+   * of travel: the parking strip, or a car's width past the kerb lane (into a
+   * driveway) on a street without one.
+   */
+  pulledIn(d: number): number {
+    const strip = this.parkingRight[d >> 1] ?? 0;
+    return strip > 0 ? strip : this.kerb(d) + PULL_IN_DRIVEWAY;
   }
 
   /** Metres of lane on directed edge d, between the junctions. */

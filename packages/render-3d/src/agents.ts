@@ -28,7 +28,7 @@ import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { carLit } from './surfaces.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
-export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4 } as const;
+export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4, parkedCar: 5 } as const;
 
 /**
  * One sim output's moving agents, as flat arrays in city space. Only x, y
@@ -133,6 +133,8 @@ const WALKER_SHADOW_LIFT = 0.04;
 /** One car model at one detail level: its meshes and the per-car buffers they share. */
 interface CarBatch {
   readonly meshes: InstancedMesh[];
+  /** The lamps and their light splats: drawn for the first cars only, as parked ones come last and are dark. */
+  readonly lamps: InstancedMesh[];
   readonly matrices: InstancedBufferAttribute;
   /** Body colour per car (the paint mesh's carPaint attribute). */
   readonly colors: InstancedBufferAttribute;
@@ -288,6 +290,7 @@ export class AgentLayer {
     // White paint: each car's colour comes from its instance colour.
     const build = car(v + 1, { type, detail, paint: [1, 1, 1] });
     const meshes: InstancedMesh[] = [];
+    const lamps: InstancedMesh[] = [];
     let shared: InstancedBufferAttribute | undefined;
     const colors = new InstancedBufferAttribute(new Float32Array(this.perVariant * 3), 3);
     const signals = new InstancedBufferAttribute(new Float32Array(this.perVariant * 3), 3);
@@ -317,7 +320,7 @@ export class AgentLayer {
       instanced.frustumCulled = false;
       instanced.name = `car-${String(v)}-${detail}-${name}`;
       instanced.visible = false;
-      meshes.push(instanced);
+      (name === 'glow' ? lamps : meshes).push(instanced);
       this.root.add(instanced);
     }
     if (shared !== undefined && carLights !== undefined) {
@@ -329,10 +332,10 @@ export class AgentLayer {
       splats.frustumCulled = false;
       splats.name = `car-${String(v)}-${detail}-light`;
       splats.visible = false;
-      meshes.push(splats);
+      lamps.push(splats);
       this.lights.add(splats);
     }
-    return shared === undefined ? undefined : { meshes, matrices: shared, colors, signals };
+    return shared === undefined ? undefined : { meshes, lamps, matrices: shared, colors, signals };
   }
 
   get stats(): AgentStats {
@@ -354,6 +357,9 @@ export class AgentLayer {
       this.active = new Int32Array(Math.ceil(frame.count * 1.5));
     }
     this.activeCount = 0;
+    // Parked cars go at the back, so each batch draws them after the moving
+    // cars and can leave their lamps dark by drawing fewer lamps.
+    let parked = 0;
 
     for (let i = 0; i < frame.count; i++) {
       const id = frame.id?.[i] ?? i;
@@ -407,8 +413,14 @@ export class AgentLayer {
       }
       this.kindOf[id] = kind;
       this.seenAt[id] = stamp;
-      this.active[this.activeCount++] = id;
+      if (kind === AgentKind.parkedCar) {
+        this.active[frame.count - 1 - parked++] = id;
+      } else {
+        this.active[this.activeCount++] = id;
+      }
     }
+    this.active.copyWithin(this.activeCount, frame.count - parked, frame.count);
+    this.activeCount += parked;
   }
 
   /**
@@ -421,6 +433,8 @@ export class AgentLayer {
     this.clock.value = now / 1000;
     const levels = CAR_DETAILS.length;
     const carCounts = new Array<number>(this.carBatches.length * levels).fill(0);
+    // Per batch, the cars before the first parked one: the ones with lamps lit.
+    const litCounts = new Array<number>(this.carBatches.length * levels).fill(0);
     const walkerArray = this.walkerMesh.instanceMatrix.array;
     const shadowArray = this.carShadows.instanceMatrix.array;
     const shadowRoom = this.carShadows.instanceMatrix.count;
@@ -431,7 +445,8 @@ export class AgentLayer {
       const id = this.active[k] ?? 0;
       const { x, y, h } = this.at(id, alpha);
       const z = lerp(this.fromZ[id] ?? 0, this.toZ[id] ?? 0, alpha);
-      if (isCar(this.kindOf[id] ?? 0)) {
+      const kind = this.kindOf[id] ?? 0;
+      if (isCar(kind)) {
         const v = id % this.carBatches.length;
         const level = eye === undefined ? DEFAULT_DETAIL : this.detail(id, x, y, z, eye);
         const slot = v * levels + level;
@@ -447,6 +462,9 @@ export class AgentLayer {
         }
         this.writeLooks(batch, v, level, n, id);
         carCounts[slot] = n + 1;
+        if (kind !== AgentKind.parkedCar) {
+          litCounts[slot] = n + 1;
+        }
       } else {
         if (walkers >= this.walkerCapacity) {
           dropped++;
@@ -461,6 +479,7 @@ export class AgentLayer {
     this.carBatches.forEach((batches, v) => {
       batches.forEach((batch, level) => {
         const n = carCounts[v * levels + level] ?? 0;
+        const lit = litCounts[v * levels + level] ?? 0;
         cars += n;
         carsByDetail[level] = (carsByDetail[level] ?? 0) + n;
         for (const mesh of batch.meshes) {
@@ -468,6 +487,10 @@ export class AgentLayer {
           // Skipped outright, not drawn with no instances: four levels would
           // otherwise cost four times the draws.
           mesh.visible = n > 0;
+        }
+        for (const mesh of batch.lamps) {
+          mesh.count = lit;
+          mesh.visible = lit > 0;
         }
         if (n > 0) {
           upload(batch.matrices, n * 16);
@@ -534,13 +557,15 @@ export class AgentLayer {
     colors[n * 3 + 1] = paint[1] * shade;
     colors[n * 3 + 2] = paint[2] * shade;
     const given = this.signalOf[id] ?? 0;
+    const parked = this.kindOf[id] === AgentKind.parkedCar;
     const stopped =
-      given > 0
+      !parked &&
+      (given > 0
         ? ((given - 1) & 1) !== 0
-        : this.kindOf[id] === AgentKind.stuckCar || (this.speedOf[id] ?? 0) < BRAKE_SPEED;
+        : this.kindOf[id] === AgentKind.stuckCar || (this.speedOf[id] ?? 0) < BRAKE_SPEED);
     const signals = batch.signals.array;
     signals[n * 3] = stopped ? 1 : 0;
-    signals[n * 3 + 1] = this.turnOf[id] ?? 0;
+    signals[n * 3 + 1] = parked ? 0 : (this.turnOf[id] ?? 0);
     signals[n * 3 + 2] = fract1(hash * 31.7);
   }
 
@@ -777,7 +802,7 @@ function fract1(x: number): number {
 }
 
 function isCar(kind: number): boolean {
-  return kind === AgentKind.car || kind === AgentKind.stuckCar;
+  return kind === AgentKind.car || kind === AgentKind.stuckCar || kind === AgentKind.parkedCar;
 }
 
 function lerp(a: number, b: number, t: number): number {

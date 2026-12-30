@@ -3,8 +3,8 @@ import { cityRoads } from '@neon-transit/core';
 import { draw } from '@neon-transit/roadlab/draw.ts';
 import { coatRegion, triangulate } from '@neon-transit/roadlab/roads3d.ts';
 import { decodeSave } from '@neon-transit/sim';
-import demo from '../../../saves/demo.json?raw';
 import { roadChunks, roadNormals } from './roads.ts';
+import demo from '../../../saves/demo.json' with { type: 'json' };
 
 /** Normal of corner `v`, rounded so tests compare plainly. */
 const normalAt = (normals: Float32Array, v: number): number[] =>
@@ -42,7 +42,7 @@ describe('road tops', () => {
   // Cut into chunks, pavement outlines touch themselves and asphalt holes touch the outline
   // where a chunk ends; earcut once laid pavement over the asphalt there (53 tops on seed 42).
   test("every chunk's tops cover exactly their outline in the demo save (seed 42)", () => {
-    const { city } = decodeSave(demo);
+    const { city } = decodeSave(JSON.stringify(demo));
     const { network, layout } = cityRoads(city);
     const wrong: string[] = [];
     for (const [chunk, keys] of roadChunks(city, layout).entries()) {

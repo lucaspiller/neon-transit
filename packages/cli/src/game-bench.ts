@@ -25,6 +25,8 @@ interface Window {
   readonly p95FrameMs: number;
   readonly worstFrameMs: number;
   readonly heapMb: number;
+  /** The slowest step that rebuilt the route table, 0 for none. */
+  readonly rebuildMs: number;
 }
 
 function percentile(values: number[], p: number): number {
@@ -44,6 +46,7 @@ function timeWindow(sim: Simulation, ticks: number, speed: number): Window {
   let outputMs = 0;
   let outputs = 0;
   let people = 0;
+  let rebuildMs = 0;
   const frames: number[] = [];
   while (sim.tick < end) {
     const frameBegan = performance.now();
@@ -53,9 +56,14 @@ function timeWindow(sim: Simulation, ticks: number, speed: number): Window {
       continue;
     }
     while (owed >= 1 && sim.tick < end) {
+      const builds = sim.statistics.routeBuilds;
       const began = performance.now();
       sim.step();
-      stepMs += performance.now() - began;
+      const ms = performance.now() - began;
+      stepMs += ms;
+      if (sim.statistics.routeBuilds !== builds) {
+        rebuildMs = Math.max(rebuildMs, ms);
+      }
       steps++;
       owed--;
     }
@@ -85,6 +93,7 @@ function timeWindow(sim: Simulation, ticks: number, speed: number): Window {
     p95FrameMs: percentile(frames, 0.95),
     worstFrameMs: Math.max(...frames),
     heapMb: process.memoryUsage().heapUsed / 2 ** 20,
+    rebuildMs,
   };
 }
 
@@ -118,7 +127,11 @@ runMain(async (args) => {
     const save = decodeSave(readFileSync(values.save, 'utf8'));
     sim = new Simulation(save.city, save.sim);
   }
-  const began = performance.now();
+  // As the worker does on load, before anyone presses play.
+  let began = performance.now();
+  sim.output();
+  const firstOutputMs = performance.now() - began;
+  began = performance.now();
   buildRouteTable(sim.network, sim.walkTrees(), sim.zones, sim.currentRouteInputs);
   const routeMs = performance.now() - began;
 
@@ -136,7 +149,9 @@ runMain(async (args) => {
     windows.push(timeWindow(sim, Math.round((minutes / 60) * TICKS_PER_HOUR), speed));
   }
 
-  process.stdout.write(`route build ${routeMs.toFixed(0)} ms, frames at ${String(speed)}x\n`);
+  process.stdout.write(
+    `first output ${firstOutputMs.toFixed(0)} ms, route build ${routeMs.toFixed(0)} ms, frames at ${String(speed)}x\n`,
+  );
   const header = [
     'clock',
     'drawn',
@@ -145,6 +160,7 @@ runMain(async (args) => {
     'max speed',
     'p95 frame',
     'worst frame',
+    'rebuild',
     'heap MB',
   ];
   const rows = windows.map((w) => [
@@ -155,6 +171,7 @@ runMain(async (args) => {
     `${w.sustainable.toFixed(1)}x`,
     w.p95FrameMs.toFixed(1),
     w.worstFrameMs.toFixed(1),
+    w.rebuildMs > 0 ? w.rebuildMs.toFixed(0) : '-',
     w.heapMb.toFixed(0),
   ]);
   const table = [header, ...rows];

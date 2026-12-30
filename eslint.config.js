@@ -48,6 +48,31 @@ export default defineConfig(
     },
   },
   {
+    // Keeps files from growing back into grab-bags. Split by responsibility rather than raising it.
+    files: ['packages/**/*.ts'],
+    rules: { 'max-lines': ['error', { max: 800, skipBlankLines: true, skipComments: true }] },
+  },
+  {
+    // Over the limit today. Delete a line here when its file is split; never add one.
+    files: [
+      'packages/assets/src/generators/frontage.ts',
+      'packages/citygen/src/validate.ts',
+      'packages/game/src/main.ts',
+      'packages/game/src/panels.ts',
+      'packages/render-3d/src/transit.ts',
+      'packages/render-map/src/map-view.ts',
+      'packages/roadlab-editor/src/main.ts',
+      'packages/roadlab/src/draw.ts',
+      'packages/roadlab/src/elevation.ts',
+      'packages/roadlab/src/geometry.ts',
+      'packages/sim/src/bus-network.ts',
+      'packages/sim/src/lanes.ts',
+      'packages/sim/src/simulation.ts',
+      'packages/sim/src/traffic.ts',
+    ],
+    rules: { 'max-lines': 'off' },
+  },
+  {
     files: ['*.config.{js,ts}'],
     languageOptions: { globals: { ...globals.node } },
   },

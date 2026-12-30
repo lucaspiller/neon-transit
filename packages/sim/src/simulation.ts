@@ -598,6 +598,11 @@ export class Simulation {
   /** Per directed edge, how many drivers aim to park on it (see aimForSpace); counted afresh each tick it's needed. */
   private aimers = new Int32Array(0);
   private aimersTick = -1;
+  /** Per citizen, drawnScale's answer: for which pavement, way there, destination and route build. */
+  private scaleKey: Int32Array;
+  private scaleDest: Int32Array;
+  private scaleRoutes: Int32Array;
+  private scaleOf: Float64Array;
   /** How many times the route table has been built, so findWay knows its answers are stale. */
   private routesBuilt = 0;
   /**
@@ -708,6 +713,10 @@ export class Simulation {
     this.wayEdge = new Int32Array(this.citizens.count).fill(-1);
     this.wayDest = new Int32Array(this.citizens.count);
     this.wayRoutes = new Int32Array(this.citizens.count).fill(-1);
+    this.scaleKey = new Int32Array(this.citizens.count).fill(-1);
+    this.scaleDest = new Int32Array(this.citizens.count);
+    this.scaleRoutes = new Int32Array(this.citizens.count).fill(-1);
+    this.scaleOf = new Float64Array(this.citizens.count);
     this.wayNext = new Int32Array(this.citizens.count);
     this.wayCount = new Uint8Array(this.citizens.count);
     this.wayAfter = new Int32Array(this.citizens.count * MAX_AHEAD);
@@ -1636,6 +1645,29 @@ export class Simulation {
    * is at their destination's door leg: Infinity where that isn't the
    * pavement in front of it (or they are walking to a stop).
    */
+  /** Metres of directed segment e to a metre of the path walker c is drawn on along it. */
+  private drawnScale(c: number, e: number, side: number): number {
+    // Kept until they're on another pavement or the routes change (a stop's way, or the lot
+    // a door leg goes to, doesn't change along one).
+    const toStop = ((this.citizens.flags[c] ?? 0) & CitizenFlag.toStop) !== 0 ? 1 : 0;
+    const key = 2 * walkState(e, side) + toStop;
+    const dest = this.citizens.dest[c] ?? 0;
+    if (
+      this.scaleKey[c] === key &&
+      this.scaleDest[c] === dest &&
+      this.scaleRoutes[c] === this.routesBuilt
+    ) {
+      return this.scaleOf[c] ?? 1;
+    }
+    const path = this.drawPath(c, e, side);
+    const drawn = path.at[path.at.length - 1] ?? 0;
+    const scale = drawn > 0 ? this.network.lengthOf(e) / drawn : 1;
+    this.scaleKey[c] = key;
+    this.scaleDest[c] = dest;
+    this.scaleRoutes[c] = this.routesBuilt;
+    this.scaleOf[c] = scale;
+    return scale;
+  }
   private doorAlong(c: number, e: number, side: number): number {
     const ctz = this.citizens;
     const lot = ctz.dest[c] ?? 0;
@@ -2941,10 +2973,16 @@ export class Simulation {
       ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.alighting;
       ctz.bus[c] = -1;
     }
+    // Segment metres to a metre of what they're drawn walking along.
+    let scale = 1;
     if (e >= 0) {
       // Their own pace, from who they are (so nothing to save): most near the middle.
       const pace = 1 + PACE_SPREAD * (hash(c, 20) + hash(c, 21) - 1);
-      const to = along + (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * pace * SECONDS_PER_TICK;
+      // At their pace along what's drawn (corners and crossings too), not the segment's length:
+      // a short stub drawn round a junction would have them run.
+      const length = net.lengthOf(e);
+      scale = this.drawnScale(c, e, side);
+      const to = along + (length / (net.walkTime[e] ?? 1)) * scale * pace * SECONDS_PER_TICK;
       along = this.crossStep(c, e, along, to);
       if (along >= this.doorAlong(c, e, side)) {
         this.reachDoor(c);
@@ -2955,7 +2993,8 @@ export class Simulation {
       this.holdCrossing(c, 0);
     }
     while (e < 0 || along >= net.lengthOf(e)) {
-      const carry = e < 0 ? 0 : along - net.lengthOf(e);
+      // Drawn metres past the end, on into the next segment.
+      const carry = e < 0 ? 0 : (along - net.lengthOf(e)) / scale;
       const at = e < 0 ? (ctz.node[c] ?? 0) : (net.head[e] ?? 0);
       const state = e < 0 ? -1 : walkState(e, side);
       if (((ctz.flags[c] ?? 0) & CitizenFlag.toCar) !== 0) {
@@ -2986,7 +3025,8 @@ export class Simulation {
       }
       e = next >> 1;
       side = (next & 1) === 1 ? -1 : 1;
-      along = carry;
+      scale = this.drawnScale(c, e, side);
+      along = carry * scale;
       if (along >= this.doorAlong(c, e, side)) {
         ctz.edge[c] = e;
         ctz.side[c] = side;

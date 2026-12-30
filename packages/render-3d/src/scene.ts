@@ -58,6 +58,8 @@ export interface CityScene {
   update(eye: readonly [number, number, number]): void;
   /** Every finer level the last update wanted is built (none building or waiting). */
   readonly settled: boolean;
+  /** Finer levels a worker threw building: those units stay at a coarser level. */
+  readonly detailFailures: number;
   /** Debug: paint each terrain chunk, road block, building tile and lamp its detail level's colour. */
   /** Wires the detail tint into the building materials: call after anything else that changes them. */
   paintDetail(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
@@ -238,6 +240,9 @@ export async function createCityScene(
     },
     get settled() {
       return workers.settled;
+    },
+    get detailFailures() {
+      return workers.failed;
     },
     paintDetail(materials) {
       buildingLayer.paintDetail(materials);

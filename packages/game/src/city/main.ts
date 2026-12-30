@@ -342,6 +342,11 @@ async function start(): Promise<void> {
     const until = performance.now() + 30_000;
     for (;;) {
       view3d.render();
+      if (built.detailFailures > 0) {
+        throw new Error(
+          `${String(built.detailFailures)} finer levels of detail failed to build (see the console)`,
+        );
+      }
       if (built.settled || performance.now() > until) {
         break;
       }

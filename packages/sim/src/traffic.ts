@@ -1,7 +1,7 @@
 import { SECONDS_PER_TICK } from '@neon-transit/core';
 import type { Body, Crossings } from './crossings.ts';
 import type { StreetLanes } from './lanes.ts';
-import { Turn } from './lanes.ts';
+import { Standing, Turn } from './lanes.ts';
 import type { RoadNetwork } from './network.ts';
 import type { DriveStyle } from './tuning.ts';
 import {
@@ -30,6 +30,7 @@ import {
   JAM_DETOUR,
   DETOUR_STRETCH,
   DETOUR_EXTRA,
+  GIVE_WAY_GAP,
 } from './tuning.ts';
 
 /**
@@ -57,7 +58,7 @@ import {
 
 export const VehicleKind = { car: 0, bus: 1, tram: 2 } as const;
 /** What held a vehicle back (Traffic.outHeld). */
-export const Held = { free: 0, following: 1, wrongLane: 2, walkers: 3, noRoom: 4, stop: 5 } as const;
+export const Held = { free: 0, following: 1, wrongLane: 2, walkers: 3, noRoom: 4, stop: 5, giveWay: 6 } as const;
 const STYLES: readonly DriveStyle[] = [CAR_DRIVE, BUS_DRIVE, TRAM_DRIVE];
 /** Every lane, as a mask of ranks. */
 const ALL = -1;
@@ -192,6 +193,9 @@ export class Traffic {
   private driveFrom: Float32Array = new Float32Array(0);
   /** -1 or 1: the way it needs to move over (rank down or up), 0 for not. */
   private want = new Int8Array(0);
+
+  /** Vehicles in no lane this tick (trams on their own track). */
+  private readonly loose: number[] = [];
 
   /** Where each vehicle ended the tick: the owner copies these back. */
   outEdge = new Int32Array(0);
@@ -420,6 +424,13 @@ export class Traffic {
     }
     // Front first in each lane (insertion sort: lanes are short), then who is where.
     this.slotEntry2.fill(-1, 0, n);
+    // Off the lanes (trams on their own track): checked separately for giving way.
+    this.loose.length = 0;
+    for (let s = 0; s < n; s++) {
+      if ((this.lane[s] ?? -1) === NO_LANE) {
+        this.loose.push(s);
+      }
+    }
     for (const key of keys) {
       const a = start[key] ?? 0;
       const b = this.laneFill[key] ?? a;
@@ -759,6 +770,9 @@ export class Traffic {
         } else if (!room && canStop) {
           stopAt = gate;
           why = Held.noRoom;
+        } else if (canStop && this.mustYield(s, d, next)) {
+          stopAt = gate;
+          why = Held.giveWay;
         } else {
           go = true;
           if (enter >= 0) {
@@ -989,6 +1003,124 @@ export class Traffic {
     }
     const tail = (this.entryPos[last] ?? 0) - (this.back[l] ?? 0);
     return Math.min(tail, length) - entering - clear >= need;
+  }
+
+  /**
+   * Whether s, about to go from d onto n, must wait for someone with
+   * priority: in the junction already or getting there within GIVE_WAY_GAP,
+   * on a way that crosses or joins its own. Trams first, then Road Lab's
+   * priority road, then the right-hand rule; a left turn waits for oncoming
+   * traffic. Vehicles stopped short of the junction don't count, so no one
+   * waits for someone who's waiting too.
+   */
+  private mustYield(s: number, d: number, n: number): boolean {
+    const lanes = this.lanes;
+    const node = this.net.head[d] ?? 0;
+    const tram = (this.kind[s] ?? 0) === VehicleKind.tram;
+    if (lanes.standing[d] === Standing.none && !(!tram && this.loose.length > 0)) {
+      return false;
+    }
+    const net = this.net;
+    for (let i = net.inStart[node] ?? 0; i < (net.inStart[node + 1] ?? 0); i++) {
+      const a = net.inEdges[i] ?? 0;
+      if (a === d) {
+        continue;
+      }
+      const count = lanes.lanes(a);
+      for (let r = 0; r < count; r++) {
+        const key = lanes.key(a, r);
+        if (!this.isTouched(key)) {
+          continue;
+        }
+        // The front of the lane: any in the junction already (ghosts), then the first still coming.
+        const end = this.endOf(key);
+        for (let e = this.laneStart[key] ?? 0; e < end; e++) {
+          const t = this.entrySlot[e] ?? 0;
+          const ghost = this.entryGhost[e] === 1;
+          if (this.yieldsTo(s, d, n, t, a, ghost ? (this.edge[t] ?? -1) : (this.next[t] ?? -1), ghost)) {
+            return true;
+          }
+          if (!ghost) {
+            break;
+          }
+        }
+      }
+    }
+    for (const t of this.loose) {
+      if (t === s) {
+        continue;
+      }
+      const at = this.edge[t] ?? 0;
+      const from = this.from[t] ?? -1;
+      if ((this.along[t] ?? 0) < 0 && from >= 0 && net.head[from] === node && from !== d) {
+        if (this.yieldsTo(s, d, n, t, from, at, true)) {
+          return true;
+        }
+      } else if (net.head[at] === node && at !== d && this.yieldsTo(s, d, n, t, at, this.next[t] ?? -1, false)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Whether s (from d onto n) waits for t, coming from a onto b, in the junction already or not. */
+  private yieldsTo(s: number, d: number, n: number, t: number, a: number, b: number, inside: boolean): boolean {
+    if (b < 0) {
+      return false;
+    }
+    const lanes = this.lanes;
+    if (!inside && (this.waited[s] ?? 0) >= STUCK_PUSH && (this.kind[t] ?? 0) !== VehicleKind.tram) {
+      // Waited long enough behind a steady stream: it noses out into the next gap it sees.
+      return false;
+    }
+    if (!inside) {
+      // Only someone moving, and near enough to be there within the gap.
+      const v = this.speed[t] ?? 0;
+      if (v < STOPPED_SPEED) {
+        return false;
+      }
+      const dist = lanes.laneLength(a) - (this.front[t] ?? 0) - (this.along[t] ?? 0);
+      if (dist > v * GIVE_WAY_GAP) {
+        return false;
+      }
+    }
+    // Do the ways meet? Into the same street always; a right turn hugs its corner; head on, straight past each other.
+    const mine = lanes.turnKind(d, n);
+    const theirs = lanes.turnKind(a, b);
+    const headOn = lanes.opposite(d, a);
+    if (n !== b) {
+      if (mine === Turn.right || theirs === Turn.right) {
+        return false;
+      }
+      if (headOn && mine === theirs) {
+        return false;
+      }
+    }
+    if (inside) {
+      return true;
+    }
+    // Who goes first: trams, then the priority road, then whoever has the other on their left.
+    const tramMe = (this.kind[s] ?? 0) === VehicleKind.tram;
+    const tramThem = (this.kind[t] ?? 0) === VehicleKind.tram;
+    if (tramMe !== tramThem) {
+      return tramThem;
+    }
+    const me = lanes.standing[d] ?? 0;
+    const them = lanes.standing[a] ?? 0;
+    if (me === Standing.minor && them === Standing.major) {
+      return true;
+    }
+    if (me === Standing.major && them === Standing.minor) {
+      return false;
+    }
+    if (me === Standing.none && them === Standing.none) {
+      return false;
+    }
+    if (headOn) {
+      // Turning across oncoming traffic gives way to it.
+      return mine === Turn.left && theirs !== Turn.left;
+    }
+    return me !== Standing.major && lanes.rightOf(d, a);
   }
 
   private enteringOf(key: number): number {

@@ -1,6 +1,7 @@
 import type { City } from '@neon-transit/core';
 import { cityRoads, LANE_CHANGE, laneAt } from '@neon-transit/core';
 import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
+import { priorities } from '@neon-transit/roadlab/priority.ts';
 import { isReservationLane, laneOffset, types } from '@neon-transit/roadlab/network.ts';
 import { end as zebraEnd, zebraDepth, zebras } from '@neon-transit/roadlab/zebras.ts';
 
@@ -47,6 +48,8 @@ export interface Connector {
 
 /** Which way a lane link turns, as indicators show it: 1 left, -1 right, 0 straight on. */
 export const Turn = { left: 1, straight: 0, right: -1 } as const;
+/** How a directed edge arrives at its junction (Road Lab's priorities): no rules, on the priority road, giving way to it, or by the right-hand rule. */
+export const Standing = { none: 0, major: 1, minor: 2, equal: 3 } as const;
 
 /** Lanes by rank, 0 the inside one: which a vehicle leaves an edge in, and which it enters the next in. */
 export interface LaneTurn {
@@ -126,6 +129,13 @@ export class StreetLanes {
   private readonly turnRank: Connector[][];
   /** Connectors by rank for turns with no lane link (back the way it came, a dead end). */
   private readonly looseConnectors = new Map<number, Connector>();
+  /** Per directed edge: its Standing at the junction it arrives at. */
+  readonly standing: Int8Array;
+  /** Per directed edge: the unit direction it arrives at its junction in. */
+  readonly inX: Float64Array;
+  readonly inY: Float64Array;
+  /** -1 or 1: see rightOf. */
+  private readonly rightSign: number;
   /** Lanes over all directed edges: lane keys run from 0 to this (see key). */
   readonly laneCount: number;
   /** Per turn (turnKey), its connectors by `turn`'s pick, for turnConnector. */
@@ -238,6 +248,40 @@ export class StreetLanes {
       }
     }
     this.laneCount = this.rankRight.length;
+    // Who gives way: each arm's standing at its junction, and the way it arrives.
+    this.standing = new Int8Array(2 * m);
+    for (const junction of priorities(network, layout)) {
+      for (const arm of junction.arms) {
+        const d = into(arm.road, junction.node);
+        this.standing[d] =
+          junction.rule === 'equal' ? Standing.equal : arm.major ? Standing.major : Standing.minor;
+      }
+    }
+    this.inX = new Float64Array(2 * m);
+    this.inY = new Float64Array(2 * m);
+    for (let e = 0; e < m; e++) {
+      const first = this.rowStart[e] ?? 0;
+      const last = Math.max(first, (this.rowStart[e + 1] ?? 0) - 1);
+      const fx = this.rowDX[last] ?? 1;
+      const fy = this.rowDY[last] ?? 0;
+      const bx = -(this.rowDX[first] ?? 1);
+      const by = -(this.rowDY[first] ?? 0);
+      const fl = Math.hypot(fx, fy) || 1;
+      const bl = Math.hypot(bx, by) || 1;
+      this.inX[2 * e] = fx / fl;
+      this.inY[2 * e] = fy / fl;
+      this.inX[2 * e + 1] = bx / bl;
+      this.inY[2 * e + 1] = by / bl;
+    }
+    // Which way round the cross product of arriving and leaving directions turns right, from the turns Road Lab named.
+    let vote = 0;
+    for (const [key, kind] of this.turnKinds) {
+      const d = Math.floor(key / (2 * m));
+      const n = key % (2 * m);
+      const c = this.cross(d, n ^ 1);
+      vote += kind === Turn.right ? -c : kind === Turn.left ? c : 0;
+    }
+    this.rightSign = vote >= 0 ? 1 : -1;
     for (const [key, list] of pairs) {
       this.turns.set(key, Int32Array.from(list));
     }
@@ -283,6 +327,24 @@ export class StreetLanes {
       return -1;
     }
     return (this.turnBase[d] ?? 0) + (this.outPos[n] ?? 0);
+  }
+
+  /** Sine of the angle from arriving on a to leaving the junction back along b (b arrives there). */
+  private cross(a: number, b: number): number {
+    const ax = this.inX[a] ?? 0;
+    const ay = this.inY[a] ?? 0;
+    // b's arm leads away from the junction opposite to the way b arrives.
+    return ax * -(this.inY[b] ?? 0) - ay * -(this.inX[b] ?? 0);
+  }
+
+  /** Whether the arm b arrives by is on the right of a driver arriving by a (between about 30° and 150°). */
+  rightOf(a: number, b: number): boolean {
+    return -this.rightSign * this.cross(a, b) > 0.5;
+  }
+
+  /** Whether a and b arrive head on, from opposite sides. */
+  opposite(a: number, b: number): boolean {
+    return (this.inX[a] ?? 0) * (this.inX[b] ?? 0) + (this.inY[a] ?? 0) * (this.inY[b] ?? 0) < -0.7;
   }
 
   /** Car lanes each way on directed edge d. */

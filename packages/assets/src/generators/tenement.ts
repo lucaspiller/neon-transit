@@ -217,16 +217,12 @@ export function tenement(input: BuildingInput): AssetBuild {
         const c = eavesRing[(i + 1) % eavesRing.length] ?? a;
         const d = ridge[(i + 1) % ridge.length] ?? c;
         const e = ridge[i] ?? a;
-        slopePanels(
-          b,
-          [
-            [a[0], a[1], eaves],
-            [c[0], c[1], eaves],
-            [d[0], d[1], eaves + rise],
-            [e[0], e[1], eaves + rise],
-          ],
-          input.seed % 1000,
-        );
+        slopePanels(b, [
+          [a[0], a[1], eaves],
+          [c[0], c[1], eaves],
+          [d[0], d[1], eaves + rise],
+          [e[0], e[1], eaves + rise],
+        ]);
       }
     }
     flatTop = [];

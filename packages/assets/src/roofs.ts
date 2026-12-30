@@ -35,8 +35,13 @@ export function roofTone(random: Random, base: number): Paint {
 /** A spot kept clear on a roof: x, y and radius, metres. */
 export type RoofSpot = readonly [number, number, number];
 
-/** Solar cells: a light aluminium frame round blue-black glass, as a window grid. */
-const PANEL_FRAME = srgb(0x4a5058);
+/**
+ * Solar panels: blue-black, on the metal material. Not the facade's window
+ * glass: that is a near mirror, and a tilted one throws the sun straight up
+ * at the camera as a blinding blot. The 5 cm frames between cells don't show
+ * from play height; the rows and the gaps between them do.
+ */
+const PANEL: Paint = { color: srgb(0x161c28) };
 /** Panels standing in a row, along the row, metres. */
 const PANEL_W = 1.05;
 
@@ -52,9 +57,8 @@ export interface SolarOptions {
  * edge that looks most south (-y), set back `clearance` from the edge, kept
  * `margin` off every spot in `keep` (plant, huts, a billboard's frame), and
  * spaced so one row doesn't shade the next. Runs too short for 3 panels are
- * left out. Each run is a single quad with the cells drawn by the facade
- * shader, plus a back skirt near the camera, so a full roof costs tens of
- * triangles. Returns how many runs it laid.
+ * left out. Each run is a single quad, plus a back skirt near the camera,
+ * so a full roof costs tens of triangles. Returns how many runs it laid.
  *
  * Every random draw happens up front, so detail levels lay the same rows.
  */
@@ -69,7 +73,6 @@ export function solarArray(
   const tilt = random.range(0.2, 0.35);
   // One panel up the slope (landscape) or 2 (portrait pairs).
   const up = random.chance(0.55) ? 1 : 2;
-  const seed = random.seed();
   const clearance = options.clearance ?? 1.3;
   const margin = options.margin ?? 0.8;
 
@@ -92,11 +95,6 @@ export function solarArray(
   const tMax = Math.max(...ts);
   const at = (s: number, t: number, h: number): Vec3 => [s * ux - t * nx, s * uy - t * ny, h];
 
-  const panel: Paint = {
-    color: PANEL_FRAME,
-    facade: [PANEL_W, 1.1, 0, seed],
-    windows: [0.93, 0.9, 0, 0],
-  };
   const skirt: Paint = { color: scale(srgb(HEX.metal), 1.4) };
   const cells = new MeshData();
   const backs = new MeshData();
@@ -127,18 +125,13 @@ export function solarArray(
       const s1 = s0 + length;
       const low = z + 0.3;
       const high = low + rise;
-      cells.quad(at(s0, t0, low), at(s0, t1, high), at(s1, t1, high), at(s1, t0, low), panel, [
-        [0, 0],
-        [0, L],
-        [length, L],
-        [length, 0],
-      ]);
+      cells.quad(at(s0, t0, low), at(s0, t1, high), at(s1, t1, high), at(s1, t0, low), PANEL);
       if (shows(0.4)) {
         backs.quad(at(s0, t1, z), at(s1, t1, z), at(s1, t1, high), at(s0, t1, high), skirt);
       }
     }
   }
-  b.add('facade', cells);
+  b.add('metal', cells);
   b.add('metal', backs);
   return runs;
 }
@@ -258,11 +251,7 @@ export function condenserBank(random: Random, cols: number, rows: number): Asset
  * roughly south and is big enough for 2 rows of 3. Returns whether it laid
  * any. One quad, so it costs 2 triangles where it shows.
  */
-export function slopePanels(
-  b: AssetBuilder,
-  corners: readonly [Vec3, Vec3, Vec3, Vec3],
-  seed: number,
-): boolean {
+export function slopePanels(b: AssetBuilder, corners: readonly [Vec3, Vec3, Vec3, Vec3]): boolean {
   const [a, c, d, e] = corners;
   const sub = (p: Vec3, q: Vec3): Vec3 => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
   const along = sub(c, a);
@@ -307,25 +296,14 @@ export function slopePanels(
   if (!shows(1.1)) {
     return true;
   }
-  const panel: Paint = {
-    color: PANEL_FRAME,
-    facade: [PANEL_W, 1.1, 0, seed],
-    windows: [0.93, 0.9, 0, 0],
-  };
   const mesh = new MeshData();
   mesh.quad(
     point(uMid - uHalf, vb),
     point(uMid + uHalf, vb),
     point(uMid + uHalf, vt),
     point(uMid - uHalf, vt),
-    panel,
-    [
-      [0, 0],
-      [length, 0],
-      [length, height],
-      [0, height],
-    ],
+    PANEL,
   );
-  b.add('facade', mesh);
+  b.add('metal', mesh);
   return true;
 }

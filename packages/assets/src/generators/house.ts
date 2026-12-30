@@ -79,7 +79,6 @@ export function house(input: BuildingInput): AssetBuild {
   // Panels on the sunny slope of some roofs, more in some streets than others.
   const solarShare = quarterRandom(input, 401).pick([0.1, 0.25, 0.45]);
   if (random.chance(solarShare)) {
-    const seed = random.int(0, 999);
     const outer = inset(lot, -0.35);
     for (let i = 0; i < outer.length; i++) {
       const a = outer[i] ?? [0, 0];
@@ -89,16 +88,12 @@ export function house(input: BuildingInput): AssetBuild {
       // Laid out on the full eaves so every detail level agrees, whatever the overhang.
       const z0 = wallTop - 0.1;
       if (
-        slopePanels(
-          b,
-          [
-            [a[0], a[1], z0],
-            [c[0], c[1], z0],
-            [r1[0], r1[1], wallTop + rise],
-            [r0[0], r0[1], wallTop + rise],
-          ],
-          seed,
-        )
+        slopePanels(b, [
+          [a[0], a[1], z0],
+          [c[0], c[1], z0],
+          [r1[0], r1[1], wallTop + rise],
+          [r0[0], r0[1], wallTop + rise],
+        ])
       ) {
         break;
       }

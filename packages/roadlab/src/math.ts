@@ -65,18 +65,40 @@ export interface Station {
 export function stations(curve: Curve, maxStep = 2): Station[] {
   const start = frame(curve, 0);
   const rows: Station[] = [{ t: 0, s: 0, p: start.p, dir: start.dir }];
-  function walk(piece: Curve, a: number, b: number, depth: number): void {
-    const [p0, p1, p2, p3] = piece;
+  // The piece's control points come as scalars and are halved as split(piece, 0.5) would, so
+  // the deep subdivision builds no curves.
+  function walk(
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    cx: number,
+    cy: number,
+    dx: number,
+    dy: number,
+    a: number,
+    b: number,
+    depth: number,
+  ): void {
     if (
       depth < 14 &&
-      Math.hypot(p1.x - p0.x, p1.y - p0.y) +
-        Math.hypot(p2.x - p1.x, p2.y - p1.y) +
-        Math.hypot(p3.x - p2.x, p3.y - p2.y) >
+      Math.hypot(bx - ax, by - ay) + Math.hypot(cx - bx, cy - by) + Math.hypot(dx - cx, dy - cy) >
         maxStep
     ) {
-      const [left, right] = split(piece, 0.5);
-      walk(left, a, (a + b) / 2, depth + 1);
-      walk(right, (a + b) / 2, b, depth + 1);
+      const abx = ax + (bx - ax) * 0.5;
+      const aby = ay + (by - ay) * 0.5;
+      const bcx = bx + (cx - bx) * 0.5;
+      const bcy = by + (cy - by) * 0.5;
+      const cdx = cx + (dx - cx) * 0.5;
+      const cdy = cy + (dy - cy) * 0.5;
+      const lx = abx + (bcx - abx) * 0.5;
+      const ly = aby + (bcy - aby) * 0.5;
+      const rx = bcx + (cdx - bcx) * 0.5;
+      const ry = bcy + (cdy - bcy) * 0.5;
+      const mx = lx + (rx - lx) * 0.5;
+      const my = ly + (ry - ly) * 0.5;
+      walk(ax, ay, abx, aby, lx, ly, mx, my, a, (a + b) / 2, depth + 1);
+      walk(mx, my, rx, ry, cdx, cdy, dx, dy, (a + b) / 2, b, depth + 1);
     } else {
       const { p, dir } = frame(curve, b);
       const previous = required(rows[rows.length - 1]);
@@ -88,7 +110,8 @@ export function stations(curve: Curve, maxStep = 2): Station[] {
       });
     }
   }
-  walk(curve, 0, 1, 0);
+  const [a, b, c, d] = curve;
+  walk(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y, 0, 1, 0);
   return rows;
 }
 

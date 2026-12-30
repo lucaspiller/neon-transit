@@ -1265,6 +1265,30 @@ export class Simulation {
     ctz.edge[c] = pick >> 1;
     ctz.side[c] = (pick & 1) === 1 ? -1 : 1;
     ctz.along[c] = at;
+    this.backToKerb(c);
+  }
+
+  /**
+   * A walker just set down on a pavement (out of a door or a car near a
+   * junction) past where their drawn path steps onto a crossing: back to
+   * its kerb, so they look and cross like anyone else instead of starting
+   * out in the road.
+   */
+  private backToKerb(c: number): void {
+    const ctz = this.citizens;
+    const e = ctz.edge[c] ?? -1;
+    if (e < 0) {
+      return;
+    }
+    const path = this.drawPath(c, e);
+    const total = path.at[path.at.length - 1] ?? 0;
+    const length = this.network.lengthOf(e);
+    for (let k = 1; k < path.at.length && total > 0; k++) {
+      if ((path.cross[k] ?? -1) >= 0) {
+        ctz.along[c] = Math.min(ctz.along[c] ?? 0, ((path.at[k - 1] ?? 0) / total) * length);
+        return;
+      }
+    }
   }
 
   /** The kerb (directed edge, parked on its right) along lot's front pavement; -1 for none. */
@@ -1632,6 +1656,7 @@ export class Simulation {
       ctz.mode[c] = Mode.walk;
       this.stats.walkTrips++;
     }
+    this.backToKerb(c);
   }
 
   /** At the pavement in front of the destination: walk in to the door. */

@@ -222,6 +222,24 @@ export const TEST_MAPS = {
           half(edges[i]?.kind ?? Kind.street) + side / 2 + 1
         );
       });
+    // The corner the avenue poses look at hardest: a narrow corner shop on the south-east
+    // corner (a tenement, so it stays low and leaves the station in sight), fronting the
+    // avenue toward the camera with open ground south and east of it, so its shopfront and
+    // posters on its blank side walls face the camera.
+    const avenueSouth = edges.findIndex((e) => e.from === at(0, 2) && e.to === at(1, 2));
+    placed.push({ x: 419, y: 377, side: 16 });
+    lots.push({
+      x: 419,
+      y: 377,
+      front: avenueSouth,
+      uses: { retail: 10, homes: 4 },
+      side: 16,
+      density: 0.5,
+    });
+    const inPlaza = (x: number, y: number): boolean =>
+      NIGHT_AVENUE_PLAZAS.some(
+        ([x0, y0, x1, y1]) => x > x0 - 8 && x < x1 + 8 && y > y0 - 8 && y < y1 + 8,
+      );
     // The boulevard first, so its frontage is unbroken, then the avenue, then the streets.
     const order = edges.map((e, i) => ({ e, i })).sort((p, q) => (q.e.kind ?? 1) - (p.e.kind ?? 1));
     for (const { e, i } of order) {
@@ -245,7 +263,7 @@ export const TEST_MAPS = {
             if (x < 0 || y < 0 || x > 800 || y > 800) {
               break;
             }
-            if (!clearOfViaduct(x, y, side) || !free(x, y, side)) {
+            if (inPlaza(x, y) || !clearOfViaduct(x, y, side) || !free(x, y, side)) {
               continue;
             }
             // Quiet homes on the boulevard's west end; shops round the junction; offices above.
@@ -266,6 +284,20 @@ export const TEST_MAPS = {
     return tinyCity(nodes, edges, lots, 800);
   },
 } as const satisfies Record<string, () => City>;
+
+/**
+ * Open ground nightAvenue keeps free of buildings, [x0, y0, x1, y1] in city metres, for the
+ * renderer's staging to pave and plant: the square under the viaduct on the junction's
+ * south-west corner, the station forecourt between the boulevard and the platform (so the
+ * avenue pose sees the station over it), a pocket square south of the south-east corner, and
+ * a gap west of the north-west corner lot, so its west wall faces the camera over open ground.
+ */
+export const NIGHT_AVENUE_PLAZAS: readonly (readonly [number, number, number, number])[] = [
+  [312, 282, 390, 386],
+  [430, 414, 600, 444],
+  [411, 312, 450, 362],
+  [342, 414, 358, 436],
+];
 
 /**
  * The elevated line staged over nightAvenue, city space metres: from the south-west, over the

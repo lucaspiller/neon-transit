@@ -29,21 +29,23 @@ export const CITY_VIEWS = [
   'avenue',
   'avenue-street',
   'avenue-high',
+  'avenue-close',
 ] as const;
 /** What --view all shows: the original four, so full-city sheets stay as they were. */
 const ALL_VIEWS = ['overview', 'district', 'street', 'river'] as const;
-/** What --view avenues shows: one junction from the street, 80 m and 220 m. */
-const AVENUE_VIEWS = ['avenue-street', 'avenue', 'avenue-high'] as const;
+/** What --view avenues shows: one junction from the street, close up, 80 m and 220 m. */
+const AVENUE_VIEWS = ['avenue-street', 'avenue-close', 'avenue', 'avenue-high'] as const;
 // Generating the city and building Road Lab's roads for all of it takes a minute or two.
 const READY_TIMEOUT_MS = 300_000;
 const SHOT_SAVE = 'shot-city.json';
 
 const USAGE = [
   'usage: yarn shot city <save> | --seed N | --map NAME',
-  '         [--view overview|district|street|river|avenue|avenue-street|avenue-high|all|avenues]',
+  '         [--view overview|district|street|river|avenue|avenue-close|avenue-street|avenue-high|all|avenues]',
   '         [--size 1600x1000] [--scale 1] [--frames 120] [--samples 1]',
   '         [--traffic N] [--traffic-steps N] [--car-lights 0|1] [--night] [--solid]',
-  '         [--wet 0..1] [--reflect 0|1] [--moving-lights 0|1] [--elevated 0|1]',
+  '         [--wet 0..1] [--reflect 0|1] [--moving-lights 0|1] [--signs off|spill|reflect]',
+  '         [--elevated 0|1] [--train still|run|<seconds>]',
   '         [--exposure N] [--bloom 0|1] [--out <png>]',
 ].join('\n');
 
@@ -173,6 +175,8 @@ export async function city(args: string[]): Promise<void> {
       reflect: { type: 'string' },
       'moving-lights': { type: 'string' },
       elevated: { type: 'string' },
+      signs: { type: 'string' },
+      train: { type: 'string' },
       exposure: { type: 'string' },
       bloom: { type: 'string' },
       view: { type: 'string', default: 'overview' },
@@ -214,6 +218,8 @@ export async function city(args: string[]): Promise<void> {
     ['reflect', 'reflect'],
     ['moving-lights', 'movinglights'],
     ['elevated', 'elevated'],
+    ['signs', 'signs'],
+    ['train', 'train'],
     ['exposure', 'exposure'],
     ['bloom', 'bloom'],
   ] as const) {

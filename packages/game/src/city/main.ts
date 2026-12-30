@@ -20,6 +20,7 @@ const VIEWS = [
   'avenue',
   'avenue-street',
   'avenue-high',
+  'avenue-close',
 ] as const;
 type View = (typeof VIEWS)[number];
 
@@ -78,6 +79,16 @@ interface CityPageApi {
   setSeeThrough(on: boolean): void;
   /** Pauses the car light map's pass (the materials still read it), to time the pass alone. */
   setCarLights(on: boolean): void;
+  /**
+   * Holds the staged elevated line's train at `seconds` on its loop, 'still'
+   * for half in the station, or undefined to let it run. ?train= sets it at
+   * the start: still for shots (?hud=0), running otherwise.
+   */
+  setTrainTime(seconds: number | 'still' | undefined): void;
+  /** Wet roads, reflections and the cars' reflected lights (also ?wet=, ?reflect=, ?movinglights=). */
+  setWetness(wetness: number | undefined): void;
+  setReflections(on: boolean): void;
+  setMovingHighlights(on: boolean): void;
   /** Made-up traffic drawn last frame (?traffic=N); zeros without it. */
   readonly agents: AgentStats;
 }
@@ -216,19 +227,27 @@ function avenueJunction(city: City): readonly [number, number] {
 }
 
 /**
- * Across the avenue junction from the south-south-west (20° east of north),
- * `height` metres above the road and `pitch` degrees down, so on nightAvenue
- * the elevated station sits in the upper right.
+ * Where the avenue poses aim and which way they face (degrees east of north).
+ * On nightAvenue, a little north-east of the junction and 33° round, so the
+ * crossing is in the middle and the whole station in the upper right.
  */
+function avenueAim(city: City): { at: readonly [number, number]; heading: number } {
+  if (params.get('map') === 'nightAvenue') {
+    return { at: [425, 412], heading: 33 };
+  }
+  return { at: avenueJunction(city), heading: 20 };
+}
+
+/** Looking at `at` from `heading`, `height` metres above the road and `pitch` degrees down. */
 function avenuePose(
-  junction: readonly [number, number],
+  aim: { at: readonly [number, number]; heading: number },
   g: number,
   height: number,
   pitch: number,
 ): CameraPose {
-  const heading = (20 * Math.PI) / 180;
+  const heading = (aim.heading * Math.PI) / 180;
   const back = height / Math.tan((pitch * Math.PI) / 180);
-  const [x, y] = junction;
+  const [x, y] = aim.at;
   return {
     eye: [x - Math.sin(heading) * back, y - Math.cos(heading) * back, g + height],
     target: [x, y, g],
@@ -277,9 +296,18 @@ function poseFor(city: City, view: View): CameraPose {
     }
     case 'avenue':
     case 'avenue-high': {
-      const junction = avenueJunction(city);
-      const g = ground(city, junction[0], junction[1]);
-      return view === 'avenue' ? avenuePose(junction, g, 80, 35) : avenuePose(junction, g, 220, 50);
+      const aim = avenueAim(city);
+      const g = ground(city, aim.at[0], aim.at[1]);
+      return view === 'avenue' ? avenuePose(aim, g, 80, 35) : avenuePose(aim, g, 220, 50);
+    }
+    case 'avenue-close': {
+      // The hero shot: closer and lower, up the avenue over the crossing to the station.
+      const aim =
+        params.get('map') === 'nightAvenue'
+          ? { at: [430, 438] as const, heading: 20 }
+          : { at: avenueJunction(city), heading: 20 };
+      const g = ground(city, aim.at[0], aim.at[1]);
+      return avenuePose(aim, g, 56, 35);
     }
     case 'avenue-street': {
       // At a bus window's height on the near pavement, looking up the avenue at the junction.
@@ -406,6 +434,18 @@ async function start(): Promise<void> {
     settleTraffic();
   }
 
+  const setTrainTime = (seconds: number | 'still' | undefined): void => {
+    view3d.setTrainTime(seconds === 'still' ? view3d.elevatedLine?.stillTime : seconds);
+  };
+  const trainParam = params.get('train') ?? (scripted ? 'still' : 'run');
+  if (trainParam !== 'run') {
+    const seconds = trainParam === 'still' ? 'still' : Number(trainParam);
+    if (seconds !== 'still' && !Number.isFinite(seconds)) {
+      throw new Error(`train=${trainParam} must be still, run or seconds`);
+    }
+    setTrainTime(seconds);
+  }
+
   resize();
   const firstView = (params.get('view') ?? 'overview') as View;
   if (!VIEWS.includes(firstView)) {
@@ -473,6 +513,16 @@ async function start(): Promise<void> {
     },
     setSeeThrough: (on) => {
       view3d.setSeeThrough(on);
+    },
+    setTrainTime,
+    setWetness: (wetness) => {
+      view3d.setWetness(wetness);
+    },
+    setReflections: (on) => {
+      view3d.setReflections(on);
+    },
+    setMovingHighlights: (on) => {
+      view3d.setMovingHighlights(on);
     },
     get agents() {
       return view3d.agents?.stats ?? { cars: 0, carsByDetail: [], walkers: 0, dropped: 0 };

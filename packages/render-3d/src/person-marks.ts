@@ -24,7 +24,7 @@ const PIN_COLOUR = '#19e6ff';
 /** Glow on the badge, so it blooms. */
 const PIN_GLOW = 2.5;
 /** Seconds for the ring to turn once round the bolt. */
-const SPIN_PERIOD = 3;
+const SPIN_PERIOD = 12;
 /** How it rides, as if on water: metres up and down, and radians of rock. */
 const BOB = 0.4;
 const ROCK = 0.08;

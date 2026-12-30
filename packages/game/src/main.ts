@@ -130,6 +130,8 @@ interface NeonTransitApi {
   setView(focus?: { x: number; y: number; span: number }): void;
   /** Moving agents the 3D view drew last frame; null before it's built. */
   readonly agents: AgentStats | null;
+  /** 3D only: every finer level of detail the camera wants is built; false before the city is. */
+  readonly detailSettled: boolean;
   /** Where the buses are, from the latest output, city space; mode 1 out to its line, 2 on it, 3 back. */
   readonly buses: {
     x: number;
@@ -419,6 +421,9 @@ window.neonTransit = {
   },
   get agents() {
     return city3d?.agents?.stats ?? null;
+  },
+  get detailSettled() {
+    return city3d?.built?.settled ?? false;
   },
   get buses() {
     const o = lastOutput;
@@ -1123,28 +1128,56 @@ function poseFromMap(city: City): { eye: CityPoint; target: CityPoint } {
   };
 }
 
+let cityViewReady: Promise<CityView> | undefined;
+
+/** The 3D view, made and its renderer started once; it can start before there's a city. */
+async function cityView(): Promise<CityView> {
+  cityViewReady ??= (async () => {
+    const made = new CityView(canvas3d, { leftRotates: false });
+    await made.init();
+    city3d = made;
+    return made;
+  })();
+  return cityViewReady;
+}
+
+let building: { city: City; done: Promise<void> } | undefined;
+
+/**
+ * Builds the 3D city for `city`, once: start-up begins it while the worker is
+ * still making the simulation, and the switch to the city waits for it.
+ */
+async function buildCity3d(city: City): Promise<void> {
+  if (building?.city !== city) {
+    building = {
+      city,
+      done: (async () => {
+        const view3d = await cityView();
+        view3d.setOverlay(cityOverlay(overlay));
+        await view3d.setCity(city);
+        city3dFor = city;
+        if (lastOutput !== undefined) {
+          view3d.setSim(lastOutput);
+        }
+        view3d.resize(window.innerWidth, window.innerHeight);
+        const pose = poseFromMap(city);
+        view3d.look(pose.eye, pose.target);
+        await view3d.renderer.compileAsync(view3d.scene, view3d.camera);
+        if (lastOutput !== undefined) {
+          showAgents(lastOutput);
+        }
+      })(),
+    };
+  }
+  return building.done;
+}
+
 async function setMode(next: Mode): Promise<void> {
   if (!MODES.includes(next)) {
     throw new Error(`Unknown mode "${next}" (known: ${MODES.join(', ')})`);
   }
   if (next === 'city' && currentCity !== undefined && city3dFor !== currentCity) {
-    if (city3d === undefined) {
-      city3d = new CityView(canvas3d, { leftRotates: false });
-      await city3d.init();
-    }
-    city3d.setOverlay(cityOverlay(overlay));
-    await city3d.setCity(currentCity);
-    city3dFor = currentCity;
-    if (lastOutput !== undefined) {
-      city3d.setSim(lastOutput);
-    }
-    city3d.resize(window.innerWidth, window.innerHeight);
-    const pose = poseFromMap(currentCity);
-    city3d.look(pose.eye, pose.target);
-    await city3d.renderer.compileAsync(city3d.scene, city3d.camera);
-    if (lastOutput !== undefined) {
-      showAgents(lastOutput);
-    }
+    await buildCity3d(currentCity);
   }
   mode = next;
   canvas.hidden = mode !== 'map';
@@ -1332,11 +1365,26 @@ async function load(text: string): Promise<number> {
   return loaded.tick;
 }
 
-/** Generates the seed's city (or builds a test map) in the worker and shows it. */
-async function generate(seed: number, map?: string, population?: number): Promise<number> {
-  const generated = await call('generate', { seed, map, population });
-  show(generated.city, generated.generateMs);
-  return generated.tick;
+/**
+ * Generates the seed's city (or builds a test map) in the worker and shows it.
+ * With `in3d`, starts building the 3D city as soon as the city arrives,
+ * while the worker makes the simulation.
+ */
+async function generate(
+  seed: number,
+  map: string | undefined,
+  population: number | undefined,
+  in3d: boolean,
+): Promise<number> {
+  const generating = call('generate', { seed, map });
+  const populating = call('populate', { population });
+  const { city, generateMs } = await generating;
+  const built = in3d ? buildCity3d(city) : undefined;
+  show(city, generateMs);
+  const { tick: populated } = await populating;
+  // Failures surface where start-up switches to the city and waits for it.
+  built?.catch(() => undefined);
+  return populated;
 }
 
 // --- Start-up from the URL ---
@@ -1392,26 +1440,25 @@ function urlOptions(): UrlOptions {
   }
   const saveParam = params.get('save');
   const seedParam = params.get('seed');
+  // The crowd for a generated city or a test map; their own default without it.
+  const populationParam = params.get('population');
+  const population = populationParam === null ? undefined : Number(populationParam);
+  if (population !== undefined && !(Number.isInteger(population) && population >= 0)) {
+    throw new Error(`population=${String(populationParam)} must be a whole number`);
+  }
+  const crowd = population === undefined ? {} : { population };
   let source: UrlOptions['source'] = { save: saveParam ?? 'demo.json' };
   if (saveParam === null && seedParam !== null) {
     const seed = Number(seedParam);
     if (!/^\d+$/.test(seedParam) || seed > 0xffffffff) {
       throw new Error(`seed=${seedParam} must be a whole number below 2^32`);
     }
-    source = { seed };
+    source = { seed, ...crowd };
   }
   // A small hand-built map for watching traffic (TEST_MAPS in the sim).
   const mapParam = params.get('map');
   if (mapParam !== null) {
-    const populationParam = params.get('population');
-    const population = populationParam === null ? undefined : Number(populationParam);
-    if (population !== undefined && !(Number.isInteger(population) && population >= 0)) {
-      throw new Error(`population=${String(populationParam)} must be a whole number`);
-    }
-    source =
-      population === undefined
-        ? { seed: 1, map: mapParam }
-        : { seed: 1, map: mapParam, population };
+    source = { seed: 1, map: mapParam, ...crowd };
   }
   const viewParam = params.get('view');
   let focus: UrlOptions['focus'];
@@ -1447,9 +1494,14 @@ async function start(): Promise<void> {
   const options = urlOptions();
   setOverlay(options.overlay);
   focus = options.focus;
+  if (options.mode === 'city') {
+    // The renderer starts while the worker makes the city.
+    cityView().catch(() => undefined);
+  }
   let saveTick: number;
   if ('seed' in options.source) {
-    saveTick = await generate(options.source.seed, options.source.map, options.source.population);
+    const { seed, map, population } = options.source;
+    saveTick = await generate(seed, map, population, options.mode === 'city');
   } else {
     const { save } = options.source;
     const response = await fetch(`/saves/${encodeURIComponent(save)}`);

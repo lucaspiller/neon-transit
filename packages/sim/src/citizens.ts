@@ -161,6 +161,8 @@ export const CITIZEN_FIELDS = {
   aim: Int32Array,
   /** Driving: which car they're in, its look (model and colour; see SimOutput.agentLook). */
   car: Int32Array,
+  /** Driving: the directed edge they last looked along for a kerb space, plus one; 0 to look again. */
+  looked: Int32Array,
 } as const;
 
 type FieldName = keyof typeof CITIZEN_FIELDS;

@@ -99,7 +99,7 @@ export const STOPPED_SPEED = 0.5;
  */
 export const JUNCTION_ROOM = 1.5;
 /** Seconds of gap a driver giving way needs before the vehicle with priority gets there. */
-export const GIVE_WAY_GAP = 3 / MOVEMENT_SPEED;
+export const GIVE_WAY_GAP = 2.4 / MOVEMENT_SPEED;
 /** A vehicle looks at the junction ahead from this far before it must start braking for it, metres. */
 export const JUNCTION_LOOK = 15;
 
@@ -175,7 +175,7 @@ export const NEAR_WALK = 500 / WALK_SPEED;
  * on after this long anyway (MATSim's "stuck time"). Without it, rings of
  * full segments round a block lock each other for good.
  */
-export const STUCK_PUSH = 10;
+export const STUCK_PUSH = 6;
 /** A driver counts as waiting (towards GIVE_UP_WAIT) while slower than this, m/s. */
 export const CREEP_SPEED = 1.5;
 /**
@@ -341,6 +341,12 @@ export const DEFAULT_PROFILE = [1, 1.5, 2, 3] as const;
 export const MIN_DISPATCH_SHARE = 0.25;
 /** Seconds a bus takes to drive between the depot shed and the street, each way. */
 export const YARD_SECONDS = 8;
+/** Seconds a bus or tram crossing its yard waits for cars on its way before going anyway. */
+export const YARD_WAIT_MAX = 180;
+/** Seconds ahead a bus or tram about to cross its yard looks for cars coming. */
+export const YARD_LOOK = 3;
+/** Metres beyond a bus or tram's length, either side of its yard's mouth, that cars keep clear while it crosses. */
+export const YARD_MOUTH = 2;
 /** Buses a new depot holds. */
 export const DEPOT_SPACES = 20;
 /** A depot site's price: this plus DEPOT_ACCESS_COST × the lot's accessibility (0 to 1). */

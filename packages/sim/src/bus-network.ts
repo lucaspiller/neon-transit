@@ -93,6 +93,8 @@ import {
   WORN_RIDE_PENALTY,
   WORN_SPEED_SHARE,
   YARD_SECONDS,
+  YARD_WAIT_MAX,
+  YARD_MOUTH,
   MAX_FARE,
   MAX_STOP_WAIT,
   STOP_COST,
@@ -150,6 +152,8 @@ export interface TransitHost {
     along: number,
     front: number,
   ): VehiclePlace;
+  /** Whether a car is within r metres of the stretch from (ax, ay) to (bx, by). */
+  carsNear(ax: number, ay: number, bx: number, by: number, r: number): boolean;
   /** Wake a citizen at a tick (they're also woken early only if rescheduled). */
   schedule(c: number, tick: number): void;
   /** Send a citizen walking from a street node to their destination. */
@@ -1175,6 +1179,40 @@ export class BusNetwork {
   }
 
   /** Where buses park: the depot lot's centre, at the height of the street it fronts. */
+  /** Cars in every lane of the street i's yard opens onto stop short of the yard's mouth while it crosses (see Traffic.keepAt). */
+  private keepYardClear(i: number, traffic: Traffic): void {
+    const d = this.edgeOf(i);
+    if (d < 0) {
+      return;
+    }
+    const lanes = this.host.network.lanes;
+    const along = this.buses.along[i] ?? 0;
+    const body = this.body(i);
+    const reach = Math.max(body.front, body.back) + YARD_MOUTH;
+    const mouth = { front: reach, back: reach };
+    for (const [arm, at] of [
+      [d, along],
+      [d ^ 1, lanes.laneLength(d) - along],
+    ] as const) {
+      for (let rank = 0; rank < lanes.lanes(arm); rank++) {
+        traffic.keepAt(arm, rank, at, mouth, true);
+      }
+    }
+  }
+
+  /** Whether a car stands or drives on what is left of vehicle i's way across its yard (`yard` as b.yard). */
+  private yardBlocked(i: number, yard: number): boolean {
+    const b = this.buses;
+    const depot = this.depots.find((d) => d.id === b.depot[i]);
+    if (depot === undefined) {
+      return false;
+    }
+    const shed = this.shed(depot);
+    const place = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
+    // A tram's cars trail all the way back to the shed: the whole yard, both ways.
+    return yard !== 0 && this.host.carsNear(shed.x, shed.y, place.x, place.y, 2.5);
+  }
+
   private shed(depot: DepotState): { x: number; y: number; z: number } {
     const lots = this.host.city.lots.polygons;
     const net = this.host.network;
@@ -1846,7 +1884,11 @@ export class BusNetwork {
     const lanes = net.lanes;
     const spec = traffic.spec;
     for (let i = 0; i < b.count; i++) {
-      if (b.mode[i] === BusMode.depot || (b.yard[i] ?? 0) !== 0) {
+      if ((b.yard[i] ?? 0) !== 0 && b.mode[i] !== BusMode.depot) {
+        this.keepYardClear(i, traffic);
+        continue;
+      }
+      if (b.mode[i] === BusMode.depot) {
         continue;
       }
       const way = this.wayOf(i);
@@ -2117,6 +2159,13 @@ export class BusNetwork {
     const yard = b.yard[i] ?? 0;
     if (yard !== 0) {
       this.statsNow.emptySeconds += SECONDS_PER_TICK;
+      // Waits for the cars on the rest of its way across the yard, as a driver pulling out would.
+      // Decided once, at the shed or the kerb: once across the lanes it goes on, and cars stop for it.
+      const starting = Math.abs(yard) === seconds(YARD_SECONDS);
+      if (starting && (b.wait[i] ?? 0) < seconds(YARD_WAIT_MAX) && this.yardBlocked(i, yard)) {
+        b.wait[i] = (b.wait[i] ?? 0) + 1;
+        return;
+      }
       b.yard[i] = yard > 0 ? yard - 1 : yard + 1;
       if (yard === -1) {
         this.park(i);
@@ -2942,7 +2991,11 @@ export class BusNetwork {
         out.busZ[k] = shed.z + (place.z - shed.z) * e;
         const dx = place.x - shed.x;
         const dy = place.y - shed.y;
-        out.busHeading[k] = yard > 0 ? Math.atan2(dy, dx) : Math.atan2(-dy, -dx);
+        const across = yard > 0 ? Math.atan2(dy, dx) : Math.atan2(-dy, -dx);
+        // Turning into (or out of) the lane over the last stretch by the kerb, not all at once.
+        const g = Math.min(Math.max((e - 0.6) / 0.4, 0), 1);
+        const turn = Math.atan2(Math.sin(place.heading - across), Math.cos(place.heading - across));
+        out.busHeading[k] = across + turn * g * g * (3 - 2 * g);
       }
       out.busDwelling[k] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
       if (out.busTram[k] === 1) {

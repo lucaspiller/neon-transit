@@ -67,6 +67,7 @@ import {
   QUEUE_DELAY,
   GIVE_UP_WAIT,
   STOPPED_SPEED,
+  YARD_LOOK,
   ZONE_SIZE,
   INITIAL_PARKED_SHARE,
   KERB_LOOK,
@@ -110,6 +111,8 @@ export interface SimSnapshot {
   readonly spaces?: Uint8Array;
   /** Per kerb parking space: the look of the car in it (Parking.look). */
   readonly spaceLooks?: Int32Array;
+  /** Per arm: crossings drivers claimed last tick (Crossings.claims). Old saves have none. */
+  readonly claims?: Uint8Array;
   /** Per street edge: 1 when closed to vehicles. */
   readonly closed: Uint8Array;
   /** Per zone: recent trip starts and destinations, decaying. */
@@ -146,6 +149,8 @@ function smooth(f: number): number {
   return f * f * (3 - 2 * f);
 }
 
+/** Metres past its space, at least, a car stops to back in from. */
+const MIN_BACK_IN = 3;
 /** Seconds someone waits by the driveway for another car to come out of it first. */
 const DRIVEWAY_RETRY = 5;
 /** Metres before its space a car pulling in starts indicating. */
@@ -261,7 +266,6 @@ export class Simulation {
   /** Per driveway (see Parking): cars in it setting off (driving, CitizenFlag.driveway); one at a time. Rebuilt from the citizens. */
   private drivewayBusy: Uint8Array;
   /** Per citizen, not saved: the directed edge they last looked for a space to pull in to on. */
-  private parkLooked: Int32Array;
   private readonly closed: Uint8Array;
   /** Drawing only: per node, how far back from it things stop. */
   private kerb: Float64Array | undefined;
@@ -365,6 +369,7 @@ export class Simulation {
         this.parking.look.set(snapshot.spaceLooks?.subarray(0, this.parking.count) ?? []);
       }
       this.closed = Uint8Array.from(snapshot.closed);
+      this.crossings.claims.set(snapshot.claims?.subarray(0, this.crossings.claims.length) ?? []);
       this.demandOut = Float32Array.from(snapshot.demandOut);
       this.demandIn = Float32Array.from(snapshot.demandIn);
       this.stats = { ...snapshot.stats };
@@ -384,7 +389,6 @@ export class Simulation {
     this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
     this.walkCost = options.walkCost ?? 1;
     this.carSlot = new Int32Array(this.citizens.count).fill(-1);
-    this.parkLooked = new Int32Array(this.citizens.count).fill(-1);
     this.drivewayBusy = new Uint8Array(this.parking.driveway.length);
     for (let c = 0; c < this.citizens.count; c++) {
       const ctz = this.citizens;
@@ -517,6 +521,7 @@ export class Simulation {
       parked: Int32Array.from(this.parking.takenOn),
       spaces: Uint8Array.from(this.parking.state),
       spaceLooks: Int32Array.from(this.parking.look),
+      claims: Uint8Array.from(this.crossings.claims),
       closed: Uint8Array.from(this.closed),
       demandOut: Float32Array.from(this.demandOut),
       demandIn: Float32Array.from(this.demandIn),
@@ -543,6 +548,7 @@ export class Simulation {
       h.bytes(this.citizens[name]);
     }
     h.bytes(this.parking.state)
+      .bytes(this.crossings.claims)
       .bytes(this.closed)
       .bytes(this.load)
       .bytes(this.demandOut)
@@ -1241,10 +1247,33 @@ export class Simulation {
       schedule: (c, tick) => {
         this.schedule(c, tick);
       },
+      carsNear: (ax, ay, bx, by, r) => this.carsNear(ax, ay, bx, by, r),
       walkOn: (c, node) => {
         this.walkOn(c, node);
       },
     };
+  }
+
+  /** Whether a driving car's centre is, or within YARD_LOOK seconds will be, within r metres (plus its half length) of the stretch from (ax, ay) to (bx, by). */
+  private carsNear(ax: number, ay: number, bx: number, by: number, r: number): boolean {
+    const ctz = this.citizens;
+    const reach = r + CAR_BODY.front;
+    for (let c = 0; c < ctz.count; c++) {
+      if (ctz.phase[c] !== Phase.drive || (this.carSlot[c] ?? -1) < 0) {
+        continue;
+      }
+      const place = this.placeCar(c);
+      // Where it is, and where it will be over the next few seconds at its speed.
+      const ahead = (ctz.speed[c] ?? 0) * YARD_LOOK;
+      for (let k = 0; k <= 4; k++) {
+        const x = place.x + (Math.cos(place.heading) * ahead * k) / 4;
+        const y = place.y + (Math.sin(place.heading) * ahead * k) / 4;
+        if (segmentDistance(x, y, ax, ay, bx, by) < reach) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** Someone leaving the bus network on foot from a street node, for their destination. */
@@ -1871,8 +1900,8 @@ export class Simulation {
       this.findWay(c, e);
     }
     const next = this.wayNext[c] ?? -1;
-    if ((ctz.goal[c] ?? 0) === 0 && (ctz.park[c] ?? 0) === 0 && this.parkLooked[c] !== e) {
-      this.parkLooked[c] = e;
+    if ((ctz.goal[c] ?? 0) === 0 && (ctz.park[c] ?? 0) === 0 && ctz.looked[c] !== e + 1) {
+      ctz.looked[c] = e + 1;
       this.lookForSpace(c, e, next < 0);
     }
     const goal = ctz.goal[c] ?? 0;
@@ -2293,11 +2322,17 @@ export class Simulation {
     const ly = this.zones.lotY[dest] ?? 0;
     const v = ctz.speed[c] ?? 0;
     const ahead = (ctz.along[c] ?? 0) + (v * v) / (2 * PULL_IN_BRAKE) + CAR_BODY.front + 2;
+    const reach = this.network.lanes.laneLength(e) - CAR_BODY.front - 0.5;
     const aim = (ctz.aim[c] ?? 0) - 1;
     let best = -1;
     let bestWalk = aim >= 0 ? Infinity : last ? CAR_WALK : PARK_NEAR;
     for (let i = p.start[e] ?? 0; i < (p.start[e + 1] ?? 0); i++) {
-      if (p.state[i] !== Space.empty || (p.along[i] ?? 0) + PARK_PAST < ahead) {
+      // Room to stop past it and back in, short of the junction.
+      if (
+        p.state[i] !== Space.empty ||
+        (p.along[i] ?? 0) + PARK_PAST < ahead ||
+        (p.along[i] ?? 0) + MIN_BACK_IN > reach
+      ) {
         continue;
       }
       const walk = Math.hypot((p.doorX[i] ?? 0) - lx, (p.doorY[i] ?? 0) - ly);
@@ -2309,14 +2344,15 @@ export class Simulation {
     if (best >= 0) {
       p.set(best, Space.held);
       ctz.space[c] = best + 1;
-      ctz.goal[c] = (p.along[best] ?? 0) + PARK_PAST;
+      // Level with the car in front, but no further than it can get before the junction.
+      ctz.goal[c] = Math.min((p.along[best] ?? 0) + PARK_PAST, reach);
       return;
     }
     if (((ctz.flags[c] ?? 0) & CitizenFlag.anyKerb) !== 0) {
       const at = this.parking.drivewayAhead(e, ahead);
       if (at >= 0) {
         ctz.space[c] = 0;
-        ctz.goal[c] = at;
+        ctz.goal[c] = Math.min(at, this.network.lanes.laneLength(e) - CAR_BODY.front - 0.5);
       } else {
         this.aimForSpace(c, e);
       }
@@ -2371,7 +2407,7 @@ export class Simulation {
     }
     ctz.aim[c] = best + 1;
     this.wayEdge[c] = -1;
-    this.parkLooked[c] = -1;
+    ctz.looked[c] = 0;
   }
 
   /** Citizen c's car is pulled in at its goal on e: left in its space (or gone up a driveway), and they walk to the door. */

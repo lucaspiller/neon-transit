@@ -37,6 +37,8 @@ export interface LanePlace {
 
 /** A path through a node from the end of one lane to the start of the next. */
 export interface Connector {
+  /** A number for it, unique among connectors (-1 for none). */
+  readonly id: number;
   /** Metres. */
   readonly length: number;
   /** Radians it turns through, end to end (0 straight on). */
@@ -77,8 +79,114 @@ export function turnSpeed(length: number, bend: number): number {
 }
 
 /** Points on a connector. */
-const CONNECTOR_STEPS = 12;
+/** Metres between two paths' centre lines closer than which cars on them would touch (a car's width and a little). */
+const CONFLICT_GAP = 2.2;
+/** Metres apart two paths start within which they leave the same lane. */
+const SAME_LANE = 1;
+/** Metres between the points a connector is sampled at. */
+const CONNECTOR_STEP = 0.5;
+/** Metres the arc of a turn is shortened by at a time, fitting it to the asphalt. */
+const TURN_FIT_STEP = 0.25;
+/** Half a car's width, metres, plus a little room: what must stay on the asphalt through a turn. */
+const TURN_BODY_HALF = 1.1;
+
+interface Asphalt {
+  readonly xs: Float64Array;
+  readonly ys: Float64Array;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+/** Whether (px, py) is inside ring q (even-odd). */
+function inRing(q: Asphalt, px: number, py: number): boolean {
+  if (px < q.minX || px > q.maxX || py < q.minY || py > q.maxY) {
+    return false;
+  }
+  let inside = false;
+  const { xs, ys } = q;
+  for (let i = 0, j = xs.length - 1; i < xs.length; j = i++) {
+    const yi = ys[i] ?? 0;
+    const yj = ys[j] ?? 0;
+    if (yi > py !== yj > py) {
+      const xi = xs[i] ?? 0;
+      const xj = xs[j] ?? 0;
+      if (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+  }
+  return inside;
+}
+
+/** A straight piece, f from 0 to 1. */
+function line(x0: number, y0: number, x1: number, y1: number): (f: number) => [number, number] {
+  return (f) => [x0 + (x1 - x0) * f, y0 + (y1 - y0) * f];
+}
+
+/** A cubic Bézier piece, f from 0 to 1. */
+function cubic(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): (f: number) => [number, number] {
+  return (f) => {
+    const v = 1 - f;
+    return [
+      v * v * v * x0 + 3 * v * v * f * x1 + 3 * v * f * f * x2 + f * f * f * x3,
+      v * v * v * y0 + 3 * v * v * f * y1 + 3 * v * f * f * y2 + f * f * f * y3,
+    ];
+  };
+}
+
+/** Pieces joined end to end, sampled about every CONNECTOR_STEP metres (each piece's length guessed from a coarse pass). */
+function sampled(pieces: readonly ((f: number) => [number, number])[]): {
+  x: Float64Array;
+  y: Float64Array;
+  s: Float64Array;
+} {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const piece of pieces) {
+    let rough = 0;
+    let [px, py] = piece(0);
+    for (let k = 1; k <= 8; k++) {
+      const [qx, qy] = piece(k / 8);
+      rough += Math.hypot(qx - px, qy - py);
+      px = qx;
+      py = qy;
+    }
+    if (rough < 1e-6) {
+      continue;
+    }
+    const steps = Math.max(2, Math.ceil(rough / CONNECTOR_STEP));
+    for (let k = xs.length === 0 ? 0 : 1; k <= steps; k++) {
+      const [qx, qy] = piece(k / steps);
+      xs.push(qx);
+      ys.push(qy);
+    }
+  }
+  if (xs.length === 0) {
+    const [qx, qy] = pieces[0]?.(0) ?? [0, 0];
+    xs.push(qx, qx);
+    ys.push(qy, qy);
+  }
+  const s = new Float64Array(xs.length);
+  for (let i = 1; i < xs.length; i++) {
+    s[i] =
+      (s[i - 1] ?? 0) +
+      Math.hypot((xs[i] ?? 0) - (xs[i - 1] ?? 0), (ys[i] ?? 0) - (ys[i - 1] ?? 0));
+  }
+  return { x: Float64Array.from(xs), y: Float64Array.from(ys), s };
+}
 const NO_CONNECTOR: Connector = {
+  id: -1,
   length: 0,
   bend: 0,
   speed: Infinity,
@@ -158,6 +266,10 @@ export class StreetLanes {
   readonly laneCount: number;
   /** Per turn (turnKey), its connectors by `turn`'s pick, for turnConnector. */
   private readonly turnConnectors = new Map<number, Connector[]>();
+  /** Per pair of connector ids, where they come too close to pass side by side (see conflict). */
+  private readonly conflicts = new Map<number, Float64Array | null>();
+  /** Road Lab's asphalt (streets, junctions, bends, transitions) in city space, for keeping turns on it. */
+  private readonly asphalt: Asphalt[];
 
   constructor(city: City) {
     const { network, layout } = cityRoads(city);
@@ -247,6 +359,30 @@ export class StreetLanes {
     this.rankRight = Float64Array.from(rights);
 
     // Lane links: an incoming port is a lane arriving at a node, its exits the lanes it may go on in.
+    this.asphalt = [
+      ...layout.streets,
+      ...layout.junctions,
+      ...layout.bends,
+      ...layout.transitions,
+    ].flatMap((surface) => {
+      const ring = (surface as { asphalt?: readonly { x: number; y: number }[] }).asphalt ?? [];
+      if (ring.length < 3) {
+        return [];
+      }
+      // Road Lab's y runs down; the city's up.
+      const xs = Float64Array.from(ring, (q) => q.x);
+      const ys = Float64Array.from(ring, (q) => -q.y);
+      return [
+        {
+          xs,
+          ys,
+          minX: Math.min(...xs),
+          maxX: Math.max(...xs),
+          minY: Math.min(...ys),
+          maxY: Math.max(...ys),
+        },
+      ];
+    });
     const links = laneLinks(network, layout);
     const into = (road: number, node: number): number =>
       to[road] === node ? 2 * road : 2 * road + 1;
@@ -635,32 +771,11 @@ export class StreetLanes {
     }
     const a = this.onLane(from, this.laneLength(from), leave);
     const b = this.onLane(d, 0, enter);
-    const chord = Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2);
-    // A circular arc turning through theta has handles (4/3)·tan(theta/4)·r, with chord
-    // 2r·sin(theta/2): (2/3)·chord / (1 + cos(theta/2)).
-    const cos = Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1);
-    const handle = (2 * chord) / (3 * (1 + Math.sqrt((1 + cos) / 2)));
-    const x1 = a.x + a.dx * handle;
-    const y1 = a.y + a.dy * handle;
-    const x2 = b.x - b.dx * handle;
-    const y2 = b.y - b.dy * handle;
-    const x = new Float64Array(CONNECTOR_STEPS + 1);
-    const y = new Float64Array(CONNECTOR_STEPS + 1);
-    const s = new Float64Array(CONNECTOR_STEPS + 1);
-    for (let i = 0; i <= CONNECTOR_STEPS; i++) {
-      const u = i / CONNECTOR_STEPS;
-      const v = 1 - u;
-      x[i] = v * v * v * a.x + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u * b.x;
-      y[i] = v * v * v * a.y + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u * u * u * b.y;
-      if (i > 0) {
-        const dx = (x[i] ?? 0) - (x[i - 1] ?? 0);
-        const dy = (y[i] ?? 0) - (y[i - 1] ?? 0);
-        s[i] = (s[i - 1] ?? 0) + Math.sqrt(dx * dx + dy * dy);
-      }
-    }
-    const length = snap(s[CONNECTOR_STEPS] ?? 0);
-    const bend = Math.acos(cos);
+    const { x, y, s } = this.turnPath(a, b);
+    const length = snap(s.at(-1) ?? 0);
+    const bend = Math.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
     const connector = {
+      id: this.connectors.size,
       length,
       bend,
       speed: turnSpeed(length, bend),
@@ -670,6 +785,150 @@ export class StreetLanes {
     };
     this.connectors.set(key, connector);
     return connector;
+  }
+
+  /**
+   * Where two paths through the same junction come close enough that cars on
+   * both would touch: metres into a where that stretch starts and ends, then
+   * the same into b. Null when they never do, or when they start from the
+   * same lane (cars on them follow each other there).
+   */
+  conflict(a: Connector, b: Connector): Float64Array | null {
+    if (a.id < 0 || b.id < 0 || a.id === b.id) {
+      return null;
+    }
+    const key = a.id * 1_000_003 + b.id;
+    const cached = this.conflicts.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+    let result: Float64Array | null = null;
+    const n = a.x.length;
+    const m = b.x.length;
+    const startGap = Math.hypot((a.x[0] ?? 0) - (b.x[0] ?? 0), (a.y[0] ?? 0) - (b.y[0] ?? 0));
+    if (startGap > SAME_LANE) {
+      let aIn = Infinity;
+      let aOut = -Infinity;
+      let bIn = Infinity;
+      let bOut = -Infinity;
+      const close = CONFLICT_GAP * CONFLICT_GAP;
+      for (let i = 0; i < n; i++) {
+        const ax = a.x[i] ?? 0;
+        const ay = a.y[i] ?? 0;
+        for (let j = 0; j < m; j++) {
+          const dx = (b.x[j] ?? 0) - ax;
+          const dy = (b.y[j] ?? 0) - ay;
+          if (dx * dx + dy * dy < close) {
+            const sa = a.s[i] ?? 0;
+            const sb = b.s[j] ?? 0;
+            aIn = Math.min(aIn, sa);
+            aOut = Math.max(aOut, sa);
+            bIn = Math.min(bIn, sb);
+            bOut = Math.max(bOut, sb);
+          }
+        }
+      }
+      if (aIn <= aOut) {
+        result = Float64Array.of(aIn, aOut, bIn, bOut);
+      }
+    }
+    this.conflicts.set(key, result);
+    this.conflicts.set(
+      b.id * 1_000_003 + a.id,
+      result === null
+        ? null
+        : Float64Array.of(result[2] ?? 0, result[3] ?? 0, result[0] ?? 0, result[1] ?? 0),
+    );
+    return result;
+  }
+
+  /**
+   * The line through a junction from lane end a to lane start b, sampled.
+   * A turn goes straight on from a, rounds the corner on a circular arc and
+   * carries on straight into b, as a driver does: the widest arc that keeps
+   * the car's body on the asphalt (so it neither clips the kerb on the inside
+   * nor swings wide), up to one that starts right at the nearer lane end.
+   * Straight on or turning back, one cubic sized like an arc.
+   */
+  private turnPath(
+    a: LanePlace,
+    b: LanePlace,
+  ): { x: Float64Array; y: Float64Array; s: Float64Array } {
+    const cross = a.dx * b.dy - a.dy * b.dx;
+    const cos = Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1);
+    const wx = b.x - a.x;
+    const wy = b.y - a.y;
+    // Where the lanes, carried on, meet: t metres on from a, u metres short of b.
+    const t = Math.abs(cross) > 0.2 ? (wx * b.dy - wy * b.dx) / cross : -1;
+    const u = Math.abs(cross) > 0.2 ? (wy * a.dx - wx * a.dy) / cross : -1;
+    if (t <= 0 || u <= 0 || cos < -0.5) {
+      const chord = Math.hypot(wx, wy);
+      const handle = (2 * chord) / (3 * (1 + Math.sqrt((1 + cos) / 2)));
+      return sampled([
+        cubic(
+          a.x,
+          a.y,
+          a.x + a.dx * handle,
+          a.y + a.dy * handle,
+          b.x - b.dx * handle,
+          b.y - b.dy * handle,
+          b.x,
+          b.y,
+        ),
+      ]);
+    }
+    const theta = Math.acos(cos);
+    const most = Math.min(t, u);
+    const build = (tangent: number): ((f: number) => [number, number])[] => {
+      // The arc's ends, `tangent` metres either side of the meeting point, and its handles.
+      const r = tangent / Math.tan(theta / 2);
+      const h = (4 / 3) * Math.tan(theta / 4) * r;
+      const p1x = a.x + a.dx * (t - tangent);
+      const p1y = a.y + a.dy * (t - tangent);
+      const p2x = b.x - b.dx * (u - tangent);
+      const p2y = b.y - b.dy * (u - tangent);
+      return [
+        line(a.x, a.y, p1x, p1y),
+        cubic(p1x, p1y, p1x + a.dx * h, p1y + a.dy * h, p2x - b.dx * h, p2y - b.dy * h, p2x, p2y),
+        line(p2x, p2y, b.x, b.y),
+      ];
+    };
+    let best = most;
+    let bestOff = Infinity;
+    for (let tangent = most; tangent > 0.5; tangent -= TURN_FIT_STEP) {
+      const off = this.offAsphalt(sampled(build(tangent)));
+      if (off < bestOff - 1e-6) {
+        best = tangent;
+        bestOff = off;
+      }
+      if (off === 0) {
+        break;
+      }
+    }
+    return sampled(build(best));
+  }
+
+  /** Metres of a sampled path along which a car's body (TURN_BODY_HALF either side) is off the asphalt. */
+  private offAsphalt(path: { x: Float64Array; y: Float64Array; s: Float64Array }): number {
+    if (this.asphalt.length === 0) {
+      return 0;
+    }
+    let off = 0;
+    const { x, y, s } = path;
+    for (let i = 1; i < x.length; i++) {
+      const dx = (x[i] ?? 0) - (x[i - 1] ?? 0);
+      const dy = (y[i] ?? 0) - (y[i - 1] ?? 0);
+      const len = Math.hypot(dx, dy) || 1;
+      const step = (s[i] ?? 0) - (s[i - 1] ?? 0);
+      for (const side of [-TURN_BODY_HALF, TURN_BODY_HALF]) {
+        const px = (x[i] ?? 0) - (dy / len) * side;
+        const py = (y[i] ?? 0) + (dx / len) * side;
+        if (!this.asphalt.some((q) => inRing(q, px, py))) {
+          off += step / 2;
+        }
+      }
+    }
+    return off;
   }
 
   /** A spot `u` metres into a connector onto directed edge d (at its tail node, for the height). */
@@ -689,16 +948,26 @@ export class StreetLanes {
     const s0 = s[lo] ?? 0;
     const s1 = s[hi] ?? 0;
     const f = s1 > s0 ? Math.min(Math.max((u - s0) / (s1 - s0), 0), 1) : 0;
-    const dx = (x[hi] ?? 0) - (x[lo] ?? 0);
-    const dy = (y[hi] ?? 0) - (y[lo] ?? 0);
-    const chord = Math.sqrt(dx * dx + dy * dy);
-    const norm = chord > 0 ? chord : 1;
+    // Facing: the piece's direction, eased towards its neighbours' so it turns smoothly, not in steps.
+    const dir = (k: number): [number, number] => {
+      const i0 = Math.min(Math.max(k, 0), last - 1);
+      const ex = (x[i0 + 1] ?? 0) - (x[i0] ?? 0);
+      const ey = (y[i0 + 1] ?? 0) - (y[i0] ?? 0);
+      const n = Math.sqrt(ex * ex + ey * ey) || 1;
+      return [ex / n, ey / n];
+    };
+    const [cx, cy] = dir(lo);
+    const [nx, ny] = f < 0.5 ? dir(lo - 1) : dir(lo + 1);
+    const w = f < 0.5 ? 0.5 - f : f - 0.5;
+    const hx = cx * (1 - w) + nx * w;
+    const hy = cy * (1 - w) + ny * w;
+    const norm = Math.sqrt(hx * hx + hy * hy) || 1;
     return {
       x: lerp(x[lo] ?? 0, x[hi] ?? 0, f),
       y: lerp(y[lo] ?? 0, y[hi] ?? 0, f),
-      dx: dx / norm,
-      dy: dy / norm,
-      heading: Math.atan2(dy, dx),
+      dx: hx / norm,
+      dy: hy / norm,
+      heading: Math.atan2(hy, hx),
       edge: d >> 1,
       t: (d & 1) === 0 ? 0 : 1,
     };

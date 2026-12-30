@@ -618,6 +618,30 @@ export function elevated(
   };
 }
 
+// One mesh of road: its colour and its triangles, as plain arrays a worker can hand over.
+export interface RoadPiece {
+  color: string;
+  positions: Float32Array;
+  shades: Float32Array;
+}
+
+// The meshes of one set of coats per layer, each lifted by its own height field.
+export function roadPieces(layers: readonly { coats: Coat[]; height?: Elevation }[]): RoadPiece[] {
+  return layers.flatMap(({ coats, height }) => {
+    let flats = 0;
+    return coats.map((coat) => {
+      if ((coat.top ?? 0) - (coat.base ?? 0) <= 1e-3) flats++;
+      const { level, zone } = elevated(coatLevel(coat, flats * lift), height);
+      const { positions, shades } = slab(coatRegion(coat), level, zone);
+      return {
+        color: coat.color,
+        positions: new Float32Array(positions),
+        shades: new Float32Array(shades),
+      };
+    });
+  });
+}
+
 export class RoadMeshes {
   readonly group = new THREE.Group();
   private meshes: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>[] = [];
@@ -634,19 +658,18 @@ export class RoadMeshes {
 
   // One set of coats per layer, each lifted by its own height field.
   build(layers: readonly { coats: Coat[]; height?: Elevation }[]): void {
+    this.show(roadPieces(layers));
+  }
+
+  // Meshes made elsewhere, by roadPieces.
+  show(pieces: readonly RoadPiece[]): void {
     for (const { geometry } of this.meshes) geometry.dispose();
     this.group.clear();
-    const all = layers.flatMap(({ coats, height }) => {
-      let flats = 0;
-      return coats.map((coat) => {
-        if ((coat.top ?? 0) - (coat.base ?? 0) <= 1e-3) flats++;
-        return { coat, height, flats };
-      });
-    });
-    this.colors = all.map(({ coat }) => coat.color);
-    this.meshes = all.map(({ coat, height, flats }, i) => {
-      const { level, zone } = elevated(coatLevel(coat, flats * lift), height);
-      const geometry = solidGeometry(slab(coatRegion(coat), level, zone));
+    this.colors = pieces.map(({ color }) => color);
+    this.meshes = pieces.map(({ positions, shades }, i) => {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute('color', new THREE.BufferAttribute(shades, 3));
       const material = (this.materials[i] ??= new THREE.MeshBasicMaterial({
         side: THREE.DoubleSide,
         vertexColors: true,

@@ -52,8 +52,8 @@ const PATH_SIMPLIFY = [0, 0.05, 0.15, 0.4] as const;
 
 const LAWN = [0x1c3118, 0x213719, 0x1a2e1c, 0x22341a] as const;
 const FOREST_FLOOR = 0x1e2516;
-const SLAB: Paint = { color: scale(srgb(0x67625a), 0.8) };
-const EDGE: Paint = { color: scale(srgb(0x8a857c), 0.8) };
+const SLAB: Paint = { color: scale(srgb(0x4c4842), 0.8) };
+const EDGE: Paint = { color: scale(srgb(0x6e6a63), 0.8) };
 const PATH: Paint = { color: scale(srgb(0x80735f), 0.8) };
 const ROUND: Paint = { color: scale(srgb(0x6e675d), 0.8) };
 

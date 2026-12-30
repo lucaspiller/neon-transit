@@ -83,8 +83,21 @@ export function earthworkArea(
   const natural = new Float32Array(w * (r1 - r0));
   // How far each vertex is moved, and whether a road decided it (NaN: no road on it).
   const shift = new Float32Array(w * (r1 - r0)).fill(Number.NaN);
-  // On a road, the highest the earth may come there: just under the road (NaN: no road on it).
-  const ceiling = new Float32Array(w * (r1 - r0)).fill(Number.NaN);
+  // The lowest road surface at each vertex and at the points half a cell east, north and both of
+  // it, so the ground can be kept under the road inside its triangles and not only at their
+  // corners (Infinity: no road there).
+  const low = [0, 1, 2, 3].map(() => new Float32Array(w * (r1 - r0)).fill(Infinity));
+  const halves = [
+    [0, 0],
+    [0.5, 0],
+    [0, 0.5],
+    [0.5, 0.5],
+  ] as const;
+  const roadAt = (p: Point): number => {
+    let road = Infinity;
+    for (const field of roads) road = Math.min(road, field.surface(p) ?? Infinity);
+    return road;
+  };
   // 1 under a paved outline's box, 2 within the band of one: the rest is left as it is.
   const near = new Uint8Array(w * (r1 - r0));
   for (const outline of paved) {
@@ -115,16 +128,79 @@ export function earthworkArea(
       const h = groundAt(terrain, p);
       natural[k] = h;
       if (near[k] !== 1) continue;
-      let road = Infinity;
-      for (const field of roads) road = Math.min(road, field.surface(p) ?? Infinity);
+      const road = roadAt(p);
+      required(low[0])[k] = road;
       if (road === Infinity) continue;
       const gap = road - h;
       const weight =
         gap <= fillUp ? 1 : gap >= bridgeAt ? 0 : (bridgeAt - gap) / (bridgeAt - fillUp);
       shift[k] = weight * (road - under - h);
-      ceiling[k] = road - under;
     }
   }
+  // Inside a cell whose corners on a road are within a little of each other, the road is about
+  // as planar as the triangles, so its lowest corner will do. Where the road rises steeply across
+  // the cell, as on the inside of a tight bend, the points half a cell over are looked at too.
+  // Looking at them in every cell took the earthworks from 0.47 s to 1.5 s on a city.
+  const corners = required(low[0]);
+  const rough = new Uint8Array(w * (r1 - r0));
+  for (let k = 0; k < corners.length; k++) {
+    if (near[k] !== 1 || (k + 1) % w === 0 || k + w + 1 >= corners.length) continue;
+    let most = -Infinity;
+    let least = Infinity;
+    for (const c of [k, k + 1, k + w, k + w + 1]) {
+      const h = required(corners[c]);
+      if (h === Infinity) continue;
+      most = Math.max(most, h);
+      least = Math.min(least, h);
+    }
+    if (most - least > 0.3) rough[k] = 1;
+  }
+  for (let j = r0; j < r1; j++) {
+    for (let i = c0; i < c1; i++) {
+      const k = (j - r0) * w + i - c0;
+      if (near[k] !== 1) continue;
+      // Each point beside (i, j) touches these cells: the one north-east of it, then the one
+      // south of the east point or west of the north one.
+      const touches = [
+        rough[k] === 1 || (j > r0 && rough[k - w] === 1),
+        rough[k] === 1 || (i > c0 && rough[k - 1] === 1),
+        rough[k] === 1,
+      ];
+      for (const [n, wanted] of touches.entries()) {
+        if (!wanted) continue;
+        const [dx, dy] = required(halves[n + 1]);
+        required(low[n + 1])[k] = roadAt({
+          x: x0 + (i + dx) * spacing,
+          y: y0 + (j + dy) * spacing,
+        });
+      }
+    }
+  }
+  // The lowest road anywhere in the cells round vertex (i, j), sampled every half cell: the
+  // triangles with a corner there lie within them.
+  const lowest = (i: number, j: number): number => {
+    let least = Infinity;
+    let fine = false;
+    for (let b = Math.max(r0, j - 1); b <= Math.min(r1 - 1, j + 1); b++) {
+      for (let a = Math.max(c0, i - 1); a <= Math.min(c1 - 1, i + 1); a++) {
+        const k = (b - r0) * w + a - c0;
+        least = Math.min(least, required(corners[k]));
+        if (a <= i && b <= j && rough[k] === 1) fine = true;
+      }
+    }
+    // Points half a cell over were only looked at round rough cells.
+    if (!fine) return least - under;
+    for (let n = 1; n < 4; n++) {
+      const [dx, dy] = required(halves[n]);
+      const field = required(low[n]);
+      for (let b = Math.max(r0, j - 1); b <= Math.min(r1 - 1, j + 1 - 2 * dy); b++) {
+        for (let a = Math.max(c0, i - 1); a <= Math.min(c1 - 1, i + 1 - 2 * dx); a++) {
+          least = Math.min(least, required(field[(b - r0) * w + a - c0]));
+        }
+      }
+    }
+    return least - under;
+  };
   // Off the roads, the nearest road vertex's shift, fading out across the band.
   const heights = new Float32Array((right - left) * (to - from));
   for (let j = from; j < to; j++) {
@@ -134,36 +210,32 @@ export function earthworkArea(
       heights[out] = required(natural[k]);
       if (near[k] === 0) continue;
       const own = required(shift[k]);
-      if (!Number.isNaN(own)) {
-        heights[out] = required(natural[k]) + own;
-        continue;
-      }
-      let best = Infinity;
-      let moved = 0;
-      let lowest = Infinity;
-      for (let b = Math.max(0, j - reach); b <= Math.min(rows - 1, j + reach); b++) {
-        for (let a = Math.max(0, i - reach); a <= Math.min(cols - 1, i + reach); a++) {
-          const s = required(shift[(b - r0) * w + a - c0]);
-          if (Number.isNaN(s)) continue;
-          const d = Math.hypot(a - i, b - j) * spacing;
-          if (d < best) {
-            best = d;
-            moved = s;
-          }
-          if (d <= 1.5 * spacing) {
-            lowest = Math.min(lowest, required(ceiling[(b - r0) * w + a - c0]));
+      if (Number.isNaN(own)) {
+        let best = Infinity;
+        let moved = 0;
+        for (let b = Math.max(0, j - reach); b <= Math.min(rows - 1, j + reach); b++) {
+          for (let a = Math.max(0, i - reach); a <= Math.min(cols - 1, i + reach); a++) {
+            const s = required(shift[(b - r0) * w + a - c0]);
+            if (Number.isNaN(s)) continue;
+            const d = Math.hypot(a - i, b - j) * spacing;
+            if (d < best) {
+              best = d;
+              moved = s;
+            }
           }
         }
+        // Vertices a cell from a road take its full shift, then the bank slopes back.
+        const gone = Math.max(0, best - 1.5 * spacing);
+        if (gone < band) heights[out] = required(natural[k]) + moved * (1 - gone / band);
+      } else {
+        heights[out] = required(natural[k]) + own;
       }
-      // Vertices a cell from a road take its full shift, then the bank slopes back.
-      const gone = Math.max(0, best - 1.5 * spacing);
-      if (gone < band) heights[out] = required(natural[k]) + moved * (1 - gone / band);
-      // A ground triangle with a corner on a road spans that road's edge, so its other corners
-      // must not stand above the road either. The nearest road's shift alone doesn't see to that:
-      // on a hillside the ground beside a road starts higher than under it, and between the legs
-      // of a hairpin the nearest road can be the upper leg, metres above the lower one. Every
-      // corner within a diagonal of a road vertex stays under the lowest such road.
-      heights[out] = Math.min(required(heights[out]), lowest);
+      // A flat ground triangle stays under the road inside it only if its corners stay under the
+      // lowest road anywhere in it. Neither the vertex's own road nor the nearest road's shift sees
+      // to that: on a hillside the ground beside a road starts higher than under it, between the
+      // legs of a hairpin the nearest road can be the upper leg, metres above the lower one, and
+      // on the inside of a steep bend the road falls metres within one cell.
+      if (near[k] === 1) heights[out] = Math.min(required(heights[out]), lowest(i, j));
     }
   }
   return heights;

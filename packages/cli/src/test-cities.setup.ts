@@ -41,7 +41,7 @@ function sourceHash(): string {
   return hash.digest('hex').slice(0, 16);
 }
 
-function generate(seed: number): Promise<string> {
+async function generate(seed: number): Promise<string> {
   const url = new URL('./test-cities.worker.ts', import.meta.url);
   return new Promise<string>((resolve, reject) => {
     const worker = new Worker(url, { workerData: seed });
@@ -69,14 +69,14 @@ export default async function setup(project: TestProject): Promise<void> {
   mkdirSync(dir, { recursive: true });
   const encoded = await Promise.all(
     SHARED_SEEDS.map(async (seed) => {
-      const file = join(dir, `${seed}.json`);
+      const file = join(dir, `${String(seed)}.json`);
       const known = read(file);
       if (known !== undefined && known !== '') {
         return known;
       }
       const city = await generate(seed);
       // Written under a temporary name then moved, so a run beside this one never reads half a file.
-      const temporary = `${file}.${process.pid}.tmp`;
+      const temporary = `${file}.${String(process.pid)}.tmp`;
       writeFileSync(temporary, city);
       renameSync(temporary, file);
       return city;

@@ -1299,6 +1299,11 @@ export class Traffic {
       return false;
     }
     const lanes = this.lanes;
+    if (inside && b === (d ^ 1)) {
+      // Through onto the street s is leaving, its back still out of the mouth beside s's lane:
+      // nowhere s's way goes. (On a street shorter than a car, two waiting for each other there lock for good.)
+      return false;
+    }
     if (
       !inside &&
       (this.waited[s] ?? 0) >= STUCK_PUSH &&

@@ -113,6 +113,10 @@ export interface SimSnapshot {
   readonly spaceLooks?: Int32Array;
   /** Per arm: crossings drivers claimed last tick (Crossings.claims). Old saves have none. */
   readonly claims?: Uint8Array;
+  /** Per directed edge: cars on it, counted for route costs. Old saves count them again. */
+  readonly load?: Int32Array;
+  /** SimOptions.walkCost it was started with. Old saves: 1. */
+  readonly walkCost?: number;
   /** Per street edge: 1 when closed to vehicles. */
   readonly closed: Uint8Array;
   /** Per zone: recent trip starts and destinations, decaying. */
@@ -265,7 +269,7 @@ export class Simulation {
   private readonly parking: Parking;
   /** Per driveway (see Parking): cars in it setting off (driving, CitizenFlag.driveway); one at a time. Rebuilt from the citizens. */
   private drivewayBusy: Uint8Array;
-  /** Per citizen, not saved: the directed edge they last looked for a space to pull in to on. */
+  /** Per street edge: 1 when closed to vehicles. */
   private readonly closed: Uint8Array;
   /** Drawing only: per node, how far back from it things stop. */
   private kerb: Float64Array | undefined;
@@ -387,7 +391,7 @@ export class Simulation {
     this.routes = this.build(this.routeInputs);
     this.routesBuilt++;
     this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
-    this.walkCost = options.walkCost ?? 1;
+    this.walkCost = options.walkCost ?? snapshot?.walkCost ?? 1;
     this.carSlot = new Int32Array(this.citizens.count).fill(-1);
     this.drivewayBusy = new Uint8Array(this.parking.driveway.length);
     for (let c = 0; c < this.citizens.count; c++) {
@@ -420,11 +424,15 @@ export class Simulation {
         ctz.wake[c] = Math.max(ctz.wake[c] ?? 0, 1);
       }
     }
+    if (snapshot?.load !== undefined) {
+      this.load.set(snapshot.load.subarray(0, this.load.length));
+    }
     for (let c = 0; c < ctz.count; c++) {
       const phase = ctz.phase[c];
       if (phase === Phase.drive) {
         const e = ctz.edge[c] ?? -1;
-        if (e >= 0) {
+        // Not yet out of its kerb space: not counted till it pulls out (see kerbStep).
+        if (e >= 0 && snapshot?.load === undefined && (ctz.park[c] ?? 0) < 1) {
           this.load[e] = (this.load[e] ?? 0) + 1;
         }
       } else if (phase !== Phase.walk && phase !== Phase.ride) {
@@ -522,6 +530,8 @@ export class Simulation {
       spaces: Uint8Array.from(this.parking.state),
       spaceLooks: Int32Array.from(this.parking.look),
       claims: Uint8Array.from(this.crossings.claims),
+      load: Int32Array.from(this.load),
+      walkCost: this.walkCost,
       closed: Uint8Array.from(this.closed),
       demandOut: Float32Array.from(this.demandOut),
       demandIn: Float32Array.from(this.demandIn),
@@ -2350,9 +2360,10 @@ export class Simulation {
     }
     if (((ctz.flags[c] ?? 0) & CitizenFlag.anyKerb) !== 0) {
       const at = this.parking.drivewayAhead(e, ahead);
-      if (at >= 0) {
+      // Only one it can turn into short of the junction.
+      if (at >= 0 && at <= reach) {
         ctz.space[c] = 0;
-        ctz.goal[c] = Math.min(at, this.network.lanes.laneLength(e) - CAR_BODY.front - 0.5);
+        ctz.goal[c] = at;
       } else {
         this.aimForSpace(c, e);
       }
@@ -2495,6 +2506,8 @@ export class Simulation {
     // Its space stays held till it's out in the lane (see driveStep).
     ctz.park[c] = 1 - 1e-3;
     ctz.wait[c] = 0;
+    // A new trip: looks for a space along this street too, if it ends here.
+    ctz.looked[c] = 0;
     this.load[e] = (this.load[e] ?? 0) + 1;
   }
 
@@ -2534,6 +2547,7 @@ export class Simulation {
     ctz.laneTo[c] = lane;
     ctz.laneShift[c] = 0;
     ctz.wait[c] = 0;
+    ctz.looked[c] = 0;
   }
 
   /** The path citizen c's car takes through the junction onto the street it's on. */

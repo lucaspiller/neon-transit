@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest';
 import type { StampedCommand } from './commands.ts';
 import { decodeSave, encodeSave, SAVE_VERSION } from './save.ts';
 import { AgentKind, Simulation } from './simulation.ts';
-import { TEST_MAP_POPULATION, TEST_MAPS } from './test-maps.ts';
+import { TEST_MAP_POPULATION, TEST_MAPS, testMapOptions } from './test-maps.ts';
 
 const city = TEST_MAPS.grid();
 const population = TEST_MAP_POPULATION;
@@ -48,6 +48,20 @@ describe('determinism', () => {
     expect(resumed.hash()).toBe(sim.hash());
     resumed.runUntil(end);
     expect(resumed.hash()).toBe(straight.hash());
+  });
+
+  test('saving and loading in the rush hour changes nothing', () => {
+    // Cars parked, pulling out, queued and in junctions: all of it must come back as it was.
+    const options = testMapOptions(population);
+    const sim = new Simulation(city, undefined, options);
+    sim.runUntil(8 * TICKS_PER_HOUR);
+    const save = decodeSave(encodeSave({ city: sim.city, sim: sim.snapshot() }));
+    const resumed = new Simulation(save.city, save.sim);
+    expect(resumed.hash()).toBe(sim.hash());
+    const later = 8 * TICKS_PER_HOUR + 1200;
+    sim.runUntil(later);
+    resumed.runUntil(later);
+    expect(resumed.hash()).toBe(sim.hash());
   });
 
   test('a command changes the state from its tick on', () => {

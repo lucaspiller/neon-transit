@@ -1178,7 +1178,6 @@ export class BusNetwork {
     return [(net.x(a) + net.x(b)) / 2, (net.y(a) + net.y(b)) / 2];
   }
 
-  /** Where buses park: the depot lot's centre, at the height of the street it fronts. */
   /** Cars in every lane of the street i's yard opens onto stop short of the yard's mouth while it crosses (see Traffic.keepAt). */
   private keepYardClear(i: number, traffic: Traffic): void {
     const d = this.edgeOf(i);
@@ -1200,8 +1199,8 @@ export class BusNetwork {
     }
   }
 
-  /** Whether a car stands or drives on what is left of vehicle i's way across its yard (`yard` as b.yard). */
-  private yardBlocked(i: number, yard: number): boolean {
+  /** Whether a car stands or drives on what is left of vehicle i's way across its yard. */
+  private yardBlocked(i: number): boolean {
     const b = this.buses;
     const depot = this.depots.find((d) => d.id === b.depot[i]);
     if (depot === undefined) {
@@ -1209,10 +1208,22 @@ export class BusNetwork {
     }
     const shed = this.shed(depot);
     const place = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
-    // A tram's cars trail all the way back to the shed: the whole yard, both ways.
-    return yard !== 0 && this.host.carsNear(shed.x, shed.y, place.x, place.y, 2.5);
+    // The whole stretch from the shed to its place on the street, whichever way it's going,
+    // and on the street the length of its body behind that place.
+    const back = this.body(i).back;
+    return (
+      this.host.carsNear(shed.x, shed.y, place.x, place.y, 2.5) ||
+      this.host.carsNear(
+        place.x,
+        place.y,
+        place.x - Math.cos(place.heading) * back,
+        place.y - Math.sin(place.heading) * back,
+        2.5,
+      )
+    );
   }
 
+  /** Where buses park: the depot lot's centre, at the height of the street it fronts. */
   private shed(depot: DepotState): { x: number; y: number; z: number } {
     const lots = this.host.city.lots.polygons;
     const net = this.host.network;
@@ -1722,8 +1733,9 @@ export class BusNetwork {
 
   /** At the gate on the way back: off the street and across the yard into the shed. */
   private pullIn(i: number): void {
-    // It keeps its place on the street until parked, like one pulling out.
+    // It keeps its place on the street until parked, like one pulling out; time queued on the street isn't time waited at the yard.
     this.buses.yard[i] = -seconds(YARD_SECONDS);
+    this.buses.wait[i] = 0;
   }
 
   /** Into the depot: off the road, on no line, servicing from now. */
@@ -2162,9 +2174,13 @@ export class BusNetwork {
       // Waits for the cars on the rest of its way across the yard, as a driver pulling out would.
       // Decided once, at the shed or the kerb: once across the lanes it goes on, and cars stop for it.
       const starting = Math.abs(yard) === seconds(YARD_SECONDS);
-      if (starting && (b.wait[i] ?? 0) < seconds(YARD_WAIT_MAX) && this.yardBlocked(i, yard)) {
+      if (starting && (b.wait[i] ?? 0) < seconds(YARD_WAIT_MAX) && this.yardBlocked(i)) {
         b.wait[i] = (b.wait[i] ?? 0) + 1;
         return;
+      }
+      if (starting) {
+        // Waiting here wasn't being stuck in traffic: it doesn't make it pushy on the street.
+        b.wait[i] = 0;
       }
       b.yard[i] = yard > 0 ? yard - 1 : yard + 1;
       if (yard === -1) {

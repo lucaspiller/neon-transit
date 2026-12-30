@@ -87,6 +87,10 @@ const SAME_LANE = 1;
 const CONNECTOR_STEP = 0.5;
 /** Metres the arc of a turn is shortened by at a time, fitting it to the asphalt. */
 const TURN_FIT_STEP = 0.25;
+/** Most tangent lengths tried fitting a turn: past that, longer steps. */
+const TURN_FIT_TRIES = 40;
+/** Turns sharper than this (cosine; about 160 degrees) are not fitted: one cubic instead. */
+const TURN_FIT_COS = -0.94;
 /** Half a car's width, metres, plus a little room: what must stay on the asphalt through a turn. */
 const TURN_BODY_HALF = 1.1;
 
@@ -268,6 +272,7 @@ export class StreetLanes {
   private readonly turnConnectors = new Map<number, Connector[]>();
   /** Per pair of connector ids, where they come too close to pass side by side (see conflict). */
   private readonly conflicts = new Map<number, Float64Array | null>();
+  private readonly partings = new Map<number, number>();
   /** Road Lab's asphalt (streets, junctions, bends, transitions) in city space, for keeping turns on it. */
   private readonly asphalt: Asphalt[];
 
@@ -757,8 +762,7 @@ export class StreetLanes {
   /**
    * The path through the node between `from` and d: from `from`'s lane end,
    * `leave` metres right of travel, to the start of d's lane, `enter` metres
-   * right. A cubic that leaves and arrives along the lanes, sized to round a
-   * corner like a circle would. Empty with no edge before, or the same edge.
+   * right, leaving and arriving along the lanes (see turnPath). Empty with no edge before, or the same edge.
    */
   connector(from: number, leave: number, d: number, enter: number): Connector {
     if (from < 0 || from === d) {
@@ -793,6 +797,37 @@ export class StreetLanes {
    * the same into b. Null when they never do, or when they start from the
    * same lane (cars on them follow each other there).
    */
+  /**
+   * Two connectors out of the same lane: metres along a from which it is
+   * clear of b (further than CONFLICT_GAP from it), so that a vehicle on a
+   * with its back past there no longer holds up one on b.
+   */
+  parting(a: Connector, b: Connector): number {
+    const key = a.id * 1_000_003 + b.id;
+    const cached = this.partings.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const close = CONFLICT_GAP * CONFLICT_GAP;
+    let at = a.length;
+    for (let i = 0; i < a.x.length; i++) {
+      const ax = a.x[i] ?? 0;
+      const ay = a.y[i] ?? 0;
+      let near = false;
+      for (let j = 0; j < b.x.length && !near; j++) {
+        const dx = (b.x[j] ?? 0) - ax;
+        const dy = (b.y[j] ?? 0) - ay;
+        near = dx * dx + dy * dy < close;
+      }
+      if (!near) {
+        at = a.s[i] ?? 0;
+        break;
+      }
+    }
+    this.partings.set(key, at);
+    return at;
+  }
+
   conflict(a: Connector, b: Connector): Float64Array | null {
     if (a.id < 0 || b.id < 0 || a.id === b.id) {
       return null;
@@ -848,7 +883,7 @@ export class StreetLanes {
    * carries on straight into b, as a driver does: the widest arc that keeps
    * the car's body on the asphalt (so it neither clips the kerb on the inside
    * nor swings wide), up to one that starts right at the nearer lane end.
-   * Straight on or turning back, one cubic sized like an arc.
+   * Straight on or turning (nearly) back, one cubic sized like an arc.
    */
   private turnPath(
     a: LanePlace,
@@ -861,7 +896,7 @@ export class StreetLanes {
     // Where the lanes, carried on, meet: t metres on from a, u metres short of b.
     const t = Math.abs(cross) > 0.2 ? (wx * b.dy - wy * b.dx) / cross : -1;
     const u = Math.abs(cross) > 0.2 ? (wy * a.dx - wx * a.dy) / cross : -1;
-    if (t <= 0 || u <= 0 || cos < -0.5) {
+    if (t <= 0 || u <= 0 || cos < TURN_FIT_COS) {
       const chord = Math.hypot(wx, wy);
       const handle = (2 * chord) / (3 * (1 + Math.sqrt((1 + cos) / 2)));
       return sampled([
@@ -893,10 +928,22 @@ export class StreetLanes {
         line(p2x, p2y, b.x, b.y),
       ];
     };
+    // Every arc tried lies in the triangle of a, b and the meeting point: only the asphalt there counts.
+    const mx = a.x + a.dx * t;
+    const my = a.y + a.dy * t;
+    const pad = TURN_BODY_HALF + 1;
+    const minX = Math.min(a.x, b.x, mx) - pad;
+    const maxX = Math.max(a.x, b.x, mx) + pad;
+    const minY = Math.min(a.y, b.y, my) - pad;
+    const maxY = Math.max(a.y, b.y, my) + pad;
+    const near = this.asphalt.filter(
+      (q) => q.maxX >= minX && q.minX <= maxX && q.maxY >= minY && q.minY <= maxY,
+    );
     let best = most;
     let bestOff = Infinity;
-    for (let tangent = most; tangent > 0.5; tangent -= TURN_FIT_STEP) {
-      const off = this.offAsphalt(sampled(build(tangent)));
+    const step = Math.max(TURN_FIT_STEP, most / TURN_FIT_TRIES);
+    for (let tangent = most; tangent > 0.5; tangent -= step) {
+      const off = this.offAsphalt(sampled(build(tangent)), near);
       if (off < bestOff - 1e-6) {
         best = tangent;
         bestOff = off;
@@ -909,7 +956,10 @@ export class StreetLanes {
   }
 
   /** Metres of a sampled path along which a car's body (TURN_BODY_HALF either side) is off the asphalt. */
-  private offAsphalt(path: { x: Float64Array; y: Float64Array; s: Float64Array }): number {
+  private offAsphalt(
+    path: { x: Float64Array; y: Float64Array; s: Float64Array },
+    near: readonly Asphalt[],
+  ): number {
     if (this.asphalt.length === 0) {
       return 0;
     }
@@ -923,7 +973,7 @@ export class StreetLanes {
       for (const side of [-TURN_BODY_HALF, TURN_BODY_HALF]) {
         const px = (x[i] ?? 0) - (dy / len) * side;
         const py = (y[i] ?? 0) + (dx / len) * side;
-        if (!this.asphalt.some((q) => inRing(q, px, py))) {
+        if (!near.some((q) => inRing(q, px, py))) {
           off += step / 2;
         }
       }

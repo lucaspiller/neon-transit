@@ -315,10 +315,12 @@ export class Traffic {
     const kept = firm ? this.keptHard : this.kept;
     const list = kept.get(key);
     const back = along - body.back - CAR_DRIVE.gap;
+    // Firm: where it starts and ends, so that a car already inside stops too (see keptInside).
+    const entry = firm ? [back, along + body.front] : [back];
     if (list === undefined) {
-      kept.set(key, [back]);
+      kept.set(key, entry);
     } else {
-      list.push(back);
+      list.push(...entry);
     }
   }
 
@@ -327,13 +329,27 @@ export class Traffic {
     const list = (firm ? this.keptHard : this.kept).get(key);
     let best = Infinity;
     if (list !== undefined) {
-      for (const at of list) {
+      for (let i = 0; i < list.length; i += firm ? 2 : 1) {
+        const at = list[i] ?? Infinity;
         if (at >= head && at < best) {
           best = at;
         }
       }
     }
     return best;
+  }
+
+  /** Whether a front `head` metres into lane key is already inside a firmly kept stretch (keepAt). */
+  private keptInside(key: number, head: number): boolean {
+    const list = this.keptHard.get(key);
+    if (list !== undefined) {
+      for (let i = 0; i + 1 < list.length; i += 2) {
+        if (head > (list[i] ?? 0) && head <= (list[i + 1] ?? 0)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** Adds the vehicle in `spec`; returns its slot for this tick. */
@@ -884,15 +900,36 @@ export class Traffic {
       }
     }
 
+    let insideAt = Infinity;
     if (crossAt < Infinity) {
       // As a stop line, metres along this lane: its front short of the meeting point.
       const stopHere = along + (crossAt - CONFLICT_ROOM - (crossP + front));
-      const room = stopHere - along;
-      if (room >= -0.01 && (v * v) / (2 * style.hardBrake) <= room + 0.2) {
+      // A little over it already (crept up): stops where it is.
+      const room = Math.max(0, stopHere - along);
+      if ((v * v) / (2 * style.hardBrake) <= room + 0.2) {
         acc = Math.min(acc, idm(v, v0, room + style.gap, v, style));
         if (stopHere < limit) {
           limit = Math.max(stopHere, along);
           limitSpeed = 0;
+          insideAt = limit;
+        }
+      }
+    }
+
+    // Out of the same lane by another way: behind whoever went first, till their ways part.
+    if (!fixed && rank >= 0) {
+      let ahead: { gap: number; v: number } | null = null;
+      const own = along < 0 ? this.pathOf(s) : null;
+      if (own !== null) {
+        ahead = this.firstOut(s, net.head[from] ?? 0, from, this.fromLane[s] ?? 0, own.path, own.p);
+      } else if (along >= 0 && next >= 0 && length - along <= JUNCTION_LOOK) {
+        ahead = this.firstOut(s, net.head[d] ?? 0, d, leaveRank, null, along - length);
+      }
+      if (ahead !== null) {
+        acc = Math.min(acc, idm(v, v0, ahead.gap, v - ahead.v, style));
+        if (along + ahead.gap - MIN_SPACING < limit) {
+          limit = Math.max(along, along + ahead.gap - MIN_SPACING);
+          limitSpeed = ahead.v;
         }
       }
     }
@@ -1051,9 +1088,16 @@ export class Traffic {
     }
     if (this.keptHard.size > 0 && rank >= 0) {
       // A bus or tram crossing to or from its yard: brakes hard for it, if it can at all.
-      const kept = this.keptAhead(lanes.key(d, rank), along + front, true);
+      const key = lanes.key(d, rank);
+      const kept = this.keptAhead(key, along + front, true);
       const room = kept - front - along;
-      if (kept < Infinity && room >= (v * v) / (2 * style.hardBrake) && kept - front < stopAt) {
+      const stop = (v * v) / (2 * style.hardBrake);
+      if (this.keptInside(key, along + front) && along + stop < stopAt) {
+        // Already over the line (following it close): stops as short as it can.
+        stopAt = along + stop;
+        hard = true;
+        why = Held.following;
+      } else if (kept < Infinity && room >= stop && kept - front < stopAt) {
         stopAt = kept - front;
         hard = true;
         why = Held.following;
@@ -1188,7 +1232,9 @@ export class Traffic {
       stopAt < Infinity && stopAt <= limit + MIN_SPACING
         ? why
         : limit < Infinity
-          ? Held.following
+          ? limit === insideAt
+            ? Held.giveWay
+            : Held.following
           : Held.free;
   }
 
@@ -1380,7 +1426,12 @@ export class Traffic {
         for (let e = this.laneStart[key] ?? 0; e < end; e++) {
           const t = this.entrySlot[e] ?? 0;
           const ghost = this.entryGhost[e] === 1;
-          if (ghost && path !== null && this.pathOf(t) !== null) {
+          if (
+            ghost &&
+            path !== null &&
+            ((this.flags[t] ?? 0) & 4) === 0 &&
+            this.pathOf(t) !== null
+          ) {
             // Already weighed by its conflict points.
             continue;
           }
@@ -1520,6 +1571,7 @@ export class Traffic {
     const back = this.back[s] ?? 0;
     const v = this.speed[s] ?? 0;
     const accel = (STYLES[this.kind[s] ?? 0] ?? CAR_DRIVE).accel;
+    const waited = this.waited[s] ?? 0;
     let hold = Infinity;
     for (const t of list) {
       if (t === s) {
@@ -1558,12 +1610,28 @@ export class Traffic {
         continue;
       }
       const vt = this.speed[t] ?? 0;
+      // Stuck long enough: goes first past anyone standing short of it who has waited less, so a
+      // ring of cars each waiting on the next breaks up (next tick it is in, and they wait for it).
+      const tWaited = this.waited[t] ?? 0;
+      if (
+        waited >= STUCK_PUSH &&
+        vt < STOPPED_SPEED &&
+        ((this.flags[t] ?? 0) & 4) === 0 &&
+        (tWaited < waited || (tWaited === waited && t > s))
+      ) {
+        continue;
+      }
       const at = (STYLES[this.kind[t] ?? 0] ?? CAR_DRIVE).accel;
       const etaMe = eta(-mine, v, path.speed, accel);
       const etaThem = eta(-theirs, vt, other.path.speed, at);
       const clear = eta(tOut - (tp - tBack), vt, other.path.speed, at);
       if (clear + CONFLICT_MARGIN <= etaMe) {
         // Through before it gets there.
+        continue;
+      }
+      if ((this.flags[t] ?? 0) & 4) {
+        // A tram goes first, whoever gets there first.
+        hold = Math.min(hold, sIn);
         continue;
       }
       if (etaThem < etaMe || (etaThem === etaMe && t < s)) {
@@ -1573,6 +1641,46 @@ export class Traffic {
     return hold;
   }
 
+  /**
+   * The nearest vehicle ahead of s that left `leave`'s lane `lane` into
+   * `node`'s junction by another way, its back not yet clear of s's `own`
+   * (null: s's way not picked yet, so anywhere in the junction): the gap to
+   * its back, s being `p` metres into its way (less than 0 short of it).
+   */
+  private firstOut(
+    s: number,
+    node: number,
+    leave: number,
+    lane: number,
+    own: Connector | null,
+    p: number,
+  ): { gap: number; v: number } | null {
+    const list = this.inJunction.get(node);
+    if (list === undefined) {
+      return null;
+    }
+    const front = this.front[s] ?? 0;
+    let best: { gap: number; v: number } | null = null;
+    for (const t of list) {
+      if (t === s || this.from[t] !== leave || this.fromLane[t] !== lane) {
+        continue;
+      }
+      const other = this.pathOf(t);
+      if (other === null || other.p <= p || other.path.id === own?.id) {
+        continue;
+      }
+      const tail = other.p - (this.back[t] ?? 0);
+      if (own !== null && tail >= this.lanes.parting(other.path, own)) {
+        continue;
+      }
+      const gap = tail - (p + front);
+      if (best === null || gap < best.gap) {
+        best = { gap, v: this.speed[t] ?? 0 };
+      }
+    }
+    return best;
+  }
+
   /** Vehicle s's connector through the junction it's in and metres into it, or null when it's not in one on a lane's connector. */
   private pathOf(s: number): { path: Connector; p: number } | null {
     const from = this.from[s] ?? -1;
@@ -1580,16 +1688,10 @@ export class Traffic {
     const lane = this.lane[s] ?? -1;
     const leave = this.fromLane[s] ?? -1;
     const along = this.along[s] ?? 0;
-    if (
-      from < 0 ||
-      from === d ||
-      lane < 0 ||
-      leave < 0 ||
-      (this.flags[s] ?? 0) & 4 ||
-      along - (this.back[s] ?? 0) >= 0
-    ) {
+    if (from < 0 || from === d || lane < 0 || leave < 0 || along - (this.back[s] ?? 0) >= 0) {
       return null;
     }
+    // Trams too (on a street's lanes): they never give way here, but others wait for them.
     const path = this.lanes.connectorByRank(from, leave, d, lane);
     return path.length > 0 ? { path, p: path.length + along } : null;
   }

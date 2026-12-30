@@ -21,16 +21,30 @@ import type { Tile } from './compose.ts';
 import { compose } from './compose.ts';
 import { startHarness } from './harness.ts';
 
-export const CITY_VIEWS = ['overview', 'district', 'street', 'river'] as const;
+export const CITY_VIEWS = [
+  'overview',
+  'district',
+  'street',
+  'river',
+  'avenue',
+  'avenue-street',
+  'avenue-high',
+] as const;
+/** What --view all shows: the original four, so full-city sheets stay as they were. */
+const ALL_VIEWS = ['overview', 'district', 'street', 'river'] as const;
+/** What --view avenues shows: one junction from the street, 80 m and 220 m. */
+const AVENUE_VIEWS = ['avenue-street', 'avenue', 'avenue-high'] as const;
 // Generating the city and building Road Lab's roads for all of it takes a minute or two.
 const READY_TIMEOUT_MS = 300_000;
 const SHOT_SAVE = 'shot-city.json';
 
 const USAGE = [
-  'usage: yarn shot city <save> | --seed N [--view overview|district|street|river|all]',
-  '                                        [--size 1600x1000] [--scale 1] [--frames 120]',
-  '                                        [--traffic N] [--car-lights 0|1] [--night] [--solid]',
-  '                                        [--out <png>]',
+  'usage: yarn shot city <save> | --seed N | --map NAME',
+  '         [--view overview|district|street|river|avenue|avenue-street|avenue-high|all|avenues]',
+  '         [--size 1600x1000] [--scale 1] [--frames 120] [--samples 1]',
+  '         [--traffic N] [--traffic-steps N] [--car-lights 0|1] [--night] [--solid]',
+  '         [--wet 0..1] [--reflect 0|1] [--moving-lights 0|1] [--elevated 0|1]',
+  '         [--exposure N] [--bloom 0|1] [--out <png>]',
 ].join('\n');
 
 /** What the page reports (see packages/game/src/city/main.ts). */
@@ -75,6 +89,10 @@ export interface CitySource {
   readonly night?: boolean;
   /** Solid buildings rather than see-through ones (city.html?solid=1). */
   readonly solid?: boolean;
+  /** A hand-built test map (TEST_MAPS in the sim) instead of a save or seed (city.html?map=). */
+  readonly map?: string;
+  /** Extra city.html parameters passed through as they are (wet, reflect, elevated...). */
+  readonly extra?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -100,7 +118,12 @@ export async function openCityPage(
   if (source.solid === true) {
     query.set('solid', '1');
   }
-  if (source.saveText !== undefined) {
+  for (const [key, value] of Object.entries(source.extra ?? {})) {
+    query.set(key, value);
+  }
+  if (source.map !== undefined) {
+    query.set('map', source.map);
+  } else if (source.saveText !== undefined) {
     const { saveText } = source;
     await page.route(`**/saves/${SHOT_SAVE}`, async (route) =>
       route.fulfill({ body: saveText, contentType: 'application/json' }),
@@ -143,6 +166,15 @@ export async function city(args: string[]): Promise<void> {
     allowPositionals: true,
     options: {
       seed: { type: 'string' },
+      map: { type: 'string' },
+      samples: { type: 'string', default: '1' },
+      'traffic-steps': { type: 'string' },
+      wet: { type: 'string' },
+      reflect: { type: 'string' },
+      'moving-lights': { type: 'string' },
+      elevated: { type: 'string' },
+      exposure: { type: 'string' },
+      bloom: { type: 'string' },
       view: { type: 'string', default: 'overview' },
       size: { type: 'string', default: '1600x1000' },
       frames: { type: 'string', default: '120' },
@@ -155,13 +187,40 @@ export async function city(args: string[]): Promise<void> {
     },
   });
   const [saveArg] = positionals;
-  if (positionals.length > 1 || (saveArg === undefined) === (values.seed === undefined)) {
+  const sources = [saveArg, values.seed, values.map].filter((v) => v !== undefined).length;
+  if (positionals.length > 1 || sources !== 1) {
     throw new Error(USAGE);
   }
-  const views =
-    values.view === 'all' ? [...CITY_VIEWS] : CITY_VIEWS.filter((v) => v === values.view);
+  const views: string[] =
+    values.view === 'all'
+      ? [...ALL_VIEWS]
+      : values.view === 'avenues'
+        ? [...AVENUE_VIEWS]
+        : CITY_VIEWS.filter((v) => v === values.view);
   if (views.length === 0) {
-    throw new Error(`Bad --view "${values.view}" (expected ${CITY_VIEWS.join(', ')} or all)`);
+    throw new Error(
+      `Bad --view "${values.view}" (expected ${CITY_VIEWS.join(', ')}, all or avenues)`,
+    );
+  }
+  const samples = Number(values.samples);
+  if (!Number.isInteger(samples) || samples < 1 || samples > 10) {
+    throw new Error(`Bad --samples "${values.samples}" (expected 1 to 10)`);
+  }
+  // Passed to city.html as they are; it checks them.
+  const extra: Record<string, string> = {};
+  for (const [flag, param] of [
+    ['traffic-steps', 'trafficsteps'],
+    ['wet', 'wet'],
+    ['reflect', 'reflect'],
+    ['moving-lights', 'movinglights'],
+    ['elevated', 'elevated'],
+    ['exposure', 'exposure'],
+    ['bloom', 'bloom'],
+  ] as const) {
+    const value = values[flag];
+    if (value !== undefined) {
+      extra[param] = value;
+    }
   }
   const frames = Number(values.frames);
   if (!Number.isInteger(frames) || frames < 0 || frames > 2000) {
@@ -184,9 +243,13 @@ export async function city(args: string[]): Promise<void> {
   let source: CitySource;
   let name: string;
   let sourceLine: string;
-  if (saveArg === undefined) {
+  if (values.map !== undefined) {
+    source = { map: values.map, traffic, carLights, night, solid, extra };
+    name = `map-${values.map}`;
+    sourceLine = `map      ${values.map}`;
+  } else if (saveArg === undefined) {
     const seed = parseSeed(values.seed ?? '');
-    source = { seed, traffic, carLights, night, solid };
+    source = { seed, traffic, carLights, night, solid, extra };
     name = `seed-${String(seed)}`;
     sourceLine = `seed     ${String(seed)}`;
   } else {
@@ -199,6 +262,7 @@ export async function city(args: string[]): Promise<void> {
       carLights,
       night,
       solid,
+      extra,
     };
     name = basename(savePath).replace(/\.json$/, '');
     sourceLine = `save     ${displayPath(savePath)}`;
@@ -212,6 +276,7 @@ export async function city(args: string[]): Promise<void> {
   const harness = await startHarness({ webgpu: true });
   const errors: string[] = [];
   const timings: { view: string; timing: FrameTiming }[] = [];
+  const poses: { view: string; eye: number[]; target: number[] }[] = [];
   let info: CityInfo;
   let size = { width, height };
   try {
@@ -232,11 +297,16 @@ export async function city(args: string[]): Promise<void> {
     const tiles: Tile[] = [];
     for (const view of views) {
       try {
-        await page.evaluate(`cityPage.show(${JSON.stringify(view)})`);
+        const shown = await page.evaluate<{ eye: number[]; target: number[] }>(
+          `cityPage.show(${JSON.stringify(view)})`,
+        );
+        poses.push({ view, eye: shown.eye, target: shown.target });
         const png = await page.screenshot();
-        if (frames > 0) {
+        for (let s = 0; s < (frames > 0 ? samples : 0); s++) {
           const timing = await page.evaluate<FrameTiming>(`cityPage.measure(${String(frames)})`);
           timings.push({ view, timing });
+          // Back to the still pose, so every sample starts from the same frame.
+          await page.evaluate(`cityPage.show(${JSON.stringify(view)})`);
         }
         tiles.push({ png, caption: `<b>${view}</b>` });
       } catch (error) {
@@ -282,8 +352,19 @@ export async function city(args: string[]): Promise<void> {
     `build    ${String(s.buildMs)} ms (light map ${String(s.lightMapMs)} ms, load ${String(info.city.loadMs)} ms${info.city.generateMs === null ? '' : `, generate ${String(info.city.generateMs)} ms`})`,
     ...timings.map(
       ({ view, timing: t }) =>
-        `frames   ${view.padEnd(9)} ${String(t.fps)} fps, mean ${String(t.meanMs)} ms, p95 ${String(t.p95Ms)} ms, cpu ${String(t.cpuMs)} ms, gpu ${t.gpuMs === null ? 'n/a' : `${String(t.gpuMs)} ms (p95 ${String(t.gpuP95Ms)}, car lights ${String(t.carLightGpuMs)})`}, shown ${t.shownTriangles.toLocaleString('en')} tris (roads ${t.shownRoadTriangles.toLocaleString('en')}), drawn ${t.drawnTriangles.toLocaleString('en')} (${String(t.frames)})`,
+        `frames   ${view.padEnd(13)} ${String(t.fps)} fps, mean ${String(t.meanMs)} ms, p95 ${String(t.p95Ms)} ms, cpu ${String(t.cpuMs)} ms, gpu ${t.gpuMs === null ? 'n/a' : `${String(t.gpuMs)} ms (p95 ${String(t.gpuP95Ms)}, car lights ${String(t.carLightGpuMs)})`}, shown ${t.shownTriangles.toLocaleString('en')} tris (roads ${t.shownRoadTriangles.toLocaleString('en')}), drawn ${t.drawnTriangles.toLocaleString('en')} (${String(t.frames)})`,
     ),
+    ...poses.map(
+      ({ view, eye, target }) =>
+        `pose     ${view.padEnd(13)} eye ${eye.map((n) => n.toFixed(1)).join(',')} target ${target.map((n) => n.toFixed(1)).join(',')}`,
+    ),
+    ...(Object.keys(extra).length > 0
+      ? [
+          `params   ${Object.entries(extra)
+            .map(([k, v]) => `${k}=${v}`)
+            .join(' ')}`,
+        ]
+      : []),
     `backend  ${info.backend}`,
     `errors   ${String(errors.length)}`,
     ...errors.slice(0, 3).map((e) => `  ${e.split('\n')[0] ?? ''}`),

@@ -7,12 +7,20 @@ import type { City } from '@neon-transit/core';
 import { cityRoads, heightAt, StreetKind } from '@neon-transit/core';
 import type { AgentStats, CitySceneStats } from '@neon-transit/render-3d';
 import { FakeTraffic, surfaceAt } from '@neon-transit/render-3d';
-import { decodeSave } from '@neon-transit/sim';
+import { decodeSave, isTestMap, TEST_MAPS } from '@neon-transit/sim';
 import { GPUTimer } from 'three/webgpu';
 import { CityView, ground } from './view.ts';
 
 /** Named camera positions, so shots of different cities frame the same way. */
-const VIEWS = ['overview', 'district', 'street', 'river'] as const;
+const VIEWS = [
+  'overview',
+  'district',
+  'street',
+  'river',
+  'avenue',
+  'avenue-street',
+  'avenue-high',
+] as const;
 type View = (typeof VIEWS)[number];
 
 interface CameraPose {
@@ -104,6 +112,16 @@ const trafficParam = Number(params.get('traffic') ?? '0');
 if (!Number.isInteger(trafficParam) || trafficParam < 0) {
   throw new Error(`traffic=${params.get('traffic') ?? ''} must be a whole number`);
 }
+const trafficSteps = Number(params.get('trafficsteps') ?? '0');
+if (!Number.isInteger(trafficSteps) || trafficSteps < 0) {
+  throw new Error(`trafficsteps=${params.get('trafficsteps') ?? ''} must be a whole number`);
+}
+// ?exposure=N: tone mapping exposure, fixed for comparisons (1 unless given).
+const exposureParam = Number(params.get('exposure') ?? '1');
+if (!(exposureParam > 0)) {
+  throw new Error(`exposure=${params.get('exposure') ?? ''} must be above 0`);
+}
+renderer.toneMappingExposure = exposureParam;
 let traffic: FakeTraffic | undefined;
 /** The sim posts output about this often; made-up traffic does the same. */
 const TRAFFIC_STEP_MS = 100;
@@ -179,6 +197,44 @@ function lowPoint(city: City): readonly [number, number] {
   return best;
 }
 
+/**
+ * The junction the avenue poses look across: nightAvenue's and grid's are
+ * known; in a generated city, the far end of the main street near the core.
+ */
+function avenueJunction(city: City): readonly [number, number] {
+  const map = params.get('map');
+  if (map === 'nightAvenue') {
+    return [400, 400];
+  }
+  if (map === 'grid') {
+    return [400, 250];
+  }
+  const cx = city.centres.x[0] ?? city.size / 2;
+  const cy = city.centres.y[0] ?? city.size / 2;
+  const { b } = mainStreet(city, cx, cy);
+  return [city.nodes.x[b] ?? cx, city.nodes.y[b] ?? cy];
+}
+
+/**
+ * Across the avenue junction from the south-south-west (20° east of north),
+ * `height` metres above the road and `pitch` degrees down, so on nightAvenue
+ * the elevated station sits in the upper right.
+ */
+function avenuePose(
+  junction: readonly [number, number],
+  g: number,
+  height: number,
+  pitch: number,
+): CameraPose {
+  const heading = (20 * Math.PI) / 180;
+  const back = height / Math.tan((pitch * Math.PI) / 180);
+  const [x, y] = junction;
+  return {
+    eye: [x - Math.sin(heading) * back, y - Math.cos(heading) * back, g + height],
+    target: [x, y, g],
+  };
+}
+
 function poseFor(city: City, view: View): CameraPose {
   const cx = city.centres.x[0] ?? city.size / 2;
   const cy = city.centres.y[0] ?? city.size / 2;
@@ -219,6 +275,18 @@ function poseFor(city: City, view: View): CameraPose {
       const [x, y] = lowPoint(city);
       return { eye: [x - 300, y - 300, 60], target: [x + 100, y + 100, 0] };
     }
+    case 'avenue':
+    case 'avenue-high': {
+      const junction = avenueJunction(city);
+      const g = ground(city, junction[0], junction[1]);
+      return view === 'avenue' ? avenuePose(junction, g, 80, 35) : avenuePose(junction, g, 220, 50);
+    }
+    case 'avenue-street': {
+      // At a bus window's height on the near pavement, looking up the avenue at the junction.
+      const [x, y] = avenueJunction(city);
+      const g = ground(city, x, y);
+      return { eye: [x - 9, y - 70, g + 4.5], target: [x + 4, y, g + 5] };
+    }
   }
 }
 
@@ -230,6 +298,15 @@ function applyPose(next: CameraPose): void {
 }
 
 async function loadCity(): Promise<{ city: City; generateMs: number | null }> {
+  const map = params.get('map');
+  if (map !== null) {
+    if (!isTestMap(map)) {
+      throw new Error(`Unknown map "${map}" (known: ${Object.keys(TEST_MAPS).join(', ')})`);
+    }
+    const started = performance.now();
+    const city = TEST_MAPS[map]();
+    return { city, generateMs: Math.round(performance.now() - started) };
+  }
   const save = params.get('save');
   const seedParam = params.get('seed');
   if (save === null) {
@@ -321,6 +398,10 @@ async function start(): Promise<void> {
   const loadMs = Math.round(performance.now() - loadStarted);
   if (trafficParam > 0) {
     traffic = new FakeTraffic(city, trafficParam, city.seed);
+    // ?trafficsteps=N: drive N fixed steps first, so stills show traffic spread over the streets, the same every run.
+    for (let i = 0; i < trafficSteps; i++) {
+      traffic.step(TRAFFIC_STEP_MS / 1000);
+    }
     view3d.agents?.setFrame(traffic.frame, 0);
     settleTraffic();
   }

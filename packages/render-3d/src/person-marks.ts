@@ -52,7 +52,7 @@ export interface PersonMarkState {
  * Marks for the person in the front panel: a badge over their head (a
  * ring with a lightning bolt through it), seen through buildings; a beam
  * of light over the lot they're going to, its building glowing amber; and
- * a place picked in their panel, its building glowing pink. The glow is
+ * the same in pink for a place picked in their panel. The glow is
  * in the building materials (each vertex carries its lot, see
  * HiddenLots), so it changes the materials in place: pass the city's
  * building set.
@@ -63,7 +63,8 @@ export class PersonMarks {
   /** The badge's ring and bolt, as sprites: the ring narrows and widens to turn round the bolt. */
   private readonly ring: Sprite;
   private readonly bolt: Sprite;
-  private readonly beam: Mesh;
+  /** Beams over where they're going and the place picked. */
+  private readonly beams: Mesh[];
   /** Lot + 1 lit in each colour; -1 is none. */
   private readonly lit = [uniform(-1), uniform(-1)];
 
@@ -74,12 +75,15 @@ export class PersonMarks {
     this.ring = badgeSprite(textures?.ring ?? null, 12);
     this.bolt = badgeSprite(textures?.bolt ?? null, 13);
     this.root.add(this.ring, this.bolt);
-    this.beam = new Mesh(beamGeometry(), beamMaterial(DEST_COLOUR));
-    this.beam.name = 'person-beam';
-    this.beam.renderOrder = 11;
-    this.beam.visible = false;
-    this.beam.frustumCulled = false;
-    this.root.add(this.beam);
+    this.beams = [DEST_COLOUR, PLACE_COLOUR].map((colour) => {
+      const beam = new Mesh(beamGeometry(), beamMaterial(colour));
+      beam.name = 'person-beam';
+      beam.renderOrder = 11;
+      beam.visible = false;
+      beam.frustumCulled = false;
+      this.root.add(beam);
+      return beam;
+    });
     // The buildings on the marked lots glow, pulsing.
     const id = floor(attribute('lot', 'float').add(0.5));
     const pulse = sin(time.mul(3)).mul(0.35).add(0.65);
@@ -124,18 +128,19 @@ export class PersonMarks {
     const dest = state.dest === state.place ? undefined : state.dest;
     [dest, state.place].forEach((lot, k) => {
       const lit = this.lit[k];
-      if (lit !== undefined) {
-        lit.value = lot === undefined ? -1 : lot + 1;
+      const beam = this.beams[k];
+      if (lit === undefined || beam === undefined) {
+        return;
+      }
+      lit.value = lot === undefined ? -1 : lot + 1;
+      const at = lot === undefined ? undefined : lotMiddle(this.city, lot);
+      beam.visible = at !== undefined;
+      if (at !== undefined) {
+        const r = Math.max(1, far(at[0], at[1], at[2]) / BEAM_REACH);
+        beam.position.set(at[0], at[1], at[2]);
+        beam.scale.set(r, r, 1);
       }
     });
-    // Only where they're going gets a beam, to find it zoomed out.
-    const at = dest === undefined ? undefined : lotMiddle(this.city, dest);
-    this.beam.visible = at !== undefined;
-    if (at !== undefined) {
-      const r = Math.max(1, far(at[0], at[1], at[2]) / BEAM_REACH);
-      this.beam.position.set(at[0], at[1], at[2]);
-      this.beam.scale.set(r, r, 1);
-    }
   }
 
   dispose(): void {
@@ -143,8 +148,10 @@ export class PersonMarks {
       sprite.material.map?.dispose();
       sprite.material.dispose();
     }
-    this.beam.geometry.dispose();
-    (this.beam.material as MeshBasicNodeMaterial).dispose();
+    for (const beam of this.beams) {
+      beam.geometry.dispose();
+      (beam.material as MeshBasicNodeMaterial).dispose();
+    }
   }
 }
 

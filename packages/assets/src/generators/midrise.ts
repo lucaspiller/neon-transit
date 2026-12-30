@@ -12,9 +12,10 @@ import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint, Vec3 } from '../kit/mesh.ts';
 import type { Polygon } from '../kit/polygon.ts';
-import { edgeLength, inset, signedArea } from '../kit/polygon.ts';
+import type { Vec2 } from '../kit/polygon.ts';
+import { alongEdge, ccw, edgeLength, edgeNormal, inset, signedArea } from '../kit/polygon.ts';
 import { shows, showsGlow } from '../kit/detail.ts';
-import { box, walls } from '../kit/shapes.ts';
+import { box, cap, extrude, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 import type { RoofSpot } from '../roofs.ts';
@@ -22,6 +23,7 @@ import { condenserBank, ROOF_TONES, roofTone, solarArray } from '../roofs.ts';
 import type { BuildingInput } from './building.ts';
 import {
   AssetBuilder,
+  backEdge,
   blank,
   facadePaint,
   flatRoof,
@@ -137,18 +139,18 @@ export function midrise(input: BuildingInput): AssetBuild {
     Math.min(10, 5 + Math.round(input.density * 4) + tall + random.int(-2, 2)),
   );
   const floorH = random.range(2.9, 3.2);
-  const ground = input.retail ? random.range(3.6, 4.2) : floorH;
+  // A lofty ground floor: shops, or a lobby and glazing behind piers.
+  const ground = input.retail ? random.range(3.6, 4.2) : random.range(3.5, 4);
   const levelZ = (f: number): number => ground + (f - 1) * floorH;
   const wallTop = levelZ(floors);
   const wall = scale(srgb(random.pick(family.colors)), random.range(0.85, 1.15));
   const grid = {
     bay: random.range(...family.bay),
     floor: floorH,
-    // Without shops the ground floor has windows like the rest.
-    ground: input.retail ? ground : 0,
+    ground,
     winW: random.range(...family.winW),
     winH: random.range(...family.winH),
-    lit: random.range(0.22, 0.45),
+    lit: random.range(0.2, 0.4),
   };
   const paint = facadePaint(wall, grid, input, random.seed());
   const roof = roofTone(random, roofBase);
@@ -175,34 +177,34 @@ export function midrise(input: BuildingInput): AssetBuild {
 
   // The ground floor. With shops it stands 40 cm back between piers; past
   // where that shows, it is a closed wall with the shops painted on it.
-  // Walls onto open ground get windows; the rest are blank party walls.
+  // Without shops, deep glazing between piers and a recessed, lit lobby
+  // under a canopy. The back and walls onto open ground get windows; the
+  // rest are blank party walls.
   const base: Paint = { color: scale(wall, 0.55) };
   const open = (input.open ?? []).filter((e) => e !== front);
+  const back = backEdge(lot, front);
   const recessed = input.retail && shows(0.4);
-  if (input.retail) {
-    const sideWindows = facadePaint(
-      scale(wall, 0.7),
-      { bay: random.range(3, 4.5), floor: ground, ground: 0, winW: 0.55, winH: 0.5, lit: 0.25 },
-      input,
-      random.seed(),
-    );
-    const blankSides = allBut(lot.length, front).filter((e) => !open.includes(e));
-    b.add(
-      'stone',
-      walls(lot, 0, ground, base, { edges: recessed ? blankSides : [...blankSides, front] }),
-    );
-    if (open.length > 0) {
-      b.add('facade', walls(lot, 0, ground, sideWindows, { edges: open, vBase: 0 }));
-    }
-  } else {
-    // A lit lobby door with a canopy over it, where the building is entered.
-    const glow = light(random.pick([0xffd9a8, 0xfff1d6, HEX.led]), random.range(0.35, 0.6));
-    if (edgeLength(lot, front) > 4 && showsGlow(2, 2.4)) {
-      b.add('glow', box(2, 0.06, 2.4, { color: glow }), edgeFrame(lot, front, 0.5, 0, 0.03));
-    }
-    if (shows(0.2)) {
-      b.add('stone', box(3.2, 1.4, 0.2, base), edgeFrame(lot, front, 0.5, 2.7, 0.7));
-    }
+  const sideWindows = facadePaint(
+    scale(wall, 0.7),
+    { bay: random.range(3, 4.5), floor: ground, ground: 0, winW: 0.55, winH: 0.5, lit: 0.25 },
+    input,
+    random.seed(),
+  );
+  const windowedSides = input.retail ? open : [...new Set([back, ...open])];
+  const blankSides = allBut(lot.length, front).filter((e) => !windowedSides.includes(e));
+  b.add(
+    'stone',
+    walls(lot, 0, ground, base, {
+      edges: recessed || !input.retail ? blankSides : [...blankSides, front],
+    }),
+  );
+  if (windowedSides.length > 0) {
+    b.add('facade', walls(lot, 0, ground, sideWindows, { edges: windowedSides, vBase: 0 }));
+  }
+  if (!input.retail) {
+    // The lobby goes under the taller wing, where there is one.
+    const wingMid = wingHighFirst ? wingT / 2 : (1 + wingT) / 2;
+    lobby(b, random, lot, front, ground, wall, input, form === 'wing' ? wingMid : 0.5);
   }
 
   if (input.retail) {
@@ -234,8 +236,12 @@ export function midrise(input: BuildingInput): AssetBuild {
   }
 
   // The masses above the ground floor. Each roof is listed for its plant.
-  const walls0 = input.retail ? ground : 0;
-  const roofs: { ring: Polygon; z: number; front: number; main: boolean }[] = [];
+  const walls0 = ground;
+  const roofs: { ring: Polygon; z: number; front: number; main: boolean; cut?: number }[] = [];
+  // The masses' street walls, for relief: the ring, its street edge, and floors up to.
+  const masses: { ring: Polygon; front: number; z0: number; z1: number }[] = [];
+  // Where a door opens onto a lower roof from the part above it.
+  let terraceDoor: { ring: Polygon; edge: number; z: number } | undefined;
   let lowFloors = floors;
   const setback = safeInset(lot, setbackDepth, 3);
   const split = form === 'wing' ? splitAcross(lot, front, wingT) : undefined;
@@ -253,6 +259,9 @@ export function midrise(input: BuildingInput): AssetBuild {
     );
     roofs.push({ ring: lot, z: levelZ(k), front, main: false });
     roofs.push({ ring, z: wallTop, front, main: true });
+    masses.push({ ring: lot, front, z0: ground, z1: levelZ(k) });
+    masses.push({ ring, front, z0: levelZ(k), z1: wallTop });
+    terraceDoor = { ring, edge: front, z: levelZ(k) };
   } else if (split !== undefined) {
     // A taller wing beside a lower one, the cut square to the street.
     const lowCount = Math.max(3, floors - wingDrop);
@@ -277,54 +286,83 @@ export function midrise(input: BuildingInput): AssetBuild {
       }),
     );
     b.add('facade', walls(high.polygon, lowTop, wallTop, paint, { vBase: 0, edges: [high.cut] }));
-    roofs.push({ ring: low.polygon, z: lowTop, front: low.front, main: false });
+    roofs.push({ ring: low.polygon, z: lowTop, front: low.front, main: false, cut: low.cut });
     roofs.push({ ring: high.polygon, z: wallTop, front: high.front, main: true });
+    masses.push({ ring: low.polygon, front: low.front, z0: ground, z1: lowTop });
+    masses.push({ ring: high.polygon, front: high.front, z0: ground, z1: wallTop });
+    terraceDoor = { ring: high.polygon, edge: high.cut, z: lowTop };
   } else {
     b.add('facade', walls(lot, walls0, wallTop, paint, { vBase: 0 }));
     roofs.push({ ring: lot, z: wallTop, front, main: true });
+    masses.push({ ring: lot, front, z0: ground, z1: wallTop });
   }
   const top = roofs.find((r) => r.main) ?? { ring: lot, z: wallTop, front, main: true };
   const roofRing = top.ring;
   const roofZ = top.z;
   flatRoof(b, roofRing, roofZ, blank(paint), roof, parapet);
 
-  // Balconies: a slab and a rail per floor on the street side, below any set-back.
-  const balconyW = edgeLength(lot, front) * random.range(0.5, 0.9);
+  // Relief on each mass's street wall, so no block is a flat sheet of
+  // windows: balconies, fins between bays, or a ledge at every floor.
+  const reliefRoll = random.float();
+  const relief =
+    reliefRoll < family.balconies
+      ? 'balconies'
+      : reliefRoll < family.balconies + (1 - family.balconies) * (0.35 + family.fins * 0.6)
+        ? 'fins'
+        : 'bands';
+  const balconyShare = random.range(0.5, 0.9);
   const balconyD = random.range(1, 1.5);
-  if (random.chance(family.balconies) && !(form === 'wing')) {
-    const rail: Paint = { color: scale(srgb(HEX.metal), 1.5) };
-    for (let f = 1; f < lowFloors; f++) {
-      const z = ground + (f - 1) * floorH;
-      const frame = edgeFrame(lot, front, 0.5, z, balconyD / 2);
-      if (!shows(balconyD)) {
-        // Too shallow to stand out: the facade's windows carry the floors.
-        continue;
-      }
-      if (!shows(0.18)) {
-        // Slab and rail as one block: a band per floor from far off.
-        b.add('stone', box(balconyW, balconyD, 1.18, { color: scale(wall, 1.2) }), frame);
-        continue;
-      }
-      b.add('stone', box(balconyW, balconyD, 0.18, { color: scale(wall, 1.2) }), frame);
-      b.add(
-        'metal',
-        box(balconyW, 0.05, 1, rail),
-        frame.clone().multiply(place(0, balconyD / 2, 0.18)),
-      );
+  const ledge: Paint = { color: scale(wall, 1.3) };
+  const rail: Paint = { color: scale(srgb(HEX.metal), 1.5) };
+  for (const mass of masses) {
+    const width = edgeLength(mass.ring, mass.front);
+    const height = mass.z1 - mass.z0;
+    if (height < floorH * 1.5 || width < 4) {
+      continue;
     }
-  }
-
-  // Fins: vertical piers between bays up the street front, a rhythm that reads from the street.
-  if (random.chance(family.fins) && shows(0.3)) {
-    const width = edgeLength(lot, front);
-    const count = Math.floor(width / (grid.bay * 2));
-    const finTop = levelZ(lowFloors);
-    for (let i = 1; i < count; i++) {
-      b.add(
-        'stone',
-        box(0.3, 0.35, finTop - ground, { color: scale(wall, 1.3) }),
-        edgeFrame(lot, front, i / count, ground, 0.17),
-      );
+    if (relief === 'balconies') {
+      const balconyW = width * balconyShare;
+      for (let z = mass.z0; z < mass.z1 - floorH * 0.5; z += floorH) {
+        const frame = edgeFrame(mass.ring, mass.front, 0.5, z, balconyD / 2);
+        if (!shows(balconyD)) {
+          // Too shallow to stand out: the facade's windows carry the floors.
+          continue;
+        }
+        if (!shows(0.18)) {
+          // Slab and rail as one block: a band per floor from far off.
+          b.add('stone', box(balconyW, balconyD, 1.18, { color: scale(wall, 1.2) }), frame);
+          continue;
+        }
+        b.add('stone', box(balconyW, balconyD, 0.18, { color: scale(wall, 1.2) }), frame);
+        b.add(
+          'metal',
+          box(balconyW, 0.05, 1, rail),
+          frame.clone().multiply(place(0, balconyD / 2, 0.18)),
+        );
+      }
+    } else if (relief === 'fins') {
+      // 40 cm deep, every 2 bays, full height: the rhythm reads from the street and above.
+      const count = Math.max(2, Math.round(width / (grid.bay * 2)));
+      if (shows(0.4)) {
+        for (let i = 0; i <= count; i++) {
+          const t = Math.min(0.985, Math.max(0.015, i / count));
+          b.add(
+            'stone',
+            box(0.3, 0.4, height, ledge),
+            edgeFrame(mass.ring, mass.front, t, mass.z0, 0.2),
+          );
+        }
+      }
+    } else if (shows(0.25)) {
+      // A ledge 30 cm proud at each floor, a thicker one over the ground floor.
+      for (let z = mass.z0; z < mass.z1 - floorH * 0.5; z += floorH) {
+        const thick = z === mass.z0 ? 0.45 : 0.22;
+        b.add(
+          'stone',
+          box(width + 0.3, 0.3, thick, ledge),
+          edgeFrame(mass.ring, mass.front, 0.5, z - thick / 2, 0.15),
+        );
+      }
     }
   }
 
@@ -372,21 +410,41 @@ export function midrise(input: BuildingInput): AssetBuild {
     solarArray(b, random, roofRing, roofZ, keep);
   }
 
-  // The lower roof: a terrace or a wing's roof, seen from above beside the main one.
+  // The lower roof: a planted terrace with a lit door onto it, or plant
+  // behind a heavy cornice, seen from above beside the main roof.
+  const terrace = random.chance(0.7);
   for (const lower of roofs.filter((r) => !r.main)) {
     const ring = inset(lower.ring, 0.3);
     if (form === 'wing' && solar && signedArea(lower.ring) > 60) {
       solarArray(b, random, lower.ring, lower.z, []);
       continue;
     }
+    if (terrace) {
+      terraceGarden(b, random, lower.ring, lower.z, lower.cut);
+      continue;
+    }
     const plant = scatter(random, ring, [1.2, 0.8, 0.8], 0.6);
     for (const [x, y] of plant) {
-      if (form === 'wing') {
-        b.include(acUnit(random), place(x, y, lower.z, random.range(0, Math.PI)));
-      } else {
-        b.include(planter(random), place(x, y, lower.z, random.range(0, Math.PI)));
-      }
+      b.include(acUnit(random), place(x, y, lower.z, random.range(0, Math.PI)));
     }
+  }
+  if (terrace && terraceDoor !== undefined && roofs.some((r) => !r.main)) {
+    const door = light(0xffc890, random.range(0.5, 0.75));
+    if (edgeLength(terraceDoor.ring, terraceDoor.edge) > 3 && showsGlow(1.4, 2.3)) {
+      b.add(
+        'glow',
+        box(1.4, 0.06, 2.3, { color: door }),
+        edgeFrame(terraceDoor.ring, terraceDoor.edge, random.range(0.3, 0.7), terraceDoor.z, 0.03),
+      );
+    }
+  }
+  // A cornice under the main roof's parapet, 35 cm proud: a distinct top edge.
+  if (!(terrace && terraceDoor !== undefined) && shows(0.35)) {
+    b.add(
+      'stone',
+      extrude(inset(roofRing, -0.35), 0.4, { color: scale(wall, 1.4) }),
+      place(0, 0, roofZ - 0.6),
+    );
   }
 
   // Night accents from a seed of their own, so the rest of the building stays as it was.
@@ -409,6 +467,173 @@ export function midrise(input: BuildingInput): AssetBuild {
     b.include(poster(accents, width, height), edgeFrame(lot, side, 0.5, z, 0.02));
   }
   return b.build();
+}
+
+/**
+ * The way in to a block without shops, on its street front `t` along it: a
+ * lobby recessed 1.8 m, its back wall warm and lit, under a canopy 2 m out
+ * with its own downlight; either side, glazing 40 cm back between piers
+ * under a lintel. Past where the recesses show, the glazing is flush and the
+ * lobby a lit panel. The downlight lights the pavement at every level.
+ */
+function lobby(
+  b: AssetBuilder,
+  random: Random,
+  lot: Polygon,
+  front: number,
+  ground: number,
+  wall: Vec3,
+  input: BuildingInput,
+  at: number,
+): void {
+  const width = edgeLength(lot, front);
+  const lobbyW = Math.min(width * 0.4, random.range(4.4, 5.6));
+  const half = lobbyW / 2 / width;
+  const t = Math.min(1 - half - 0.06, Math.max(half + 0.06, at));
+  const warm = random.pick([0xffb45c, 0xffc070, 0xffa63d]);
+  const glow = light(warm, random.range(0.8, 1));
+  const glazing = facadePaint(
+    scale(wall, 0.5),
+    { bay: random.range(1.6, 2.2), floor: ground, ground: 0, winW: 0.84, winH: 0.8, lit: 0.3 },
+    input,
+    random.seed(),
+  );
+  const canopyD = random.range(1.7, 2);
+  const pier: Paint = { color: scale(wall, 1.15) };
+  const deep = shows(0.4);
+  const recess = deep ? 0.4 : 0;
+  const lobbyD = deep ? 1.8 : 0.05;
+
+  // Glazing either side of the lobby, set back, with piers between panes.
+  for (const [t0, t1] of [
+    [0, t - half],
+    [t + half, 1],
+  ] as const) {
+    if ((t1 - t0) * width < 0.8) {
+      continue;
+    }
+    b.add(
+      'facade',
+      walls(strip(lot, front, t0, t1, recess), 0, ground, glazing, { edges: [0], vBase: 0 }),
+    );
+    const panes = Math.max(1, Math.round(((t1 - t0) * width) / 3.4));
+    for (let i = 0; i <= panes && deep; i++) {
+      const tp = t0 + ((t1 - t0) * i) / panes;
+      const edge = i === 0 && t0 === 0 ? 0.3 / width : i === panes && t1 === 1 ? -0.3 / width : 0;
+      b.add(
+        'stone',
+        box(0.6, recess + 0.1, ground, pier),
+        edgeFrame(lot, front, tp + edge, 0, -recess / 2 + 0.05),
+      );
+    }
+  }
+  if (deep) {
+    // The lintel over the glazing and the lobby's mouth.
+    b.add(
+      'stone',
+      box(width, recess + 0.1, 0.5, pier),
+      edgeFrame(lot, front, 0.5, ground - 0.5, -recess / 2 + 0.05),
+    );
+    // The lobby: returns either side and a soffit, a dark glass screen of doors.
+    for (const side of [-1, 1]) {
+      b.add(
+        'stone',
+        box(0.3, lobbyD, ground, pier),
+        edgeFrame(lot, front, t + side * (half - 0.15 / width), 0, -lobbyD / 2),
+      );
+    }
+    b.add(
+      'stone',
+      box(lobbyW, lobbyD, 0.4, pier),
+      edgeFrame(lot, front, t, ground - 0.9, -lobbyD / 2),
+    );
+    if (shows(0.1)) {
+      for (let i = 0; i <= 3; i++) {
+        b.add(
+          'metal',
+          box(0.1, 0.1, ground - 0.9, { color: srgb(0x15171b) }),
+          edgeFrame(lot, front, t + ((i / 3 - 0.5) * (lobbyW - 0.6)) / width, 0, -lobbyD + 0.3),
+        );
+      }
+    }
+  }
+  if (showsGlow(lobbyW - 0.6, ground - 1)) {
+    b.add(
+      'glow',
+      box(lobbyW - 0.6, 0.06, ground - 1, { color: glow }),
+      edgeFrame(lot, front, t, 0, -lobbyD + 0.03),
+    );
+  }
+  // The canopy, its top a paler metal that reads from above, a downlight under it.
+  if (shows(0.5)) {
+    b.add(
+      'metal',
+      box(lobbyW + 1.4, canopyD, 0.22, { color: scale(srgb(HEX.concreteLight), 0.55) }),
+      edgeFrame(lot, front, t, ground - 0.55, canopyD / 2),
+    );
+  }
+  // Frosted glass on its top, lit dimly from below: from above, where the
+  // canopy hides the lobby, a warm slab over the pavement marks the way in.
+  if (showsGlow(lobbyW + 1.2, canopyD - 0.2)) {
+    b.add(
+      'glow',
+      box(lobbyW + 1.2, canopyD - 0.2, 0.02, { color: light(warm, 0.35) }),
+      edgeFrame(lot, front, t, ground - 0.33, canopyD / 2 + 0.05),
+    );
+  }
+  if (showsGlow(0.6, 0.06)) {
+    b.add(
+      'glow',
+      box(lobbyW, 0.25, 0.04, { color: light(warm, 1.2) }),
+      edgeFrame(lot, front, t, ground - 0.6, canopyD * 0.55),
+    );
+  }
+  const e = edgeFrame(lot, front, t, ground - 0.8, canopyD * 0.6).elements;
+  b.light({
+    position: [e[12], e[13], e[14]],
+    color: light(warm, 1),
+    intensity: 60,
+    range: 12,
+  });
+}
+
+/** A strip of the footprint behind edge `front` from t0 to t1 along it, `back` metres in: its edge 0 faces the street. */
+function strip(lot: Polygon, front: number, t0: number, t1: number, back: number): Polygon {
+  const shape = ccw(lot);
+  const [nx, ny] = edgeNormal(shape, front);
+  const p = (t: number, d: number): Vec2 => {
+    const [x, y] = alongEdge(shape, front, t);
+    return [x - nx * d, y - ny * d];
+  };
+  return [p(t0, back), p(t1, back), p(t1, back + 1), p(t0, back + 1)];
+}
+
+/**
+ * A planted terrace on a lower roof: planters in a row along each edge but
+ * `skip` (where the taller part stands), a bench of pale pavers between.
+ */
+function terraceGarden(
+  b: AssetBuilder,
+  random: Random,
+  ring: Polygon,
+  z: number,
+  skip: number | undefined,
+): void {
+  const shape = ccw(ring);
+  for (let e = 0; e < shape.length; e++) {
+    const length = edgeLength(shape, e);
+    if (e === skip || length < 3.5) {
+      continue;
+    }
+    const count = Math.min(4, Math.floor(length / 3.5));
+    for (let i = 0; i < count; i++) {
+      const box = planter(random);
+      b.include(box, edgeFrame(shape, e, (i + 0.5) / count, z, -0.95));
+    }
+  }
+  if (shows(0.3)) {
+    b.add('roof', cap(inset(shape, 1.6), z + 0.08, { color: srgb(ROOF_TONES[5]) }));
+  }
 }
 
 /** A planter on a roof terrace: a dark box of earth and a low shrub. */

@@ -492,7 +492,12 @@ function loftBody(
       } else if (kind === 'top') {
         onGlass = screen || (glassRoof && bothCabin);
       }
-      const centre: Vec3 = [(xa + xc) / 2, 0, zMid];
+      // Inside the body here: halfway up it (a fixed height is above a low bonnet's nose, flipping it).
+      const centre: Vec3 = [
+        (xa + xc) / 2,
+        0,
+        (a.bottom + c.bottom + Math.max(a.roof, a.belt) + Math.max(c.roof, c.belt)) / 4,
+      ];
       face(
         onGlass ? parts.glass : parts.paint,
         [

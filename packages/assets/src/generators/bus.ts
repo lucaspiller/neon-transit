@@ -7,6 +7,8 @@ import { roundRect } from '../kit/polygon.ts';
 import { box, cylinder, extrude } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
+import type { MeshData } from '../kit/mesh.ts';
+import { hazardLamps } from './hazards.ts';
 
 /** Line colours a bus can carry; the livery stripe glows in it. */
 export const LINE_COLORS = [
@@ -177,4 +179,9 @@ export function bus(options: BusOptions): AssetBuild {
     }
   }
   return b.build();
+}
+
+/** A bus `length` metres long's hazard lights, front and back (see hazardLamps). */
+export function busHazards(length: number): MeshData {
+  return hazardLamps(length / 2 + 0.005, WIDTH, CLEARANCE, [1, -1]);
 }

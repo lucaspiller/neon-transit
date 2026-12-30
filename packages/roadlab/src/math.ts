@@ -225,43 +225,68 @@ function edgeBounds(poly: Point[]): Float64Array {
   return boxes;
 }
 
-// Sweeps the edges along the polygon's longer side, so only edges whose boxes overlap get
-// compared: a long street running north to south has every edge at much the same x.
+// The edge boxes of the polygon simple() is looking at, kept to be filled again.
+let edgeBoxes = new Float64Array(256);
+
+// Whether no two edges of the polygon cross. A small polygon compares every pair of edges whose
+// boxes meet; a larger one sweeps them along its longer side, so only edges whose boxes overlap
+// there get compared: a long street running north to south has every edge at much the same x.
 export function simple(poly: Point[]): boolean {
   const n = poly.length;
-  const boxes = edgeBounds(poly);
-  const [l, t, r, bottom] = boundsOf(poly);
+  if (edgeBoxes.length < 4 * n) edgeBoxes = new Float64Array(8 * n);
+  const boxes = edgeBoxes;
+  let l = Infinity;
+  let t = Infinity;
+  let r = -Infinity;
+  let bottom = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const a = required(poly[i]);
+    const b = required(poly[i + 1 === n ? 0 : i + 1]);
+    boxes[4 * i] = Math.min(a.x, b.x);
+    boxes[4 * i + 1] = Math.min(a.y, b.y);
+    boxes[4 * i + 2] = Math.max(a.x, b.x);
+    boxes[4 * i + 3] = Math.max(a.y, b.y);
+    l = Math.min(l, a.x);
+    t = Math.min(t, a.y);
+    r = Math.max(r, a.x);
+    bottom = Math.max(bottom, a.y);
+  }
+  // Edges i and j, i < j, that aren't neighbours, cross.
+  const cross = (i: number, j: number): boolean => {
+    if (j - i < 2 || (i === 0 && j === n - 1)) return false;
+    if (!(
+      (boxes[4 * i] ?? 0) <= (boxes[4 * j + 2] ?? 0) &&
+      (boxes[4 * j] ?? 0) <= (boxes[4 * i + 2] ?? 0) &&
+      (boxes[4 * i + 1] ?? 0) <= (boxes[4 * j + 3] ?? 0) &&
+      (boxes[4 * j + 1] ?? 0) <= (boxes[4 * i + 3] ?? 0)
+    )) {
+      return false;
+    }
+    const a = required(poly[i]);
+    const b = required(poly[i + 1]);
+    const c = required(poly[j]);
+    const d = required(poly[j + 1 === n ? 0 : j + 1]);
+    return crosses(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y);
+  };
+  if (n <= 48) {
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 2; j < n; j++) {
+        if (cross(i, j)) return false;
+      }
+    }
+    return true;
+  }
   const o = r - l >= bottom - t ? 0 : 1;
-  const order = Int32Array.from({ length: n }, (_, i) => i).sort(
-    (i, j) => (boxes[4 * i + o] ?? 0) - (boxes[4 * j + o] ?? 0),
-  );
+  const order: number[] = [];
+  for (let i = 0; i < n; i++) order.push(i);
+  order.sort((i, j) => (boxes[4 * i + o] ?? 0) - (boxes[4 * j + o] ?? 0));
   for (let k = 0; k < n; k++) {
     const i = order[k] ?? 0;
     const end = boxes[4 * i + o + 2] ?? 0;
     for (let m = k + 1; m < n; m++) {
       const j = order[m] ?? 0;
       if ((boxes[4 * j + o] ?? 0) > end) break;
-      const lo = i < j ? i : j;
-      const hi = i < j ? j : i;
-      if (
-        hi - lo < 2 ||
-        (lo === 0 && hi === n - 1) ||
-        !(
-          (boxes[4 * i] ?? 0) <= (boxes[4 * j + 2] ?? 0) &&
-          (boxes[4 * j] ?? 0) <= (boxes[4 * i + 2] ?? 0) &&
-          (boxes[4 * i + 1] ?? 0) <= (boxes[4 * j + 3] ?? 0) &&
-          (boxes[4 * j + 1] ?? 0) <= (boxes[4 * i + 3] ?? 0)
-        )
-      ) {
-        continue;
-      }
-      const a = required(poly[lo]);
-      const b = required(poly[(lo + 1) % n]);
-      const c = required(poly[hi]);
-      const d = required(poly[(hi + 1) % n]);
-      if (crosses(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y)) {
-        return false;
-      }
+      if (i < j ? cross(i, j) : cross(j, i)) return false;
     }
   }
   return true;

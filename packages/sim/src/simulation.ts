@@ -2534,7 +2534,8 @@ export class Simulation {
     let best = -1;
     let bestWalk = aim >= 0 ? Infinity : last ? CAR_WALK : PARK_NEAR;
     for (let i = p.start[e] ?? 0; i < (p.start[e + 1] ?? 0); i++) {
-      if (p.state[i] !== Space.empty || (p.along[i] ?? 0) + PARK_PAST < ahead) {
+      const goal = this.parkGoal(i);
+      if (p.state[i] !== Space.empty || goal < 0 || goal < ahead) {
         continue;
       }
       const walk = Math.hypot((p.doorX[i] ?? 0) - lx, (p.doorY[i] ?? 0) - ly);
@@ -2546,12 +2547,12 @@ export class Simulation {
     if (best >= 0) {
       p.set(best, Space.held);
       ctz.space[c] = best + 1;
-      ctz.goal[c] = (p.along[best] ?? 0) + PARK_PAST;
+      ctz.goal[c] = this.parkGoal(best);
       return;
     }
     if (((ctz.flags[c] ?? 0) & CitizenFlag.anyKerb) !== 0) {
       const at = this.parking.drivewayAhead(e, ahead);
-      if (at >= 0) {
+      if (at >= 0 && at <= this.crossings.gate(e, CAR_BODY)) {
         ctz.space[c] = 0;
         ctz.goal[c] = at;
       } else {
@@ -2561,6 +2562,18 @@ export class Simulation {
       // Taken meanwhile: the next nearest.
       this.aimForSpace(c, e);
     }
+  }
+
+  /**
+   * Where a car stops to back into kerb space i: PARK_PAST beyond it, but
+   * no further than the stop line (a space by a big junction's mouth), and
+   * -1 when the stop line leaves no room to get past it at all: a goal the
+   * car can't reach would hold it and the queue behind for good.
+   */
+  private parkGoal(i: number): number {
+    const at = this.parking.along[i] ?? 0;
+    const goal = Math.min(at + PARK_PAST, this.crossings.gate(this.parking.edge[i] ?? 0, CAR_BODY));
+    return goal >= at + CAR_BODY.front ? goal : -1;
   }
 
   /**
@@ -2580,7 +2593,12 @@ export class Simulation {
     let bestWalk = PARK_SEARCH;
     p.near(lx, ly, PARK_SEARCH, (i) => {
       const d = p.edge[i] ?? 0;
-      if (p.state[i] !== Space.empty || d === e || (zones.nodeZone[net.tail[d] ?? 0] ?? -1) < 0) {
+      if (
+        p.state[i] !== Space.empty ||
+        d === e ||
+        (zones.nodeZone[net.tail[d] ?? 0] ?? -1) < 0 ||
+        this.parkGoal(i) < 0
+      ) {
         return;
       }
       const walk = Math.hypot((p.doorX[i] ?? 0) - lx, (p.doorY[i] ?? 0) - ly);

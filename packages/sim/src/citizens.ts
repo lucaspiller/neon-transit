@@ -59,6 +59,10 @@ export const CitizenFlag = {
   toStop: 16,
   /** Walking: stopped at the kerb of `crossing`, not on it yet. */
   atKerb: 32,
+  /** Walking: the door leg runs from the pavement in front of the lot, not from a node. */
+  frontDoor: 64,
+  /** Driving, on foot so far: walking the pavement in front of the lot to the car at its end. */
+  toCar: 128,
 } as const;
 
 /**

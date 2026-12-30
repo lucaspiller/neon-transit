@@ -56,13 +56,15 @@ import {
   ZONE_SIZE,
   INITIAL_PARKED_SHARE,
   KERB_LOOK,
+  NEAR_WALK,
   CAR_BODY,
   JAMMED_SPEED_SHARE,
   ROUTE_REFRESH_HOURS,
   SIGNAL_DELAY,
   START_MONEY,
 } from './tuning.ts';
-import { walkState, WalkTrees } from './walk-routes.ts';
+import type { NearTree } from './walk-routes.ts';
+import { nearNext, walkState, WalkTrees } from './walk-routes.ts';
 import { Walkways } from './walkways.ts';
 import { Zones } from './zones.ts';
 
@@ -216,6 +218,10 @@ export class Simulation {
   private kerb: Float64Array | undefined;
   private walkwaysCache: Walkways | undefined;
   private walkTreesCache: WalkTrees | undefined;
+  /** Per destination lot, walked to: the walking tree to its front pavement round it. */
+  private readonly nearLots = new Map<number, NearTree>();
+  /** Scratch for move: who walks or drives this tick. */
+  private readonly moving: Int32Array;
   /** Walkers' drawn paths by (segment, side, next segment, next side); bounded by the street graph. */
   private readonly pathCache = new Map<number, DrawPath>();
   private readonly load: Int32Array;
@@ -305,6 +311,7 @@ export class Simulation {
     this.routes = this.build(this.routeInputs);
     this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
     this.carSlot = new Int32Array(this.citizens.count).fill(-1);
+    this.moving = new Int32Array(this.citizens.count);
     this.kerbShare = new Float64Array(this.citizens.count);
     this.planner = new Planner(this.citizens, this.zones, this.rng, () => this.routes);
     const ctz = this.citizens;
@@ -545,6 +552,8 @@ export class Simulation {
         if (((ctz.flags[c] ?? 0) & CitizenFlag.direct) !== 0) {
           ox = zones.lotX[ctz.lot[c] ?? 0] ?? 0;
           oy = zones.lotY[ctz.lot[c] ?? 0] ?? 0;
+        } else if (((ctz.flags[c] ?? 0) & CitizenFlag.frontDoor) !== 0) {
+          ({ x: ox, y: oy } = this.frontPoint(lot));
         } else {
           ({ x: ox, y: oy } = this.cornerToward(ctz.node[c] ?? 0, lot));
         }
@@ -821,7 +830,7 @@ export class Simulation {
     let path = this.pathCache.get(key);
     if (path === undefined) {
       const walk = this.walkways().path(e, side, next, nextSide);
-      if (next < 0) {
+      if (next < 0 && this.doorAlong(c, e, side) === Infinity) {
         // Off the street towards the door leg's corner.
         const corner = this.cornerToward(b, this.citizens.dest[c] ?? 0);
         walk.x.push(corner.x);
@@ -859,11 +868,88 @@ export class Simulation {
    * -1 when their door is there.
    */
   private nextWalkFrom(c: number, b: number, state: number): number {
-    const dz = this.zones.lotZone[this.citizens.dest[c] ?? 0] ?? 0;
+    const dest = this.citizens.dest[c] ?? 0;
+    const index = state < 0 ? b : this.network.nodeCount + state;
+    // Near the lot, to the pavement in front of it.
+    const tree = this.nearLot(dest);
+    if (tree !== undefined) {
+      const near = nearNext(tree, index);
+      const front = this.zones.frontState[dest] ?? -1;
+      if (near === -1 && (state === front || state === (front ^ 3))) {
+        // Past the door on its pavement: back the other way along it.
+        return state ^ 3;
+      }
+      if (near !== -2) {
+        return near;
+      }
+    }
+    const dz = this.zones.lotZone[dest] ?? 0;
     if (this.zones.nodeZone[b] === dz) {
       return -1;
     }
-    return this.routes.nextWalk[dz]?.[state < 0 ? b : this.network.nodeCount + state] ?? -1;
+    return this.routes.nextWalk[dz]?.[index] ?? -1;
+  }
+
+  /** The walking tree to lot's front pavement, over what is near it; none where it has none. */
+  private nearLot(lot: number): NearTree | undefined {
+    const front = this.zones.frontState[lot] ?? -1;
+    if (front < 0) {
+      return undefined;
+    }
+    let tree = this.nearLots.get(lot);
+    if (tree === undefined) {
+      // Along either way of the pavement, to the lot.
+      const d = front >> 1;
+      const walk = this.network.walkTime[d] ?? 0;
+      const share = (this.zones.frontAlong[lot] ?? 0) / Math.max(this.network.lengthOf(d), 1e-9);
+      const ends = [front, front ^ 3];
+      const costs = [walk * share, walk * (1 - share)];
+      // Far enough to take in every pavement into its zone's nodes, where walkers would otherwise stop.
+      const zone = this.zones.lotZone[lot] ?? 0;
+      const net = this.network;
+      const into: number[] = [];
+      for (const v of this.zones.zoneNodes[zone] ?? []) {
+        into.push(v);
+        for (let i = net.inStart[v] ?? 0; i < (net.inStart[v + 1] ?? 0); i++) {
+          const p = net.inEdges[i] ?? 0;
+          if ((net.walkTime[p] ?? Infinity) !== Infinity) {
+            into.push(net.nodeCount + 2 * p, net.nodeCount + 2 * p + 1);
+          }
+        }
+      }
+      tree = this.walkTrees().near(ends, costs, NEAR_WALK, into, 1e5);
+      this.nearLots.set(lot, tree);
+    }
+    return tree;
+  }
+
+  /**
+   * Metres along directed edge e where walker c, on its `side` pavement,
+   * is at their destination's door leg: Infinity where that isn't the
+   * pavement in front of it (or they are walking to a stop).
+   */
+  private doorAlong(c: number, e: number, side: number): number {
+    const ctz = this.citizens;
+    const lot = ctz.dest[c] ?? 0;
+    const front = this.zones.frontState[lot] ?? -1;
+    if (front < 0 || ((ctz.flags[c] ?? 0) & (CitizenFlag.toStop | CitizenFlag.toCar)) !== 0) {
+      return Infinity;
+    }
+    const state = walkState(e, side);
+    const along = this.zones.frontAlong[lot] ?? 0;
+    return state === front
+      ? along
+      : state === (front ^ 3)
+        ? this.network.lengthOf(e) - along
+        : Infinity;
+  }
+
+  /** Where the door leg of a lot meets its front pavement. */
+  private frontPoint(lot: number): { x: number; y: number } {
+    const front = this.zones.frontState[lot] ?? 0;
+    const d = front >> 1;
+    const share = (this.zones.frontAlong[lot] ?? 0) / Math.max(this.network.lengthOf(d), 1e-9);
+    return this.walkways().pavementAt(d, (front & 1) === 1 ? -1 : 1, share);
   }
 
   /** Where door legs meet a node: on the pavement of its widest street, on the side of the lot. */
@@ -1087,7 +1173,9 @@ export class Simulation {
     ctz.wait[c] = 0;
     ctz.hold[c] = 0;
     ctz.edge[c] = -1;
-    if (oz === dz) {
+    const walkStreets =
+      (zones.frontState[origin] ?? -1) >= 0 && (zones.frontState[dest] ?? -1) >= 0;
+    if (oz === dz && !walkStreets) {
       ctz.mode[c] = Mode.walk;
       ctz.flags[c] = CitizenFlag.direct;
       ctz.phase[c] = Phase.doorIn;
@@ -1095,17 +1183,31 @@ export class Simulation {
       this.schedule(c, this.tickNow + seconds(directWalkSeconds(zones, origin, dest)));
       return;
     }
-    const [, drive, bus] = modeShares(journeyCosts(this.routes, zones, origin, dest));
-    const pick = nextFloat(this.rng);
-    ctz.mode[c] = pick < drive ? Mode.drive : pick < drive + bus ? Mode.bus : Mode.walk;
-    if (ctz.mode[c] === Mode.drive) {
-      this.stats.driveTrips++;
-    } else if (ctz.mode[c] === Mode.walk) {
+    if (oz === dz) {
+      // In one zone: a walk, along the streets.
+      ctz.mode[c] = Mode.walk;
       this.stats.walkTrips++;
+    } else {
+      const [, drive, bus] = modeShares(journeyCosts(this.routes, zones, origin, dest));
+      const pick = nextFloat(this.rng);
+      ctz.mode[c] = pick < drive ? Mode.drive : pick < drive + bus ? Mode.bus : Mode.walk;
+      if (ctz.mode[c] === Mode.drive) {
+        this.stats.driveTrips++;
+      } else if (ctz.mode[c] === Mode.walk) {
+        this.stats.walkTrips++;
+      }
     }
     ctz.phase[c] = Phase.doorOut;
     ctz.node[c] = zones.lotNode[origin] ?? 0;
-    this.schedule(c, this.tickNow + seconds(zones.lotDoor[origin] ?? 0));
+    // Out onto the pavement in front; drivers walk along it to their car at its end.
+    const front = zones.frontState[origin] ?? -1;
+    const drive = ctz.mode[c] === Mode.drive;
+    if (front >= 0 && (!drive || this.network.head[front >> 1] === ctz.node[c])) {
+      ctz.flags[c] = drive ? CitizenFlag.frontDoor | CitizenFlag.toCar : CitizenFlag.frontDoor;
+      this.schedule(c, this.tickNow + seconds(zones.frontDoor[origin] ?? 0));
+    } else {
+      this.schedule(c, this.tickNow + seconds(zones.lotDoor[origin] ?? 0));
+    }
   }
 
   private reachStreet(c: number): void {
@@ -1113,17 +1215,38 @@ export class Simulation {
     const oz = this.zones.lotZone[ctz.lot[c] ?? 0] ?? 0;
     ctz.edge[c] = -1;
     ctz.along[c] = 0;
-    if (ctz.mode[c] === Mode.drive) {
+    if (ctz.mode[c] === Mode.drive && ((ctz.flags[c] ?? 0) & CitizenFlag.toCar) === 0) {
       this.takeCar(oz);
       ctz.phase[c] = Phase.drive;
       return;
     }
     ctz.phase[c] = Phase.walk;
+    if (((ctz.flags[c] ?? 0) & CitizenFlag.frontDoor) !== 0) {
+      // On the pavement in front of the lot, heading for its node.
+      const lot = ctz.lot[c] ?? 0;
+      const front = this.zones.frontState[lot] ?? 0;
+      ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.frontDoor;
+      ctz.edge[c] = front >> 1;
+      ctz.side[c] = (front & 1) === 1 ? -1 : 1;
+      ctz.along[c] = this.zones.frontAlong[lot] ?? 0;
+      this.kerbEdge[c] = -1;
+    }
     if (ctz.mode[c] === Mode.bus && !this.transit.startWalkToStop(c)) {
       // The bus way went in a rebuild since the choice: walk it.
       ctz.mode[c] = Mode.walk;
       this.stats.walkTrips++;
     }
+  }
+
+  /** At the pavement in front of the destination: walk in to the door. */
+  private reachDoor(c: number): void {
+    const ctz = this.citizens;
+    this.holdCrossing(c, 0);
+    ctz.phase[c] = Phase.doorIn;
+    ctz.edge[c] = -1;
+    ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.frontDoor;
+    ctz.legStart[c] = this.tickNow;
+    this.schedule(c, this.tickNow + seconds(this.zones.frontDoor[ctz.dest[c] ?? 0] ?? 0));
   }
 
   /** Off the street at the first node in the destination zone: park if driving, then walk to the door. */
@@ -1132,6 +1255,15 @@ export class Simulation {
     const dest = ctz.dest[c] ?? 0;
     if (ctz.phase[c] === Phase.drive) {
       this.parkCar(this.zones.lotZone[dest] ?? 0);
+      if ((this.zones.frontState[dest] ?? -1) >= 0) {
+        // Parked: on foot along the pavements to the one in front of the door.
+        ctz.phase[c] = Phase.walk;
+        ctz.edge[c] = -1;
+        ctz.along[c] = 0;
+        ctz.side[c] = 1;
+        this.kerbEdge[c] = -1;
+        return;
+      }
     }
     ctz.phase[c] = Phase.doorIn;
     ctz.edge[c] = -1;
@@ -1192,7 +1324,7 @@ export class Simulation {
   private move(): void {
     const ctz = this.citizens;
     const n = ctz.count;
-    this.countCrossings();
+    const moving = this.countCrossings();
     // Every vehicle on a street into traffic, which moves them all; then each takes up where it got to.
     const traffic = this.traffic;
     traffic.begin(this.tickNow);
@@ -1217,8 +1349,20 @@ export class Simulation {
     // Start somewhere new each tick, so no one always loses the race for
     // the last space on a segment.
     const first = n > 0 ? (this.tickNow * 7919) % n : 0;
-    for (let i = 0; i < n; i++) {
-      const c = first + i < n ? first + i : first + i - n;
+    // The walkers and drivers, in citizen order from `first` round to it.
+    let lo = 0;
+    let hi = moving.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((moving[mid] ?? 0) < first) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    for (let i = 0; i < moving.length; i++) {
+      const k = lo + i < moving.length ? lo + i : lo + i - moving.length;
+      const c = moving[k] ?? 0;
       const phase = ctz.phase[c];
       if (phase === Phase.walk) {
         this.walkStep(c);
@@ -1286,19 +1430,26 @@ export class Simulation {
     return this.routes.nextDrive[dz * this.network.nodeCount + at] ?? -1;
   }
 
-  /** Rebuilds who stands at, walks over and drives over each crossing from where everyone is. */
-  private countCrossings(): void {
+  /**
+   * Rebuilds who stands at, walks over and drives over each crossing from
+   * where everyone is. Returns the walkers and drivers, in citizen order.
+   */
+  private countCrossings(): Int32Array {
     const ctz = this.citizens;
     const x = this.crossings;
+    const moving = this.moving;
+    let count = 0;
     x.clear();
     for (let c = 0; c < ctz.count; c++) {
       const phase = ctz.phase[c];
       if (phase === Phase.walk) {
+        moving[count++] = c;
         x.hold(ctz.crossing[c] ?? 0, 1);
         if (((ctz.flags[c] ?? 0) & CitizenFlag.atKerb) !== 0) {
           x.holdKerb(ctz.crossing[c] ?? 0, 1);
         }
       } else if (phase === Phase.drive) {
+        moving[count++] = c;
         const e = ctz.edge[c] ?? -1;
         const from = ctz.from[c] ?? -1;
         const along = ctz.along[c] ?? 0;
@@ -1308,6 +1459,7 @@ export class Simulation {
       }
     }
     this.transit.countCrossings(x);
+    return moving.subarray(0, count);
   }
 
   /**
@@ -1405,6 +1557,10 @@ export class Simulation {
     if (e >= 0) {
       const to = along + (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * SECONDS_PER_TICK;
       along = this.crossStep(c, e, along, to);
+      if (along >= this.doorAlong(c, e, side)) {
+        this.reachDoor(c);
+        return;
+      }
     }
     if (e < 0 || along >= net.lengthOf(e)) {
       this.holdCrossing(c, 0);
@@ -1413,6 +1569,16 @@ export class Simulation {
       const carry = e < 0 ? 0 : along - net.lengthOf(e);
       const at = e < 0 ? (ctz.node[c] ?? 0) : (net.head[e] ?? 0);
       const state = e < 0 ? -1 : walkState(e, side);
+      if (((ctz.flags[c] ?? 0) & CitizenFlag.toCar) !== 0) {
+        // At the end of the pavement in front of home, by the car: drive off.
+        ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.toCar;
+        ctz.node[c] = at;
+        ctz.edge[c] = -1;
+        ctz.along[c] = 0;
+        this.takeCar(this.zones.lotZone[ctz.lot[c] ?? 0] ?? 0);
+        ctz.phase[c] = Phase.drive;
+        return;
+      }
       let next = -1;
       if (((ctz.flags[c] ?? 0) & CitizenFlag.toStop) !== 0) {
         next = this.transit.nextTowardStop(c, at, state);
@@ -1432,6 +1598,11 @@ export class Simulation {
       e = next >> 1;
       side = (next & 1) === 1 ? -1 : 1;
       along = carry;
+      if (along >= this.doorAlong(c, e, side)) {
+        ctz.edge[c] = e;
+        this.reachDoor(c);
+        return;
+      }
     }
     ctz.edge[c] = e;
     ctz.along[c] = along;

@@ -283,6 +283,22 @@ export class Walkways {
     go(target, goalSide);
   }
 
+  /** The point `share` of the way along directed edge d, on its pavement on side `side`. */
+  pavementAt(d: number, side: number, share: number): { x: number; y: number } {
+    const e = d >> 1;
+    const length = this.lanes.roadLength[e] ?? 0;
+    const forward = (d & 1) === 0;
+    const from = this.ringZ[d] ?? 0;
+    const to = length - (this.ringZ[d ^ 1] ?? 0);
+    const along = Math.min(Math.max(share * length, from), Math.max(from, to));
+    const place = this.lanes.atS(
+      e,
+      forward ? along : length - along,
+      (forward ? side : -side) * this.pavement(e),
+    );
+    return { x: place.x, y: place.y };
+  }
+
   /** Appends the point where arm `d` is crossed, on side `side` of it. */
   private place(out: WalkPath, d: number, side: number): void {
     const e = d >> 1;

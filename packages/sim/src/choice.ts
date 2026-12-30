@@ -164,9 +164,13 @@ export function journeyBreakdown(
     return { walk, drive, bus: NO_WAY, shares, rides: [], walksOn: false, direct: false };
   }
   const row = dz * T.stops;
-  // Riding on from a stop or walking from it, whichever the table found cheaper.
+  // Riding on from a stop, changing to a nearby one, or walking from it, whichever the table found cheaper.
   const onFrom = (s: number): number =>
-    Math.min(T.walkCost[row + s] ?? Infinity, T.rideCost[row + s] ?? Infinity);
+    Math.min(
+      T.walkCost[row + s] ?? Infinity,
+      T.rideCost[row + s] ?? Infinity,
+      T.changeCost[row + s] ?? Infinity,
+    );
   const rides: PlanRide[] = [];
   let walking = access + Math.max(0, (T.bus[pair] ?? 0) - (T.rideCost[row + first] ?? 0));
   let waiting = 0;
@@ -188,8 +192,19 @@ export function journeyBreakdown(
     fare += line.fare * SECONDS_PER_CREDIT;
     fixed += BOARD_PENALTY;
     moving += Math.max(0, (T.rideCost[row + s] ?? 0) - board - onFrom(alight));
-    // Where the next ride starts; a walk to another stop for a change would go here.
+    // Where the next ride starts: here, or a nearby stop walked to for a change (as BusNetwork.changeAt).
     s = alight;
+    const to = T.changeStop[row + s] ?? -1;
+    const change = T.changeCost[row + s] ?? Infinity;
+    if (
+      to >= 0 &&
+      change < (T.rideCost[row + s] ?? Infinity) &&
+      change < (T.walkCost[row + s] ?? Infinity)
+    ) {
+      walking += change - (T.rideCost[row + to] ?? 0);
+      s = to;
+      continue;
+    }
     if ((T.rideCost[row + s] ?? Infinity) >= (T.walkCost[row + s] ?? Infinity)) {
       break;
     }

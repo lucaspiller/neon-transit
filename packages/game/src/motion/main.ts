@@ -1,8 +1,9 @@
 /**
  * The movement viewer: short clips of vehicles pulling in and out (cars at
- * the kerb and in driveways, buses and trams at their depots and stops),
+ * the kerb and in driveways, buses and trams at their depots and stops) and
+ * of people on foot (doors, pavements, crossings, stops, getting on and off),
  * each played in the real game, close up, on a loop. The clips come from
- * `yarn motion-clips`, which writes saves/motion.json and
+ * `yarn motion-clips`, which writes saves/motion.json, saves/motion-foot.json and
  * saves/motion-clips.json.
  */
 
@@ -17,6 +18,8 @@ interface Clip {
   readonly y: number;
   readonly span: number;
   readonly subject: string;
+  /** The save it plays in, when not the clips file's own. */
+  readonly save?: string;
 }
 
 interface Clips {
@@ -73,7 +76,7 @@ function play(clip: Clip): void {
     button.classList.toggle('active', id === clip.id);
   }
   const query = new URLSearchParams({
-    save: data.save,
+    save: clip.save ?? data.save,
     tick: String(clip.tick),
     mode: 'city',
     hud: '0',

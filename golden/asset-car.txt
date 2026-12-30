@@ -1,4 +1,4 @@
-hash       f7fe4cd3
+hash       9c0315bb
 triangles  174
 size       3.8 x 1.8 x 1.4
 lights     0

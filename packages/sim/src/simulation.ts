@@ -1205,8 +1205,10 @@ export class Simulation {
     enter: number,
     exit: number,
     along: number,
+    axles = 0,
+    through?: Connector,
   ): VehiclePlace {
-    const place = this.network.lanes.place(from, leave, d, enter, exit, along);
+    const place = this.network.lanes.place(from, leave, d, enter, exit, along, axles, through);
     return { x: place.x, y: place.y, z: this.laneZ(place), heading: place.heading };
   }
 
@@ -1307,6 +1309,7 @@ export class Simulation {
       shift,
       changeSpan(speed, room),
       along,
+      front / 2,
     );
   }
 
@@ -1796,8 +1799,8 @@ export class Simulation {
       },
       crossings: this.crossings,
       carSpeedOn: (d) => this.carSpeedOn(d),
-      place: (from, leave, d, enter, exit, along) =>
-        this.placeVehicle(from, leave, d, enter, exit, along),
+      place: (from, leave, d, enter, exit, along, axles, through) =>
+        this.placeVehicle(from, leave, d, enter, exit, along, axles, through),
       placeRanked: (from, fromLane, d, rank, rankTo, shift, speed, along, front) => {
         const place = this.placeRanked(from, fromLane, d, rank, rankTo, shift, speed, along, front);
         return { x: place.x, y: place.y, z: this.laneZ(place), heading: place.heading };

@@ -91,8 +91,17 @@ const TURN_FIT_STEP = 0.25;
 const TURN_FIT_TRIES = 40;
 /** Turns sharper than this (cosine; about 160 degrees) are not fitted: one cubic instead. */
 const TURN_FIT_COS = -0.94;
-/** Half a car's width, metres, plus a little room: what must stay on the asphalt through a turn. */
-const TURN_BODY_HALF = 1.1;
+/** A car waiting at a stop line, as turns keep clear of it: metres from the lane end to its middle, half its length and width (with a little room). */
+const WAITING_CAR = { stand: 2.6, length: 2.5, width: 1.15 } as const;
+/** A box's corners, as multiples of its half length and half width. */
+const CORNERS = [
+  [1, 1],
+  [1, -1],
+  [-1, -1],
+  [-1, 1],
+] as const;
+/** The body that must stay on the asphalt through a turn, metres: a bus's half length and width, and half its wheelbase. */
+const TURN_BUS = { length: 6, width: 1.25, axles: 3 } as const;
 
 interface Asphalt {
   readonly xs: Float64Array;
@@ -104,6 +113,19 @@ interface Asphalt {
 }
 
 /** Whether (px, py) is inside ring q (even-odd). */
+/** Whether a point is inside the box `length` by `width` metres either side of a spot, facing its way. */
+function inBox(
+  at: { x: number; y: number; dx: number; dy: number },
+  length: number,
+  width: number,
+  px: number,
+  py: number,
+): boolean {
+  const ex = px - at.x;
+  const ey = py - at.y;
+  return Math.abs(ex * at.dx + ey * at.dy) <= length && Math.abs(ey * at.dx - ex * at.dy) <= width;
+}
+
 function inRing(q: Asphalt, px: number, py: number): boolean {
   if (px < q.minX || px > q.maxX || py < q.minY || py > q.maxY) {
     return false;
@@ -248,6 +270,9 @@ export class StreetLanes {
   /** Per (directed edge in, directed edge out): which way it turns (Turn). */
   private readonly turnKinds = new Map<number, number>();
   private readonly connectors = new Map<string, Connector>();
+  /** Connectors made so far, for their ids. */
+  private made = 0;
+  private readonly rails = new Map<string, Connector>();
   /** Turns by directed edge in and out (see turnIndex): links, kind and connectors by rank. */
   private readonly turnBase: Int32Array;
   private readonly outPos: Int32Array;
@@ -271,6 +296,8 @@ export class StreetLanes {
   /** Per turn (turnKey), its connectors by `turn`'s pick, for turnConnector. */
   private readonly turnConnectors = new Map<number, Connector[]>();
   /** Per pair of connector ids, where they come too close to pass side by side (see conflict). */
+  /** The directed edges into each node, by node: filled the first time it's wanted. */
+  private readonly arrivals = new Map<number, number[]>();
   private readonly conflicts = new Map<number, Float64Array | null>();
   private readonly partings = new Map<number, number>();
   /** Road Lab's asphalt (streets, junctions, bends, transitions) in city space, for keeping turns on it. */
@@ -783,11 +810,11 @@ export class StreetLanes {
     }
     const a = this.onLane(from, this.laneLength(from), leave);
     const b = this.onLane(d, 0, enter);
-    const { x, y, s } = this.turnPath(a, b);
+    const { x, y, s } = this.turnPath(a, b, this.waiting(from, leave));
     const length = snap(s.at(-1) ?? 0);
     const bend = Math.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
     const connector = {
-      id: this.connectors.size,
+      id: this.made++,
       length,
       bend,
       speed: turnSpeed(length, bend),
@@ -796,6 +823,57 @@ export class StreetLanes {
       s,
     };
     this.connectors.set(key, connector);
+    return connector;
+  }
+
+  /**
+   * The path through the node between `from` and d as connector has it, but
+   * along a tram's rails (`xs`, `ys`, as Road Lab lays them) where they run:
+   * straight on from `from`'s lane end to where they start, along them, and
+   * straight on from where they end to d's lane start.
+   */
+  railConnector(
+    from: number,
+    leave: number,
+    d: number,
+    enter: number,
+    xs: readonly number[],
+    ys: readonly number[],
+  ): Connector {
+    const key = `${String(from)}>${String(d)}:${String(leave)}:${String(enter)}:${String(xs[0])},${String(ys[0])}:${String(xs.length)}`;
+    const cached = this.rails.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const a = this.onLane(from, this.laneLength(from), leave);
+    const b = this.onLane(d, 0, enter);
+    const px = [a.x];
+    const py = [a.y];
+    for (let i = 0; i < xs.length; i++) {
+      const x = xs[i] ?? 0;
+      const y = ys[i] ?? 0;
+      // Only what lies between the lane ends: the rails may start or end a little back along a lane.
+      if ((x - a.x) * a.dx + (y - a.y) * a.dy > 0 && (b.x - x) * b.dx + (b.y - y) * b.dy > 0) {
+        px.push(x);
+        py.push(y);
+      }
+    }
+    px.push(b.x);
+    py.push(b.y);
+    const pieces = px.slice(1).map((x, i) => line(px[i] ?? 0, py[i] ?? 0, x, py[i + 1] ?? 0));
+    const { x, y, s } = sampled(pieces);
+    const length = snap(s.at(-1) ?? 0);
+    const bend = Math.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
+    const connector = {
+      id: this.made++,
+      length,
+      bend,
+      speed: turnSpeed(length, bend),
+      x,
+      y,
+      s,
+    };
+    this.rails.set(key, connector);
     return connector;
   }
 
@@ -886,16 +964,47 @@ export class StreetLanes {
   }
 
   /**
+   * Cars waiting at the stop lines of the junction at the head of `from`,
+   * one in each lane but the one a vehicle leaves from (`leave` metres right
+   * of travel): what a turn must swing clear of.
+   */
+  private waiting(from: number, leave: number): LanePlace[] {
+    if (this.arrivals.size === 0) {
+      for (let e = 0; e < 2 * this.edgeCount; e++) {
+        const node = this.tailOf[e ^ 1] ?? 0;
+        let list = this.arrivals.get(node);
+        if (list === undefined) {
+          list = [];
+          this.arrivals.set(node, list);
+        }
+        list.push(e);
+      }
+    }
+    const out: LanePlace[] = [];
+    for (const e of this.arrivals.get(this.tailOf[from ^ 1] ?? 0) ?? []) {
+      for (let k = 0; k < this.lanes(e); k++) {
+        const right = this.right(e, k);
+        if (e !== from || right !== leave) {
+          out.push(this.onLane(e, this.laneLength(e) - WAITING_CAR.stand, right));
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * The line through a junction from lane end a to lane start b, sampled.
    * A turn goes straight on from a, rounds the corner on a circular arc and
-   * carries on straight into b, as a driver does: the widest arc that keeps
-   * the car's body on the asphalt (so it neither clips the kerb on the inside
-   * nor swings wide), up to one that starts right at the nearer lane end.
+   * carries on straight into b, as a driver does: the widest arc, one that
+   * starts right at the nearer lane end, cut tighter only where a bus on it
+   * would leave the asphalt or swing over a car `waiting` at another stop
+   * line (the least bad if none is clear).
    * Straight on or turning (nearly) back, one cubic sized like an arc.
    */
   private turnPath(
     a: LanePlace,
     b: LanePlace,
+    waiting: readonly LanePlace[],
   ): { x: Float64Array; y: Float64Array; s: Float64Array } {
     const cross = a.dx * b.dy - a.dy * b.dx;
     const cos = Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1);
@@ -939,7 +1048,7 @@ export class StreetLanes {
     // Every arc tried lies in the triangle of a, b and the meeting point: only the asphalt there counts.
     const mx = a.x + a.dx * t;
     const my = a.y + a.dy * t;
-    const pad = TURN_BODY_HALF + 1;
+    const pad = TURN_BUS.length + 1;
     const minX = Math.min(a.x, b.x, mx) - pad;
     const maxX = Math.max(a.x, b.x, mx) + pad;
     const minY = Math.min(a.y, b.y, my) - pad;
@@ -947,11 +1056,12 @@ export class StreetLanes {
     const near = this.asphalt.filter(
       (q) => q.maxX >= minX && q.minX <= maxX && q.maxY >= minY && q.minY <= maxY,
     );
+    // From the widest arc, tighter until a bus keeps to the asphalt and clear of waiting cars; else the least bad.
+    const step = Math.max(TURN_FIT_STEP, most / TURN_FIT_TRIES);
     let best = most;
     let bestOff = Infinity;
-    const step = Math.max(TURN_FIT_STEP, most / TURN_FIT_TRIES);
     for (let tangent = most; tangent > 0.5; tangent -= step) {
-      const off = this.offAsphalt(sampled(build(tangent)), near);
+      const off = this.offRoad(sampled(build(tangent)), a, b, near, waiting);
       if (off < bestOff - 1e-6) {
         best = tangent;
         bestOff = off;
@@ -963,26 +1073,74 @@ export class StreetLanes {
     return sampled(build(best));
   }
 
-  /** Metres of a sampled path along which a car's body (TURN_BODY_HALF either side) is off the asphalt. */
-  private offAsphalt(
+  /**
+   * Metres of a sampled path from a to b along which a bus on it (TURN_BUS,
+   * standing on its axles as place puts it) is off the asphalt or touching a
+   * car `waiting` at a stop line, by the share of its body that is.
+   */
+  private offRoad(
     path: { x: Float64Array; y: Float64Array; s: Float64Array },
+    a: LanePlace,
+    b: LanePlace,
     near: readonly Asphalt[],
+    waiting: readonly LanePlace[],
   ): number {
-    if (this.asphalt.length === 0) {
-      return 0;
-    }
-    let off = 0;
+    const asphalt = this.asphalt.length > 0;
     const { x, y, s } = path;
-    for (let i = 1; i < x.length; i++) {
-      const dx = (x[i] ?? 0) - (x[i - 1] ?? 0);
-      const dy = (y[i] ?? 0) - (y[i - 1] ?? 0);
-      const len = Math.hypot(dx, dy) || 1;
-      const step = (s[i] ?? 0) - (s[i - 1] ?? 0);
-      for (const side of [-TURN_BODY_HALF, TURN_BODY_HALF]) {
-        const px = (x[i] ?? 0) - (dy / len) * side;
-        const py = (y[i] ?? 0) + (dx / len) * side;
-        if (!near.some((q) => inRing(q, px, py))) {
-          off += step / 2;
+    const last = s.length - 1;
+    const total = s[last] ?? 0;
+    // A point `u` metres along the path, on along the lanes either side of it.
+    let k = 0;
+    const at = (u: number): [number, number] => {
+      if (u <= 0) {
+        return [a.x + a.dx * u, a.y + a.dy * u];
+      }
+      if (u >= total) {
+        return [b.x + b.dx * (u - total), b.y + b.dy * (u - total)];
+      }
+      while (k > 0 && (s[k] ?? 0) > u) {
+        k--;
+      }
+      while (k < last - 1 && (s[k + 1] ?? 0) < u) {
+        k++;
+      }
+      const s0 = s[k] ?? 0;
+      const f = (u - s0) / Math.max((s[k + 1] ?? 0) - s0, 1e-9);
+      return [lerp(x[k] ?? 0, x[k + 1] ?? 0, f), lerp(y[k] ?? 0, y[k + 1] ?? 0, f)];
+    };
+    const { length, width, axles } = TURN_BUS;
+    let off = 0;
+    for (let i = 1; i <= last; i++) {
+      const u = s[i] ?? 0;
+      const [fx, fy] = at(u + axles);
+      const [bx, by] = at(u - axles);
+      const n = Math.hypot(fx - bx, fy - by) || 1;
+      const dx = (fx - bx) / n;
+      const dy = (fy - by) / n;
+      const cx = (fx + bx) / 2;
+      const cy = (fy + by) / 2;
+      const step = u - (s[i - 1] ?? 0);
+      // Its corners and points along its sides, which a kerb's corner can poke into.
+      for (let l = -length; l <= length; l += length / 2) {
+        for (const w of [width, -width]) {
+          const px = cx + dx * l - dy * w;
+          const py = cy + dy * l + dx * w;
+          if (asphalt && !near.some((q) => inRing(q, px, py))) {
+            off += step / 10;
+          }
+          if (waiting.some((car) => inBox(car, WAITING_CAR.length, WAITING_CAR.width, px, py))) {
+            off += step / 10;
+          }
+        }
+      }
+      // And a waiting car's corners, which can poke into its side.
+      for (const car of waiting) {
+        for (const [l, w] of CORNERS) {
+          const px = car.x + car.dx * l * WAITING_CAR.length - car.dy * w * WAITING_CAR.width;
+          const py = car.y + car.dy * l * WAITING_CAR.length + car.dx * w * WAITING_CAR.width;
+          if (inBox({ x: cx, y: cy, dx, dy }, length, width, px, py)) {
+            off += step / 10;
+          }
         }
       }
     }
@@ -1038,6 +1196,13 @@ export class StreetLanes {
    * over the last LANE_CHANGE metres (core's laneAt). Further back than the
    * connector is long, it is still on the end of `from`'s lane: a vehicle
    * that has started through the junction but not yet reached it.
+   *
+   * With `axles` (half the wheelbase, metres) a vehicle with any wheels in
+   * the junction stands on its two axles: both on the path, its middle
+   * between them and facing from the back one to the front, so a long one
+   * swings in round a corner as a real one does, not out at both ends.
+   * `through` is the path to take through the junction (a tram's rails),
+   * if not the usual one.
    */
   place(
     from: number,
@@ -1046,9 +1211,30 @@ export class StreetLanes {
     enter: number,
     exit: number,
     along: number,
+    axles = 0,
+    through?: Connector,
   ): LanePlace {
+    if (axles > 0 && along - axles < 0 && from >= 0 && from !== d) {
+      const connector = through ?? this.connector(from, leave, d, enter);
+      if (along + axles > -connector.length) {
+        const front = this.place(from, leave, d, enter, exit, along + axles, 0, connector);
+        const back = this.place(from, leave, d, enter, exit, along - axles, 0, connector);
+        const dx = front.x - back.x;
+        const dy = front.y - back.y;
+        const n = Math.hypot(dx, dy) || 1;
+        const mid = along < 0 ? back : front;
+        return {
+          ...mid,
+          x: (front.x + back.x) / 2,
+          y: (front.y + back.y) / 2,
+          dx: dx / n,
+          dy: dy / n,
+          heading: Math.atan2(dy, dx),
+        };
+      }
+    }
     if (along < 0 && from >= 0 && from !== d) {
-      const connector = this.connector(from, leave, d, enter);
+      const connector = through ?? this.connector(from, leave, d, enter);
       if (along < -connector.length) {
         return this.onLane(from, this.laneLength(from) + connector.length + along, leave);
       }
@@ -1074,9 +1260,10 @@ export class StreetLanes {
     shift: number,
     span: number,
     along: number,
+    axles = 0,
   ): LanePlace {
-    if (along < 0 && from >= 0 && from !== d) {
-      return this.place(from, leave, d, enter, enter, along);
+    if (along - axles < 0 && from >= 0 && from !== d) {
+      return this.place(from, leave, d, enter, enter, along, axles);
     }
     const f = Math.min(Math.max(shift, 0), 1);
     const eased = f * f * (3 - 2 * f);

@@ -3,6 +3,7 @@ import { MAX_AHEAD, NO_LANE, PICK_LANE, SHORT_STREET, VehicleKind } from './traf
 import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
   cityRoads,
+  fromRoadLab,
   heightAt,
   SEA_LEVEL,
   SECONDS_PER_TICK,
@@ -20,6 +21,7 @@ import { joinTram, planTramLink, trackConnection } from '@neon-transit/roadlab/t
 import { types } from '@neon-transit/roadlab/network.ts';
 import type { TrackState } from './tram-track.ts';
 import {
+  laneDirected,
   laneRight,
   NO_TRACK,
   planTramPath,
@@ -118,6 +120,7 @@ import {
   TRAM_TOP_SPEED,
 } from './tuning.ts';
 import type { Zones } from './zones.ts';
+import type { Connector } from './lanes.ts';
 
 /** What the bus network needs from the simulation it lives in. */
 export interface TransitHost {
@@ -136,7 +139,8 @@ export interface TransitHost {
   carSpeedOn(d: number): number;
   /**
    * Where a vehicle is drawn `along` metres into d's lane, come off `from`
-   * (see StreetLanes.place): offsets are metres right of travel.
+   * (see StreetLanes.place): offsets are metres right of travel; `axles`
+   * and `through` as there.
    */
   place(
     from: number,
@@ -145,6 +149,8 @@ export interface TransitHost {
     enter: number,
     exit: number,
     along: number,
+    axles?: number,
+    through?: Connector,
   ): VehiclePlace;
   /** Where a vehicle in traffic's lanes is drawn (lanes by rank, part way over to rankTo), as cars are. */
   placeRanked(
@@ -312,6 +318,8 @@ export class BusNetwork {
   private track: TrackState;
   /** The laid track as a graph trams route over; rebuilt when track changes. */
   private tram: TramTrack;
+  /** Paths through junctions along the rails (see railPaths). */
+  private rails: Map<string, Connector>;
   /** Trips of buses driving out or back, by bus id. */
   private readonly trips = new Map<number, BusTrip>();
   private profile: [number, number, number, number];
@@ -356,6 +364,7 @@ export class BusNetwork {
     this.buses = copyBuses(snapshot.buses, Math.max(8, snapshot.buses.count));
     this.track = snapshot.track ?? NO_TRACK;
     this.tram = new TramTrack(host.network, this.track);
+    this.rails = this.railPaths();
     for (const trip of snapshot.trips) {
       this.trips.set(trip.bus, { ...trip, edges: Int32Array.from(trip.edges) });
     }
@@ -583,6 +592,77 @@ export class BusNetwork {
     return { graph, layout };
   }
 
+  /**
+   * The paths through junctions along the rails, as the track is drawn: by
+   * the edges and lane offsets they join (see railKey). Trams take these
+   * rather than the lanes' own, so they keep to the rails round a corner.
+   */
+  private railPaths(): Map<string, Connector> {
+    const out = new Map<string, Connector>();
+    if (this.track.links.length === 0) {
+      return out;
+    }
+    const net = this.host.network;
+    const typeOf = roadTypes(net);
+    const { graph, layout } = this.trackGraph();
+    for (const link of graph.tramLinks) {
+      const { a, b } = link;
+      if (a.lane === null || b.lane === null) {
+        continue;
+      }
+      let ends = [
+        { road: a.road, lane: a.lane },
+        { road: b.road, lane: b.lane },
+      ];
+      let rows = trackConnection(graph, layout, link).rows.map((r) => fromRoadLab(r.p));
+      // A link joins one lane's end to the next one's start, whichever end was picked first.
+      const first = rows[0] ?? { x: 0, y: 0 };
+      const d0 = laneDirected(typeOf(a.road), ends[0] ?? { road: 0, lane: 0 });
+      const right0 = laneRight(typeOf(a.road), a.lane);
+      const end = net.lanes.onLane(d0, net.lanes.laneLength(d0), right0);
+      const start = net.lanes.onLane(d0, 0, right0);
+      if (
+        Math.hypot(first.x - start.x, first.y - start.y) <
+        Math.hypot(first.x - end.x, first.y - end.y)
+      ) {
+        ends = ends.toReversed();
+        rows = rows.toReversed();
+      }
+      const [p, q] = ends as [{ road: number; lane: number }, { road: number; lane: number }];
+      const from = laneDirected(typeOf(p.road), p);
+      const d = laneDirected(typeOf(q.road), q);
+      const leave = laneRight(typeOf(p.road), p.lane);
+      const enter = laneRight(typeOf(q.road), q.lane);
+      out.set(
+        railKey(from, leave, d, enter),
+        net.lanes.railConnector(
+          from,
+          leave,
+          d,
+          enter,
+          rows.map((r) => r.x),
+          rows.map((r) => r.y),
+        ),
+      );
+    }
+    return out;
+  }
+
+  /** The path through the junction from `from` onto d (lane offsets leave and enter) a tram takes: along the rails, where there are any. */
+  private tramConnector(from: number, leave: number, d: number, enter: number): Connector {
+    return (
+      this.rails.get(railKey(from, leave, d, enter)) ??
+      this.host.network.lanes.connector(from, leave, d, enter)
+    );
+  }
+
+  /** The path vehicle i takes through the junction from `from` onto d: a tram's along its rails. */
+  private through(i: number, from: number, leave: number, d: number, enter: number): Connector {
+    return this.isTram(i)
+      ? this.tramConnector(from, leave, d, enter)
+      : this.host.network.lanes.connector(from, leave, d, enter);
+  }
+
   /** Whether street edge e can take track: one vehicles drive, with that lane. */
   private trackable(road: number, lane: number): string | undefined {
     const net = this.host.network;
@@ -602,6 +682,7 @@ export class BusNetwork {
   private setTrack(track: TrackState): void {
     this.track = track;
     this.tram = new TramTrack(this.host.network, track);
+    this.rails = this.railPaths();
     this.meets.clear();
     this.replanAll();
     this.changed();
@@ -2105,9 +2186,9 @@ export class BusNetwork {
         spec.fromLane = prev >= 0 ? this.trackRank(prev, right(prevSeg, 1)) : NO_LANE;
         spec.nextLane = next >= 0 ? this.trackRank(next, right(nextSeg, 0)) : NO_LANE;
         spec.connector =
-          next >= 0 ? lanes.connector(d, right(seg, 1), next, right(nextSeg, 0)).length : 0;
+          next >= 0 ? this.tramConnector(d, right(seg, 1), next, right(nextSeg, 0)).length : 0;
         spec.fromConnector =
-          prev >= 0 ? lanes.connector(prev, right(prevSeg, 1), d, right(seg, 0)).length : 0;
+          prev >= 0 ? this.tramConnector(prev, right(prevSeg, 1), d, right(seg, 0)).length : 0;
         spec.mask = 0;
         spec.keepRight = false;
         spec.fixed = true;
@@ -2265,7 +2346,8 @@ export class BusNetwork {
       }
       const trip = line ? undefined : this.trips.get(b.id[i] ?? -1);
       const lanes = line ? this.paths.get(b.line[i] ?? -1)?.lanes : undefined;
-      const connector = this.host.network.lanes.connector(
+      const connector = this.through(
+        i,
         prev,
         lanes?.[2 * prevSeg + 1] ?? this.tripRight(trip, prevSeg),
         d,
@@ -3195,13 +3277,21 @@ export class BusNetwork {
       const lanes = this.paths.get(line)?.lanes;
       const P = edges.length;
       const prev = (seg + P - 1) % P;
+      const from = edges[prev] ?? -1;
+      const leave = lanes?.[2 * prev + 1] ?? 0;
+      const d = edges[seg] ?? 0;
+      const enter = lanes?.[2 * seg] ?? 0;
       return this.host.place(
-        edges[prev] ?? -1,
-        lanes?.[2 * prev + 1] ?? 0,
-        edges[seg] ?? 0,
-        lanes?.[2 * seg] ?? 0,
+        from,
+        leave,
+        d,
+        enter,
         lanes?.[2 * seg + 1] ?? 0,
         along,
+        this.isTram(i) ? 0 : BUS_BODY.front / 2,
+        this.isTram(i) && from >= 0 && from !== d
+          ? this.tramConnector(from, leave, d, enter)
+          : undefined,
       );
     }
     // Buses out and back keep to the kerb lane; trams to their track.
@@ -3210,13 +3300,18 @@ export class BusNetwork {
     const d = edges[seg] ?? 0;
     const prev = seg > 0 ? (edges[seg - 1] ?? -1) : -1;
     const right = this.tripRight(trip, seg);
+    const leave = prev >= 0 ? this.tripRight(trip, seg - 1) : 0;
     return this.host.place(
       prev,
-      prev >= 0 ? this.tripRight(trip, seg - 1) : 0,
+      leave,
       d,
       right,
       right,
       along,
+      this.isTram(i) ? 0 : BUS_BODY.front / 2,
+      this.isTram(i) && prev >= 0 && prev !== d
+        ? this.tramConnector(prev, leave, d, right)
+        : undefined,
     );
   }
 
@@ -3246,7 +3341,8 @@ export class BusNetwork {
       if (prev < 0 || (onLine && P < 2)) {
         break;
       }
-      const into = net.lanes.connector(
+      const into = this.through(
+        i,
         edges[prev] ?? 0,
         lanes?.[2 * prev + 1] ?? this.tripRight(trip, prev),
         edges[seg] ?? 0,
@@ -3262,8 +3358,8 @@ export class BusNetwork {
   }
 
   /**
-   * Each car of tram i (out slot k): its middle, between its own two ends, so
-   * the cars bend at the joints. The cars follow the way the tram goes: along
+   * Each car of tram i (out slot k): its middle, between its two bogies, so
+   * the cars bend at the joints and keep over the rails round a corner. The cars follow the way the tram goes: along
    * the track, and across its yard on the straight between the shed and the
    * gate, so a tram part way out of its depot (or in) trails back into the
    * yard rather than swinging out over the lanes.
@@ -3318,8 +3414,9 @@ export class BusNetwork {
       at = (metres) => (metres <= 0 ? head : this.behind(i, metres));
     }
     for (let c = 0; c < TRAM_CARS; c++) {
-      const front = at(c * TRAM_CAR_SPACING);
-      const rear = at(c * TRAM_CAR_SPACING + TRAM_CAR_LENGTH);
+      // On its bogies, both on the rails: its middle between them, its ends overhanging.
+      const front = at(c * TRAM_CAR_SPACING + TRAM_BOGIE_INSET);
+      const rear = at(c * TRAM_CAR_SPACING + TRAM_CAR_LENGTH - TRAM_BOGIE_INSET);
       const o = 4 * (k * TRAM_CARS + c);
       out.tramCars[o] = (front.x + rear.x) / 2;
       out.tramCars[o + 1] = (front.y + rear.y) / 2;
@@ -3539,4 +3636,12 @@ function withoutRepeats(stops: readonly number[]): number[] {
 
 function samePath(a: LinePath, b: LinePath): boolean {
   return a.edges.length === b.edges.length && a.edges.every((e, i) => e === b.edges[i]);
+}
+
+/** Metres from each end of a tram car to its bogie. */
+const TRAM_BOGIE_INSET = 1.5;
+
+/** A rail path's key: the edges it joins and its lane offsets at each end, to the centimetre. */
+function railKey(from: number, leave: number, d: number, enter: number): string {
+  return `${String(from)}>${String(d)}:${String(Math.round(leave * 100))}:${String(Math.round(enter * 100))}`;
 }

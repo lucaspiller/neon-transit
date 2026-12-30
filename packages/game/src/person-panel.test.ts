@@ -146,6 +146,14 @@ describe('person panel', () => {
     expect(facts(model.body, 1)).toEqual({ Starts: '06:30 to 09:30', Ends: '16:00 to 19:00' });
   });
 
+  it('links each place to its building', () => {
+    const block = personPanel(ctx(), 41, detail(), 'person', false, place).body[0];
+    const rows = block?.kind === 'facts' ? block.rows : [];
+    const links = Object.fromEntries(rows.map((r) => [r.label, r.open?.arg]));
+    expect(links).toEqual({ Home: 10, Work: 20, Drives: undefined, Now: undefined, Next: 20 });
+    expect(rows[0]?.open?.act).toBe('showLot');
+  });
+
   it('shows a planned errand and where they go after, and no job', () => {
     const model = personPanel(
       ctx(),

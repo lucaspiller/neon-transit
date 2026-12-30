@@ -204,7 +204,7 @@ export function copyBuses(source: Buses, capacity = source.count): Buses {
 /** Statistics of the bus network, totals since the game began. */
 export interface TransitStats {
   boardings: number;
-  /** Trips that went by bus, counted when they set off. */
+  /** Trips that went by bus, counted at their first boarding. */
   busTrips: number;
   /** People who gave up waiting at a stop and walked. */
   stranded: number;

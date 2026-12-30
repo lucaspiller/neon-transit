@@ -2324,6 +2324,10 @@ export class BusNetwork {
         this.moneyNow += line.fare;
         this.statsNow.fareIncome += line.fare;
         this.statsNow.boardings++;
+        if (((ctz.flags[c] ?? 0) & CitizenFlag.rode) === 0) {
+          ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.rode;
+          this.statsNow.busTrips++;
+        }
         const books = this.ledger(line.id);
         books.today.boardings++;
         books.today.fares += line.fare;
@@ -2426,7 +2430,6 @@ export class BusNetwork {
     }
     ctz.stop[c] = T.stopIds[s] ?? -1;
     ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.toStop;
-    this.statsNow.busTrips++;
     return true;
   }
 

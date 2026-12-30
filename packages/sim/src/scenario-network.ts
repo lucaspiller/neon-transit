@@ -48,8 +48,8 @@ export function buildScenarioNetwork(
     }
     sim.step();
   };
-  const newIds = <T extends { readonly id: number }>(
-    list: () => readonly T[],
+  const newIds = (
+    list: () => readonly { readonly id: number }[],
     commands: readonly Command[],
   ): number[] => {
     const before = new Set(list().map((x) => x.id));

@@ -159,7 +159,17 @@ const BRAKE_ACCEL = 1;
 const PASSED_GOAL = 1;
 /** Seconds of driving within which a car finds its own way onto the street it aims to park on (see toAim). */
 const AIM_REACH = 600;
-/** Bytes of toAim distances kept at once, 8 per directed edge per street aimed at. */
+/**
+ * A search out from a street aimed at, backwards over the streets that lead
+ * onto it: per directed edge the seconds found so far, and what is still to
+ * look at. It goes only as far as it has been asked about (see aimDistance).
+ */
+interface AimSearch {
+  readonly dist: Float64Array;
+  readonly heap: MinHeap;
+}
+
+/** Bytes of toAim distances kept at once, 8 per directed edge per street aimed at (their heaps come on top, mostly small). */
 const AIM_CACHE_BYTES = 32 * 1024 * 1024;
 /** Eases 0 to 1 in and out (smoothstep). */
 function smooth(f: number): number {
@@ -576,12 +586,11 @@ export class Simulation {
   private wayMask: Int32Array;
   private wayWant: Int32Array;
   /**
-   * Per street aimed at, per directed edge, seconds from its tail onto it
-   * (see toAim), most recently used last; for the route build `aimRoutes`.
+   * Per street aimed at, its search (see toAim), most recently used last;
+   * for the route build `aimRoutes`.
    */
-  private readonly aimDist = new Map<number, Float64Array>();
+  private readonly aimDist = new Map<number, AimSearch>();
   private aimRoutes = -1;
-  private readonly aimHeap = new MinHeap();
   /** Per directed edge, how many drivers aim to park on it (see aimForSpace); counted afresh each tick it's needed. */
   private aimers = new Int32Array(0);
   private aimersTick = -1;
@@ -2612,14 +2621,15 @@ export class Simulation {
     const aim = (this.citizens.aim[c] ?? 0) - 1;
     if (aim >= 0) {
       // Near the street it aims to park on: the quickest way onto it by the turns there are.
-      const dist = this.toAim(aim);
+      const search = this.toAim(aim);
       let best = -1;
       let bestDist = Infinity;
       for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
         const n = net.outEdges[i] ?? 0;
-        if ((dist[n] ?? Infinity) < bestDist && net.lanes.links(e, n).length > 0) {
+        const dist = this.aimDistance(search, n);
+        if (dist < bestDist && net.lanes.links(e, n).length > 0) {
           best = n;
-          bestDist = dist[n] ?? Infinity;
+          bestDist = dist;
         }
       }
       if (best >= 0) {
@@ -2654,13 +2664,12 @@ export class Simulation {
   }
 
   /**
-   * Per directed edge, seconds from its tail onto street `aim`, by the turns
-   * there are, up to AIM_REACH (Infinity beyond, or with no way). Heading at
-   * the street's end node instead circles for good where its way in is a
-   * U-turn there, or through a street of the next zone.
+   * The search for seconds onto street `aim` from each directed edge (see
+   * aimDistance), kept until routes are rebuilt. Heading at the street's end
+   * node instead circles for good where its way in is a U-turn there, or
+   * through a street of the next zone.
    */
-  private toAim(aim: number): Float64Array {
-    const net = this.network;
+  private toAim(aim: number): AimSearch {
     const cache = this.aimDist;
     if (this.aimRoutes !== this.routesBuilt) {
       cache.clear();
@@ -2673,30 +2682,43 @@ export class Simulation {
       return kept;
     }
     const driveTime = this.routeInputs.driveTime;
-    let dist: Float64Array = new Float64Array(0);
+    let search: AimSearch | undefined;
     if (cache.size >= Math.max(1, Math.floor(AIM_CACHE_BYTES / (8 * driveTime.length)))) {
-      // The street aimed at least recently makes room, and its array is reused.
+      // The street aimed at least recently makes room, and its arrays are reused.
       for (const [oldest, reused] of cache) {
         cache.delete(oldest);
-        dist = reused;
+        search = reused;
         break;
       }
     }
-    if (dist.length !== driveTime.length) {
-      dist = new Float64Array(driveTime.length);
+    if (search === undefined || search.dist.length !== driveTime.length) {
+      search = { dist: new Float64Array(driveTime.length), heap: new MinHeap() };
     }
-    dist.fill(Infinity);
-    const heap = this.aimHeap;
-    heap.clear();
-    dist[aim] = 0;
-    heap.push(0, aim);
-    while (heap.length > 0) {
+    search.dist.fill(Infinity);
+    search.heap.clear();
+    search.dist[aim] = 0;
+    search.heap.push(0, aim);
+    cache.set(aim, search);
+    return search;
+  }
+
+  /**
+   * Seconds from directed edge n's tail onto the street `search` is for, by
+   * the turns there are, up to AIM_REACH (Infinity beyond, or with no way).
+   * Its search (Dijkstra) goes on only until n's time can't get any shorter,
+   * so it settles in the same order, with the same times, as one run to the end.
+   */
+  private aimDistance(search: AimSearch, n: number): number {
+    const net = this.network;
+    const driveTime = this.routeInputs.driveTime;
+    const { dist, heap } = search;
+    while (heap.length > 0 && heap.peekKey() < (dist[n] ?? Infinity)) {
       const at = heap.peekKey();
-      const n = heap.pop();
-      if (at > (dist[n] ?? Infinity)) {
+      const m = heap.pop();
+      if (at > (dist[m] ?? Infinity)) {
         continue;
       }
-      const tail = net.tail[n] ?? 0;
+      const tail = net.tail[m] ?? 0;
       for (let i = net.inStart[tail] ?? 0; i < (net.inStart[tail + 1] ?? 0); i++) {
         const p = net.inEdges[i] ?? 0;
         const via = at + (driveTime[p] ?? Infinity);
@@ -2704,15 +2726,14 @@ export class Simulation {
           via < (dist[p] ?? Infinity) &&
           via <= AIM_REACH &&
           (net.carSpeed[p] ?? 0) > 0 &&
-          net.lanes.links(p, n).length > 0
+          net.lanes.links(p, m).length > 0
         ) {
           dist[p] = via;
           heap.push(via, p);
         }
       }
     }
-    cache.set(aim, dist);
-    return dist;
+    return dist[n] ?? Infinity;
   }
 
   /** The zone citizen c drives for: their destination's, or that of the street they aim to park on. */

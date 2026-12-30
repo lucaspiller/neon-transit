@@ -14,7 +14,7 @@ import {
   MeshBasicNodeMaterial,
 } from 'three/webgpu';
 
-/** The building they're in, when they're not out: the neon a walker or car is marked in. */
+/** Them, and the building they're in when not out: the neon a walker, car, bus or tram is marked in. */
 const HERE_COLOUR = 0x19e6ff;
 /** Where they're going, and a place picked in their panel. */
 const DEST_COLOUR = 0xffb020;
@@ -27,20 +27,25 @@ const BEAM_REACH = 500;
 
 /**
  * What PersonMarks shows, lots by index: the citizen (drawn in neon by
- * the agent layer), the building they're in when not out, where they're
- * going, and a place picked in their panel.
+ * the agent layer) and where they are now, city space, under a beam; the
+ * bus or tram they're riding (drawn in neon by the transit layer); the
+ * building they're in when not out, where they're going, and a place
+ * picked in their panel.
  */
 export interface PersonMarkState {
   readonly citizen?: number | undefined;
+  readonly at?: readonly [number, number, number] | undefined;
+  readonly vehicle?: number | undefined;
   readonly here?: number | undefined;
   readonly dest?: number | undefined;
   readonly place?: number | undefined;
 }
 
 /**
- * Marks for the person in the front panel, on the buildings: the one
- * they're in glows neon blue; where they're going glows amber under a beam
- * of light, and a place picked in their panel the same in pink. The glow
+ * Marks for the person in the front panel: a neon blue beam over them
+ * (and the building they're in glowing it, when they're not out); where
+ * they're going glows amber under a beam of light, and a place picked in
+ * their panel the same in pink. The glow
  * is in the building materials (each vertex carries its lot, see
  * HiddenLots), so it changes the materials in place: pass the city's
  * building set. The person themselves is the agent layer's (marked).
@@ -48,7 +53,7 @@ export interface PersonMarkState {
 export class PersonMarks {
   readonly root = new Group();
   private readonly city: City;
-  /** Beams over where they're going and the place picked. */
+  /** Beams over where they're going, the place picked, and them. */
   private readonly beams: Mesh[];
   /** Lot + 1 lit in each colour; -1 is none. */
   private readonly lit = [uniform(-1), uniform(-1), uniform(-1)];
@@ -56,7 +61,7 @@ export class PersonMarks {
   constructor(city: City, materials: Readonly<Record<MaterialName, AssetMaterial>>) {
     this.city = city;
     this.root.name = 'person-marks';
-    this.beams = [DEST_COLOUR, PLACE_COLOUR].map((colour) => {
+    this.beams = [DEST_COLOUR, PLACE_COLOUR, HERE_COLOUR].map((colour) => {
       const beam = new Mesh(beamGeometry(), beamMaterial(colour));
       beam.name = 'person-beam';
       beam.renderOrder = 11;
@@ -91,14 +96,16 @@ export class PersonMarks {
     if (here !== undefined) {
       here.value = state.here === undefined ? -1 : state.here + 1;
     }
-    [dest, state.place].forEach((lot, k) => {
+    [dest, state.place, undefined].forEach((lot, k) => {
       const lit = this.lit[k];
       const beam = this.beams[k];
       if (lit === undefined || beam === undefined) {
         return;
       }
-      lit.value = lot === undefined ? -1 : lot + 1;
-      const at = lot === undefined ? undefined : lotMiddle(this.city, lot);
+      if (k < 2) {
+        lit.value = lot === undefined ? -1 : lot + 1;
+      }
+      const at = k === 2 ? state.at : lot === undefined ? undefined : lotMiddle(this.city, lot);
       beam.visible = at !== undefined;
       if (at !== undefined) {
         const r = Math.max(1, far(at[0], at[1], at[2]) / BEAM_REACH);

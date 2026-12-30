@@ -161,8 +161,8 @@ interface CarBatch {
 const MARK_COLOUR = new Color(0x19e6ff);
 const MARK_GLOW = 1.6;
 
-/** The neon a marked car or walker glows, pulsing. */
-function markGlow(): Node<'vec3'> {
+/** The neon a marked car, walker, bus or tram glows, pulsing. */
+export function markGlow(): Node<'vec3'> {
   const pulse = sin(time.mul(3)).mul(0.35).add(0.65);
   return vec3(MARK_COLOUR.r, MARK_COLOUR.g, MARK_COLOUR.b).mul(pulse.mul(MARK_GLOW));
 }

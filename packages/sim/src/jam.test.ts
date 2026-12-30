@@ -1,3 +1,4 @@
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { describe, expect, test } from 'vitest';
 import type { Citizens } from './citizens.ts';
 import type { Crossings } from './crossings.ts';
@@ -26,6 +27,7 @@ interface Inside {
     ): boolean;
   };
   lookForSpace(c: number, e: number, last: boolean): void;
+  wayOn(c: number, e: number): number;
 }
 
 function grid(): Inside {
@@ -72,5 +74,37 @@ describe('jams clear', () => {
       p.state.set(saved);
     }
     expect(past).toBeGreaterThan(0);
+  });
+
+  test('a car aiming for the far side of the street it is on finds its way round to it', () => {
+    // Needs real streets: on the grid any way back comes round right. Heading for the street's
+    // end node, half of these drove past it in the wrong direction for good, its way in a U-turn there.
+    const sim = new Simulation(testCity(42), undefined, { population: 100 });
+    const inside = sim as unknown as Inside;
+    const net = sim.network;
+    const ctz = inside.citizens;
+    const p = inside.parking;
+    let tried = 0;
+    let lost = 0;
+    for (let aim = 0; aim < net.carSpeed.length; aim += 7) {
+      const tail = net.tail[aim] ?? 0;
+      if (
+        (net.carSpeed[aim] ?? 0) <= 0 ||
+        (net.carSpeed[aim ^ 1] ?? 0) <= 0 ||
+        p.start[aim] === p.start[aim + 1] ||
+        (sim.zones.nodeZone[tail] ?? -1) < 0
+      ) {
+        continue;
+      }
+      tried++;
+      ctz.aim[0] = aim + 1;
+      let at = aim ^ 1;
+      for (let k = 0; k < 40 && at !== aim && at >= 0; k++) {
+        at = inside.wayOn(0, at);
+      }
+      if (at !== aim) lost++;
+    }
+    expect(tried).toBeGreaterThan(100);
+    expect(lost).toBe(0);
   });
 });

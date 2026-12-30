@@ -140,6 +140,8 @@ export function signalBits(brake: boolean, indicator: number): number {
 const BRAKE_ACCEL = 1;
 /** Metres either side of its goal a car pulling in counts as there, or past it. */
 const PASSED_GOAL = 1;
+/** Seconds of driving within which a car finds its own way onto the street it aims to park on (see toAim). */
+const AIM_REACH = 600;
 /** Eases 0 to 1 in and out (smoothstep). */
 function smooth(f: number): number {
   return f * f * (3 - 2 * f);
@@ -398,6 +400,11 @@ export class Simulation {
   /** And the lanes to be in for it, on this edge and the next (Traffic.routeMasks). */
   private wayMask: Int32Array;
   private wayWant: Int32Array;
+  /** Per directed edge, seconds from its tail onto street `aimFor` (see toAim); for which street and route build. */
+  private aimDist = new Float64Array(0);
+  private aimFor = -1;
+  private aimRoutes = -1;
+  private readonly aimHeap = new MinHeap();
   /** How many times the route table has been built, so findWay knows its answers are stale. */
   private routesBuilt = 0;
   /**
@@ -2152,6 +2159,23 @@ export class Simulation {
   private wayOn(c: number, e: number): number {
     const net = this.network;
     const node = net.head[e] ?? 0;
+    const aim = (this.citizens.aim[c] ?? 0) - 1;
+    if (aim >= 0) {
+      // Near the street it aims to park on: the quickest way onto it by the turns there are.
+      const dist = this.toAim(aim);
+      let best = -1;
+      let bestDist = Infinity;
+      for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
+        const n = net.outEdges[i] ?? 0;
+        if ((dist[n] ?? Infinity) < bestDist && net.lanes.links(e, n).length > 0) {
+          best = n;
+          bestDist = dist[n] ?? Infinity;
+        }
+      }
+      if (best >= 0) {
+        return best;
+      }
+    }
     const way = this.routeOn(c, node);
     if (way !== (e ^ 1)) {
       return way;
@@ -2177,6 +2201,52 @@ export class Simulation {
       }
     }
     return best;
+  }
+
+  /**
+   * Per directed edge, seconds from its tail onto street `aim`, by the turns
+   * there are, up to AIM_REACH (Infinity beyond, or with no way). Heading at
+   * the street's end node instead circles for good where its way in is a
+   * U-turn there, or through a street of the next zone.
+   */
+  private toAim(aim: number): Float64Array {
+    const net = this.network;
+    if (this.aimFor === aim && this.aimRoutes === this.routesBuilt) {
+      return this.aimDist;
+    }
+    const driveTime = this.routeInputs.driveTime;
+    if (this.aimDist.length !== driveTime.length) {
+      this.aimDist = new Float64Array(driveTime.length);
+    }
+    const dist = this.aimDist.fill(Infinity);
+    const heap = this.aimHeap;
+    heap.clear();
+    dist[aim] = 0;
+    heap.push(0, aim);
+    while (heap.length > 0) {
+      const at = heap.peekKey();
+      const n = heap.pop();
+      if (at > (dist[n] ?? Infinity)) {
+        continue;
+      }
+      const tail = net.tail[n] ?? 0;
+      for (let i = net.inStart[tail] ?? 0; i < (net.inStart[tail + 1] ?? 0); i++) {
+        const p = net.inEdges[i] ?? 0;
+        const via = at + (driveTime[p] ?? Infinity);
+        if (
+          via < (dist[p] ?? Infinity) &&
+          via <= AIM_REACH &&
+          (net.carSpeed[p] ?? 0) > 0 &&
+          net.lanes.links(p, n).length > 0
+        ) {
+          dist[p] = via;
+          heap.push(via, p);
+        }
+      }
+    }
+    this.aimFor = aim;
+    this.aimRoutes = this.routesBuilt;
+    return dist;
   }
 
   /** The zone citizen c drives for: their destination's, or that of the street they aim to park on. */

@@ -958,6 +958,7 @@ function showAgents(output: OutputMessage): void {
       z: output.agentZ,
       heading: output.agentHeading,
       signal: output.agentSignal,
+      look: output.agentLook,
     },
     performance.now(),
   );

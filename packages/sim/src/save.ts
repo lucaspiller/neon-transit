@@ -236,6 +236,7 @@ function withParking(sim: SimSnapshot): SimSnapshot {
       goal: new Float32Array(count),
       park: new Float32Array(count),
       aim: new Int32Array(count),
+      car: new Int32Array(count),
     },
   };
 }

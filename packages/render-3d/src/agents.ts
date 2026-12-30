@@ -59,6 +59,8 @@ export interface AgentFrame {
    * bit 2 right. Without it they're guessed from how the car moves.
    */
   readonly signal?: Uint8Array | undefined;
+  /** Per car: picks its model and colour, so a car looks the same parked and driven. Defaults to the id. */
+  readonly look?: Int32Array | undefined;
 }
 
 export interface AgentStats {
@@ -192,6 +194,8 @@ export class AgentLayer {
   private turnOf = new Int8Array(0);
   /** Per id: the sim's light bits + 1 (AgentFrame.signal), 0 when it sent none. */
   private signalOf = new Uint8Array(0);
+  /** Per id: the car's look (AgentFrame.look). */
+  private lookOf = new Int32Array(0);
   /** Index into CAR_DETAILS a car was last drawn at. */
   private detailOf = new Uint8Array(0);
   private seenAt = new Uint32Array(0);
@@ -412,6 +416,7 @@ export class AgentLayer {
         this.turnOf[id] = (signal & 2) !== 0 ? 1 : (signal & 4) !== 0 ? -1 : 0;
       }
       this.kindOf[id] = kind;
+      this.lookOf[id] = frame.look?.[i] ?? id;
       this.seenAt[id] = stamp;
       if (kind === AgentKind.parkedCar) {
         this.active[frame.count - 1 - parked++] = id;
@@ -447,7 +452,7 @@ export class AgentLayer {
       const z = lerp(this.fromZ[id] ?? 0, this.toZ[id] ?? 0, alpha);
       const kind = this.kindOf[id] ?? 0;
       if (isCar(kind)) {
-        const v = id % this.carBatches.length;
+        const v = (this.lookOf[id] ?? id) % this.carBatches.length;
         const level = eye === undefined ? DEFAULT_DETAIL : this.detail(id, x, y, z, eye);
         const slot = v * levels + level;
         const n = carCounts[slot] ?? 0;
@@ -545,7 +550,7 @@ export class AgentLayer {
   /** A car's colour, brake lights and indicator, into slot n of its batch. */
   private writeLooks(batch: CarBatch, v: number, level: number, n: number, id: number): void {
     const palette = this.carPalettes[v] ?? [];
-    const hash = hashId(id);
+    const hash = hashId(this.lookOf[id] ?? id);
     const paint =
       this.tint.value > 0
         ? (DETAIL_TINT[level] ?? [1, 1, 1])
@@ -711,6 +716,9 @@ export class AgentLayer {
     const signals = new Uint8Array(size);
     signals.set(this.signalOf);
     this.signalOf = signals;
+    const looks = new Int32Array(size);
+    looks.set(this.lookOf);
+    this.lookOf = looks;
     const kinds = new Uint8Array(size);
     kinds.set(this.kindOf);
     this.kindOf = kinds;

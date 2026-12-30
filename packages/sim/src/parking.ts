@@ -45,6 +45,8 @@ export class Parking {
   readonly doorY: Float64Array;
   /** Per space: a Space. */
   readonly state: Uint8Array;
+  /** Per space: the look of the car in it (see SimOutput.agentLook), kept as it's driven off and parked again. */
+  readonly look: Int32Array;
   /** Per street edge (both kerbs): spaces, and spaces not empty. */
   readonly spacesOn: Int32Array;
   readonly takenOn: Int32Array;
@@ -126,6 +128,7 @@ export class Parking {
     this.doorX = new Float64Array(n);
     this.doorY = new Float64Array(n);
     this.state = new Uint8Array(n);
+    this.look = Int32Array.from({ length: n }, (_, i) => i);
     this.spacesOn = new Int32Array(m);
     this.takenOn = new Int32Array(m);
     for (let i = 0; i < n; i++) {

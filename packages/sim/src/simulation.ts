@@ -108,6 +108,8 @@ export interface SimSnapshot {
   readonly parked: Int32Array;
   /** Per kerb parking space: a Space (see parking.ts). Old saves only have `parked`. */
   readonly spaces?: Uint8Array;
+  /** Per kerb parking space: the look of the car in it (Parking.look). */
+  readonly spaceLooks?: Int32Array;
   /** Per street edge: 1 when closed to vehicles. */
   readonly closed: Uint8Array;
   /** Per zone: recent trip starts and destinations, decaying. */
@@ -175,6 +177,8 @@ export interface SimOutput extends BusOutput, FleetOutput {
   readonly agentHeading: Float32Array;
   /** Cars: bit 0 brake lights; bits 1 and 2 the indicator, left and right (see signalBits). */
   readonly agentSignal: Uint8Array;
+  /** Per agent: a car's look (picks its model and colour), the same car keeping it parked and driven. */
+  readonly agentLook: Int32Array;
   /** Per street edge (both kerbs together): cars parked there. */
   readonly parkedPerEdge: Uint16Array;
   /** Per street edge: the fuller direction's vehicles over capacity, 0 to 1; -1 when closed. */
@@ -358,6 +362,7 @@ export class Simulation {
         });
       } else {
         this.parking.load(snapshot.spaces);
+        this.parking.look.set(snapshot.spaceLooks?.subarray(0, this.parking.count) ?? []);
       }
       this.closed = Uint8Array.from(snapshot.closed);
       this.demandOut = Float32Array.from(snapshot.demandOut);
@@ -511,6 +516,7 @@ export class Simulation {
       citizens: copyCitizens(this.citizens),
       parked: Int32Array.from(this.parking.takenOn),
       spaces: Uint8Array.from(this.parking.state),
+      spaceLooks: Int32Array.from(this.parking.look),
       closed: Uint8Array.from(this.closed),
       demandOut: Float32Array.from(this.demandOut),
       demandIn: Float32Array.from(this.demandIn),
@@ -629,6 +635,7 @@ export class Simulation {
     const agentZ = fits ? previous.agentZ : new Float32Array(agentX.length);
     const agentHeading = fits ? previous.agentHeading : new Float32Array(agentX.length);
     const agentSignal = fits ? previous.agentSignal : new Uint8Array(agentX.length);
+    const agentLook = fits ? previous.agentLook : new Int32Array(agentX.length);
     // Agents on a segment, with the segment and the share of it behind them
     // (then, once placed on their drawn path, metres along that path).
     const onEdge: number[] = [];
@@ -705,6 +712,7 @@ export class Simulation {
       agentHeading[n] = heading;
       agentSignal[n] = 0;
       agentId[n] = c;
+      agentLook[n] = ctz.car[c] ?? c;
       agentKind[n] =
         phase === Phase.wait
           ? AgentKind.waiting
@@ -810,6 +818,7 @@ export class Simulation {
       agentSignal[n] = 0;
       agentKind[n] = AgentKind.parkedCar;
       agentId[n] = ctz.count + i;
+      agentLook[n] = p.look[i] ?? i;
       n++;
     }
 
@@ -848,6 +857,7 @@ export class Simulation {
       agentZ,
       agentHeading,
       agentSignal,
+      agentLook,
       parkedPerEdge,
       edgeLoad,
       zoneCols: zones.cols,
@@ -1417,6 +1427,8 @@ export class Simulation {
       ctz.space[c] = 0;
       ctz.edge[c] = out;
       ctz.flags[c] = CitizenFlag.byCar | CitizenFlag.driveway;
+      // A car of their own out of the lot: a look nobody parked has yet, as like as not.
+      ctz.car[c] = (Math.imul(c + 1, 0x9e3779b1) ^ this.tickNow) & 0x7fffffff;
       const lanes = this.network.lanes;
       const at = lanes.onLane(out, ctz.along[c] ?? 0, lanes.pulledIn(out));
       const metres = Math.hypot(at.x - (zones.lotX[origin] ?? 0), at.y - (zones.lotY[origin] ?? 0));
@@ -1463,6 +1475,7 @@ export class Simulation {
       }
       if ((ctz.space[c] ?? 0) > 0) {
         this.parking.set((ctz.space[c] ?? 0) - 1, Space.held);
+        ctz.car[c] = this.parking.look[(ctz.space[c] ?? 0) - 1] ?? 0;
       }
       const lanes = this.network.lanes;
       const e = ctz.edge[c] ?? 0;
@@ -2371,6 +2384,7 @@ export class Simulation {
     let y: number;
     if (space >= 0) {
       p.set(space, Space.parked);
+      p.look[space] = ctz.car[c] ?? 0;
       x = p.doorX[space] ?? 0;
       y = p.doorY[space] ?? 0;
     } else {

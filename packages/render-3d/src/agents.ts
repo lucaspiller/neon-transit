@@ -626,6 +626,16 @@ export class AgentLayer {
   }
 
   /** Where an agent is drawn, `alpha` along its glide, and the way it faces. */
+  /** Where agent `id` is drawn at `now`, city space (z up); undefined when the last frame didn't have it. */
+  positionOf(id: number, now: number): [number, number, number] | undefined {
+    if (this.frameNumber === 0 || this.seenAt[id] !== this.frameNumber) {
+      return undefined;
+    }
+    const alpha = this.alpha(now);
+    const { x, y } = this.at(id, alpha);
+    return [x, y, lerp(this.fromZ[id] ?? 0, this.toZ[id] ?? 0, alpha)];
+  }
+
   private at(id: number, alpha: number): { x: number; y: number; h: number } {
     const x0 = this.fromX[id] ?? 0;
     const y0 = this.fromY[id] ?? 0;

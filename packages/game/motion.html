@@ -67,8 +67,8 @@
       }
       main {
         position: relative;
-        display: grid;
-        grid-template-rows: auto 1fr;
+        display: flex;
+        flex-direction: column;
       }
       #bar {
         display: flex;
@@ -104,6 +104,12 @@
         width: 0;
         background: #4fd8ff;
       }
+      #note {
+        padding: 6px 12px;
+        border-bottom: 1px solid #1c2a33;
+        color: #8fb3bf;
+        line-height: 1.4;
+      }
       #stale {
         position: absolute;
         top: 44px;
@@ -118,7 +124,8 @@
       iframe {
         border: 0;
         width: 100%;
-        height: 100%;
+        flex: 1;
+        min-height: 0;
         display: block;
       }
       #status {
@@ -143,6 +150,7 @@
         <button id="next" title="Play every clip in turn">play all</button>
         <div id="progress"><div></div></div>
       </div>
+      <div id="note" hidden></div>
       <div id="stale" hidden>
         The sim has changed since these clips were made, so some may miss their moment. Run
         <code>yarn motion-clips</code> and reload.

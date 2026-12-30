@@ -101,6 +101,30 @@ export function carLightGeometry(length: number): BufferGeometry {
   return geometry;
 }
 
+/** The light out of an open bus or tram door: warm, reaching across the kerb, metres. */
+const DOOR_REACH = 3.2;
+const DOOR_LIGHT: readonly [number, number, number] = [0.9, 0.7, 0.42];
+
+/**
+ * Splat geometry for the light out of an open doorway `width` wide, on z = 0:
+ * from the vehicle's side (y = 0) out along -y, widening a little. uv and
+ * color as carLightGeometry's.
+ */
+export function doorLightGeometry(width: number): BufferGeometry {
+  const near = width * 0.6;
+  const far = width * 1.6;
+  const geometry = new BufferGeometry();
+  const positions = [-near, 0, 0, near, 0, 0, far, -DOOR_REACH, 0, -far, -DOOR_REACH, 0];
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));
+  geometry.setAttribute('uv', new BufferAttribute(new Float32Array([-1, 0, 1, 0, 1, 1, -1, 1]), 2));
+  geometry.setAttribute(
+    'color',
+    new BufferAttribute(new Float32Array([0, 1, 2, 3].flatMap(() => DOOR_LIGHT)), 3),
+  );
+  geometry.setIndex([0, 2, 1, 0, 3, 2]);
+  return geometry;
+}
+
 /** Soft at the sides, fading in off the car and out at the far end. */
 function splatMaterial(): MeshBasicNodeMaterial {
   const material = new MeshBasicNodeMaterial();

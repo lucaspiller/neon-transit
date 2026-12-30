@@ -2,7 +2,8 @@
 
 exports[`generator output is pinned, so an accidental change shows up 1`] = `
 {
-  "bus": "ede81db4",
+  "bus": "fc0037f9",
+  "bus-high": "b4902ab3",
   "car": "9fe57fad",
   "car-high": "d0e56bd7",
   "car-low": "d5ca2f9a",
@@ -31,6 +32,7 @@ exports[`generator output is pinned, so an accidental change shows up 1`] = `
   "tower-full": "751c9a09",
   "tower-low": "bd12f02f",
   "tower-lowest": "f6e1fcad",
-  "tram": "3ceee856",
+  "tram": "261e9a42",
+  "tram-high": "e32d76c0",
 }
 `;

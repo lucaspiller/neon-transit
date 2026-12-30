@@ -39,11 +39,10 @@ export class Zones {
    * Per lot, for walkers: the pavement in front of it, on its side of the
    * street it fronts, as the state (see walk-routes.ts) toward `lotNode`,
    * or -1 where it fronts no walkable street; metres along that state's
-   * edge to the lot; and seconds to walk between there and the door.
+   * edge to the lot.
    */
   readonly frontState: Int32Array;
   readonly frontAlong: Float64Array;
-  readonly frontDoor: Float64Array;
   /** Per street node: the zone whose cell it's in, or -1. Trips end at the first node in their zone. */
   readonly nodeZone: Int32Array;
   /** Per zone: its street nodes (those with it as nodeZone), in order. */
@@ -152,7 +151,6 @@ export class Zones {
     }
     this.frontState = new Int32Array(lotCount).fill(-1);
     this.frontAlong = new Float64Array(lotCount);
-    this.frontDoor = new Float64Array(lotCount);
     for (let l = 0; l < lotCount; l++) {
       const e = front[l] ?? -1;
       if (e < 0 || e >= network.edgeCount || (network.walkTime[2 * e] ?? Infinity) === Infinity) {
@@ -176,7 +174,6 @@ export class Zones {
       const toHead = this.lotNode[l] === b || (this.lotNode[l] !== a && t > 0.5);
       this.frontState[l] = toHead ? walkState(2 * e, side) : walkState(2 * e + 1, -side);
       this.frontAlong[l] = (toHead ? t : 1 - t) * length;
-      this.frontDoor[l] = ((Math.abs(cross) / span) * DOOR_DETOUR) / WALK_SPEED;
     }
     this.nodeZone = Int32Array.from({ length: network.nodeCount }, (_, v) =>
       network.drivable[v] === 1 ? (this.zoneOfCell[cellOf(network.x(v), network.y(v))] ?? -1) : -1,

@@ -1378,7 +1378,7 @@ export class Simulation {
     traffic.begin(this.tickNow);
     traffic.useRoutes(this.routeInputs.driveTime, this.routes.driveFrom);
     this.carSlot.fill(-1);
-    for (let c = 0; c < n; c++) {
+    for (const c of moving) {
       if (ctz.phase[c] !== Phase.drive) {
         continue;
       }

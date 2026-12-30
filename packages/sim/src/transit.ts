@@ -9,6 +9,7 @@ import {
   DWELL_BASE,
   DEFAULT_PROFILE,
   COVERAGE_GOOD_HEADWAY,
+  MAX_CHANGE_DISTANCE,
   MAX_STOP_WALK,
   SECONDS_PER_CREDIT,
   WAIT_WEIGHT,
@@ -691,19 +692,26 @@ export interface TransitLineInput {
 export interface TransitInputs {
   readonly stopIds: Int32Array;
   readonly stopNode: Int32Array;
+  /** Where each stop stands, metres: what decides which stops are near enough to change between. */
+  readonly stopX: Float64Array;
+  readonly stopY: Float64Array;
   readonly lines: readonly TransitLineInput[];
 }
 
 export const NO_TRANSIT: TransitInputs = {
   stopIds: new Int32Array(0),
   stopNode: new Int32Array(0),
+  stopX: new Float64Array(0),
+  stopY: new Float64Array(0),
   lines: [],
 };
 
 /**
  * Walk → bus (→ change → bus) → walk between zones, frequency based: the
- * wait is half the headway. Stop-level choices are stored per destination
- * zone, so a passenger looks the next step up wherever they are.
+ * wait is half the headway. A change is at the stop got off at, or a walk
+ * to another stop within MAX_CHANGE_DISTANCE. Stop-level choices are
+ * stored per destination zone, so a passenger looks the next step up
+ * wherever they are.
  */
 export interface TransitTable {
   readonly stops: number;
@@ -719,6 +727,13 @@ export interface TransitTable {
   /** Same layout, generalised seconds: riding on from the stop, and walking from it. */
   readonly rideCost: Float32Array;
   readonly walkCost: Float32Array;
+  /**
+   * Same layout: off a bus at the stop, the stop index to walk to and board
+   * its rideLine at (-1 for none), and the generalised seconds of that walk
+   * and riding on from there.
+   */
+  readonly changeStop: Int32Array;
+  readonly changeCost: Float32Array;
   /** Per stop, the walking tree toward its node (see walk-routes.ts). */
   readonly nextToStop: readonly Int32Array[];
 }
@@ -746,6 +761,8 @@ export function buildTransitTable(
   const rideAlight = new Int32Array(Z * S).fill(-1);
   const rideCost = new Float32Array(Z * S).fill(Infinity);
   const walkCost = new Float32Array(Z * S);
+  const changeStop = new Int32Array(Z * S).fill(-1);
+  const changeCost = new Float32Array(Z * S).fill(Infinity);
   const nextToStop: Int32Array[] = [];
   const table = {
     stops: S,
@@ -757,6 +774,8 @@ export function buildTransitTable(
     rideAlight,
     rideCost,
     walkCost,
+    changeStop,
+    changeCost,
     nextToStop,
   };
   for (let i = 0; i < Z * S; i++) {
@@ -803,14 +822,35 @@ export function buildTransitTable(
     fill[r.to] = (fill[r.to] ?? 0) + 1;
   });
 
-  // Walking from each zone's node to each stop: one tree per stop.
+  // Walking from each zone's node to each stop: one tree per stop. The
+  // same trees price the changes: walks from a stop near this one (in a
+  // straight line) to it, before boarding here. CSR by the stop walked to.
   const access = new Float64Array(S * Z);
+  const changeStart = new Int32Array(S + 1);
+  const changeFrom: number[] = [];
+  const changeWalk: number[] = [];
   for (let s = 0; s < S; s++) {
     const tree = walking.tree(inputs.stopNode[s] ?? 0);
     nextToStop.push(tree.next);
     for (let z = 0; z < Z; z++) {
       access[s * Z + z] = WALK_WEIGHT * (tree.dist[zones.node[z] ?? 0] ?? Infinity);
     }
+    const x = inputs.stopX[s] ?? 0;
+    const y = inputs.stopY[s] ?? 0;
+    for (let s2 = 0; s2 < S; s2++) {
+      if (
+        s2 === s ||
+        Math.hypot((inputs.stopX[s2] ?? 0) - x, (inputs.stopY[s2] ?? 0) - y) > MAX_CHANGE_DISTANCE
+      ) {
+        continue;
+      }
+      const seconds = tree.dist[inputs.stopNode[s2] ?? 0] ?? Infinity;
+      if (seconds <= MAX_STOP_WALK) {
+        changeFrom.push(s2);
+        changeWalk.push(WALK_WEIGHT * seconds);
+      }
+    }
+    changeStart[s + 1] = changeFrom.length;
   }
   // Per origin zone: the stops in walking reach.
   const near: Int32Array[] = [];
@@ -848,13 +888,28 @@ export function buildTransitTable(
           continue;
         }
         const c = r.cost + key;
-        if (c < (rideCost[row + r.from] ?? Infinity)) {
-          rideCost[row + r.from] = c;
-          rideLine[row + r.from] = r.line;
-          rideAlight[row + r.from] = s;
-          if (c < (T[r.from] ?? Infinity)) {
-            T[r.from] = c;
-            stopHeap.push(c, r.from);
+        if (c >= (rideCost[row + r.from] ?? Infinity)) {
+          continue;
+        }
+        rideCost[row + r.from] = c;
+        rideLine[row + r.from] = r.line;
+        rideAlight[row + r.from] = s;
+        if (c < (T[r.from] ?? Infinity)) {
+          T[r.from] = c;
+          stopHeap.push(c, r.from);
+        }
+        // Got off at a nearby stop: walk here and board. Never 2 walks in
+        // a row, as this always ends in boarding.
+        for (let j = changeStart[r.from] ?? 0; j < (changeStart[r.from + 1] ?? 0); j++) {
+          const s2 = changeFrom[j] ?? 0;
+          const cc = (changeWalk[j] ?? Infinity) + c;
+          if (cc < (changeCost[row + s2] ?? Infinity)) {
+            changeCost[row + s2] = cc;
+            changeStop[row + s2] = r.from;
+            if (cc < (T[s2] ?? Infinity)) {
+              T[s2] = cc;
+              stopHeap.push(cc, s2);
+            }
           }
         }
       }

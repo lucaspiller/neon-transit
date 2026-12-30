@@ -396,6 +396,8 @@ export const BOARD_PENALTY = 30;
 export const SECONDS_PER_CREDIT = 20;
 /** Nobody walks to or from a stop further than this many seconds. */
 export const MAX_STOP_WALK = 300;
+/** Metres in a straight line between 2 stops close enough to get off at one and walk to the other to change. */
+export const MAX_CHANGE_DISTANCE = 300;
 /** Someone who has waited this long at a stop gives up and walks (G4 makes this patience). */
 export const MAX_STOP_WAIT = 240;
 

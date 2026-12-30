@@ -8,6 +8,7 @@ import {
   isTestMap,
   Simulation,
   TEST_MAPS,
+  setUpTestMap,
   testMapOptions,
 } from '@neon-transit/sim';
 import { FLEET_KEYS } from './fleet.ts';
@@ -133,6 +134,9 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
           ? { population: message.population }
           : testMapOptions(message.population, map),
       );
+      if (map !== undefined) {
+        setUpTestMap(sim, map);
+      }
       scratch = undefined;
       speed = 0;
       owed = 0;

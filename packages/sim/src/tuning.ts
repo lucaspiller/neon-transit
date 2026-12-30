@@ -164,6 +164,8 @@ export const INDICATE_REACH = 40;
 /** How far a vehicle reaches ahead of and behind where it is placed, metres (see crossings.ts). */
 export const CAR_BODY = { front: 2.3, back: 2.3 } as const;
 export const BUS_BODY = { front: 6, back: 6 } as const;
+/** Metres of kerb past each end of a bus or tram at a stop kept clear of parking too: its build-out's taper. */
+export const STOP_BAY_MARGIN = 3;
 /** A walker at a crossing's kerb stops this long to look before stepping out, if it's clear. */
 export const KERB_LOOK = 1 / MOVEMENT_SPEED;
 /** Seconds a walker's route counts for crossing a street on a zebra: about 7 m of road. */

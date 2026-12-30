@@ -5,7 +5,19 @@ import { Tools } from './tools.ts';
 
 /** A stop on the right kerb of an eastbound street: its pole 6 m south of the centre line. */
 function stop(id: number, x: number, side: 1 | -1 = 1): StopView {
-  return { id, x, y: 0, z: 0, edge: id, t: 0.5, side, dir: 2 * id, kerbX: x, kerbY: -6 * side };
+  return {
+    id,
+    x,
+    y: 0,
+    z: 0,
+    edge: id,
+    t: 0.5,
+    side,
+    dir: 2 * id,
+    kerbX: x,
+    kerbY: -6 * side,
+    buildOut: null,
+  };
 }
 
 function line(id: number, stops: number[]): LineView {

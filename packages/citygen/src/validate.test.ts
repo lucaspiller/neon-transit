@@ -1,7 +1,7 @@
 import type { City, Polygons } from '@neon-transit/core';
 import { LAND_USES, StreetFlag, StreetKind } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
-import { generateCity } from './generate.ts';
+import { testCity } from './test-cities.ts';
 import type { CityCheck } from './validate.ts';
 import { validateCity } from './validate.ts';
 
@@ -425,10 +425,8 @@ describe('validateCity', () => {
     expect(problems[0]).toMatchObject({ x: 10, y: 10 });
   });
 
-  // Enable once generateCity builds streets, lots and districts (main agent's G1 work).
-  test('generated cities pass every check', () => {
-    for (const seed of [1, 42, 1234]) {
-      expect(validateCity(generateCity(seed)), `seed ${String(seed)}`).toEqual([]);
-    }
+  // The pinned seeds are checked as they're generated, in generate.test.ts and the like.
+  test('generated city 1 passes every check', () => {
+    expect(validateCity(testCity(1))).toEqual([]);
   });
 });

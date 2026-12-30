@@ -3,7 +3,11 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./test-cities.ts": "./src/test-cities.ts",
+    "./city-codec.ts": "./src/city-codec.ts"
+  },
   "scripts": {
     "typecheck": "tsc"
   },

@@ -1,4 +1,4 @@
-import { generateCity } from '@neon-transit/citygen';
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import type { Citizens } from './citizens.ts';
@@ -64,7 +64,7 @@ describe('crossings', () => {
   });
 
   test('in a run, walkers cross only on zebras, no vehicle drives over a half a walker is on', () => {
-    const sim = new Simulation(generateCity(7), undefined, { population: 2000 });
+    const sim = new Simulation(testCity(7), undefined, { population: 2000 });
     const inside = sim as unknown as {
       citizens: Citizens;
       crossings: Crossings;

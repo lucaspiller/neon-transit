@@ -292,6 +292,8 @@ export const BUS_CAR_EQUIVALENT = 2;
 export const DWELL_BASE = 4 / MOVEMENT_SPEED;
 /** ...plus this per passenger getting on or off. */
 export const DWELL_PER_PASSENGER = 1.2 / MOVEMENT_SPEED;
+/** Seconds after a bus or tram pulls up before the first passenger steps off (within DWELL_BASE). */
+export const DOOR_OPEN = 1;
 /**
  * Buses left alone bunch up: the one behind a late bus finds fewer people
  * and catches it. A bus closer than this share of an even spacing behind

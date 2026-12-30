@@ -22,6 +22,7 @@ import type {
   VehiclePlace,
 } from './bus-network.ts';
 import { BusNetwork } from './bus-network.ts';
+import { type Drawn, Doorways } from './boarding.ts';
 import { directWalkSeconds, journeyCosts, modeShares, parkingPenalty } from './choice.ts';
 import type { Citizens } from './citizens.ts';
 import {
@@ -45,7 +46,7 @@ import { Planner } from './planner.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
 import { buildRouteTable } from './router.ts';
 import { changeSpan, MAX_AHEAD, PICK_LANE, SHORT_STREET, Traffic, VehicleKind } from './traffic.ts';
-import type { TransitSnapshot } from './transit.ts';
+import type { StopState, TransitSnapshot } from './transit.ts';
 import { coverageGrid, emptyTransit } from './transit.ts';
 import {
   DEFAULT_POPULATION,
@@ -535,6 +536,8 @@ export class Simulation {
   private readonly crossings: Crossings;
   /** Where people waiting are drawn (drawing only; not saved). */
   private readonly waitSpots = new WaitSpots();
+  /** Where those getting on and off buses are drawn (drawing only, not saved). */
+  private readonly doorways = new Doorways();
   private readonly traffic: Traffic;
   /** Per citizen: their car's slot in traffic this tick, -1 for none. */
   private carSlot: Int32Array;
@@ -899,11 +902,48 @@ export class Simulation {
     const drawAlong = new Float64Array(agentX.length);
     const spots = this.waitSpots;
     spots.fit(ctz.count);
+    const fleet = this.transit.busOutput();
+    const doorways = this.doorways;
+    doorways.frame(ctz.count, fleet);
     const now = this.tickNow * SECONDS_PER_TICK;
     let n = 0;
     for (let c = 0; c < ctz.count; c++) {
       const phase = ctz.phase[c];
-      if (phase === Phase.at || phase === Phase.ride) {
+      let boarding: Drawn | undefined;
+      if (phase === Phase.ride) {
+        const wake = ctz.wake[c] ?? -1;
+        boarding =
+          wake > this.tickNow
+            ? doorways.boarding(
+                c,
+                ctz.bus[c] ?? -1,
+                wake * SECONDS_PER_TICK,
+                now,
+                spots.last(c, now),
+              )
+            : undefined;
+        if (boarding === undefined) {
+          doorways.aboard(c, ctz.bus[c] ?? -1);
+          spots.walking(c, 0, 0, now, false);
+          continue;
+        }
+      } else if (
+        phase === Phase.walk &&
+        ((ctz.flags[c] ?? 0) & CitizenFlag.alighting) !== 0 &&
+        (ctz.wake[c] ?? 0) > this.tickNow
+      ) {
+        doorways.aboard(c, ctz.bus[c] ?? -1);
+        continue;
+      } else if (phase === Phase.wait && (ctz.legStart[c] ?? 0) > this.tickNow) {
+        // Changing lines: not off the last one yet.
+        continue;
+      } else {
+        const step = doorways.off(c);
+        if (step !== undefined) {
+          spots.stepOff(c, step.x, step.y, now);
+        }
+      }
+      if (phase === Phase.at) {
         spots.walking(c, 0, 0, now, false);
         continue;
       }
@@ -911,7 +951,11 @@ export class Simulation {
       let y: number;
       let z: number;
       let heading = 0;
-      if (phase === Phase.wait) {
+      if (boarding !== undefined) {
+        spots.walking(c, 0, 0, now, false);
+        ({ x, y, heading } = boarding);
+        z = groundAt(this.city, x, y);
+      } else if (phase === Phase.wait) {
         const place = this.waitingPlace(c);
         if (place === undefined) {
           x = 0;
@@ -966,7 +1010,7 @@ export class Simulation {
       agentId[n] = c;
       agentLook[n] = ctz.car[c] ?? c;
       agentKind[n] =
-        phase === Phase.wait
+        phase === Phase.wait && boarding === undefined
           ? AgentKind.waiting
           : phase !== Phase.drive
             ? AgentKind.walker
@@ -1137,7 +1181,7 @@ export class Simulation {
         previous?.coverage,
       ),
       counts: this.counts(),
-      ...this.transit.busOutput(),
+      ...fleet,
       transit,
       stopWaiting: this.transit.waiting(previous?.stopWaiting),
       ...this.transit.fleetOutput(),
@@ -1758,6 +1802,9 @@ export class Simulation {
       walkOn: (c, node) => {
         this.walkOn(c, node);
       },
+      walkFrom: (c, stop, off) => {
+        this.walkFrom(c, stop, off);
+      },
     };
   }
 
@@ -1781,6 +1828,29 @@ export class Simulation {
       }
     }
     return false;
+  }
+
+  /**
+   * Someone off a bus at a stop: on the pavement there, headed for the
+   * stop's node (where the route table has them walk on from), stepping out
+   * of the door at tick `off`.
+   */
+  private walkFrom(c: number, stop: StopState, off: number): void {
+    const ctz = this.citizens;
+    const net = this.network;
+    const bus = ctz.bus[c] ?? -1;
+    // The stop's node is the nearer end: back along 2e (to its tail) or on along it.
+    const back = stop.t < 0.5;
+    const d = 2 * stop.edge + (back ? 1 : 0);
+    this.walkOn(c, net.head[d] ?? 0);
+    ctz.edge[c] = d;
+    ctz.along[c] = (back ? 1 - stop.t : stop.t) * net.lengthOf(d);
+    ctz.side[c] = back ? -stop.side : stop.side;
+    if (off > this.tickNow) {
+      ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.alighting;
+      ctz.bus[c] = bus;
+      ctz.wake[c] = off;
+    }
   }
 
   /** Someone leaving the bus network on foot from a street node, for their destination. */
@@ -2642,6 +2712,13 @@ export class Simulation {
     let e = ctz.edge[c] ?? -1;
     let along = ctz.along[c] ?? 0;
     let side = ctz.side[c] ?? 1;
+    if (((ctz.flags[c] ?? 0) & CitizenFlag.alighting) !== 0) {
+      if ((ctz.wake[c] ?? 0) > this.tickNow) {
+        return; // Still on the bus, waiting their turn at the door.
+      }
+      ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.alighting;
+      ctz.bus[c] = -1;
+    }
     if (e >= 0) {
       // Their own pace, from who they are (so nothing to save): most near the middle.
       const pace = 1 + PACE_SPREAD * (hash(c, 20) + hash(c, 21) - 1);

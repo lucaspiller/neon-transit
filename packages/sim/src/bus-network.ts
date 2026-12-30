@@ -83,6 +83,7 @@ import {
   DUE_DETOUR,
   DWELL_BASE,
   DWELL_PER_PASSENGER,
+  DOOR_OPEN,
   LINE_COLOURS,
   MAX_HEADWAY,
   MIN_DISPATCH_SHARE,
@@ -160,6 +161,8 @@ export interface TransitHost {
   schedule(c: number, tick: number): void;
   /** Send a citizen walking from a street node to their destination. */
   walkOn(c: number, node: number): void;
+  /** Send a citizen off a bus at a stop, walking from the kerb there, once they're out of the door at tick `off`. */
+  walkFrom(c: number, stop: StopState, off: number): void;
 }
 
 export interface VehiclePlace {
@@ -2352,10 +2355,12 @@ export class BusNetwork {
     let moved = 0;
     const onBoard = this.riders.get(busId) ?? [];
     const staying: number[] = [];
+    // One through the doors every DWELL_PER_PASSENGER, those getting off first.
+    const turn = (k: number): number => host.tick + seconds(DOOR_OPEN + DWELL_PER_PASSENGER * k);
     for (const c of onBoard) {
       if (ctz.alight[c] === stopId) {
+        this.alight(c, stopId, turn(moved));
         moved++;
-        this.alight(c, stopId);
       } else {
         staying.push(c);
       }
@@ -2363,8 +2368,8 @@ export class BusNetwork {
     if (this.goesIn(i, line, v)) {
       // Everyone off here: they wait on for the line (or walk), and the bus heads in.
       for (const c of staying) {
+        this.alight(c, stopId, turn(moved));
         moved++;
-        this.alight(c, stopId);
       }
       this.riders.delete(busId);
       b.load[i] = 0;
@@ -2377,10 +2382,11 @@ export class BusNetwork {
     const left: number[] = [];
     for (const c of queue) {
       if (ctz.line[c] === line.id && staying.length < capacity) {
-        moved++;
         ctz.phase[c] = Phase.ride;
         ctz.bus[c] = busId;
-        ctz.wake[c] = -1;
+        // When they're through the door (they're drawn walking up to it till then).
+        ctz.wake[c] = turn(moved);
+        moved++;
         insertSorted(staying, c, () => 0);
         ctz.legStart[c] = this.host.tick;
         this.moneyNow += line.fare;
@@ -2448,14 +2454,18 @@ export class BusNetwork {
   }
 
   /** Off the bus at a stop: change to another line if the route table says so, else walk on. */
-  private alight(c: number, stopId: number): void {
+  /** Rider c off at a stop, out of the door at tick `off`: to wait there for their next line, or to walk on. */
+  private alight(c: number, stopId: number, off: number): void {
     const host = this.host;
     const ctz = host.citizens;
-    const node = this.stopNodeOf(stopId);
-    ctz.bus[c] = -1;
-    ctz.node[c] = node;
-    if (!this.waitAt(c, stopId)) {
-      host.walkOn(c, node);
+    const stop = this.stopById(stopId);
+    ctz.node[c] = stop === undefined ? 0 : stopNode(host.network, stop);
+    if (this.waitAt(c, stopId, off)) {
+      ctz.bus[c] = -1;
+    } else if (stop === undefined) {
+      host.walkOn(c, ctz.node[c] ?? 0);
+    } else {
+      host.walkFrom(c, stop, off);
     }
   }
 
@@ -2538,7 +2548,7 @@ export class BusNetwork {
   }
 
   /** Starts waiting at a stop for the line the route table says to board; false if riding on doesn't beat walking. */
-  private waitAt(c: number, stopId: number): boolean {
+  private waitAt(c: number, stopId: number, from = this.host.tick): boolean {
     const host = this.host;
     const ctz = host.citizens;
     const T = host.routes.transit;
@@ -2563,9 +2573,9 @@ export class BusNetwork {
     ctz.stop[c] = stopId;
     ctz.line[c] = line;
     ctz.alight[c] = T.stopIds[alight] ?? -1;
-    ctz.legStart[c] = host.tick;
+    ctz.legStart[c] = from;
     this.enqueue(c, stopId);
-    host.schedule(c, host.tick + seconds(MAX_STOP_WAIT));
+    host.schedule(c, from + seconds(MAX_STOP_WAIT));
     return true;
   }
 
@@ -2649,11 +2659,6 @@ export class BusNetwork {
 
   private lineById(id: number): LineState | undefined {
     return this.lines.find((l) => l.id === id);
-  }
-
-  private stopNodeOf(stopId: number): number {
-    const stop = this.stops.find((s) => s.id === stopId);
-    return stop === undefined ? 0 : stopNode(this.host.network, stop);
   }
 
   stopById(id: number): StopState | undefined {

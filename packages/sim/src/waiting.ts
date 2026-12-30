@@ -216,6 +216,22 @@ export class WaitSpots {
     return this.drawn(c, x, y, now, 0, 0);
   }
 
+  /** Where c was last drawn, unless it was too long ago to go on from. */
+  last(c: number, now: number): { x: number; y: number } | undefined {
+    return now - (this.lastT[c] ?? -Infinity) > STALE_SECONDS
+      ? undefined
+      : { x: this.lastX[c] ?? 0, y: this.lastY[c] ?? 0 };
+  }
+
+  /** Citizen c steps down at (x, y), off a bus: they walk on (or over to a spot) from there. */
+  stepOff(c: number, x: number, y: number, now: number): void {
+    this.release(c);
+    this.lastX[c] = x;
+    this.lastY[c] = y;
+    this.lastT[c] = now;
+    this.startOff(c, now);
+  }
+
   /** Lets go of c's spot. */
   private release(c: number): void {
     const key = this.key[c] ?? -1;

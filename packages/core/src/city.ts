@@ -236,6 +236,34 @@ export function dominantUse(lots: Lots, lot: number): LandUse | undefined {
   return best;
 }
 
+/** Below this density a lot of homes or shops is a house on its own plot (see the renderer's archetypes). */
+export const HOUSE_DENSITY = 0.4;
+
+/**
+ * How far a lot's building stands back from the lot's street side, metres:
+ * houses behind a front garden, offices behind a forecourt, sheds behind a
+ * yard; terraces and blocks build up to the pavement. At most a third of
+ * `depth`, the lot's depth from that side, so the building keeps most of the
+ * lot. The 3D view puts the front wall here and the simulation the door.
+ */
+export function frontSetback(lots: Lots, lot: number, seed: number, depth: number): number {
+  const use = dominantUse(lots, lot);
+  const density = lots.density[lot] ?? 0;
+  // A steady pick per lot, 0 to 1.
+  let h = Math.imul(seed ^ 0x2545f491, 0x9e3779b1) ^ Math.imul(lot + 7, 0x85ebca77);
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+  const pick = ((h ^ (h >>> 12)) >>> 0) / 0x1_0000_0000;
+  let want = 0;
+  if (use === 'industry') {
+    want = 6 + pick * 6;
+  } else if (use === 'office') {
+    want = 3 + pick * 4;
+  } else if (use !== undefined && density < HOUSE_DENSITY) {
+    want = 3.5 + pick * 4;
+  }
+  return Math.min(want, depth / 3);
+}
+
 /**
  * A square grid of cells from (0, 0), row by row from the south: 1 where
  * a lot's centre falls in the cell. Overlays use it to leave empty land and

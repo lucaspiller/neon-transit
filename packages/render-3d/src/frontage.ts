@@ -1,5 +1,5 @@
 import type { FrontageInput, Vec2 } from '@neon-transit/assets';
-import { FRONTAGE_STEP, polygon } from '@neon-transit/assets';
+import { FRONTAGE_STEP, frontageFlight, polygon } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import {
   cityRoads,
@@ -37,6 +37,8 @@ export interface FittedFrontage {
 const TUCK = 0.25;
 /** Pavement tops are this far over Road Lab's road line. */
 const KERB_TOP = 0.15;
+/** The paving's end sits this far under the pavement's top, ground to top of paving. */
+const SUNK = 0.1;
 /** No path when the wall is this close to the pavement, or this far from it. */
 const SHORTEST = 0.8;
 const LONGEST = 45;
@@ -178,29 +180,45 @@ export function fitFrontage(city: City, fit: FittedLot, floor: number): FittedFr
       return undefined;
     }
   }
+  // The frame's +x is (uy, -ux).
   const ground: number[] = [];
+  const cross: number[] = [];
+  const width = Math.max(1, room[0] + room[1]);
   for (let y = 0; ; y += FRONTAGE_STEP) {
     const s = Math.min(y, length);
-    ground.push(heightAt(city, dx + ux * s, dy + uy * s) - floor);
+    const cx = dx + ux * s;
+    const cy = dy + uy * s;
+    ground.push(heightAt(city, cx, cy) - floor);
+    const high = heightAt(city, cx + uy * room[1], cy - ux * room[1]);
+    const low = heightAt(city, cx - uy * room[0], cy + ux * room[0]);
+    cross.push((high - low) / width);
     if (s >= length) {
       break;
     }
   }
-  // Up to the pavement's top at the end.
-  ground[ground.length - 1] = road + KERB_TOP - 0.03 - floor;
-  return {
-    x: dx,
-    y: dy,
-    z: floor,
-    rotation: Math.atan2(-ux, uy),
-    input: {
-      style: fit.archetype,
-      seed: fit.input.seed,
-      length,
-      ground,
-      room,
-      skew: Math.atan2(ux * ny - uy * nx, ux * nx + uy * ny),
-      retail: fit.input.retail,
-    },
+  // Up to just under the pavement's top at the end, so the bit tucked under
+  // it stays under.
+  ground[ground.length - 1] = road + KERB_TOP - SUNK - floor;
+  // How the pavement climbs across the path's end: the street's grade runs
+  // along `along`.
+  const ahead = { x: station.x + along.x, y: station.y - along.y };
+  const behindAt = { x: station.x - along.x, y: station.y + along.y };
+  const grade = (field.at(ahead) - field.at(behindAt)) / 2;
+  cross[cross.length - 1] = grade * (along.x * uy - along.y * ux);
+  const input: FrontageInput = {
+    style: fit.archetype,
+    seed: fit.input.seed,
+    length,
+    ground,
+    room,
+    skew: Math.atan2(ux * ny - uy * nx, ux * nx + uy * ny),
+    retail: fit.input.retail,
+    use: fit.input.use,
+    cross,
   };
+  // Too steep for steps from the door to reach the ground.
+  if (frontageFlight(input) === undefined) {
+    return undefined;
+  }
+  return { x: dx, y: dy, z: floor, rotation: Math.atan2(-ux, uy), input };
 }

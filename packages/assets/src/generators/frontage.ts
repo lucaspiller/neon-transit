@@ -1,3 +1,4 @@
+import type { LandUse } from '@neon-transit/core';
 import type { AssetBuild } from '../kit/build.ts';
 import { AssetBuilder, place } from '../kit/build.ts';
 import { shows, showsGlow, showsLine } from '../kit/detail.ts';
@@ -6,6 +7,7 @@ import { MeshData } from '../kit/mesh.ts';
 import { box, cylinder, lathe } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
+import { signPaint } from '../components.ts';
 
 /**
  * What stands between a building's front and the pavement: the path people
@@ -33,6 +35,14 @@ export interface FrontageInput {
   readonly skew: number;
   /** Shops on the ground floor: a paved forecourt rather than a garden. */
   readonly retail: boolean;
+  /** The building's main use: offices get a granite forecourt, industry a yard. */
+  readonly use: LandUse;
+  /**
+   * How the ground climbs along +x, metres a metre, sampled with `ground`;
+   * the last is the pavement's. The frontage leans to it, but for the door's
+   * landing and steps, which come in level from the door.
+   */
+  readonly cross: readonly number[];
 }
 
 /** Metres between FrontageInput.ground's samples. */
@@ -50,7 +60,7 @@ const PAVING: Readonly<Record<FrontageStyle, readonly number[]>> = {
   tenement: [0x4a4846, 0x504e4b],
   midrise: [0x4a4c50, 0x505256],
   tower: [0x5a5856, 0x625f5c],
-  shed: [0x3a3c40],
+  shed: [0x474846, 0x4b4a46, 0x434547],
 };
 const LEAVES = [0x1d3519, 0x22401c, 0x29461f, 0x1f3a24];
 const FLOWERS = [0x8a2433, 0x9a7420, 0x5a3478, 0xa8a49a, 0x9a4a22];
@@ -61,21 +71,22 @@ export function frontage(input: FrontageInput): AssetBuild {
   const { length, style } = input;
   const ground = groundOf(input);
   const [left, right] = input.room;
+  const office = input.use === 'office' && style !== 'house';
+  const yard = style === 'shed';
   // Forecourts are paved wall to pavement across the whole front.
   const forecourt =
-    style === 'shed' || style === 'tower' || (style !== 'house' && input.retail && length < 14);
+    yard || office || style === 'tower' || (style !== 'house' && input.retail && length < 14);
   const pathWidth = { house: 1.2, tenement: 1.8, midrise: 2.4, tower: 3, shed: 3 }[style];
   const paving = srgb(random.pick(PAVING[style]));
 
   // The door: a landing at floor level and steps down to the ground.
-  const drop = -ground(Math.min(1.2, length));
-  let start = 0;
-  if (drop > 0.08) {
-    const landing = Math.min(1.1, length * 0.3);
-    const steps = Math.ceil(drop / RISE);
-    const tread = Math.max(0.12, Math.min(0.3, (length - landing - 0.4) / steps));
+  const flight = frontageFlight(input) ?? { landing: 0, steps: 0, tread: 0, foot: 0 };
+  const start = flight.foot;
+  const width = pathWidth + 0.5;
+  if (flight.steps > 0) {
+    const { landing, steps, tread } = flight;
+    const drop = -ground(start);
     const stone: Paint = { color: srgb(0x3e3b38) };
-    const width = pathWidth + 0.5;
     b.add(
       'stone',
       slab(ground, -width / 2, width / 2, 0, landing, () => 0, stone),
@@ -87,11 +98,17 @@ export function frontage(input: FrontageInput): AssetBuild {
         slab(ground, -width / 2, width / 2, y0, y0 + tread, () => -i * (drop / steps), stone),
       );
     }
-    start = landing + (steps - 1) * tread;
   }
 
   if (forecourt) {
-    b.add('paving', pave(ground, -left, right, start, length, { color: paving }));
+    // Yards are cast in big concrete bays, offices in broad granite slabs.
+    const size = yard ? 4.5 : office ? 1.4 : 1;
+    b.add('paving', pave(ground, -left, right, start, length, { color: paving }, size));
+    // Beside the steps, down at the ground.
+    if (start > 0) {
+      b.add('paving', pave(ground, -left, -width / 2, 0, start, { color: paving }, size));
+      b.add('paving', pave(ground, width / 2, right, 0, start, { color: paving }, size));
+    }
   } else if (start < length) {
     b.add('paving', pave(ground, -pathWidth / 2, pathWidth / 2, start, length, { color: paving }));
     // A darker edging either side of the path.
@@ -116,7 +133,9 @@ export function frontage(input: FrontageInput): AssetBuild {
       break;
     case 'tenement':
     case 'midrise':
-      if (forecourt) {
+      if (office) {
+        dressOffice(frame, input);
+      } else if (forecourt) {
         dressForecourt(frame, input);
       } else {
         dressGarden(frame, input, pathWidth, start);
@@ -133,12 +152,86 @@ export function frontage(input: FrontageInput): AssetBuild {
       dressYard(frame, input);
       break;
   }
-  return b.build();
+  return leaned(b.build(), input, width / 2);
+}
+
+/**
+ * A build with z raised by the cross slope × x, so it lies on ground that
+ * slopes across the frame. Within `level` of the door's line the lean comes
+ * in from none at the door to full at the pavement, keeping the landing
+ * level. Verticals stay vertical.
+ */
+function leaned(build: AssetBuild, input: FrontageInput, level: number): AssetBuild {
+  const { length } = input;
+  if (input.cross.every((c) => c === 0) || length <= 0) {
+    return build;
+  }
+  const cross = sampled(input.cross, length);
+  const clamp = (v: number): number => Math.min(1, Math.max(0, v));
+  const lift = (x: number, y: number): number =>
+    cross(y) * x * Math.max(clamp(y / length), clamp((Math.abs(x) - level) / 2));
+  for (const mesh of build.parts.values()) {
+    const p = mesh.positions;
+    for (let i = 0; i < p.length; i += 3) {
+      p[i + 2] = (p[i + 2] ?? 0) + lift(p[i] ?? 0, p[i + 1] ?? 0);
+    }
+  }
+  return {
+    parts: build.parts,
+    lights: build.lights.map((l) => ({
+      ...l,
+      position: [l.position[0], l.position[1], l.position[2] + lift(l.position[0], l.position[1])],
+    })),
+  };
+}
+
+/** The door's steps: a landing at floor level, then `steps` risers down to the ground at `foot`. */
+export interface FrontageFlight {
+  readonly landing: number;
+  readonly steps: number;
+  readonly tread: number;
+  /** Where the steps meet the ground, metres out from the door. */
+  readonly foot: number;
+}
+
+/** No frontage when the door is more steps than this above the ground. */
+const MOST_STEPS = 18;
+/** The shallowest and deepest treads the door's steps take. */
+const TREADS = [0.25, 0.32] as const;
+
+/**
+ * The steps down from the door to the ground, the flight running out until
+ * it meets the falling ground. None when the door is at the ground;
+ * undefined when the ground falls too fast for steps to reach it short of
+ * the pavement, and the frontage should not be built.
+ */
+export function frontageFlight(input: FrontageInput): FrontageFlight | undefined {
+  const ground = groundOf(input);
+  const { length } = input;
+  if (-ground(Math.min(1.2, length)) <= 0.08) {
+    return { landing: 0, steps: 0, tread: 0, foot: 0 };
+  }
+  const landing = Math.min(1.1, length * 0.3);
+  for (let foot = landing; foot <= length - 0.3; foot += 0.05) {
+    const steps = Math.max(1, Math.ceil(-ground(foot) / RISE));
+    if (steps > MOST_STEPS) {
+      return undefined;
+    }
+    if (landing + (steps - 1) * TREADS[0] <= foot) {
+      const tread = steps > 1 ? Math.min(TREADS[1], (foot - landing) / (steps - 1)) : 0;
+      return { landing, steps, tread, foot: landing + (steps - 1) * tread };
+    }
+  }
+  return undefined;
 }
 
 /** The ground's height at y metres out, from the samples. */
 function groundOf(input: FrontageInput): (y: number) => number {
-  const { ground, length } = input;
+  return sampled(input.ground, input.length);
+}
+
+/** A value sampled every FRONTAGE_STEP metres out to `length`, between the samples. */
+function sampled(ground: readonly number[], length: number): (y: number) => number {
   return (y: number): number => {
     const t = Math.min(Math.max(y, 0), length) / FRONTAGE_STEP;
     const i = Math.min(Math.floor(t), ground.length - 2);
@@ -189,6 +282,7 @@ function slab(
   top: (y: number) => number,
   paint: Paint,
   mesh = new MeshData(),
+  size = 1,
 ): MeshData {
   if (y1 - y0 < 1e-3 || x1 - x0 < 1e-3) {
     return mesh;
@@ -201,10 +295,10 @@ function slab(
     const za = top(a);
     const zc = top(c);
     mesh.quad([x0, a, za], [x1, a, za], [x1, c, zc], [x0, c, zc], paint, [
-      [x0, a],
-      [x1, a],
-      [x1, c],
-      [x0, c],
+      [x0 / size, a / size],
+      [x1 / size, a / size],
+      [x1 / size, c / size],
+      [x0 / size, c / size],
     ]);
     mesh.quad([x0, c, low(c)], [x0, a, low(a)], [x0, a, za], [x0, c, zc], paint);
     mesh.quad([x1, a, low(a)], [x1, c, low(c)], [x1, c, zc], [x1, a, za], paint);
@@ -216,7 +310,10 @@ function slab(
   return mesh;
 }
 
-/** Paving over the ground from x0 to x1, y0 to y1: one slab, its flags drawn by the paving shader. */
+/**
+ * Paving over the ground from x0 to x1, y0 to y1: one slab, its flags drawn
+ * by the paving shader, `size` times their usual size.
+ */
 function pave(
   ground: (y: number) => number,
   x0: number,
@@ -224,8 +321,9 @@ function pave(
   y0: number,
   y1: number,
   paint: Paint,
+  size = 1,
 ): MeshData {
-  return slab(ground, x0, x1, y0, y1, (y) => ground(y) + LIFT, paint);
+  return slab(ground, x0, x1, y0, y1, (y) => ground(y) + LIFT, paint, new MeshData(), size);
 }
 
 /** Places things on the ground in the door's frame. */
@@ -408,6 +506,120 @@ class Dresser {
         );
       }
     }
+  }
+
+  /** A painted mark on the paving from x0 to x1, y0 to y1: one quad per straight run of ground. */
+  mark(x0: number, x1: number, y0: number, y1: number, paint: Paint): void {
+    if (!shows(Math.min(x1 - x0, y1 - y0) * 4)) {
+      return;
+    }
+    const ys = breaks(this.ground, y0, y1);
+    const mesh = new MeshData();
+    for (let i = 0; i + 1 < ys.length; i++) {
+      const a = ys[i] ?? y0;
+      const c = ys[i + 1] ?? y1;
+      const za = this.ground(a) + LIFT + 0.01;
+      const zc = this.ground(c) + LIFT + 0.01;
+      mesh.quad([x0, a, za], [x1, a, za], [x1, c, zc], [x0, c, zc], paint);
+    }
+    this.b.add('paint', mesh);
+  }
+
+  /** A run of fence across the frame at y from x0 to x1: posts, rails, a mesh panel. */
+  fence(x0: number, x1: number, y: number, h: number): void {
+    const span = x1 - x0;
+    if (span < 0.5) {
+      return;
+    }
+    const metal: Paint = { color: srgb(0x2a2d31) };
+    const mid = (x0 + x1) / 2;
+    const z = this.ground(y);
+    if (showsLine(0.06)) {
+      const posts = Math.max(1, Math.round(span / 2.5));
+      for (let i = 0; i <= posts; i++) {
+        this.box('metal', x0 + (span * i) / posts, y, 0.07, 0.07, h, metal);
+      }
+      this.b.add('metal', box(span, 0.05, 0.05, metal), place(mid, y, z + h - 0.05));
+    }
+    // The wire mesh reads as a haze from the street: one flat sheet, as an
+    // edge seen side on would catch the light like glass.
+    const top = z + h - 0.08;
+    const bottom = z + 0.02;
+    const sheet = new MeshData();
+    sheet.quad([x0, y, bottom], [x1, y, bottom], [x1, y, top], [x0, y, top], {
+      color: srgb(0x5a6068),
+    });
+    this.b.add('clear', sheet);
+  }
+
+  /** A lit sign on two legs, its face to the street. */
+  sign(x: number, y: number, w: number, h: number, up: number, color: Vec3): void {
+    const legs: Paint = { color: srgb(HEX.metal) };
+    for (const dx of [-w / 2 + 0.15, w / 2 - 0.15]) {
+      this.box('metal', x + dx, y, 0.1, 0.1, up + h, legs);
+    }
+    const z = this.ground(y);
+    this.b.add('metal', box(w + 0.1, 0.22, h + 0.1, legs), place(x, y, z + up - 0.05));
+    if (showsGlow(w, 0.1)) {
+      this.b.add(
+        'sign',
+        box(w, 0.24, h, signPaint(color, h * 0.4, this.random.seed())),
+        place(x, y, z + up),
+      );
+    }
+  }
+
+  /** A tall pole with a floodlight leaning out over the yard. */
+  floodlight(x: number, y: number, height: number, sodium: boolean): void {
+    const metal: Paint = { color: srgb(HEX.metal) };
+    if (showsLine(0.14)) {
+      this.box('metal', x, y, 0.14, 0.14, height, metal);
+    }
+    const z = this.ground(y) + height;
+    this.b.add('metal', box(0.7, 0.4, 0.2, metal), place(x, y - 0.2, z));
+    if (showsGlow(0.6, 0.1)) {
+      this.b.add(
+        'glow',
+        box(0.74, 0.44, 0.1, { color: light(sodium ? HEX.sodium : HEX.led, 3) }),
+        place(x, y - 0.2, z - 0.1),
+      );
+    }
+  }
+
+  /** A stack of pallets, some with a load wrapped on top. */
+  pallets(x: number, y: number): void {
+    const wood: Paint = { color: srgb(0x4a3a26) };
+    const count = this.random.int(1, 4);
+    this.box('stone', x, y, 1.2, 1.0, 0.15 * count, wood);
+    if (this.random.chance(0.5)) {
+      const load: Paint = { color: srgb(this.random.pick([0x2a3a4a, 0x6a6a64, 0x3a2a1a])) };
+      const z = this.ground(y) + 0.15 * count;
+      this.b.add('paint', box(1.1, 0.9, this.random.range(0.5, 1), load), place(x, y, z));
+    }
+  }
+
+  /** A builder's skip, open at the top. */
+  skip(x: number, y: number): void {
+    if (!shows(1)) {
+      return;
+    }
+    const color = srgb(this.random.pick([0x7a5a10, 0x1f3a2a, 0x4a1a14]));
+    const z = this.ground(y);
+    this.b.add(
+      'paint',
+      lathe(
+        [
+          [0.8, 0],
+          [1.45, 1.1],
+          [1.2, 1.1],
+          [0.6, 0.15],
+          [0, 0.15],
+        ],
+        { color },
+        4,
+      ),
+      place(x, y, z, Math.PI / 4).multiply(place(0, 0, 0).makeScale(1.3, 0.75, 1)),
+    );
   }
 
   /** A slatted bench facing along +x or -x. */
@@ -610,16 +822,143 @@ function dressPlaza(d: Dresser, input: FrontageInput): void {
   }
 }
 
-/** A shed's yard: concrete to the road, striped bollards at its corners. */
+/**
+ * A shed's yard: concrete bays to the road, the gate open in a mesh fence
+ * along the pavement, bays painted for vans and a hatched loading box at the
+ * door, a lit company sign, a floodlight, pallets and a skip.
+ */
 function dressYard(d: Dresser, input: FrontageInput): void {
+  const { random } = d;
   const { length } = input;
   const [left, right] = input.room;
   if (length < 2) {
     return;
   }
   const yellow: Paint = { color: srgb(0x8a6a12) };
-  for (const x of [-left + 0.3, right - 0.3]) {
-    d.box('paint', x, length - 0.4, 0.22, 0.22, 1.0, yellow);
+  const white: Paint = { color: srgb(0xc8c8c0) };
+  const gate = Math.min(left + right - 1, random.range(6, 9));
+  const gateX = Math.max(-left + gate / 2, Math.min(right - gate / 2, 0));
+  const fenceY = length - 0.6;
+  // Fence along the pavement, open at the gate.
+  if (length > 3) {
+    d.fence(-left, gateX - gate / 2, fenceY, 2.2);
+    d.fence(gateX + gate / 2, right, fenceY, 2.2);
+    for (const x of [gateX - gate / 2, gateX + gate / 2]) {
+      d.box('paint', x, fenceY, 0.22, 0.22, 1.1, yellow);
+    }
+  } else {
+    for (const x of [-left + 0.3, right - 0.3]) {
+      d.box('paint', x, length - 0.4, 0.22, 0.22, 1.0, yellow);
+    }
+  }
+  // The loading box in front of the door: an outline and hatching.
+  const boxW = Math.min(5, left + right - 1);
+  const boxD = Math.min(4, length - 1.5);
+  if (boxD > 1.5) {
+    const t = 0.12;
+    d.mark(-boxW / 2, boxW / 2, 0.3, 0.3 + t, yellow);
+    d.mark(-boxW / 2, boxW / 2, 0.3 + boxD - t, 0.3 + boxD, yellow);
+    d.mark(-boxW / 2, -boxW / 2 + t, 0.3, 0.3 + boxD, yellow);
+    d.mark(boxW / 2 - t, boxW / 2, 0.3, 0.3 + boxD, yellow);
+    for (let x = -boxW / 2 + 0.8; x < boxW / 2 - 0.4; x += 0.8) {
+      d.mark(x - t / 2, x + t / 2, 0.5, 0.1 + boxD, yellow);
+    }
+  }
+  // Bays for vans along the wall, either side of the loading box.
+  if (length > 6) {
+    for (const side of [-1, 1] as const) {
+      const room = side < 0 ? left : right;
+      for (let x = boxW / 2 + 1; x + 2.8 < room; x += 2.8) {
+        d.mark(side * x - 0.06, side * x + 0.06, 0.3, 5.3, white);
+      }
+    }
+  }
+  // Pallets and a skip against the wall, on the side away from the bays.
+  const side = random.chance(0.5) ? -1 : 1;
+  const room = side < 0 ? left : right;
+  if (room > boxW / 2 + 3 && length > 4) {
+    const stacks = random.int(1, 3);
+    for (let i = 0; i < stacks; i++) {
+      d.pallets(side * (room - 1 - i * 1.4), 0.8);
+    }
+    if (random.chance(0.5) && room > boxW / 2 + 7) {
+      d.skip(side * (room - 6), 1.6);
+    }
+  }
+  // The company sign by the gate, and a floodlight over the yard.
+  if (length > 4) {
+    const signColor = light(random.pick([0xff9a3c, 0x24e1ff, 0xff3355, 0xb4ff2b]), 2);
+    const sx = gateX + (gate / 2 + 2) * (gateX > 0 ? -1 : 1);
+    if (Math.abs(sx) < Math.max(left, right) - 1.5) {
+      d.sign(sx, fenceY - 1, 2.6, 0.9, 1.4, signColor);
+    }
+  }
+  if (length > 6) {
+    d.floodlight(-side * (room - 0.5), 0.6, 6, random.chance(0.6));
+  }
+}
+
+/**
+ * An office forecourt: granite to the road, a lit name stone by the way in,
+ * uplights in the paving either side of it, planters with trees along the
+ * pavement, a bike rack and a bench.
+ */
+function dressOffice(d: Dresser, input: FrontageInput): void {
+  const { random } = d;
+  const { length } = input;
+  const [left, right] = input.room;
+  if (length < 2.5) {
+    return;
+  }
+  const way = 1.6;
+  // Uplights either side of the way in.
+  if (showsGlow(0.15, 0.1)) {
+    for (let y = 1.5; y < length - 0.8; y += 2.5) {
+      for (const x of [-way, way]) {
+        d.b.add(
+          'glow',
+          box(0.18, 0.18, 0.03, { color: light(HEX.led, 2) }),
+          place(x, y, d.ground(y) + LIFT),
+        );
+      }
+    }
+  }
+  // The name stone, to one side near the pavement.
+  const side = random.chance(0.5) ? -1 : 1;
+  const room = side < 0 ? left : right;
+  const stoneY = length - 1.2;
+  if (room > way + 3) {
+    const x = side * (way + 1.8);
+    d.box('stone', x, stoneY, 2.4, 0.5, 1.1, { color: srgb(0x2a2b2e) });
+    if (showsGlow(2, 0.1)) {
+      const color = light(random.pick([HEX.led, 0x24e1ff, 0xffd08a]), 1.8);
+      d.b.add(
+        'sign',
+        box(1.9, 0.04, 0.35, signPaint(color, 0.22, random.seed())),
+        place(x, stoneY + 0.26, d.ground(stoneY) + 0.55),
+      );
+    }
+  }
+  // Planters along the pavement, clear of the way in and the stone.
+  if (length > 4) {
+    for (const s of [-1, 1] as const) {
+      const r = s < 0 ? left : right;
+      for (let x = way + (s === side ? 5 : 2); x < r - 1; x += 4.5) {
+        d.planter(s * x, length - 1.1, 1.2, length > 6 && random.chance(0.7));
+      }
+    }
+  }
+  // A bike rack by the wall on the other side.
+  const other = -side;
+  const otherRoom = other < 0 ? left : right;
+  if (otherRoom > way + 3.5 && showsLine(0.05)) {
+    const metal: Paint = { color: srgb(0x5a5c60) };
+    for (let i = 0; i < 4; i++) {
+      d.box('metal', other * (way + 1.2 + i * 0.7), 1.2, 0.05, 0.7, 0.75, metal);
+    }
+  }
+  if (length > 5 && room > way + 4 && random.chance(0.6)) {
+    d.bench(side * (way + 1.8), Math.max(2, stoneY - 2), true);
   }
 }
 
@@ -662,7 +1001,7 @@ function entrance(b: AssetBuilder, skew: number, random: Random): void {
 export function sampleFrontage(seed: number, style?: FrontageStyle): FrontageInput {
   const random = new Random(seed + 7919);
   const chosen = style ?? random.pick(FRONTAGE_STYLES);
-  const length = random.range(4, 14);
+  const length = random.range(chosen === 'shed' ? 7 : 4, 14);
   const width = { house: 11, tenement: 14, midrise: 22, tower: 30, shed: 26 }[chosen];
   const drop = chosen === 'house' && random.chance(0.5) ? random.range(0.3, 0.7) : 0;
   const ground: number[] = [];
@@ -681,5 +1020,12 @@ export function sampleFrontage(seed: number, style?: FrontageStyle): FrontageInp
     room: [width / 2 - 0.25, width / 2 - 0.25],
     skew: 0,
     retail: chosen !== 'house' && random.chance(0.5),
+    use:
+      chosen === 'shed'
+        ? 'industry'
+        : chosen === 'tower' || (chosen === 'midrise' && random.chance(0.5))
+          ? 'office'
+          : 'homes',
+    cross: [0],
   };
 }

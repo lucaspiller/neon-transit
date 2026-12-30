@@ -102,15 +102,15 @@ This is the tuning step, done last because it depends on steps 3 to 5. Three lev
 
 - **Parking.** It's the thing that keeps people's cars at home when they go into town, and it has the right shape: cheap for a suburb-to-suburb trip, where transit is weak, and dear into the centre, where your lines go. The penalty starts sooner than 60% full and gets steeper, and dense districts get paid parking, charged in credits and turned into seconds at the same rate as fares (`SECONDS_PER_CREDIT`). A driver who finds no space should pay for the search too, since today their car just vanishes on arrival.
 - **Running costs.** Fuel by distance, in credits. A bus trip pays a fare; a car trip pays nothing but its flat 360 s. Long car trips get dearer, and those are the trips transit does well.
-- **Car ownership.** Each person has a car or doesn't, set when the city is made, by how dense their home area is. Starting points are about 35% with a car in the old core, 55% in inner districts and 75 to 80% further out, about 60% across the city. People without one choose between walking and transit.
+- **Who can drive.** Each person can drive or can't, set when the city is made, by how dense their home area is. Starting points are about 35% who can drive in the old core, 55% in inner districts and 75 to 80% further out, about 60% across the city. People who can't choose between walking and transit.
 
-Ownership is also the dial for how bad the jams get. If 60% calms them too much, it goes up to 70 or 75%. The rates above come from European cities, where 30 to 60% of households have no car, but the target table decides the final numbers.
+This is also the dial for how bad the jams get. If 60% calms them too much, it goes up to 70 or 75%. The rates above come from European cities, where 30 to 60% of households have no car, but the target table decides the final numbers.
 
-Ownership gives the first line something to do from day 1: people without a car are walking 1 to 2 km, a line beats that easily, and the player can see where they walk and put a line there. They aren't forced to ride, though. A poor line still loses to walking for anything under about 1 km.
+It gives the first line something to do from day 1: people without a car are walking 1 to 2 km, a line beats that easily, and the player can see where they walk and put a line there. They aren't forced to ride, though. A poor line still loses to walking for anything under about 1 km.
 
-`docs/plan.md` says cars are "simplified so they produce traffic and parking pressure without an ownership model". That line changes to describe this: one flag per person, no shared household cars. Saves from before it get the flag from the city seed when they load, so a loaded game is the same every time.
+Cars still don't belong to anyone, as `docs/plan.md` has it: nobody has to go and find their own car before setting off, and a driver takes whichever car is nearby as today. The flag only says whether someone drives at all. Saves from before it get the flag from the city seed when they load, so a loaded game is the same every time.
 
-## Not in this plan
+## Possible future plans
 
 - **Bus lanes and signal priority.** Later. Buses can win without them, and the router seeing the jam (step 4) is enough for now.
 - **Planning trips from measured bus times.** With step 4, ride times come from the same honest drive times, and a line that runs badly because of the player's choices should strand people. That's the game telling them.

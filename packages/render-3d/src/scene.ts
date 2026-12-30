@@ -236,7 +236,13 @@ export async function createCityScene(
   owned.push(lightTexture);
   const lightMapMs = Math.round(performance.now() - lightStarted);
   // What the wet roads reflect: lamp heads and signs, binned by cell.
-  wet.setSources([...lampSources(lamps), ...signReflections(signSources(tileLights), (x, y) => heightAt(city, x, y))], city.size);
+  wet.setSources(
+    [
+      ...lampSources(lamps),
+      ...signReflections(signSources(tileLights), (x, y) => heightAt(city, x, y)),
+    ],
+    city.size,
+  );
   owned.push(wet);
 
   const stats: CitySceneStats = {

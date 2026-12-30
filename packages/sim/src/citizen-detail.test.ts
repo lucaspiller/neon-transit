@@ -8,6 +8,7 @@ import { boardCost } from './transit.ts';
 import {
   BOARD_PENALTY,
   CAR_FIXED_COST,
+  MAX_CHANGE_DISTANCE,
   RHYTHM,
   SECONDS_PER_CREDIT,
   WAIT_WEIGHT,
@@ -81,11 +82,18 @@ describe('journey breakdown', () => {
           expect(parts.bus.fixed).toBeCloseTo(n * BOARD_PENALTY, 6);
           expect(parts.bus.fare).toBeCloseTo(n * 2 * SECONDS_PER_CREDIT, 6);
           expect(parts.bus.moving).toBeGreaterThan(0);
-          // Each ride is on the line, from where the last one got off.
+          // Each ride is on the line, from where the last one got off or a stop a short walk away.
+          const stops = sim.output().transit.stops;
+          const at = (id: number | undefined) => stops.find((s) => s.id === id);
           for (let k = 0; k < n; k++) {
             expect(parts.rides[k]?.line).toBe(0);
             if (k > 0) {
-              expect(parts.rides[k]?.from).toBe(parts.rides[k - 1]?.to);
+              const a = at(parts.rides[k]?.from);
+              const b = at(parts.rides[k - 1]?.to);
+              expect(a !== undefined && b !== undefined).toBe(true);
+              expect(
+                Math.hypot((a?.x ?? 0) - (b?.x ?? 0), (a?.y ?? 0) - (b?.y ?? 0)),
+              ).toBeLessThanOrEqual(MAX_CHANGE_DISTANCE);
             }
           }
         }

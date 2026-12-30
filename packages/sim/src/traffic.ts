@@ -901,6 +901,11 @@ export class Traffic {
         } else if (canStop && this.mustYield(s, d, next)) {
           stopAt = gate;
           why = Held.giveWay;
+          if (firm && dist < STOP_SNAP + 0.5) {
+            // Still its turn at the crossings while it gives way, or the next walker steps out meanwhile.
+            x.drive(d ^ 1);
+            x.drive(next);
+          }
         } else {
           go = true;
           if (enter >= 0) {

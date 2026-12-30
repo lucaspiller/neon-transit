@@ -1,100 +1,140 @@
-import { overlaps, simple, stations } from './math.ts';
+import type { Surface } from './geometry.ts';
 import type { Curve, Point, Station } from './math.ts';
+import type { RoadType } from './network.ts';
 import { spacingMemo } from './spacing.ts';
 import type { SpacingMemo } from './spacing.ts';
 
 /**
- * Results kept between layouts of much the same network, as a generated city lays itself out
- * again after each round of fixes: curve samples by curve, and the self-crossing and overlap
- * tests by polygon, and the spacing check's search by road. Polygons are matched point for
- * point, so a result is only reused for an identical shape. Everything handed out is shared
- * between layouts and must not be changed.
+ * What layout found for one road's curve and type: its samples, the direction it leaves each
+ * end in, and the rules it breaks on its own.
+ */
+export interface Shape {
+  serial: number;
+  hash: number;
+  curve: Curve;
+  type: RoadType;
+  samples: Station[];
+  length: number;
+  dirs: readonly [Point, Point];
+  /** The curve handle sits on its endpoint, at the start and at the end. */
+  handles: readonly [boolean, boolean];
+  /** A wide road curving tighter than its bend radius. */
+  wide: boolean;
+  /** Too tight a bend for the road's width. */
+  tight: boolean;
+}
+
+/** One corner of a junction: from arm a to arm b, by their places at the node. */
+export interface CornerPlan {
+  a: number;
+  b: number;
+  from: number;
+  to: number;
+  handle: number;
+  outerHandle: number;
+}
+
+/**
+ * What layout found at a node from the roads that meet there, in the order they arrive (road
+ * order, a road's start before its end). Arms are counted by that place, not by road id, so a
+ * plan holds however the roads are numbered.
+ */
+export interface NodePlan {
+  serial: number;
+  hash: number;
+  /** Each arm's shape serial and whether the road starts here. */
+  key: number[];
+  /** How far each arm is trimmed back from the node, before a short street shares it out. */
+  trims: number[];
+  junction: boolean[];
+  /** The arm each one carries on into, or -1. */
+  partner: number[];
+  bend?: { a: number; b: number; type: RoadType; handle: number };
+  corners?: CornerPlan[];
+  /** The arms in corner order. */
+  ring?: number[];
+  /** Three or more arms: a junction rather than a transition. */
+  many: boolean;
+  problems: { message: string; roads: number[] }[];
+}
+
+/** A road's street: its rows and sweep, for its shape and what its two ends ask of it. */
+export interface StreetPiece {
+  round: number;
+  shape: Shape;
+  trimA: number;
+  trimB: number;
+  flags: number;
+  /** The trims after sharing out a street too short for both. */
+  trims: readonly [number, number];
+  rows: Station[];
+  surface: Surface;
+  clearance: string | undefined;
+}
+
+/** The surface at a node: a bend, a transition or a junction, for its plan and its arms' trims. */
+export interface NodePiece {
+  round: number;
+  plan: NodePlan;
+  trims: number[];
+  surface: Surface;
+  corners: Point[][];
+  rows: Station[];
+  curve: Curve | undefined;
+  /** Where each end meets its road, along that road. */
+  seams: readonly [number, number];
+  tight: boolean;
+}
+
+/** A surface tested for overlaps: its box, the grid cells it is filed under, what it overlaps. */
+export interface Piece {
+  pavement: Point[];
+  box: readonly [number, number, number, number];
+  folds: boolean;
+  index: number;
+  round: number;
+  stamp: number;
+  /** The surfaces this one overlaps. */
+  touching: Piece[];
+}
+
+/**
+ * What one layout found, kept for the next layout of much the same network: a generated city
+ * laid out again after each round of fixes, or the editor's network as a node is dragged. Each
+ * road, node and surface is matched by what it is made from, not by its id, so roads added,
+ * removed or renumbered only cost the work round them. Only what the last layout used is kept.
+ * Everything handed out is shared between layouts and must not be changed.
  */
 export interface LayoutMemo {
-  stations(curve: Curve, step: number): Station[];
-  /** A number standing for the polygon's shape: equal shapes get the same number. */
-  id(poly: Point[]): number;
-  simple(id: number): boolean;
-  overlaps(a: number, b: number): boolean;
+  round: number;
+  shapes: Map<number, Shape[]>;
+  plans: Map<number, NodePlan[]>;
+  streets: Map<Shape, StreetPiece[]>;
+  nodes: Map<NodePlan, NodePiece[]>;
+  /** The surfaces of the last layout by pavement, and those by grid cell. */
+  pieces: Map<Point[], Piece>;
+  grid: Map<number, Piece[]>;
   /** What the spacing check found beside each road shape. */
   readonly spacing: SpacingMemo;
 }
 
 export function layoutMemo(): LayoutMemo {
-  const samples = new Map<number, { curve: readonly Point[]; step: number; rows: Station[] }[]>();
-  const buckets = new Map<number, number[]>();
-  const polys: Point[][] = [];
-  const simpleOf: (boolean | undefined)[] = [];
-  const pairs = new Map<number, boolean>();
-  const bits = new Float64Array(1);
-  const words = new Uint32Array(bits.buffer);
-  const hash = (poly: readonly Point[]): number => {
-    let h = 0x811c9dc5 ^ poly.length;
-    for (const { x, y } of poly) {
-      bits[0] = x;
-      h = Math.imul(h ^ (words[0] ?? 0), 0x01000193);
-      h = Math.imul(h ^ (words[1] ?? 0), 0x01000193);
-      bits[0] = y;
-      h = Math.imul(h ^ (words[0] ?? 0), 0x01000193);
-      h = Math.imul(h ^ (words[1] ?? 0), 0x01000193);
-    }
-    return h;
-  };
-  const same = (a: readonly Point[], b: readonly Point[]): boolean => {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      const p = a[i];
-      const q = b[i];
-      if (p === undefined || q === undefined || !Object.is(p.x, q.x) || !Object.is(p.y, q.y)) {
-        return false;
-      }
-    }
-    return true;
-  };
-  const shape = (id: number): Point[] => polys[id] ?? [];
   return {
+    round: 0,
+    shapes: new Map(),
+    plans: new Map(),
+    streets: new Map(),
+    nodes: new Map(),
+    pieces: new Map(),
+    grid: new Map(),
     spacing: spacingMemo(),
-    stations(curve, step) {
-      bits[0] = step;
-      const h = Math.imul(hash(curve) ^ (words[0] ?? 0), 0x01000193) ^ (words[1] ?? 0);
-      const bucket = samples.get(h);
-      for (const known of bucket ?? []) {
-        if (Object.is(known.step, step) && same(known.curve, curve)) return known.rows;
-      }
-      const rows = stations(curve, step);
-      const entry = { curve: curve.map(({ x, y }) => ({ x, y })), step, rows };
-      if (bucket === undefined) samples.set(h, [entry]);
-      else bucket.push(entry);
-      return rows;
-    },
-    id(poly) {
-      const h = hash(poly);
-      const bucket = buckets.get(h);
-      for (const id of bucket ?? []) {
-        if (same(shape(id), poly)) return id;
-      }
-      const id = polys.length;
-      polys.push(poly);
-      if (bucket === undefined) buckets.set(h, [id]);
-      else bucket.push(id);
-      return id;
-    },
-    simple(id) {
-      let result = simpleOf[id];
-      if (result === undefined) {
-        result = simple(shape(id));
-        simpleOf[id] = result;
-      }
-      return result;
-    },
-    overlaps(a, b) {
-      const key = a * 2 ** 26 + b;
-      let result = pairs.get(key);
-      if (result === undefined) {
-        result = overlaps(shape(a), shape(b));
-        pairs.set(key, result);
-      }
-      return result;
-    },
   };
 }
+
+const bits = new Float64Array(1);
+const words = new Uint32Array(bits.buffer);
+/** Folds a number into a hash, bit for bit. */
+export const mixHash = (h: number, v: number): number => {
+  bits[0] = v;
+  return Math.imul(Math.imul(h ^ (words[0] ?? 0), 0x01000193) ^ (words[1] ?? 0), 0x01000193);
+};

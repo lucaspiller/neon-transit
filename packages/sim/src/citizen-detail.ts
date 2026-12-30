@@ -43,6 +43,8 @@ export interface CitizenDetail {
   readonly bus: number;
   /** Walking to a stop, not to the destination. */
   readonly toStop: boolean;
+  /** Whether they can drive; if not they walk or take transit. */
+  readonly drives: boolean;
   /** Their job's day: when they arrive and when they leave, game hours; null with no job. */
   readonly hours: { readonly start: Window; readonly end: Window } | null;
   /** Today's day number (from 0) and the last day each part of the day was decided. */
@@ -87,10 +89,14 @@ export function citizenDetail(
     alight: ctz.alight[c] ?? -1,
     bus: ctz.bus[c] ?? -1,
     toStop: (flags & CitizenFlag.toStop) !== 0,
+    drives: ctz.drives[c] === 1,
     hours: work < 0 ? null : shiftWindows(ctz.job[c] ?? 0, ctz.shift[c] ?? 0),
     today: Math.floor(tick / TICKS_PER_DAY),
     errandDay: ctz.errandDay[c] ?? -1,
     nightDay: ctz.nightDay[c] ?? -1,
-    journey: lot === dest ? null : journeyBreakdown(routes, zones, lot, dest, walkCost),
+    journey:
+      lot === dest
+        ? null
+        : journeyBreakdown(routes, zones, lot, dest, walkCost, ctz.drives[c] === 1),
   };
 }

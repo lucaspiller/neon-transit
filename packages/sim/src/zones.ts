@@ -51,6 +51,8 @@ export class Zones {
   readonly kerbEdges: readonly Int32Array[];
   /** Per zone: lots of each use with their capacity, for picking destinations. */
   readonly uses: Readonly<Record<LandUse, ZoneUse>>;
+  /** Per zone: its lots' mean density, 0 (village) to 1 (old core); sets paid parking. */
+  readonly density: Float32Array;
   /** Per zone: the nearest shops for daily goods. */
   readonly nearestShops: readonly Int32Array[];
 
@@ -109,6 +111,12 @@ export class Zones {
       meanX[z] = (meanX[z] ?? 0) + (this.lotX[l] ?? 0);
       meanY[z] = (meanY[z] ?? 0) + (this.lotY[l] ?? 0);
       lotsIn[z] = (lotsIn[z] ?? 0) + 1;
+    }
+    this.density = new Float32Array(zones);
+    for (let l = 0; l < lotCount; l++) {
+      const z = this.lotZone[l] ?? 0;
+      this.density[z] =
+        (this.density[z] ?? 0) + (city.lots.density[l] ?? 0) / Math.max(lotsIn[z] ?? 0, 1);
     }
     const finder = new NodeFinder(network, cols, cellOf);
     this.node = new Int32Array(zones);

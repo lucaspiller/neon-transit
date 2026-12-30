@@ -155,11 +155,14 @@ describe('journey costs', () => {
     expect(hard).toBeLessThan(easy - 0.3);
   });
 
-  test('the parking penalty starts once kerbs are mostly full', () => {
-    expect(parkingPenalty(5, 10)).toBe(0);
-    expect(parkingPenalty(8, 10)).toBeGreaterThan(0);
+  test('the parking penalty starts once kerbs are getting full, and searching for a space costs more', () => {
+    expect(parkingPenalty(3, 10)).toBe(0);
+    expect(parkingPenalty(5, 10)).toBeGreaterThan(0);
+    expect(parkingPenalty(8, 10)).toBeGreaterThan(parkingPenalty(5, 10));
     expect(parkingPenalty(10, 10)).toBe(PARKING_FULL_PENALTY);
     expect(parkingPenalty(0, 0)).toBe(PARKING_FULL_PENALTY);
+    expect(parkingPenalty(10, 10, 5)).toBeGreaterThan(PARKING_FULL_PENALTY);
+    expect(parkingPenalty(8, 10, 5)).toBe(parkingPenalty(8, 10));
   });
 
   test('closing a street sends drivers round it', () => {

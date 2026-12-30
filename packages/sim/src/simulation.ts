@@ -232,6 +232,12 @@ export interface SimOptions {
    * drive: for test maps, too small for a walk to put anyone off. Not saved.
    */
   readonly walkCost?: number | undefined;
+  /**
+   * Share of people who can drive, the same everywhere, instead of the share
+   * by home density (driveShareAt): for test maps. Only for a fresh
+   * simulation; each citizen's flag is saved.
+   */
+  readonly driveShare?: number | undefined;
 }
 
 const DEMAND_DECAY_EVERY = 25;
@@ -455,6 +461,7 @@ export class Simulation {
         this.zones,
         this.rng,
         options.population ?? DEFAULT_POPULATION,
+        options.driveShare,
       );
       this.parking = new Parking(this.network.lanes, this.lotDriveways());
       this.parking.fill(INITIAL_PARKED_SHARE);
@@ -1607,6 +1614,14 @@ export class Simulation {
               Math.exp(-(this.tickNow - left) / memory);
       driveTime[d] = Math.max(formula, seen, longest[d] ?? 0);
     }
+    // Drivers circling for a space (none free by the door), by the zone they're bound for.
+    const searching = new Int32Array(this.zones.count);
+    for (let c = 0; c < ctz.count; c++) {
+      if (ctz.phase[c] === Phase.drive && (ctz.aim[c] ?? 0) > 0) {
+        const z = this.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
+        searching[z] = (searching[z] ?? 0) + 1;
+      }
+    }
     const parkingPenaltyByZone = new Float32Array(this.zones.count);
     for (let z = 0; z < this.zones.count; z++) {
       let spaces = 0;
@@ -1615,7 +1630,7 @@ export class Simulation {
         spaces += this.parking.spacesOn[e] ?? 0;
         parked += this.parking.takenOn[e] ?? 0;
       }
-      parkingPenaltyByZone[z] = parkingPenalty(parked, spaces);
+      parkingPenaltyByZone[z] = parkingPenalty(parked, spaces, searching[z] ?? 0);
     }
     return { driveTime, parkingPenalty: parkingPenaltyByZone };
   }
@@ -1712,7 +1727,7 @@ export class Simulation {
       this.stats.walkTrips++;
     } else {
       const [, drive, bus] = modeShares(
-        journeyCosts(this.routes, zones, origin, dest, this.walkCost),
+        journeyCosts(this.routes, zones, origin, dest, this.walkCost, ctz.drives[c] === 1),
       );
       const pick = nextFloat(this.rng);
       ctz.mode[c] = pick < drive ? Mode.drive : pick < drive + bus ? Mode.bus : Mode.walk;

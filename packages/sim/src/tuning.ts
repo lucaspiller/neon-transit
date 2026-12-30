@@ -212,9 +212,40 @@ export const KERB_DENSITY_CUT = 0.75;
 /** Share of kerb spaces holding a car when a simulation starts. */
 export const INITIAL_PARKED_SHARE = 0.6;
 /** Parking penalty in seconds: 0 below this occupancy... */
-export const PARKING_FREE_BELOW = 0.6;
+export const PARKING_FREE_BELOW = 0.4;
 /** ...rising to this when the zone's kerbs are full or it has none. */
-export const PARKING_FULL_PENALTY = 420;
+export const PARKING_FULL_PENALTY = 600;
+/**
+ * Once a zone's kerbs are full, each driver circling for a space bound
+ * there adds this many seconds to its parking penalty per 10 spaces the
+ * zone has: the more already looking, the longer the search.
+ */
+export const PARKING_SEARCH_PENALTY = 120;
+/** Most the search adds on top of PARKING_FULL_PENALTY, seconds. */
+export const PARKING_SEARCH_MAX = 600;
+/**
+ * Paid parking: a zone whose lots average this density or more charges
+ * for a space (see Zones.density), rising to PARKING_FEE credits at
+ * density 1. Turned into seconds with SECONDS_PER_CREDIT, like fares.
+ */
+export const PAID_PARKING_FROM = 0.5;
+export const PARKING_FEE = 8;
+/** Fuel and wear for a car, credits per km driven (straight line × DRIVE_DETOUR). */
+export const FUEL_PER_KM = 1;
+/** Driven distance over straight-line distance between zones. */
+export const DRIVE_DETOUR = 1.3;
+
+// --- Who can drive ---
+
+/**
+ * Share of people who can drive, by their home lot's density: CAN_DRIVE_SPARSE
+ * at CAN_DRIVE_SPARSE_BELOW or less, CAN_DRIVE_DENSE at CAN_DRIVE_DENSE_ABOVE
+ * or more, straight between. The rest walk or take transit.
+ */
+export const CAN_DRIVE_SPARSE = 0.78;
+export const CAN_DRIVE_SPARSE_BELOW = 0.35;
+export const CAN_DRIVE_DENSE = 0.35;
+export const CAN_DRIVE_DENSE_ABOVE = 0.9;
 
 // --- Choosing ---
 

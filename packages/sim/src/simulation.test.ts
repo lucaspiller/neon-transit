@@ -1,9 +1,11 @@
 import { TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import type { StampedCommand } from './commands.ts';
+import { driveShareAt, Mode } from './citizens.ts';
 import { decodeSave, encodeSave, SAVE_VERSION } from './save.ts';
 import { AgentKind, Simulation } from './simulation.ts';
 import { TEST_MAP_POPULATION, TEST_MAPS } from './test-maps.ts';
+import { CAN_DRIVE_DENSE, CAN_DRIVE_SPARSE } from './tuning.ts';
 
 const city = TEST_MAPS.grid();
 const population = TEST_MAP_POPULATION;
@@ -166,5 +168,66 @@ describe('saves', () => {
     expect(loaded.snapshot().citizens.edgeTick.every((tick) => tick === snapshot.tick)).toBe(true);
     expect(loaded.snapshot().driveLeft?.every((tick) => tick === -1)).toBe(true);
     loaded.runUntil(end);
+  });
+
+  test('say who can drive, and give saves from before version 14 the same as a new city', () => {
+    const corridor = TEST_MAPS.corridor();
+    const sim = new Simulation(corridor, undefined, { population: 3000 });
+    const snapshot = sim.snapshot();
+    const { drives: flags, ...citizens } = snapshot.citizens;
+    expect(flags.some((d) => d === 0) && flags.some((d) => d === 1)).toBe(true);
+    const text = encodeSave({
+      city: corridor,
+      sim: { ...snapshot, citizens } as unknown as typeof snapshot,
+    }).replace(`"version":${String(SAVE_VERSION)}`, '"version":13');
+    const loaded = new Simulation(corridor, decodeSave(text).sim);
+    expect(loaded.snapshot().citizens.drives).toEqual(flags);
+    expect(loaded.hash()).toBe(sim.hash());
+  });
+});
+
+describe('who can drive', () => {
+  test('fewer where homes are dense: about a third in the core, most further out', () => {
+    expect(driveShareAt(0.1)).toBeCloseTo(CAN_DRIVE_SPARSE, 6);
+    expect(driveShareAt(1)).toBeCloseTo(CAN_DRIVE_DENSE, 6);
+    expect(driveShareAt(0.6)).toBeLessThan(driveShareAt(0.4));
+    // The corridor's homes are spread from sparse in the west to dense in the east.
+    const corridor = TEST_MAPS.corridor();
+    const sim = new Simulation(corridor, undefined, { population: 6000 });
+    const ctz = sim.people;
+    let sparseDrive = 0;
+    let sparseAll = 0;
+    let denseDrive = 0;
+    let denseAll = 0;
+    for (let c = 0; c < ctz.count; c++) {
+      const d = ctz.drives[c] ?? 0;
+      if ((corridor.lots.density[ctz.home[c] ?? 0] ?? 0) < 0.5) {
+        sparseDrive += d;
+        sparseAll++;
+      } else {
+        denseDrive += d;
+        denseAll++;
+      }
+    }
+    const sparse = sparseDrive / sparseAll;
+    expect(sparse).toBeGreaterThan(0.7);
+    expect(sparse).toBeLessThan(0.85);
+    expect(denseAll).toBeGreaterThan(100);
+    expect(denseDrive / denseAll).toBeLessThan(sparse - 0.1);
+  });
+
+  test('nobody who cannot drive is offered the car', () => {
+    const corridor = TEST_MAPS.corridor();
+    const sim = new Simulation(corridor, undefined, { population: 3000 });
+    sim.runUntil(8 * TICKS_PER_HOUR);
+    const ctz = sim.people;
+    let walkers = 0;
+    for (let c = 0; c < ctz.count; c++) {
+      if (ctz.drives[c] === 0) {
+        expect(ctz.mode[c]).not.toBe(Mode.drive);
+        walkers++;
+      }
+    }
+    expect(walkers).toBeGreaterThan(0);
   });
 });

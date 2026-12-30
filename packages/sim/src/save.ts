@@ -1,4 +1,5 @@
 import type { City } from '@neon-transit/core';
+import { drives } from './citizens.ts';
 import type { SimSnapshot } from './simulation.ts';
 import type { Buses } from './transit.ts';
 import { BusMode, emptyTransit } from './transit.ts';
@@ -10,7 +11,7 @@ import { DEFAULT_PROFILE, START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 13;
+export const SAVE_VERSION = 14;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -105,7 +106,11 @@ export function decodeSave(text: string): Save {
   if (version <= 12) {
     upgraded = withEdgeTick(upgraded);
   }
-  return { city: record['city'] as City, sim: upgraded };
+  const city = record['city'] as City;
+  if (version <= 13) {
+    upgraded = withDrives(upgraded, city);
+  }
+  return { city, sim: upgraded };
 }
 
 /** Adds what G3 added: the bus fields on citizens (nobody's on a bus) and an empty network. */
@@ -264,6 +269,19 @@ function withEdgeTick(sim: SimSnapshot): SimSnapshot {
     ...sim,
     citizens: { ...sim.citizens, edgeTick: new Int32Array(sim.citizens.count).fill(sim.tick) },
   };
+}
+
+/**
+ * Version 14 says who can drive. Older saves get it the way a new city
+ * does, from the city seed, each citizen and their home's density, so the
+ * same save loads the same every time.
+ */
+function withDrives(sim: SimSnapshot, city: City): SimSnapshot {
+  const { count, home } = sim.citizens;
+  const flags = Uint8Array.from({ length: count }, (_, c) =>
+    drives(city, home[c] ?? 0, c) ? 1 : 0,
+  );
+  return { ...sim, citizens: { ...sim.citizens, drives: flags } };
 }
 
 function isEncodedArray(value: unknown): value is EncodedArray {

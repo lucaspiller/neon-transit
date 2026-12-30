@@ -55,6 +55,7 @@ const journey: JourneyBreakdown = {
   ],
   walksOn: false,
   direct: false,
+  canDrive: true,
 };
 
 function detail(over: Partial<CitizenDetail> = {}): CitizenDetail {
@@ -79,6 +80,7 @@ function detail(over: Partial<CitizenDetail> = {}): CitizenDetail {
     alight: -1,
     bus: -1,
     toStop: false,
+    drives: true,
     hours: { start: tuning.RHYTHM.officeIn, end: tuning.RHYTHM.officeOut },
     today: 0,
     errandDay: 0,
@@ -137,6 +139,7 @@ describe('person panel', () => {
     expect(facts(model.body)).toEqual({
       Home: 'Lot 10',
       Work: 'Lot 20',
+      Drives: 'Yes',
       Now: 'At home',
       Next: 'Lot 20 · leaves 07:42',
     });
@@ -200,13 +203,41 @@ describe('person panel', () => {
       Waiting: ['', '', '25'],
       Moving: ['', '250', '260'],
       Fixed: ['', '360', '30'],
-      Fare: ['', '', '40'],
+      'Fare, fuel': ['', '', '40'],
       Parking: ['', '', ''],
       Total: ['1,160', '650', '565'],
       Chance: ['0%', '21% ✓', '79%'],
     });
     const title = model.body.find((b) => b.kind === 'section');
     expect(title?.kind === 'section' && title.title).toBe('To work, by car');
+  });
+
+  it('shows the car as no way for someone who doesn’t drive', () => {
+    const noCar: JourneyBreakdown = {
+      ...journey,
+      drive: cost({}),
+      shares: [0, 0, 1],
+      canDrive: false,
+    };
+    const model = personPanel(
+      ctx(),
+      41,
+      detail({ drives: false, journey: { ...noCar, drive: { ...noCar.drive, total: Infinity } } }),
+      'journey',
+      false,
+      place,
+    );
+    const table = model.body.find((b) => b.kind === 'table');
+    if (table?.kind !== 'table') {
+      throw new Error('no table');
+    }
+    const rows = Object.fromEntries(table.rows.map((r) => [r.label, r.cells.map((c) => c.text)]));
+    expect(rows['Total']).toEqual(['1,160', 'no car', '565']);
+    expect(
+      facts(personPanel(ctx(), 41, detail({ drives: false }), 'person', false, place).body)[
+        'Drives'
+      ],
+    ).toBe('No');
   });
 
   it('lists the transit plan stop by stop, walking between stops for a change', () => {

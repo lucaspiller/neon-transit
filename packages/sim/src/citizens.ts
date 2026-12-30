@@ -1,6 +1,10 @@
 import type { City, RngState } from '@neon-transit/core';
 import { nextFloat } from '@neon-transit/core';
 import {
+  CAN_DRIVE_DENSE,
+  CAN_DRIVE_DENSE_ABOVE,
+  CAN_DRIVE_SPARSE,
+  CAN_DRIVE_SPARSE_BELOW,
   EARLY_SHIFT_SHARE,
   EMPLOYED_SHARE,
   SCHOOL_DISTANCE_SCALE,
@@ -167,6 +171,8 @@ export const CITIZEN_FIELDS = {
   looked: Int32Array,
   /** Driving: which car they're in, its look (model and colour; see SimOutput.agentLook). */
   car: Int32Array,
+  /** 1 if they can drive; 0 and they walk or take transit (see drives()). Set when the city is made. */
+  drives: Uint8Array,
 } as const;
 
 type FieldName = keyof typeof CITIZEN_FIELDS;
@@ -199,7 +205,13 @@ export function copyCitizens(source: Citizens): Citizens {
  * jobs picked once by a gravity model, so most people work near home and
  * some commute across town. Everyone starts at home.
  */
-export function populate(city: City, zones: Zones, rng: RngState, population: number): Citizens {
+export function populate(
+  city: City,
+  zones: Zones,
+  rng: RngState,
+  population: number,
+  driveShare?: number,
+): Citizens {
   const citizens = allocateCitizens(population);
   const homes = city.lots.uses.homes;
   let total = 0;
@@ -264,6 +276,7 @@ export function populate(city: City, zones: Zones, rng: RngState, population: nu
     citizens.errandDay[c] = -1;
     citizens.nightDay[c] = -1;
     citizens.lunchDay[c] = -1;
+    citizens.drives[c] = drives(city, home, c, driveShare) ? 1 : 0;
     if (kindSum <= 0 || nextFloat(rng) >= EMPLOYED_SHARE) {
       continue;
     }
@@ -285,6 +298,37 @@ export function populate(city: City, zones: Zones, rng: RngState, population: nu
     citizens.shift[c] = nextFloat(rng) < EARLY_SHIFT_SHARE ? 0 : 1;
   }
   return citizens;
+}
+
+/**
+ * Share of people living at a lot of this density (0 village to 1 old core)
+ * who can drive: CAN_DRIVE_SPARSE out in the suburbs down to CAN_DRIVE_DENSE
+ * in the core.
+ */
+export function driveShareAt(density: number): number {
+  const t = Math.min(
+    Math.max(
+      (density - CAN_DRIVE_SPARSE_BELOW) / (CAN_DRIVE_DENSE_ABOVE - CAN_DRIVE_SPARSE_BELOW),
+      0,
+    ),
+    1,
+  );
+  return CAN_DRIVE_SPARSE + (CAN_DRIVE_DENSE - CAN_DRIVE_SPARSE) * t;
+}
+
+/**
+ * Whether citizen c, living at lot `home`, can drive: a draw from the city
+ * seed and the citizen alone (not the simulation's random stream), so a save
+ * from before the flag gets the same answer when it loads. `share` overrides
+ * the share by home density (driveShareAt) with one for everyone.
+ */
+export function drives(city: City, home: number, c: number, share?: number): boolean {
+  const p = share ?? driveShareAt(city.lots.density[home] ?? 0);
+  let h = Math.imul(city.seed ^ 0x5bd1e995, 0x9e3779b1) ^ Math.imul(c + 1, 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d);
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b);
+  h ^= h >>> 16;
+  return (h >>> 0) / 0x1_0000_0000 < p;
 }
 
 /** Index of the first entry above u × the last entry; -1 when the total is 0. */

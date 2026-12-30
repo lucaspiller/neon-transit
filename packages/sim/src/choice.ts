@@ -4,8 +4,14 @@ import {
   CAR_FIXED_COST,
   CHOICE_SPREAD,
   DOOR_DETOUR,
+  DRIVE_DETOUR,
+  FUEL_PER_KM,
+  PAID_PARKING_FROM,
+  PARKING_FEE,
   PARKING_FREE_BELOW,
   PARKING_FULL_PENALTY,
+  PARKING_SEARCH_MAX,
+  PARKING_SEARCH_PENALTY,
   SECONDS_PER_CREDIT,
   WAIT_WEIGHT,
   WALK_SPEED,
@@ -26,7 +32,8 @@ export interface JourneyCosts {
 /**
  * Door to door: the walk out to the origin zone's node, the zone-to-zone
  * leg from the route table, the walk in from the destination zone's node.
- * Within one zone the only shape is a walk straight there.
+ * Within one zone the only shape is a walk straight there. Someone who
+ * can't drive (`canDrive` false) has no car shape.
  */
 export function journeyCosts(
   table: RouteTable,
@@ -34,6 +41,7 @@ export function journeyCosts(
   originLot: number,
   destLot: number,
   walkCost = 1,
+  canDrive = true,
 ): JourneyCosts {
   const oz = zones.lotZone[originLot] ?? 0;
   const dz = zones.lotZone[destLot] ?? 0;
@@ -49,9 +57,13 @@ export function journeyCosts(
   const walk = WALK_WEIGHT * walkCost * ((table.walk[pair] ?? Infinity) + access);
   const driving = table.drive[pair] ?? Infinity;
   const drive =
-    driving === Infinity
+    driving === Infinity || !canDrive
       ? Infinity
-      : WALK_WEIGHT * access + driving + CAR_FIXED_COST + (table.parkingPenalty[dz] ?? 0);
+      : WALK_WEIGHT * access +
+        driving +
+        CAR_FIXED_COST +
+        parkingCost(table, zones, dz) +
+        fuelCredits(zones, oz, dz) * SECONDS_PER_CREDIT;
   const riding = table.transit.bus[pair] ?? Infinity;
   const bus = riding === Infinity ? Infinity : WALK_WEIGHT * access + riding;
   return { walk, drive, bus };
@@ -71,9 +83,9 @@ export interface CostParts {
   readonly moving: number;
   /** The car's flat cost, or the hassle of each boarding. */
   readonly fixed: number;
-  /** Fares, turned into seconds. */
+  /** Fares, or the car's fuel, turned into seconds. */
   readonly fare: number;
-  /** Finding a kerb space at the end. */
+  /** Finding a kerb space at the end, and paying for it (turned into seconds). */
   readonly parking: number;
   readonly total: number;
 }
@@ -105,6 +117,8 @@ export interface JourneyBreakdown {
   readonly walksOn: boolean;
   /** Within one zone: the only way is a walk straight there. */
   readonly direct: boolean;
+  /** Whether they can drive at all; when not, `drive` is no way. */
+  readonly canDrive: boolean;
 }
 
 const NO_WAY: CostParts = {
@@ -137,14 +151,24 @@ export function journeyBreakdown(
   originLot: number,
   destLot: number,
   walkCost = 1,
+  canDrive = true,
 ): JourneyBreakdown {
-  const costs = journeyCosts(table, zones, originLot, destLot, walkCost);
+  const costs = journeyCosts(table, zones, originLot, destLot, walkCost, canDrive);
   const shares = modeShares(costs);
   const oz = zones.lotZone[originLot] ?? 0;
   const dz = zones.lotZone[destLot] ?? 0;
   const walk = costs.walk === Infinity ? NO_WAY : parts({ walking: costs.walk });
   if (oz === dz) {
-    return { walk, drive: NO_WAY, bus: NO_WAY, shares, rides: [], walksOn: false, direct: true };
+    return {
+      walk,
+      drive: NO_WAY,
+      bus: NO_WAY,
+      shares,
+      rides: [],
+      walksOn: false,
+      direct: true,
+      canDrive,
+    };
   }
   const access = WALK_WEIGHT * ((zones.lotDoor[originLot] ?? 0) + (zones.lotDoor[destLot] ?? 0));
   const pair = oz * table.zones + dz;
@@ -155,13 +179,23 @@ export function journeyBreakdown(
           walking: access,
           moving: table.drive[pair] ?? 0,
           fixed: CAR_FIXED_COST,
-          parking: table.parkingPenalty[dz] ?? 0,
+          fare: fuelCredits(zones, oz, dz) * SECONDS_PER_CREDIT,
+          parking: parkingCost(table, zones, dz),
         });
 
   const T = table.transit;
   const first = T.boardStop[pair] ?? -1;
   if (costs.bus === Infinity || first < 0) {
-    return { walk, drive, bus: NO_WAY, shares, rides: [], walksOn: false, direct: false };
+    return {
+      walk,
+      drive,
+      bus: NO_WAY,
+      shares,
+      rides: [],
+      walksOn: false,
+      direct: false,
+      canDrive,
+    };
   }
   const row = dz * T.stops;
   // Riding on from a stop, changing to a nearby one, or walking from it, whichever the table found cheaper.
@@ -219,6 +253,7 @@ export function journeyBreakdown(
     rides,
     walksOn,
     direct: false,
+    canDrive,
   };
 }
 
@@ -256,17 +291,43 @@ export function directWalkSeconds(zones: Zones, a: number, b: number): number {
   return (metres * DOOR_DETOUR) / WALK_SPEED;
 }
 
-/** Seconds lost finding a space, from the share of a zone's kerb spaces taken. */
-export function parkingPenalty(parked: number, spaces: number): number {
+/**
+ * Seconds lost finding a space, from the share of a zone's kerb spaces
+ * taken, and the drivers already circling it for one (`searching`): once
+ * nothing's free, each adds PARKING_SEARCH_PENALTY over the zone's spaces.
+ */
+export function parkingPenalty(parked: number, spaces: number, searching = 0): number {
+  const search = Math.min(
+    (PARKING_SEARCH_PENALTY * searching) / Math.max(1, spaces / 10),
+    PARKING_SEARCH_MAX,
+  );
   if (spaces <= 0) {
-    return PARKING_FULL_PENALTY;
+    return PARKING_FULL_PENALTY + search;
   }
   const occupancy = Math.min(parked / spaces, 1);
   if (occupancy <= PARKING_FREE_BELOW) {
     return 0;
   }
   const t = (occupancy - PARKING_FREE_BELOW) / (1 - PARKING_FREE_BELOW);
-  return PARKING_FULL_PENALTY * t * t;
+  return PARKING_FULL_PENALTY * t * t + (occupancy >= 1 ? search : 0);
+}
+
+/** Credits to park in zone z: paid parking where its lots are dense (PAID_PARKING_FROM up). */
+export function parkingFee(zones: Zones, z: number): number {
+  const t = ((zones.density[z] ?? 0) - PAID_PARKING_FROM) / (1 - PAID_PARKING_FROM);
+  return t <= 0 ? 0 : PARKING_FEE * Math.min(t, 1);
+}
+
+/** Seconds parking costs a driver in zone z: the search the route table expects, and the fee. */
+export function parkingCost(table: RouteTable, zones: Zones, z: number): number {
+  return (table.parkingPenalty[z] ?? 0) + parkingFee(zones, z) * SECONDS_PER_CREDIT;
+}
+
+/** Credits of fuel to drive from zone oz to dz. */
+export function fuelCredits(zones: Zones, oz: number, dz: number): number {
+  const a = zones.centre(oz);
+  const b = zones.centre(dz);
+  return (Math.hypot(b.x - a.x, b.y - a.y) * DRIVE_DETOUR * FUEL_PER_KM) / 1000;
 }
 
 /**

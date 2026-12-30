@@ -88,6 +88,7 @@ export const TEST_MAPS = {
    * cross streets are missing: the north street and the avenue aren't
    * joined from x = 550 to 1150, nor the south street and the boulevard
    * from x = 1450 to 1900, so stops 150 m apart there are a long walk.
+   * Lots get denser to the east: suburbs, a mixed middle, a dense centre.
    */
   corridor: (): City => {
     const cols = Array.from({ length: 17 }, (_, i) => 100 + 150 * i);
@@ -153,7 +154,9 @@ export const TEST_MAPS = {
               : x < 1700
                 ? { homes: 10, retail: 3, office: 3 }
                 : { office: 15, retail: 5 };
-          lots.push({ x, y, front: f.edge, uses, side: 24 });
+          // Suburbs in the west, denser to the offices in the east (who can drive, paid parking).
+          const density = x < 900 ? 0.3 : x < 1700 ? 0.55 : 0.8;
+          lots.push({ x, y, front: f.edge, uses, side: 24, density });
         }
       }
     }
@@ -175,14 +178,19 @@ export const TEST_MAP_WALK_COST = 2.75;
 
 /**
  * Simulation options for a test map: TEST_MAP_POPULATION people (or
- * `population`) who mostly drive. The corridor is for transit, so its
- * people weigh walking as everyone does, and there are more of them.
+ * `population`) who can all drive and mostly do. The corridor is for
+ * transit, so its people weigh walking as everyone does, can drive or not
+ * by their home's density as in a generated city, and there are more of them.
  */
 export function testMapOptions(population?: number, map?: TestMapName): SimOptions {
   if (map === 'corridor') {
     return { population: population ?? CORRIDOR_POPULATION };
   }
-  return { population: population ?? TEST_MAP_POPULATION, walkCost: TEST_MAP_WALK_COST };
+  return {
+    population: population ?? TEST_MAP_POPULATION,
+    walkCost: TEST_MAP_WALK_COST,
+    driveShare: 1,
+  };
 }
 
 /** People on the corridor map unless the URL says otherwise. */

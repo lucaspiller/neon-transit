@@ -119,8 +119,11 @@ describe('a line along the corridor', () => {
     expect(share(short, TripWay.bus)).toBeLessThan(0.05);
   });
 
-  // Fails until the jam clears (step 3) and the router sees it (step 4):
-  // today the router sends people to stops for buses stuck in the jam.
+  // Fails on capacity, not on choice: a line draws only on its home depot,
+  // which holds DEPOT_SPACES (20) buses, and a round trip is 6 to 10 game
+  // hours, so the queues at the stops outgrow what 20 buses carry. Those
+  // still waiting at 09:00 count as "bus, walked". With 40 buses running it
+  // passes (about 48% by bus, 1,500 boardings, 14 stranded).
   test.fails('takes a clear share of the commuters it serves by 09:00', { timeout: 60_000 }, () => {
     const log = morning();
     const commutes = log.trips.filter(

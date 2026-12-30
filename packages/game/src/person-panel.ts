@@ -182,6 +182,12 @@ function personBlocks(
       value: d.work < 0 ? 'No job' : place(d.work),
       tone: d.work < 0 ? 'dim' : undefined,
     },
+    {
+      label: 'Drives',
+      tip: 'Whether they drive at all: people who don’t walk or take transit',
+      value: d.drives ? 'Yes' : 'No',
+      tone: d.drives ? undefined : 'dim',
+    },
     { label: 'Now', tip: 'What they’re doing', value: personStatus(d) },
   ];
   if (d.lot !== d.dest) {
@@ -284,9 +290,11 @@ function journeyBlocks(
 function costTable(j: JourneyBreakdown, chosen: number): Block {
   const possible = (p: CostParts) => p.total !== Infinity;
   const cheapest = Math.min(...SHAPES.map((s) => j[s].total));
+  const none = (shape: (typeof SHAPES)[number]) =>
+    shape === 'drive' && !j.canDrive ? 'no car' : '--';
   const cell = (shape: (typeof SHAPES)[number], text: (p: CostParts) => string) => {
     const p = j[shape];
-    return possible(p) ? { text: text(p) } : { text: '--', tone: 'dim' as const };
+    return possible(p) ? { text: text(p) } : { text: none(shape), tone: 'dim' as const };
   };
   const part = (pick: (p: CostParts) => number) => (p: CostParts) => {
     const v = pick(p);
@@ -297,7 +305,12 @@ function costTable(j: JourneyBreakdown, chosen: number): Block {
     head: [
       { text: '' },
       { text: 'Walk', tip: 'Walking all the way' },
-      { text: 'Car', tip: 'Out to a car, drive, park and walk in' },
+      {
+        text: 'Car',
+        tip: j.canDrive
+          ? 'Out to a car, drive, park and walk in'
+          : 'They don’t drive: walking or transit only',
+      },
       { text: 'Transit', tip: 'Walk to a stop, ride (changing if it pays), walk on' },
     ],
     rows: [
@@ -342,8 +355,8 @@ function costTable(j: JourneyBreakdown, chosen: number): Block {
         ),
       },
       {
-        label: 'Fare',
-        tip: 'Each line’s fare, as time',
+        label: 'Fare, fuel',
+        tip: 'Each line’s fare, or the car’s fuel, as time',
         cells: SHAPES.map((s) =>
           cell(
             s,
@@ -353,7 +366,7 @@ function costTable(j: JourneyBreakdown, chosen: number): Block {
       },
       {
         label: 'Parking',
-        tip: 'Finding a space at the far end',
+        tip: 'Finding a space at the far end, and paying for it where parking is paid',
         cells: SHAPES.map((s) =>
           cell(
             s,
@@ -368,7 +381,7 @@ function costTable(j: JourneyBreakdown, chosen: number): Block {
           const p = j[s];
           return possible(p)
             ? { text: seconds(p.total), tone: p.total === cheapest ? ('good' as const) : undefined }
-            : { text: '--', tone: 'dim' as const };
+            : { text: none(s), tone: 'dim' as const };
         }),
       },
       {

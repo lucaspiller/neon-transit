@@ -1423,11 +1423,11 @@ export class Simulation {
   /** Citizen c's way on from the end of directed edge e, through any streets too short to move over on, into the way* cache. */
   private findWay(c: number, e: number): void {
     const net = this.network;
-    const next = this.routeOn(c, net.head[e] ?? 0);
+    const next = this.wayOn(c, e);
     let count = 0;
     let at = next;
     while (at >= 0 && count < MAX_AHEAD) {
-      const after = this.routeOn(c, net.head[at] ?? 0);
+      const after = this.wayOn(c, at);
       if (after < 0) {
         break;
       }
@@ -1494,6 +1494,41 @@ export class Simulation {
     spec.keepRight = false;
     spec.fixed = false;
     return this.traffic.add();
+  }
+
+  /**
+   * The directed edge citizen c drives on after e. Routes are kept per
+   * node, so they can say to go back the way the car came (after a detour,
+   * or when routes are rebuilt): then the best other way on, unless there's none.
+   */
+  private wayOn(c: number, e: number): number {
+    const net = this.network;
+    const node = net.head[e] ?? 0;
+    const way = this.routeOn(c, node);
+    if (way !== (e ^ 1)) {
+      return way;
+    }
+    const dz = this.zones.lotZone[this.citizens.dest[c] ?? 0] ?? 0;
+    const driveTime = this.routeInputs.driveTime;
+    const driveFrom = this.routes.driveFrom;
+    const nodes = net.nodeCount;
+    let best = way;
+    let bestCost = Infinity;
+    for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
+      const n = net.outEdges[i] ?? 0;
+      if (n === way || (net.carSpeed[n] ?? 0) <= 0 || net.lanes.links(e, n).length === 0) {
+        continue;
+      }
+      const head = net.head[n] ?? 0;
+      const cost =
+        (driveTime[n] ?? Infinity) +
+        (this.zones.nodeZone[head] === dz ? 0 : (driveFrom[dz * nodes + head] ?? Infinity));
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = n;
+      }
+    }
+    return best;
   }
 
   /** The directed edge citizen c drives on from node `at`, or -1 there (their destination's zone) or with no way on. */

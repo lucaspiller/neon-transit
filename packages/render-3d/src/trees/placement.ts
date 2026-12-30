@@ -135,7 +135,10 @@ const cache = new WeakMap<City, Map<number, Index>>();
 
 /**
  * The trees whose trunks stand in tile (ix, iy) of side `tileSize`, outside
- * parks and squares: same city, same trees, on any thread. Cached per city.
+ * parks and squares: same city, same trees, on any thread. Cached per city:
+ * a City is never changed in place, so an edit (a road built or taken out, a
+ * lot rezoned) comes as a new City and is planted afresh, its trees off the
+ * new roads and buildings and back on the ground they freed.
  * Hand-built test maps (generator 0) get none: their bare ground is for
  * watching traffic and for fixed fixtures.
  */

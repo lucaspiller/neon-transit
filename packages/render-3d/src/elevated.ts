@@ -532,7 +532,7 @@ function metroCar(build: AssetBuild): AssetBuild {
   if (glow === undefined) {
     return build;
   }
-  const warm = light(WARM, 0.95);
+  const warm = light(0xffb468, 1);
   let reach = 0;
   for (let i = 0; i < glow.vertexCount; i++) {
     reach = Math.max(reach, Math.abs(glow.positions[i * 3] ?? 0));
@@ -540,9 +540,11 @@ function metroCar(build: AssetBuild): AssetBuild {
     const g = glow.colors[i * 3 + 1] ?? 0;
     const b = glow.colors[i * 3 + 2] ?? 0;
     const top = Math.max(r, g, b);
-    // The window band: a dim near-white. Stripes, head and tail lights are brighter or coloured.
-    if (top > 0.2 && top < 0.8 && Math.min(r, g, b) > top * 0.55) {
-      glow.colors.splice(i * 3, 3, ...warm);
+    // The window band and doorways: a near-white, warm or cool by the tram's
+    // seed. The line's stripes, head and tail lights are coloured or brighter.
+    if (top < 1.6 && Math.min(r, g, b) > top * 0.3) {
+      const k = (top / 0.6) * 1.1;
+      glow.colors.splice(i * 3, 3, warm[0] * k, warm[1] * k, warm[2] * k);
     }
   }
   const sill = light(LINE_CYAN, 3.2);

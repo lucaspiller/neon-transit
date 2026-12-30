@@ -762,16 +762,38 @@ export class Simulation {
   /** Where citizen c's car is, as traffic has it (see output). */
   private placeCar(c: number): LanePlace {
     const ctz = this.citizens;
+    return this.placeRanked(
+      ctz.from[c] ?? -1,
+      ctz.fromLane[c] ?? 0,
+      ctz.edge[c] ?? 0,
+      ctz.lane[c] ?? -1,
+      ctz.laneTo[c] ?? -1,
+      ctz.laneShift[c] ?? 0,
+      ctz.speed[c] ?? 0,
+      ctz.along[c] ?? 0,
+      CAR_BODY.front,
+    );
+  }
+
+  /** Where a vehicle in traffic's lanes is drawn: lanes by rank, `shift` of the way over to laneTo. */
+  private placeRanked(
+    from: number,
+    fromLane: number,
+    e: number,
+    rank: number,
+    rankTo: number,
+    shift: number,
+    speed: number,
+    along: number,
+    front: number,
+  ): LanePlace {
     const lanes = this.network.lanes;
-    const e = ctz.edge[c] ?? 0;
-    const from = ctz.from[c] ?? -1;
-    const along = ctz.along[c] ?? 0;
     const count = lanes.lanes(e);
-    const lane = clampLane(ctz.lane[c] ?? -1, count);
-    const laneTo = clampLane(ctz.laneTo[c] ?? -1, count);
+    const lane = clampLane(rank, count);
+    const laneTo = clampLane(rankTo, count);
     const enter = lanes.right(e, lane);
-    const leave = from >= 0 ? lanes.right(from, ctz.fromLane[c] ?? 0) : 0;
-    const room = lanes.laneLength(e) - CAR_BODY.front - along;
+    const leave = from >= 0 ? lanes.right(from, Math.max(0, fromLane)) : 0;
+    const room = lanes.laneLength(e) - front - along;
     return lanes.placeShift(
       from,
       leave,
@@ -779,8 +801,8 @@ export class Simulation {
       enter,
       enter,
       lanes.right(e, laneTo),
-      ctz.laneShift[c] ?? 0,
-      changeSpan(ctz.speed[c] ?? 0, room),
+      shift,
+      changeSpan(speed, room),
       along,
     );
   }
@@ -1038,6 +1060,10 @@ export class Simulation {
       carSpeedOn: (d) => this.carSpeedOn(d),
       place: (from, leave, d, enter, exit, along) =>
         this.placeVehicle(from, leave, d, enter, exit, along),
+      placeRanked: (from, fromLane, d, rank, rankTo, shift, speed, along, front) => {
+        const place = this.placeRanked(from, fromLane, d, rank, rankTo, shift, speed, along, front);
+        return { x: place.x, y: place.y, z: this.laneZ(place), heading: place.heading };
+      },
       schedule: (c, tick) => {
         this.schedule(c, tick);
       },

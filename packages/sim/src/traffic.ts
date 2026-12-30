@@ -297,6 +297,10 @@ export class Traffic {
       }
     }
     let mask = p.fixed || p.next < 0 ? ALL : p.mask !== 0 ? p.mask : this.leaveMask(d, p.next);
+    if (mask === 0) {
+      // No lane links onto next (a bus line's turn Road Lab has none for): any lane goes.
+      mask = ALL;
+    }
     if (!p.fixed && p.mask === 0 && p.next >= 0 && want !== ALL && lanes.laneLength(p.next) < SHORT_STREET) {
       // Too short a street next to move over on: be in a lane for what comes after it already.
       const through = this.throughMask(d, p.next, mask, want);
@@ -487,6 +491,11 @@ export class Traffic {
     }
   }
 
+  /** The ranks of d that lead onto n, as a bit mask. */
+  leaves(d: number, n: number): number {
+    return this.leaveMask(d, n);
+  }
+
   /** Metres of lane rank `rank` of d taken this tick. */
   usedIn(d: number, rank: number): number {
     return this.usedOf(this.lanes.key(d, rank));
@@ -574,7 +583,8 @@ export class Traffic {
     const count = lanes.lanes(d);
 
     // How fast it would go with the road to itself: the street, its own top, round corners.
-    let v0 = Math.min(this.top[s] ?? Infinity, net.carSpeed[d] ?? 0);
+    // On its own track (rank NO_LANE) a tram keeps its own speed.
+    let v0 = rank === NO_LANE ? (this.top[s] ?? 0) : Math.min(this.top[s] ?? Infinity, net.carSpeed[d] ?? 0);
     if (along < 0 && from >= 0 && !fixed && rank >= 0) {
       const connector = lanes.connectorByRank(from, this.fromLane[s] ?? 0, d, rank);
       v0 = Math.min(v0, turnSpeed(connector.length, connector.bend));
@@ -602,6 +612,17 @@ export class Traffic {
         // A lane that leads nowhere (it should never be): squeeze into the nearest that does.
         allowed = true;
       }
+    }
+    if (
+      !allowed &&
+      next >= 0 &&
+      (flags & 1) === 0 &&
+      (this.waited[s] ?? 0) >= WRONG_LANE_WAIT &&
+      v < STOPPED_SPEED &&
+      along >= gate - LANE_CHANGE_MIN - 1
+    ) {
+      // Can't take another way (a bus on its line), and no one lets it over: it squeezes across.
+      allowed = true;
     }
     const dist = gate - along;
     const firm = (this.waited[s] ?? 0) >= ZEBRA_PATIENCE;
@@ -768,6 +789,10 @@ export class Traffic {
       }
     }
     const own = this.stop[s] ?? Infinity;
+    if (own < Infinity) {
+      // Its own stop first (a bus stop at the stop line): not through the junction till it's served.
+      go = false;
+    }
     if (own < stopAt) {
       stopAt = own;
       why = Held.stop;

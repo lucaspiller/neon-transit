@@ -144,6 +144,14 @@ export const BUS_FIELDS = {
   flags: Uint8Array,
   /** Passengers on board. */
   load: Int32Array,
+  /** In traffic (see traffic.ts): m/s, lane rank, the rank it's moving to and how far over, the rank it came off the last street by. */
+  speed: Float32Array,
+  lane: Int8Array,
+  laneTo: Int8Array,
+  shift: Float32Array,
+  fromLane: Int8Array,
+  /** The directed edge + 1 those lane fields are for; anything else (a fresh bus, a jump) and traffic places it anew. */
+  laneOn: Int32Array,
   /** People who got on since midnight, and since it was bought. */
   boardedToday: Int32Array,
   boarded: Int32Array,

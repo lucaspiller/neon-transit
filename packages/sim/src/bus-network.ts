@@ -1,4 +1,5 @@
 import type { Traffic } from './traffic.ts';
+import { MAX_AHEAD, NO_LANE, PICK_LANE, SHORT_STREET, VehicleKind } from './traffic.ts';
 import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
   cityRoads,
@@ -64,6 +65,7 @@ import {
 import { depotDistances, depotSite, servicePeriod, targetHeadway } from './depots.ts';
 import {
   BUS_BODY,
+  CREEP_SPEED,
   BUS_CAPACITY,
   BUS_CAR_EQUIVALENT,
   BUS_COST,
@@ -93,10 +95,8 @@ import {
   YARD_SECONDS,
   MAX_FARE,
   MAX_STOP_WAIT,
-  SIGNAL_DELAY,
   STOP_COST,
   STOP_SNAP,
-  STUCK_PUSH,
   TRACK_COST_PER_METRE,
   TRACK_RESALE,
   TRAM_CAPACITY,
@@ -137,6 +137,18 @@ export interface TransitHost {
     enter: number,
     exit: number,
     along: number,
+  ): VehiclePlace;
+  /** Where a vehicle in traffic's lanes is drawn (lanes by rank, part way over to rankTo), as cars are. */
+  placeRanked(
+    from: number,
+    fromLane: number,
+    d: number,
+    rank: number,
+    rankTo: number,
+    shift: number,
+    speed: number,
+    along: number,
+    front: number,
   ): VehiclePlace;
   /** Wake a citizen at a tick (they're also woken early only if rescheduled). */
   schedule(c: number, tick: number): void;
@@ -314,6 +326,9 @@ export class BusNetwork {
   private readonly needs = new Map<number, number>();
   /** Takings and costs per line id. */
   private readonly ledgers = new Map<number, LineLedger>();
+  /** This tick's traffic, and each bus's slot in it by id (see addTraffic). */
+  private traffic: Traffic | undefined;
+  private readonly slotOf = new Map<number, number>();
   /** People who gave up waiting, per stop id. */
   private readonly gaveUp = new Map<number, StopGaveUp>();
   private period: number;
@@ -1824,7 +1839,139 @@ export class BusNetwork {
   /** Steps every bus one tick, sends and takes back buses, and charges running costs. */
   /** Puts every bus and tram on a street into traffic (see traffic.ts). */
   addTraffic(traffic: Traffic): void {
-    void traffic;
+    this.traffic = traffic;
+    this.slotOf.clear();
+    const b = this.buses;
+    const net = this.host.network;
+    const lanes = net.lanes;
+    const spec = traffic.spec;
+    for (let i = 0; i < b.count; i++) {
+      if (b.mode[i] === BusMode.depot || (b.yard[i] ?? 0) !== 0) {
+        continue;
+      }
+      const way = this.wayOf(i);
+      if (way === undefined || way.edges.length === 0) {
+        continue;
+      }
+      const { edges, trip, line } = way;
+      const P = edges.length;
+      const onLine = b.mode[i] === BusMode.line;
+      const seg = b.seg[i] ?? 0;
+      const d = edges[seg] ?? 0;
+      const nextSeg = onLine ? (seg + 1) % P : seg + 1;
+      const nextEdge = nextSeg < P ? (edges[nextSeg] ?? -1) : -1;
+      // The same edge again (a line round one street) is no junction: it just starts the street over.
+      const next = nextEdge === d ? -1 : nextEdge;
+      const prevSeg = seg > 0 ? seg - 1 : onLine ? P - 1 : -1;
+      const prev = prevSeg >= 0 ? (edges[prevSeg] ?? -1) : -1;
+      const tram = this.isTram(i);
+      const body = this.body(i);
+      const along = b.along[i] ?? 0;
+      const path = line?.path;
+      const v = b.visit[i] ?? 0;
+      const due =
+        onLine && path !== undefined && ((b.flags[i] ?? 0) & BusFlag.served) === 0 && (path.visitSeg[v] ?? -1) === seg;
+      // As stepBus has them: no further than the junction's stop line.
+      const gate = this.host.crossings.gate(d, body);
+      let stop = due ? Math.min(path.visitAlong[v] ?? Infinity, gate) : Infinity;
+      if (trip !== undefined && b.mode[i] === BusMode.back && seg === P - 1) {
+        stop = Math.min(stop, trip.endAlong, gate);
+      }
+      if (next < 0) {
+        stop = Math.min(stop, gate);
+      }
+      if ((b.dwell[i] ?? 0) > 0 || (b.hold[i] ?? 0) > 0) {
+        stop = along;
+      }
+      const placed = b.laneOn[i] === d + 1;
+      const condition = b.condition[i] ?? 1;
+      spec.owner = -1 - i;
+      spec.dest = -1;
+      spec.kind = tram ? VehicleKind.tram : VehicleKind.bus;
+      spec.edge = d;
+      spec.along = along;
+      spec.speed = placed ? (b.speed[i] ?? 0) : 0;
+      spec.body = body;
+      spec.top =
+        (tram ? TRAM_TOP_SPEED : BUS_TOP_SPEED) *
+        climbShare(net, d) *
+        (WORN_SPEED_SHARE + (1 - WORN_SPEED_SHARE) * condition);
+      spec.from = prev;
+      spec.next = next;
+      // The way on past it, through any streets too short to move over on.
+      let count = 0;
+      for (let k = nextSeg + 1; next >= 0 && count < MAX_AHEAD; k++) {
+        const at = onLine ? k % P : k;
+        if (at >= P || (onLine && at === seg)) {
+          break;
+        }
+        const after = edges[at] ?? -1;
+        spec.after[count++] = after;
+        if (lanes.laneLength(after) >= SHORT_STREET) {
+          break;
+        }
+      }
+      spec.afterCount = tram ? 0 : count;
+      spec.nextMask = 0;
+      spec.stop = stop;
+      spec.waited = (b.wait[i] ?? 0) * SECONDS_PER_TICK;
+      spec.reroute = false;
+      if (tram) {
+        // On its track: set lanes, and the connectors between them.
+        const pathLanes = onLine ? this.paths.get(b.line[i] ?? -1)?.lanes : undefined;
+        const right = (k: number, out: number): number =>
+          pathLanes?.[2 * k + out] ?? this.tripRight(trip, k);
+        const lane = this.trackRank(d, right(seg, 0));
+        spec.lane = lane;
+        spec.laneTo = lane;
+        spec.shift = 0;
+        spec.fromLane = prev >= 0 ? this.trackRank(prev, right(prevSeg, 1)) : NO_LANE;
+        spec.nextLane = next >= 0 ? this.trackRank(next, right(nextSeg, 0)) : NO_LANE;
+        spec.connector = next >= 0 ? lanes.connector(d, right(seg, 1), next, right(nextSeg, 0)).length : 0;
+        spec.fromConnector = prev >= 0 ? lanes.connector(prev, right(prevSeg, 1), d, right(seg, 0)).length : 0;
+        spec.mask = 0;
+        spec.keepRight = false;
+        spec.fixed = true;
+      } else {
+        spec.lane = placed ? (b.lane[i] ?? -1) : -1;
+        spec.laneTo = placed ? (b.laneTo[i] ?? -1) : -1;
+        spec.shift = placed ? (b.shift[i] ?? 0) : 0;
+        spec.fromLane = b.fromLane[i] ?? 0;
+        spec.nextLane = PICK_LANE;
+        spec.connector = 0;
+        spec.fromConnector = 0;
+        // Into the kerb lane for a stop on this street, if the way on goes from there.
+        const kerb = 1 << Math.max(0, lanes.lanes(d) - 1);
+        spec.mask = due && next >= 0 && (traffic.leaves(d, next) & kerb) !== 0 ? kerb : 0;
+        spec.keepRight = true;
+        spec.fixed = false;
+      }
+      this.slotOf.set(b.id[i] ?? -1, traffic.add());
+    }
+  }
+
+  /** The rank of a tram's track on d, NO_LANE where it has its own (out of the traffic). */
+  private trackRank(d: number, right: number): number {
+    const net = this.host.network;
+    if (reservedTrack(net, d)) {
+      return NO_LANE;
+    }
+    const rank = net.lanes.rankOf(d, right);
+    return rank >= 0 ? rank : NO_LANE;
+  }
+
+  /** What bus i drives along: its line's path or its trip's edges; undefined when it has neither. */
+  private wayOf(i: number): { edges: Int32Array; trip: BusTrip | undefined; line: LineState | undefined } | undefined {
+    const b = this.buses;
+    const line = this.lineById(b.line[i] ?? -1);
+    if (b.mode[i] === BusMode.line) {
+      return line === undefined ? undefined : { edges: line.path.edges, trip: undefined, line };
+    }
+    const trip = this.trips.get(b.id[i] ?? -1);
+    if (trip === undefined || (b.mode[i] === BusMode.out && line === undefined)) {
+      return undefined;
+    }
+    return { edges: trip.edges, trip, line };
   }
 
   step(): void {
@@ -1955,7 +2102,6 @@ export class BusNetwork {
   private stepBus(i: number): void {
     const b = this.buses;
     const host = this.host;
-    const net = host.network;
     const mode = b.mode[i];
     if (mode === BusMode.depot) {
       this.service(i);
@@ -2003,20 +2149,17 @@ export class BusNetwork {
     const seg = b.seg[i] ?? 0;
     const d = edges[seg] ?? 0;
     const body = this.body(i);
-    let along = b.along[i] ?? 0;
+    const along = b.along[i] ?? 0;
     const v = b.visit[i] ?? 0;
     const due =
       mode !== BusMode.line || path === undefined || ((b.flags[i] ?? 0) & BusFlag.served) !== 0
         ? false
         : (path.visitSeg[v] ?? -1) === seg;
-    const stopAt = due ? (path?.visitAlong[v] ?? 0) : Infinity;
+    // A stop, or the way in, no further than the junction's stop line: traffic goes through from there.
+    const gate = host.crossings.gate(d, body);
+    const stopAt = due ? Math.min(path?.visitAlong[v] ?? 0, gate) : Infinity;
     const end =
-      trip !== undefined && mode === BusMode.back && seg === P - 1 ? trip.endAlong : Infinity;
-    // To the stop line, the front at it; a stop or the way in past it first.
-    const length = Math.max(
-      host.crossings.gate(d, body),
-      Math.min(stopAt, end, net.lanes.laneLength(d)),
-    );
+      trip !== undefined && mode === BusMode.back && seg === P - 1 ? Math.min(trip.endAlong, gate) : Infinity;
     if (line !== undefined && along >= stopAt) {
       this.atStop(i, line);
       return;
@@ -2025,54 +2168,49 @@ export class BusNetwork {
       this.pullIn(i);
       return;
     }
-    if (along < length) {
-      const condition = b.condition[i] ?? 1;
-      const tram = this.isTram(i);
-      // On its own track a tram ignores the traffic beside it.
-      const top = tram
-        ? reservedTrack(net, d)
-          ? TRAM_TOP_SPEED
-          : Math.min(host.carSpeedOn(d), TRAM_TOP_SPEED)
-        : Math.min(host.carSpeedOn(d), BUS_TOP_SPEED);
-      const speed =
-        top * climbShare(net, d) * (WORN_SPEED_SHARE + (1 - WORN_SPEED_SHARE) * condition);
-      const step = speed * SECONDS_PER_TICK;
-      const wait = host.crossings.waitAt(d, body);
-      const before = along;
-      if (before <= wait && before + step > wait) {
-        // Through a junction, waiting short of the crossing on the street turned into.
-        if (host.crossings.blockedOut(d)) {
-          b.along[i] = wait;
-          return;
-        }
-        host.crossings.drive(d);
-      }
-      this.wear(i, step, d);
-      along += step;
-      if (line !== undefined && along >= stopAt) {
-        b.along[i] = stopAt;
-        this.atStop(i, line);
-        return;
-      }
-      if (along >= end) {
-        b.along[i] = end;
-        this.pullIn(i);
-        return;
-      }
-      if (along < length) {
-        b.along[i] = along;
-        return;
-      }
-      b.along[i] = length;
-      const at = net.head[d] ?? 0;
-      const flags = b.flags[i] ?? 0;
-      if (net.signal[at] === 1 && (flags & BusFlag.signalServed) === 0) {
-        b.flags[i] = flags | BusFlag.signalServed;
-        b.hold[i] = Math.round(SIGNAL_DELAY * TICKS_PER_SECOND);
-        return;
-      }
+    // Traffic moved it (see addTraffic); a bus out this tick only joins it next.
+    const slot = this.slotOf.get(b.id[i] ?? -1) ?? -1;
+    const traffic = this.traffic;
+    if (slot < 0 || traffic === undefined || (traffic.owner[slot] ?? 0) !== -1 - i) {
+      return;
     }
     const nextSeg = mode === BusMode.line ? (seg + 1) % P : seg + 1;
+    const to = traffic.outEdge[slot] ?? d;
+    const x1 = traffic.outAlong[slot] ?? along;
+    const speed = traffic.outSpeed[slot] ?? 0;
+    this.wear(i, speed * SECONDS_PER_TICK, d);
+    b.speed[i] = speed;
+    b.lane[i] = traffic.outLane[slot] ?? -1;
+    b.laneTo[i] = traffic.outLaneTo[slot] ?? -1;
+    b.shift[i] = traffic.outShift[slot] ?? 0;
+    b.wait[i] = speed < CREEP_SPEED ? (b.wait[i] ?? 0) + 1 : 0;
+    if (to !== d) {
+      // Through a junction, onto the next segment.
+      this.moveLoad(d, to, i);
+      b.seg[i] = nextSeg;
+      b.along[i] = x1;
+      b.fromLane[i] = traffic.outFromLane[slot] ?? 0;
+      b.laneOn[i] = to + 1;
+      // The stop just served is behind.
+      b.flags[i] = (b.flags[i] ?? 0) & ~BusFlag.served;
+      if (mode === BusMode.out && nextSeg === P - 1) {
+        this.join(i);
+      }
+      return;
+    }
+    b.along[i] = x1;
+    b.laneOn[i] = d + 1;
+    if (line !== undefined && x1 >= stopAt - 1e-6) {
+      this.atStop(i, line);
+      return;
+    }
+    if (x1 >= end - 1e-6) {
+      this.pullIn(i);
+      return;
+    }
+    if (x1 < gate - 1e-6) {
+      return;
+    }
     if (nextSeg >= P) {
       // A trip ran out without parking or joining: settle it now.
       if (mode === BusMode.out) {
@@ -2082,54 +2220,15 @@ export class BusNetwork {
       }
       return;
     }
-    const next = edges[nextSeg] ?? 0;
-    // Giving way to walkers at or on the crossing at the stop line, and to those on
-    // the one ahead when there is no room to wait for them inside the junction.
-    if (host.crossings.blockedIn(d)) {
-      return;
-    }
-    // Trips out and back keep to the kerb lane.
-    const lanes = mode === BusMode.line ? this.paths.get(b.line[i] ?? -1)?.lanes : undefined;
-    const connector =
-      next === d
-        ? 0
-        : net.lanes.connector(
-            d,
-            lanes?.[2 * seg + 1] ?? this.tripRight(trip, seg),
-            next,
-            lanes?.[2 * nextSeg] ?? this.tripRight(trip, nextSeg),
-          ).length;
-    const start = -connector - (net.lanes.laneLength(d) - along);
-    if (
-      next !== d &&
-      !host.crossings.waitsInside(next, start, body) &&
-      host.crossings.blockedOut(next)
-    ) {
-      return;
-    }
-    if (
-      (host.load[next] ?? 0) >= (net.capacity[next] ?? 0) &&
-      next !== d &&
-      this.roadShare(i, next) > 0
-    ) {
-      const waited = (b.wait[i] ?? 0) + 1;
-      b.wait[i] = waited;
-      if (waited % seconds(STUCK_PUSH) !== 0) {
-        return;
+    if (edges[nextSeg] === d) {
+      // Round the same street again.
+      this.moveLoad(d, d, i);
+      b.seg[i] = nextSeg;
+      b.along[i] = 0;
+      b.flags[i] = (b.flags[i] ?? 0) & ~BusFlag.served;
+      if (mode === BusMode.out && nextSeg === P - 1) {
+        this.join(i);
       }
-    }
-    this.moveLoad(d, next, i);
-    if (next !== d) {
-      host.crossings.occupy(d, next, start, connector, body);
-    }
-    b.seg[i] = nextSeg;
-    // Through the junction first: the rest of the lane and the connector count down to the next lane's start.
-    b.along[i] = next === d ? 0 : start;
-    b.wait[i] = 0;
-    // A new segment: the signal at its end is ahead, and the stop just served is behind.
-    b.flags[i] = (b.flags[i] ?? 0) & ~(BusFlag.signalServed | BusFlag.served);
-    if (mode === BusMode.out && nextSeg === P - 1) {
-      this.join(i);
     }
   }
 
@@ -2847,6 +2946,24 @@ export class BusNetwork {
   /** Where vehicle i is drawn `along` metres into segment `seg` of its line or trip. */
   private placeOn(i: number, seg: number, along: number): VehiclePlace {
     const b = this.buses;
+    if (!this.isTram(i) && seg === b.seg[i] && b.laneOn[i] === (this.wayOf(i)?.edges[seg] ?? -2) + 1) {
+      // A bus in traffic: the lane it's in, as cars are drawn.
+      const way = this.wayOf(i);
+      const edges = way?.edges ?? new Int32Array(1);
+      const P = edges.length;
+      const prevSeg = seg > 0 ? seg - 1 : b.mode[i] === BusMode.line ? P - 1 : -1;
+      return this.host.placeRanked(
+        prevSeg >= 0 ? (edges[prevSeg] ?? -1) : -1,
+        b.fromLane[i] ?? 0,
+        edges[seg] ?? 0,
+        b.lane[i] ?? -1,
+        b.laneTo[i] ?? -1,
+        b.shift[i] ?? 0,
+        b.speed[i] ?? 0,
+        along,
+        BUS_BODY.front,
+      );
+    }
     if (b.mode[i] === BusMode.line) {
       const line = b.line[i] ?? -1;
       const edges = this.lineById(line)?.path.edges ?? new Int32Array(1);

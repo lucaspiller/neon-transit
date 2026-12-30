@@ -14,10 +14,20 @@ export function pickParkTree(random: Random, setting: ParkTreeSetting): ParkTree
   return pickTree(random, setting);
 }
 
-/** The crown's radius and the trunk's, metres, without building anything. */
-export function parkTreeSize(spec: ParkTreeSpec): { crown: number; trunk: number } {
+/**
+ * How far past its crown radius a tree reaches at any level: the shared
+ * tree flares its far levels' crowns (1.25x at lowest) so a few faces cover
+ * the round crown they stand for.
+ */
+const FAR_REACH = 1.25;
+
+/**
+ * The crown's radius, the trunk's, and how far out the crown reaches at its
+ * widest level, metres, without building anything.
+ */
+export function parkTreeSize(spec: ParkTreeSpec): { crown: number; trunk: number; reach: number } {
   const size = treeSize(spec);
-  return { crown: size.crownRadius, trunk: size.trunkRadius };
+  return { crown: size.crownRadius, trunk: size.trunkRadius, reach: size.crownRadius * FAR_REACH };
 }
 
 /** A tree, trunk base at the origin; inside `atDetail` it builds at that level. */

@@ -458,9 +458,9 @@ class Layout {
   /** Plants a tree at (x, y) if it fits: trunk clear of paths, crown inside the ring. */
   tree(x: number, y: number, setting: ParkTreeSetting, spacing = 0.9): boolean {
     const spec = pickParkTree(this.random, setting);
-    const { crown } = parkTreeSize(spec);
-    // The crown may reach the ring's edge but no further: past it is the pavement.
-    if (!within(this.ring, x, y, Math.max(1.5, crown))) {
+    const { crown, reach } = parkTreeSize(spec);
+    // The crown may reach the ring's edge but no further, at any level: past it is the pavement.
+    if (!within(this.ring, x, y, Math.max(1.5, reach))) {
       return false;
     }
     if (

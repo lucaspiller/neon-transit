@@ -8,7 +8,6 @@ import {
 } from '@neon-transit/roadlab/draw.ts';
 import { layout, RoadClearanceError } from '@neon-transit/roadlab/geometry.ts';
 import { layoutMemo } from '@neon-transit/roadlab/memo.ts';
-import type { LayoutMemo } from '@neon-transit/roadlab/memo.ts';
 import type { Layout, Problem } from '@neon-transit/roadlab/geometry.ts';
 import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
 import { dot, label, line } from '@neon-transit/roadlab/marks.ts';
@@ -113,8 +112,6 @@ interface Move {
   rejected?: Point;
   // The surfaces the node's position shapes. A drag redraws only these; the rest stay put.
   around?: Set<string>;
-  // Kept for the drag's layouts: the surfaces it doesn't reshape are tested once, not every frame.
-  memo: LayoutMemo;
   // The pointer's latest position, laid out at the next frame.
   pending?: Point;
 }
@@ -127,6 +124,9 @@ const city = request === undefined ? undefined : loadCity(request);
 let graph = city?.graph ?? example();
 // Rules the network already breaks: a generated city can arrive with a few. Edits are refused
 // when they add a new one, but the ones there are don't block editing elsewhere.
+// Every layout of the session shares one memo, so a drag, an edit, a hover preview or an undo
+// works out again only the roads and nodes it changed.
+const memo = layoutMemo();
 const laidOut = performance.now();
 const first = tolerant(graph);
 const layoutTime = performance.now() - laidOut;
@@ -154,9 +154,9 @@ const isInspector = (view = layer): boolean => view === 'lanes' || view === 'tra
 const count = (n: number, noun: string): string => `${String(n)} ${noun}${n === 1 ? '' : 's'}`;
 
 /** The layout of a network that may break rules, with the rules it breaks. */
-function tolerant(g: Network, memo?: LayoutMemo): { layout: Layout; problems: Problem[] } {
+function tolerant(g: Network): { layout: Layout; problems: Problem[] } {
   const found: Problem[] = [];
-  const built = layout(g, { problems: found, ...(memo !== undefined && { memo }) });
+  const built = layout(g, { problems: found, memo });
   problemsOf.set(built, found);
   return { layout: built, problems: found };
 }
@@ -175,8 +175,8 @@ function problemBox(g: Network, problem: Problem): Box {
  * network didn't already break. Edits renumber nodes and roads, so a problem counts as one the
  * network had when one with the same message was in the same place.
  */
-function checked(next: Network, memo?: LayoutMemo): { layout: Layout; problems: Problem[] } {
-  const built = tolerant(next, memo);
+function checked(next: Network): { layout: Layout; problems: Problem[] } {
+  const built = tolerant(next);
   const known = problems.map((problem) => ({
     message: problem.message,
     box: problemBox(graph, problem),
@@ -1157,7 +1157,7 @@ function beginMove(p: Point, touch: boolean): boolean {
   }
   // Drag on the node's own level, so it stays under the pointer at any height.
   const node = required(graph.nodes[id]);
-  moving = { id, anchor: sub(node, toWorld(p, nodeLevel(graph, id))), memo: layoutMemo() };
+  moving = { id, anchor: sub(node, toWorld(p, nodeLevel(graph, id))) };
   selectedNode = id;
   showHeight();
   message = undefined;
@@ -1185,7 +1185,7 @@ function flushMove(move: Move): void {
   const position = add(toWorld(p, nodeLevel(graph, move.id)), move.anchor);
   try {
     const next = moveNode(graph, move.id, position);
-    move.draft = { graph: next, layout: checked(next, move.memo).layout };
+    move.draft = { graph: next, layout: checked(next).layout };
     move.around ??= movedSurfaces(graph, move.id);
     delete move.rejected;
     message = undefined;

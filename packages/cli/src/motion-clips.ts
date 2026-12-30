@@ -109,7 +109,7 @@ const KINDS = {
   },
   'car-driveway-in': {
     title: 'Car turns in to a driveway',
-    note: 'The car turns off the street in to a driveway and is gone; the driver comes back out on foot. Please confirm where they should appear: in clip 2 they show up on the pavement about 26 m back along the street, not at the driveway.',
+    note: 'The car turns off the street in to a driveway and is gone; the driver comes back out on foot. They may come out a little way along the street.',
     lead: 8,
     seconds: 16,
     frame: 6,
@@ -151,7 +151,7 @@ const KINDS = {
   },
   'tram-depot-in': {
     title: 'Tram pulls in to its depot',
-    note: 'The tram stops on the street at the depot gate and waits until its way across the yard is clear (no other tram crossing it, no car in its path), then swings in. Please confirm that long stand at the gate (about 10 s in clip 1) is intended.',
+    note: 'The tram stops on the street at the depot gate and waits until its way across the yard is clear (no other tram crossing it, no car in its path), then swings in.',
     lead: 10,
     seconds: 24,
     frame: 10,
@@ -239,7 +239,7 @@ const KINDS = {
   },
   'foot-bus-on': {
     title: 'People get on a bus',
-    note: 'The bus pulls up at a crowded stop and people get on. Please confirm: in clip 1 about 24 board within a few seconds of it arriving, then it stands for 25 s with no one else getting on (it looks full) while the crowd grows again.',
+    note: 'The bus pulls up at a crowded stop and people get on until it is full; the rest wait for the next one.',
     lead: 4,
     seconds: 30,
     frame: 0,

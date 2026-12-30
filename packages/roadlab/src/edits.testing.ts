@@ -116,6 +116,28 @@ export function randomEdit(graph: Network, rand: () => number): Network {
   return setNodeHeight(graph, pick(rand, nodes), pick(rand, [0, 0, 3, 6, 8]));
 }
 
+/** Deep equality, at least as strict as toEqual and much faster on a whole city's layout. */
+function same(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  if (a instanceof Map && b instanceof Map) {
+    if (a.size !== b.size) return false;
+    for (const [key, value] of a) {
+      if (!b.has(key) || !same(value, b.get(key))) return false;
+    }
+    return true;
+  }
+  if (a instanceof Set || ArrayBuffer.isView(a)) {
+    return same([...(a as Iterable<unknown>)], [...(b as Iterable<unknown>)]);
+  }
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  return keys.every((key) => Object.hasOwn(y, key) && same(x[key], y[key]));
+}
+
 type Outcome = { layout: Layout; problems: Problem[] } | { error: string };
 
 function laidOut(graph: Network, memo?: ReturnType<typeof layoutMemo>): Outcome {
@@ -129,10 +151,10 @@ function laidOut(graph: Network, memo?: ReturnType<typeof layoutMemo>): Outcome 
 
 /**
  * Edits the network at random `steps` times, laying it out after each edit with one memo, and
- * checks every layout against one made from scratch. Edits the editor would refuse are skipped.
- * Returns how many edits were laid out.
+ * checks every `every`-th layout and the last against one made from scratch. Edits the editor
+ * would refuse are skipped. Returns how many edits were laid out.
  */
-export function checkEdits(start: Network, steps: number, seed: number): number {
+export function checkEdits(start: Network, steps: number, seed: number, every = 1): number {
   const rand = random(seed);
   const memo = layoutMemo();
   let graph = start;
@@ -146,9 +168,13 @@ export function checkEdits(start: Network, steps: number, seed: number): number 
       }
     }
     const kept = laidOut(graph, memo);
-    const fresh = laidOut(graph);
-    expect(kept, `edit ${String(done)} of seed ${String(seed)}`).toEqual(fresh);
     done++;
+    if (done % every !== 0 && done < steps) continue;
+    const fresh = laidOut(graph);
+    // toEqual is slow on a whole city: it only runs to show what differs.
+    if (!same(kept, fresh)) {
+      expect(kept, `edit ${String(done - 1)} of seed ${String(seed)}`).toEqual(fresh);
+    }
   }
   return done;
 }

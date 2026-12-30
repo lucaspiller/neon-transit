@@ -213,11 +213,24 @@ function paintGraph(): void {
     const lift = elevation(graph, result, result.layers.size > 0 ? 0 : -1);
     topology.height = lift.raised ? lift.at : undefined;
     topology.marks = lanePlan === undefined ? [] : drawLaneLinks(lanePlan, zoom, selectedLane);
+    topologyFor = undefined;
     return;
   }
   // A node drag leaves the marks as they were; its ghost shows where the node goes.
-  topology.marks = drawGraph(graph, result, layer, zoom, mode === 'move', moving?.id);
+  const marks = drawGraph(graph, result, layer, zoom, mode === 'move', moving?.id);
+  // After an edit, only the marks near the chunks it changed need their heights looked up again.
+  const areas =
+    edited?.to === result && topologyFor?.layout === edited.from && topologyFor.layer === layer
+      ? edited.areas
+      : undefined;
+  if (areas === undefined) topology.marks = marks;
+  else topology.edit(marks, areas);
+  topologyFor = { layout: result, layer };
 }
+// What the graph marks were last drawn for.
+let topologyFor: { layout: Layout; layer: Layer } | undefined;
+// The last edit's layouts and where their road chunks differ.
+let edited: { from: Layout; to: Layout; areas: Box[] } | undefined;
 
 // What the ground was last built for.
 let built: Layout | undefined;
@@ -258,6 +271,9 @@ function paintRoads(): void {
   base.build(graph, result);
   map.dataset['waiting'] = String(base.waiting);
   if (built !== result) {
+    const areas = groundAreas === undefined ? undefined : changedAreas(groundAreas, base.areas);
+    edited =
+      built === undefined || areas === undefined ? undefined : { from: built, to: result, areas };
     built = result;
     // The ground is earthworked to the roads: slow on a big map, so only round the road chunks
     // that changed since it was last built.
@@ -267,7 +283,7 @@ function paintRoads(): void {
       [...result.streets, ...result.junctions, ...result.bends, ...result.transitions].map(
         ({ pavement }) => pavement,
       ),
-      groundAreas === undefined ? undefined : changedAreas(groundAreas, base.areas),
+      areas,
     );
     groundAreas = base.areas;
     scene.grid = graph.terrain === undefined;
@@ -1262,6 +1278,8 @@ map.addEventListener('pointermove', (event) => {
   }
   if (moving !== undefined) {
     pointers.set(event.pointerId, p);
+    // So the hover mark is where the node was let go, not where it was grabbed.
+    if (event.pointerType === 'mouse') cursor = p;
     if (length(sub(p, down)) > 2 || moving.draft !== undefined || moving.rejected !== undefined) {
       updateMove(p);
     }

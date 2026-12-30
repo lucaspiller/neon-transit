@@ -123,16 +123,52 @@ function textMesh(
   return mesh;
 }
 
-// What a mark's meshes are made from: everything about it but what it stands for, and the heights
-// under its points to the centimetre. Two marks with one signature make the same meshes, give or
-// take less than a centimetre of height, which no one can see under an overlay.
-function signature(mark: Mark, lift: ((p: Point) => number) | undefined, zoom: number): string {
+// What a mark's meshes are made from, but for the heights under it: everything about it but what
+// it stands for.
+function shapeOf(mark: Mark, zoom: number): string {
   const { lift: _, data: __, ...rest } = mark;
-  const points =
-    mark.kind === 'line' ? mark.points : mark.kind === 'area' ? mark.polygon : [mark.at];
-  const heights = lift === undefined ? '' : points.map((p) => lift(p).toFixed(2)).join();
   const sized = mark.kind === 'pole' || ('screen' in mark && (mark.screen ?? false));
-  return `${JSON.stringify(rest)}|${heights}|${sized ? String(zoom) : ''}`;
+  return `${JSON.stringify(rest)}|${sized ? String(zoom) : ''}`;
+}
+const pointsOf = (mark: Mark): readonly Point[] =>
+  mark.kind === 'line' ? mark.points : mark.kind === 'area' ? mark.polygon : [mark.at];
+// The heights under a mark's points, to the centimetre. Two marks with one shape and these make
+// the same meshes, give or take less than a centimetre of height, which no one can see.
+const heightsOf = (mark: Mark, lift: ((p: Point) => number) | undefined): string =>
+  lift === undefined
+    ? ''
+    : pointsOf(mark)
+        .map((p) => lift(p).toFixed(2))
+        .join();
+
+// How far, along each axis, from a changed surface's outline heights can change. A lookup reads
+// the pieces filed in the point's own 6 m cell (see elevation.ts): road pieces are filed 2 m past
+// the pavement and junctions 6 m past it, so a point at most 6 + 6 m off can see one. Two metres
+// to spare.
+const reach = 14;
+// Whether a mark comes within reach of any of the boxes.
+function near(mark: Mark, boxes: readonly Box[]): boolean {
+  let [minX, maxX, minY, maxY] = [Infinity, -Infinity, Infinity, -Infinity];
+  for (const { x, y } of pointsOf(mark)) {
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
+  return boxes.some(
+    (box) =>
+      maxX >= box.minX - reach &&
+      minX <= box.maxX + reach &&
+      maxY >= box.minY - reach &&
+      minY <= box.maxY + reach,
+  );
+}
+
+export interface Box {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
 }
 
 // Stops a layer's marks drawing behind the layers under it: drawn first in the layer, it clears
@@ -148,8 +184,9 @@ const clearer = new THREE.MeshBasicMaterial({
 export class OverlayLayer {
   readonly group = new THREE.Group();
   private meshes: THREE.Mesh[] = [];
-  // The meshes of each mark built, by its signature, kept for the next build.
-  private built = new Map<string, THREE.Mesh[][]>();
+  // The meshes of each mark built, by its shape, with the heights they were built on, kept for
+  // the next build.
+  private built = new Map<string, { heights: string; made: THREE.Mesh[] }[]>();
   private shapes: Mark[] = [];
   private builtZoom = 0;
   private screenSized = false;
@@ -176,6 +213,13 @@ export class OverlayLayer {
     this.build();
   }
 
+  // The marks of an edit, on a height field that differs from the last build's only inside
+  // `changed`: marks clear of it keep their meshes without looking their heights up again.
+  edit(marks: Mark[], changed: readonly Box[]): void {
+    this.shapes = marks;
+    this.build(changed);
+  }
+
   // Screen-sized marks are measured in pixels, so rebuild them when the zoom changes.
   rezoom(): void {
     if (this.screenSized && this.builtZoom !== this.owner.view.zoom) this.build();
@@ -183,7 +227,7 @@ export class OverlayLayer {
 
   // Each mark's meshes are kept from the last build when it is the same mark on the same heights,
   // so an edit builds only the marks it changed.
-  private build(): void {
+  private build(changed?: readonly Box[]): void {
     const old = this.built;
     this.built = new Map();
     // Not group.clear(), which takes each child out on its own and so goes quadratic.
@@ -214,15 +258,24 @@ export class OverlayLayer {
     };
     for (const mark of this.shapes) {
       const lift = mark.lift ?? this.height;
-      const key = signature(mark, lift, zoom);
-      const made = old.get(key)?.pop() ?? this.make(mark, lift, zoom);
-      const list = this.built.get(key);
-      if (list === undefined) this.built.set(key, [made]);
-      else list.push(made);
-      for (const mesh of made) add(mesh, mark.occluded ?? false);
+      const shape = shapeOf(mark, zoom);
+      const was = old.get(shape);
+      let kept: { heights: string; made: THREE.Mesh[] } | undefined;
+      if (was !== undefined && was.length > 0 && changed !== undefined && !near(mark, changed)) {
+        kept = was.pop();
+      } else {
+        const heights = heightsOf(mark, lift);
+        const i = was?.findIndex((one) => one.heights === heights) ?? -1;
+        kept = i < 0 ? { heights, made: this.make(mark, lift, zoom) } : was?.splice(i, 1)[0];
+      }
+      if (kept === undefined) continue;
+      const list = this.built.get(shape);
+      if (list === undefined) this.built.set(shape, [kept]);
+      else list.push(kept);
+      for (const mesh of kept.made) add(mesh, mark.occluded ?? false);
     }
     for (const list of old.values()) {
-      for (const made of list) {
+      for (const { made } of list) {
         for (const { geometry, material: m } of made) {
           geometry.dispose();
           // Free the label texture but not its material: disposing the last textured material

@@ -239,6 +239,15 @@ export class Simulation {
   private readonly traffic: Traffic;
   /** Per citizen: their car's slot in traffic this tick, -1 for none. */
   private carSlot: Int32Array;
+  /** Per citizen, findWay's answer: for which edge, destination and route build, the next edge and those after. */
+  private wayEdge: Int32Array;
+  private wayDest: Int32Array;
+  private wayRoutes: Int32Array;
+  private wayNext: Int32Array;
+  private wayCount: Uint8Array;
+  private wayAfter: Int32Array;
+  /** How many times the route table has been built, so findWay knows its answers are stale. */
+  private routesBuilt = 0;
   /**
    * Per citizen, derived: the segment walked and the share along it where
    * the next kerb is (Infinity past the last), so a walker far from one
@@ -309,8 +318,15 @@ export class Simulation {
       snapshot?.transit ?? emptyTransit(START_MONEY),
     );
     this.routes = this.build(this.routeInputs);
+    this.routesBuilt++;
     this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
     this.carSlot = new Int32Array(this.citizens.count).fill(-1);
+    this.wayEdge = new Int32Array(this.citizens.count).fill(-1);
+    this.wayDest = new Int32Array(this.citizens.count);
+    this.wayRoutes = new Int32Array(this.citizens.count).fill(-1);
+    this.wayNext = new Int32Array(this.citizens.count);
+    this.wayCount = new Uint8Array(this.citizens.count);
+    this.wayAfter = new Int32Array(this.citizens.count * MAX_AHEAD);
     this.moving = new Int32Array(this.citizens.count);
     this.kerbShare = new Float64Array(this.citizens.count);
     this.planner = new Planner(this.citizens, this.zones, this.rng, () => this.routes);
@@ -367,6 +383,7 @@ export class Simulation {
     if (this.rebuildNow || this.tickNow >= this.nextRouteTick) {
       this.routeInputs = this.captureRouteInputs();
       this.routes = this.build(this.routeInputs);
+    this.routesBuilt++;
       this.kerbEdge.fill(-1);
       this.stats.routeBuilds++;
       if (this.tickNow >= this.nextRouteTick) {
@@ -1372,13 +1389,39 @@ export class Simulation {
     }
   }
 
+  /** Citizen c's way on from the end of directed edge e, through any streets too short to move over on, into the way* cache. */
+  private findWay(c: number, e: number): void {
+    const net = this.network;
+    const next = this.routeOn(c, net.head[e] ?? 0);
+    let count = 0;
+    let at = next;
+    while (at >= 0 && count < MAX_AHEAD) {
+      const after = this.routeOn(c, net.head[at] ?? 0);
+      if (after < 0) {
+        break;
+      }
+      this.wayAfter[c * MAX_AHEAD + count++] = after;
+      if (net.lanes.laneLength(after) >= SHORT_STREET) {
+        break;
+      }
+      at = after;
+    }
+    this.wayEdge[c] = e;
+    this.wayDest[c] = this.citizens.dest[c] ?? 0;
+    this.wayRoutes[c] = this.routesBuilt;
+    this.wayNext[c] = next;
+    this.wayCount[c] = count;
+  }
+
   /** Citizen c's car into traffic; returns its slot. */
   private addCar(c: number): number {
     const ctz = this.citizens;
-    const net = this.network;
     const e = ctz.edge[c] ?? 0;
     const spec = this.traffic.spec;
-    const next = this.routeOn(c, net.head[e] ?? 0);
+    if (this.wayEdge[c] !== e || this.wayRoutes[c] !== this.routesBuilt || this.wayDest[c] !== ctz.dest[c]) {
+      this.findWay(c, e);
+    }
+    const next = this.wayNext[c] ?? -1;
     spec.owner = c;
     spec.dest = this.zones.lotZone[ctz.dest[c] ?? 0] ?? -1;
     spec.kind = VehicleKind.car;
@@ -1393,19 +1436,9 @@ export class Simulation {
     spec.body = CAR_BODY;
     spec.top = Infinity;
     spec.next = next;
-    // The way on past it, through any streets too short to move over on.
-    let count = 0;
-    let at = next;
-    while (at >= 0 && count < MAX_AHEAD) {
-      const after = this.routeOn(c, net.head[at] ?? 0);
-      if (after < 0) {
-        break;
-      }
-      spec.after[count++] = after;
-      if (net.lanes.laneLength(after) >= SHORT_STREET) {
-        break;
-      }
-      at = after;
+    const count = this.wayCount[c] ?? 0;
+    for (let k = 0; k < count; k++) {
+      spec.after[k] = this.wayAfter[c * MAX_AHEAD + k] ?? -1;
     }
     spec.afterCount = count;
     spec.nextLane = PICK_LANE;

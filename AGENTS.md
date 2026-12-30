@@ -1,0 +1,10 @@
+# Notes for agents
+
+## Debugging traffic and movement on a test map
+
+Full cities are slow to run and hard to read. For cars, buses, trams and walkers, start on a small hand-built test map instead.
+
+- **The maps:** `TEST_MAPS` in `packages/sim/src/test-maps.ts`, built with `tinyCity` from `packages/sim/src/test-city.ts`. `grid` is four streets by three with an avenue, a boulevard and a 4 m stub. Add a map there when a bug needs a layout the others don't have (a merge, a roundabout, a tram line).
+- **Watching one in the game:** `yarn dev`, then open `/?map=grid&time=07:30&mode=city`. Add `&population=N` to change the crowd (default `TEST_MAP_POPULATION`). It loads in about a second.
+- **Without the game:** `yarn probe --map grid --hour 8.5 --edges 0,1,2` runs the map to 08:30 and lists every car on those streets (road numbers; each has two directions). Without `--map` it runs a full city (`--seed`, default 42).
+- **In tests:** `new Simulation(TEST_MAPS.grid(), undefined, { population: TEST_MAP_POPULATION })`. It runs fast enough to check behaviour over a simulated morning.

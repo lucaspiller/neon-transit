@@ -248,6 +248,8 @@ export async function createCityScene(
     },
     paintDetail(materials) {
       buildingLayer.paintDetail(materials);
+      // Frontages draw in their own set, so they stay solid when buildings don't.
+      buildingLayer.paintDetail(frontMaterials);
     },
     setDetailTint(on) {
       terrain.detailTint = on;

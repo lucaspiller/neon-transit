@@ -1,7 +1,14 @@
 import { TICKS_PER_SECOND } from '@neon-transit/core';
 import type { SimOutput } from '@neon-transit/sim';
 import { generateCity } from '@neon-transit/citygen';
-import { decodeSave, encodeSave, Simulation } from '@neon-transit/sim';
+import {
+  decodeSave,
+  encodeSave,
+  isTestMap,
+  Simulation,
+  TEST_MAP_POPULATION,
+  TEST_MAPS,
+} from '@neon-transit/sim';
 import { FLEET_KEYS } from './fleet.ts';
 import type { CallMessage, Calls, FromWorker, ToWorker } from './protocol.ts';
 
@@ -98,9 +105,15 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
     }
     case 'generate': {
       const started = performance.now();
-      const city = generateCity(message.seed);
+      const map = message.map;
+      if (map !== undefined && !isTestMap(map)) {
+        throw new Error(`map=${map} must be one of ${Object.keys(TEST_MAPS).join(', ')}`);
+      }
+      const city = map === undefined ? generateCity(message.seed) : TEST_MAPS[map]();
       const generateMs = performance.now() - started;
-      sim = new Simulation(city);
+      sim = new Simulation(city, undefined, {
+        population: message.population ?? (map === undefined ? undefined : TEST_MAP_POPULATION),
+      });
       scratch = undefined;
       speed = 0;
       owed = 0;

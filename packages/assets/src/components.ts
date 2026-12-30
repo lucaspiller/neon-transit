@@ -447,8 +447,11 @@ export const POSTER_DESIGNS = 3;
  * accent's strength: their dark grounds leave most of each design dim.
  */
 const POSTER_LIT_SHARE = 0.3;
-/** Accent colours for posters, picked by seed: koi red, magenta, cyan, amber, warm white. */
-const POSTER_ACCENTS = [0xff3b2f, 0xff2bd6, 0x2fd2ff, 0xffa63d, 0xfff0d6];
+/**
+ * Accent colours for posters, picked by seed: koi red, magenta, cyan, amber. No pale accent:
+ * the artwork's whites would vanish into it.
+ */
+const POSTER_ACCENTS = [0xff3b2f, 0xff2bd6, 0x2fd2ff, 0xffa63d];
 
 /**
  * A big floodlit poster on a blank wall, `width` by `height`, its base at

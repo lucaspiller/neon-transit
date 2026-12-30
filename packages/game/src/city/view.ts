@@ -1,5 +1,5 @@
 import { createMaterials } from '@neon-transit/assets';
-import { NIGHT_AVENUE_VIADUCT } from '@neon-transit/sim';
+import { NIGHT_AVENUE_PLAZAS, NIGHT_AVENUE_VIADUCT } from '@neon-transit/sim';
 import type { City } from '@neon-transit/core';
 import { heightAt, SEA_LEVEL } from '@neon-transit/core';
 import type {
@@ -241,6 +241,7 @@ export class CityView {
         path: NIGHT_AVENUE_VIADUCT,
         deckHeight: 8,
         station: { near: [520, 450], length: 70 },
+        plazas: NIGHT_AVENUE_PLAZAS,
       });
       built.root.add(this.elevated.root);
     }

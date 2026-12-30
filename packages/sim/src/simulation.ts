@@ -539,6 +539,11 @@ export class Simulation {
     return this.stats;
   }
 
+  /** Everyone's state, to read only; for tests and tools such as `yarn ridership`. */
+  get people(): Readonly<Citizens> {
+    return this.citizens;
+  }
+
   /** Queue a command. It applies before `tick` is stepped. */
   enqueue(stamped: StampedCommand): void {
     if (!Number.isInteger(stamped.tick) || stamped.tick < this.tickNow) {

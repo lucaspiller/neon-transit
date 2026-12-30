@@ -8,7 +8,6 @@ import { decodeSave, encodeSave } from './save.ts';
 import { Simulation } from './simulation.ts';
 import type { TinyNode } from './test-city.ts';
 import { tinyCity } from './test-city.ts';
-import { TEST_MAP_POPULATION, TEST_MAPS } from './test-maps.ts';
 import {
   busLanes,
   busTime,
@@ -575,108 +574,8 @@ describe('mode choice', () => {
   });
 });
 
-describe('a line in a city', () => {
-  const city = TEST_MAPS.grid();
-  const population = TEST_MAP_POPULATION;
-
-  /**
-   * Stops up a staircase from the grid's north-west corner to its east
-   * side, each on the middle of a street, on the kerb heading to the next
-   * one; then back through the middle ones from the other kerb.
-   */
-  function lineCommands(sim: Simulation): Command[] {
-    const net = sim.network;
-    const spots: { x: number; y: number; e: number }[] = [];
-    for (let i = 0; i < 5; i++) {
-      // Along a street, then up the next one: (175, 100), (250, 175), (325, 250), ...
-      const x = 175 + Math.ceil(i / 2) * 150 - (i % 2) * 75;
-      const y = 100 + Math.floor(i / 2) * 150 + (i % 2) * 75;
-      let best = { d: Infinity, x, y, e: 0 };
-      for (let e = 0; e < net.edgeCount; e++) {
-        if ((net.carSpeed[2 * e] ?? 0) === 0) {
-          continue;
-        }
-        const a = net.tail[2 * e] ?? 0;
-        const b = net.head[2 * e] ?? 0;
-        const mx = (net.x(a) + net.x(b)) / 2;
-        const my = (net.y(a) + net.y(b)) / 2;
-        const d = Math.hypot(mx - x, my - y);
-        if (d < best.d) {
-          best = { d, x: mx, y: my, e };
-        }
-      }
-      spots.push(best);
-    }
-    // 1 when the edge's from → to heads up the diagonal.
-    const outSide = (e: number): 1 | -1 => {
-      const a = net.tail[2 * e] ?? 0;
-      const b = net.head[2 * e] ?? 0;
-      return net.x(b) + net.y(b) > net.x(a) + net.y(a) ? 1 : -1;
-    };
-    const commands: Command[] = spots.map(({ x, y, e }) => ({
-      type: 'placeStop',
-      x,
-      y,
-      side: outSide(e),
-    }));
-    for (const { x, y, e } of spots.slice(1, -1).reverse()) {
-      commands.push({ type: 'placeStop', x, y, side: outSide(e) === 1 ? -1 : 1 });
-    }
-    commands.push(
-      { type: 'placeDepot', x: spots[0]?.x ?? 0, y: spots[0]?.y ?? 0 },
-      { type: 'buyBuses', depot: 0, count: 4 },
-      { type: 'createLine', stops: Array.from({ length: 8 }, (_, i) => i) },
-      { type: 'setLineHeadway', line: 0, headway: 150 },
-    );
-    return commands;
-  }
-
-  function fresh(): Simulation {
-    const sim = new Simulation(city, undefined, { population });
-    lineCommands(sim).forEach((command, i) => {
-      sim.enqueue({ tick: 1 + i, command });
-    });
-    return sim;
-  }
-
-  const end = 12 * TICKS_PER_HOUR;
-  // One straight run to the end, shared: it takes seconds.
-  let ran: Simulation | undefined;
-  const straight = (): Simulation => {
-    if (ran === undefined) {
-      ran = fresh();
-      ran.runUntil(end);
-    }
-    return ran;
-  };
-
-  test('fills, takes fares and keeps its books straight', () => {
-    const sim = straight();
-    const { economy } = sim.output();
-    expect(sim.output().notices).toEqual([]);
-    // How many by noon moves with every change to traffic; what matters is that people board and pay.
-    expect(economy.stats.boardings).toBeGreaterThan(0);
-    expect(economy.stats.fareIncome).toBe(economy.stats.boardings * 2);
-    expect(economy.money).toBeCloseTo(
-      START_MONEY -
-        economy.stats.capitalSpent -
-        economy.stats.runningCosts +
-        economy.stats.fareIncome,
-      6,
-    );
-  });
-
-  test('saving and loading with people on the buses changes nothing', () => {
-    const sim = fresh();
-    sim.runUntil(Math.round(8.5 * TICKS_PER_HOUR));
-    expect(sim.counts().riding + sim.counts().waiting).toBeGreaterThan(0);
-    const save = decodeSave(encodeSave({ city: sim.city, sim: sim.snapshot() }));
-    const resumed = new Simulation(save.city, save.sim);
-    expect(resumed.hash()).toBe(sim.hash());
-    resumed.runUntil(end);
-    expect(resumed.hash()).toBe(straight().hash());
-  });
-
+// A line carrying people in a city, and saving with riders aboard: see ridership.test.ts.
+describe('old saves', () => {
   test('a version 4 save loads its stops on the right kerb and its lines as round trips', () => {
     const sim = new Simulation(street(6), undefined, { population: 0 });
     run(sim, [

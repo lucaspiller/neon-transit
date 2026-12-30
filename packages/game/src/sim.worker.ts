@@ -118,7 +118,9 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       sim = new Simulation(
         city,
         undefined,
-        map === undefined ? { population: message.population } : testMapOptions(message.population),
+        map === undefined
+          ? { population: message.population }
+          : testMapOptions(message.population, map),
       );
       scratch = undefined;
       speed = 0;

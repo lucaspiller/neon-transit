@@ -7,7 +7,6 @@ import {
   BufferAttribute,
   BufferGeometry,
   DataTexture,
-  DataUtils,
   Group,
   HalfFloatType,
   LinearFilter,
@@ -19,7 +18,7 @@ import type { BuildingStats } from './buildings.ts';
 import type { Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
-import { buildLightMap } from './lightmap.ts';
+import { addPools, groundLightMap, halfFloats } from './lightmap.ts';
 import { RoadLayer } from './road-lod.ts';
 import { buildPartsInWorkers } from './parts.ts';
 import { BuildingLayer } from './building-layer.ts';
@@ -116,7 +115,12 @@ export async function createCityScene(
 ): Promise<CityScene> {
   const started = performance.now();
   // The ground, buildings and roads take longest: other threads build them.
-  const { parts, workers: built } = await buildPartsInWorkers(city);
+  const building = buildPartsInWorkers(city);
+  // Meanwhile, what needs only the city: the lamps, and the light map's ground.
+  const lamps = placeLamps(city);
+  const lightMap = groundLightMap(city);
+  const half = halfFloats(lightMap);
+  const { parts, workers: built } = await building;
   // Filled in once the lamps and buildings are placed; materials read it from the start.
   const lightTexture = new DataTexture(null, 1, 1, RGBAFormat, HalfFloatType);
   lightTexture.magFilter = LinearFilter;
@@ -185,7 +189,6 @@ export async function createCityScene(
   }
 
   // Street lamps: each drawn at the level of detail for its distance.
-  const lamps = placeLamps(city);
   const lampLayer = new LampLayer(lamps, lit, (build, name) => {
     const packed = packMesh(build, name);
     return packed === undefined ? undefined : geometryOf(packed);
@@ -198,12 +201,8 @@ export async function createCityScene(
   // Light pools, baked into the light map.
   pools.push(...lampPools(lamps));
   const lightStarted = performance.now();
-  const map = buildLightMap(city, pools);
-  const half = new Uint16Array(map.data.length);
-  for (let i = 0; i < half.length; i++) {
-    half[i] = DataUtils.toHalfFloat(map.data[i] ?? 0);
-  }
-  lightTexture.image = { data: half, width: map.size, height: map.size };
+  addPools(city, lightMap, pools, half);
+  lightTexture.image = { data: half, width: lightMap.size, height: lightMap.size };
   lightTexture.needsUpdate = true;
   owned.push(lightTexture);
   const lightMapMs = Math.round(performance.now() - lightStarted);

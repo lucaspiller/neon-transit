@@ -2,7 +2,7 @@ import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/asse
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import type { Node } from 'three/webgpu';
-import { WATER_SURFACE } from '@neon-transit/core';
+import { heightAt, WATER_SURFACE } from '@neon-transit/core';
 import {
   BufferAttribute,
   BufferGeometry,
@@ -17,7 +17,7 @@ import {
 } from 'three/webgpu';
 import type { BuildingStats } from './buildings.ts';
 import type { Pool } from './lamps.ts';
-import { lampPools, lightPools, placeLamps } from './lamps.ts';
+import { lampPools, lightPools, placeLamps, signSources } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
 import { buildLightMap } from './lightmap.ts';
 import { ROAD_BLOCK, ROAD_CHUNK } from './roads.ts';
@@ -29,6 +29,9 @@ import { TILE_SIZE } from './buildings.ts';
 import { LampLayer } from './lamp-layer.ts';
 import { TerrainLayer } from './terrain-lod.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
+import type { MovingHighlights } from './wet.ts';
+import { WetRoads } from './wet.ts';
+import { lampSources, signReflections } from './reflect-sources.ts';
 
 /**
  * The whole city as a Three.js group: terrain, water, Road Lab's roads
@@ -44,6 +47,8 @@ export interface CitySceneStats {
   readonly lamps: number;
   readonly pools: number;
   readonly lightMapMs: number;
+  /** Static lights the wet roads reflect (lamp heads and signs). */
+  readonly reflectSources: number;
   readonly triangles: number;
   readonly drawables: number;
   readonly buildMs: number;
@@ -54,6 +59,15 @@ export interface CityScene {
   readonly stats: CitySceneStats;
   /** Day: no lamp or car light on the ground and roads, daytime colours. */
   setDay(on: boolean): void;
+  /**
+   * How wet the roads are, 0 dry to 1 soaked; undefined goes back to wet by
+   * night and dry by day.
+   */
+  setWetness(wetness: number | undefined): void;
+  /** Reflected highlights of signs, lamps and cars on wet roads. */
+  setReflections(on: boolean): void;
+  /** Just the cars' reflected lights. */
+  setMovingHighlights(on: boolean): void;
   /** See-through buildings, to look at the roads behind them. */
   setSeeThrough(on: boolean): void;
   /** Picks each terrain chunk's, road block's, building tile's and lamp's level of detail for the camera at `eye`, city space (z up). */
@@ -65,6 +79,13 @@ export interface CityScene {
   paintDetail(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
   setDetailTint(on: boolean): void;
   dispose(): void;
+}
+
+export interface CitySceneOptions {
+  /** Signs light the pavement in front of them (baked with the lamps). On by default. */
+  readonly signSpill?: boolean;
+  /** The car list for moving reflections (CarLights' highlights), filled by the agent layer. */
+  readonly highlights?: MovingHighlights;
 }
 
 /** How much of a see-through building shows. */
@@ -114,6 +135,7 @@ export async function createCityScene(
   city: City,
   materials: Readonly<Record<MaterialName, AssetMaterial>>,
   carLight?: Node<'vec3'>,
+  options: CitySceneOptions = {},
 ): Promise<CityScene> {
   const started = performance.now();
   // The ground, buildings and roads take longest: other threads build them.
@@ -122,7 +144,8 @@ export async function createCityScene(
   const lightTexture = new DataTexture(null, 1, 1, RGBAFormat, HalfFloatType);
   lightTexture.magFilter = LinearFilter;
   lightTexture.minFilter = LinearFilter;
-  const lit = streetLight(lightTexture, city.size, carLight);
+  const wet = new WetRoads(options.highlights);
+  const lit = streetLight(lightTexture, city.size, carLight, wet);
   lightBuildings(materials, lit);
   const root = new Group();
   root.name = 'city';
@@ -186,9 +209,8 @@ export async function createCityScene(
   owned.push(buildingLayer);
   triangles += buildingLayer.triangles;
   drawables += buildingLayer.drawables;
-  for (const tile of parts.tiles) {
-    pools.push(...lightPools(tile.lights));
-  }
+  const tileLights = parts.tiles.flatMap((tile) => tile.lights);
+  pools.push(...lightPools(tileLights, { signs: options.signSpill ?? true }));
 
   // Street lamps: each drawn at the level of detail for its distance.
   const lamps = placeLamps(city);
@@ -213,6 +235,9 @@ export async function createCityScene(
   lightTexture.needsUpdate = true;
   owned.push(lightTexture);
   const lightMapMs = Math.round(performance.now() - lightStarted);
+  // What the wet roads reflect: lamp heads and signs, binned by cell.
+  wet.setSources([...lampSources(lamps), ...signReflections(signSources(tileLights), (x, y) => heightAt(city, x, y))], city.size);
+  owned.push(wet);
 
   const stats: CitySceneStats = {
     buildings,
@@ -220,6 +245,7 @@ export async function createCityScene(
     lamps: lamps.length,
     pools: pools.length,
     lightMapMs,
+    reflectSources: wet.sources,
     triangles: Math.round(triangles),
     drawables,
     buildMs: Math.round(performance.now() - started),
@@ -230,11 +256,28 @@ export async function createCityScene(
       return [name, { transparent, opacity, depthWrite }];
     }),
   );
+  let wetness: number | undefined;
+  const applyWet = (): void => {
+    const day = lit.day.value > 0;
+    wet.wetness.value = wetness ?? (day ? 0 : 1);
+    wet.night.value = day ? 0 : 1;
+  };
   return {
     root,
     stats,
     setDay(on) {
       lit.day.value = on ? 1 : 0;
+      applyWet();
+    },
+    setWetness(w) {
+      wetness = w === undefined ? undefined : Math.min(1, Math.max(0, w));
+      applyWet();
+    },
+    setReflections(on) {
+      wet.reflect.value = on ? 1 : 0;
+    },
+    setMovingHighlights(on) {
+      wet.moving.on.value = on ? 1 : 0;
     },
     update(eye) {
       terrain.update(eye);

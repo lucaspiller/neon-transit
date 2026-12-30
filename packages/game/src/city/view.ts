@@ -1,10 +1,12 @@
 import { createMaterials } from '@neon-transit/assets';
+import { NIGHT_AVENUE_VIADUCT } from '@neon-transit/sim';
 import type { City } from '@neon-transit/core';
 import { heightAt, SEA_LEVEL } from '@neon-transit/core';
 import type {
   CityOverlayName,
   CityScene,
   DepotGhost,
+  ElevatedLine,
   OverlayState,
   SkyGlow,
   StopGhost,
@@ -18,6 +20,7 @@ import {
   CarLights,
   CityOverlay,
   createCityScene,
+  createElevatedLine,
   groundTop,
   HiddenLots,
   lightVehicles,
@@ -86,6 +89,10 @@ export class CityView {
         top: number;
       }
     | undefined;
+  /** The elevated line staged over nightAvenue (?map=nightAvenue; ?elevated=0 leaves it out). */
+  private elevated: ElevatedLine | undefined;
+  /** Seconds on the elevated line's clock to hold it at, or undefined to run with the page's clock. */
+  private trainTime: number | undefined;
   private overlayName: CityOverlayName = 'none';
   private draft: TransitDraft | undefined;
   private selection: TransitSelection = {};
@@ -100,6 +107,12 @@ export class CityView {
   private detailTintOn: boolean;
   private bloomOn: boolean;
   private fogOn: boolean;
+  /** Road wetness 0 to 1, or undefined for wet by night and dry by day. */
+  private wetness: number | undefined;
+  private reflectionsOn: boolean;
+  private movingHighlightsOn: boolean;
+  /** Signs light the pavement: read once, at setCity. */
+  private readonly signSpill: boolean;
   /** Canvas pixels per device pixel, up to 1: below 1 renders smaller and scales up. */
   private scale: number;
   /** The scene's fog, kept while it's turned off. */
@@ -143,6 +156,13 @@ export class CityView {
     this.bloomOn = params.get('bloom') !== '0';
     this.fogOn = params.get('fog') !== '0';
     this.scale = clampScale(Number(params.get('scale') ?? '1'));
+    // Wet roads: ?wet=0..1, ?reflect=0, ?movinglights=0; ?signs=off|spill|reflect for the sign light.
+    const wet = params.get('wet');
+    this.wetness = wet === null || !Number.isFinite(Number(wet)) ? undefined : Number(wet);
+    const signs = params.get('signs');
+    this.signSpill = signs !== 'off';
+    this.reflectionsOn = params.get('reflect') !== '0' && signs !== 'off' && signs !== 'spill';
+    this.movingHighlightsOn = params.get('movinglights') !== '0';
     renderer.setPixelRatio(this.pixelRatio());
     this.fogNode = this.scene.fogNode;
     this.setDay(this.dayOn);
@@ -190,10 +210,15 @@ export class CityView {
     this.current?.overlay.dispose();
     this.current?.transit.dispose();
     this.current?.built.dispose();
+    this.elevated?.dispose();
+    this.elevated = undefined;
     const materials = createMaterials();
     // Off means not built at all, so it costs exactly what it did before car lights.
     const carLights = this.carLights.enabled ? this.carLights : undefined;
-    const built = await createCityScene(city, materials, carLights?.light);
+    const built = await createCityScene(city, materials, carLights?.light, {
+      signSpill: this.signSpill,
+      ...(carLights === undefined ? {} : { highlights: carLights.highlights }),
+    });
     // The overlays tint buildings, so moving things and stops get their own set.
     const moving = createMaterials();
     if (carLights !== undefined) {
@@ -210,6 +235,15 @@ export class CityView {
     transit.setDraft(this.draft);
     transit.setSelection(this.selection);
     built.root.add(agents.root, overlay.ribbons, transit.root);
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('map') === 'nightAvenue' && params.get('elevated') !== '0') {
+      this.elevated = createElevatedLine(city, {
+        path: NIGHT_AVENUE_VIADUCT,
+        deckHeight: 8,
+        station: { near: [520, 450], length: 70 },
+      });
+      built.root.add(this.elevated.root);
+    }
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
     this.current = { city, built, agents, overlay, transit, cleared, top: groundTop(city) };
@@ -217,6 +251,9 @@ export class CityView {
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
     this.setDetailTint(this.detailTintOn);
+    built.setWetness(this.wetness);
+    built.setReflections(this.reflectionsOn);
+    built.setMovingHighlights(this.movingHighlightsOn);
     return built;
   }
 
@@ -234,6 +271,7 @@ export class CityView {
     }
     this.glow.setDay(on);
     this.current?.built.setDay(on);
+    this.elevated?.setDay(on);
     if (this.current !== undefined) {
       this.current.agents.day = on;
       this.current.transit.day = on;
@@ -418,6 +456,32 @@ export class CityView {
     return this.detailTintOn;
   }
 
+  /** Road wetness, 0 dry to 1 soaked; undefined for wet by night and dry by day. */
+  setWetness(wetness: number | undefined): void {
+    this.wetness = wetness;
+    this.current?.built.setWetness(wetness);
+  }
+
+  get reflections(): boolean {
+    return this.reflectionsOn;
+  }
+
+  /** Reflections of signs, lamps and cars on wet roads. */
+  setReflections(on: boolean): void {
+    this.reflectionsOn = on;
+    this.current?.built.setReflections(on);
+  }
+
+  get movingHighlights(): boolean {
+    return this.movingHighlightsOn;
+  }
+
+  /** Just the cars' reflected lights. */
+  setMovingHighlights(on: boolean): void {
+    this.movingHighlightsOn = on;
+    this.current?.built.setMovingHighlights(on);
+  }
+
   /** Debug: paint each car, terrain chunk and road block its detail level's colour, to see where levels switch. */
   setDetailTint(on: boolean): void {
     this.detailTintOn = on;
@@ -456,9 +520,23 @@ export class CityView {
     this.current?.built.update(this.eye());
   }
 
+  /** The staged elevated line, if this map has one. */
+  get elevatedLine(): ElevatedLine | undefined {
+    return this.elevated;
+  }
+
+  /**
+   * Holds the elevated line's train at `seconds` on its clock (its stillTime
+   * puts one half in the station), or lets it run with the page's clock.
+   */
+  setTrainTime(seconds: number | undefined): void {
+    this.trainTime = seconds;
+  }
+
   /** Draws a frame: the car light map, then the scene. */
   render(): void {
     this.updateDetail();
+    this.elevated?.update(this.trainTime ?? performance.now() / 1000);
     const { info } = this.renderer;
     info.autoReset = false;
     info.reset();

@@ -26,6 +26,7 @@ import {
   vec2,
   vec3,
 } from 'three/tsl';
+import { MovingHighlights } from './wet.ts';
 
 /**
  * Car headlights and taillights as light on the world, not just glowing
@@ -157,6 +158,8 @@ export class CarLights {
   private readonly look = new Vector3();
   private readonly clearColor = new Color();
   enabled = true;
+  /** The cars nearest the camera, for their lights' reflections on wet roads (wet.ts). */
+  readonly highlights = new MovingHighlights();
 
   constructor(size = CAR_LIGHT_SIZE) {
     this.target = new RenderTarget(size, size, {

@@ -23,6 +23,7 @@ import {
 import { attribute, float, fract, mix, step, uniform } from 'three/tsl';
 import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
+import type { MovingHighlights } from './wet.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
 import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { carLit } from './surfaces.ts';
@@ -211,6 +212,8 @@ export class AgentLayer {
   private frameTime = 0;
   private frameGap = 100;
   private counts: AgentStats = { cars: 0, carsByDetail: [], walkers: 0, dropped: 0 };
+  /** Cars nearest the camera, whose lights the wet road reflects (see wet.ts). */
+  private readonly highlights: MovingHighlights | undefined;
 
   constructor(
     city: City,
@@ -248,6 +251,7 @@ export class AgentLayer {
     this.walkerMesh.name = 'walkers';
     this.root.add(this.walkerMesh);
     carLights?.add(this.lights);
+    this.highlights = carLights?.highlights;
 
     const carBlob = blob(CAR_BODY_LENGTH, CAR_BODY_WIDTH, CAR_SHADOW_SPREAD, VEHICLE_SHADOW_LIFT);
     const walkerBlob = blob(WALKER_FOOT, WALKER_FOOT, WALKER_SHADOW_SPREAD, WALKER_SHADOW_LIFT);
@@ -452,6 +456,8 @@ export class AgentLayer {
     let shadows = 0;
     let walkers = 0;
     let dropped = 0;
+    const highlights = this.dayOn || eye === undefined ? undefined : this.highlights;
+    highlights?.begin(eye ?? [0, 0, 0]);
     for (let k = 0; k < this.activeCount; k++) {
       const id = this.active[k] ?? 0;
       const { x, y, h } = this.at(id, alpha);
@@ -475,6 +481,7 @@ export class AgentLayer {
         carCounts[slot] = n + 1;
         if (kind !== AgentKind.parkedCar) {
           litCounts[slot] = n + 1;
+          highlights?.offer(x, y, z, h, (batch.signals.array[n * 3] ?? 0) % 2 === 1);
         }
       } else {
         if (walkers >= this.walkerCapacity) {
@@ -485,6 +492,7 @@ export class AgentLayer {
         walkers++;
       }
     }
+    highlights?.end();
     let cars = 0;
     const carsByDetail = new Array<number>(levels).fill(0);
     this.carBatches.forEach((batches, v) => {

@@ -1,0 +1,474 @@
+import type { Node } from 'three/webgpu';
+import { DataTexture, FloatType, NearestFilter, RGBAFormat, Vector4 } from 'three/webgpu';
+import {
+  clamp,
+  cross,
+  dot,
+  float,
+  Fn,
+  fwidth,
+  If,
+  int,
+  ivec2,
+  length,
+  Loop,
+  max,
+  min,
+  mix,
+  mx_noise_float,
+  mx_noise_vec3,
+  normalize,
+  normalWorld,
+  positionWorld,
+  pow,
+  reflect,
+  select,
+  smoothstep,
+  textureLoad,
+  uniform,
+  uniformArray,
+  vec3,
+  cameraPosition,
+} from 'three/tsl';
+
+/**
+ * Wet roads reflecting what's lit beside them: shop signs, street lamps and
+ * nearby cars' head and tail lights, as streaks that slide over the road as
+ * the camera moves while the light pools (the light map) stay put.
+ *
+ * No extra render: each wet road fragment reflects the eye ray about a
+ * rippled normal and evaluates a stretched glossy lobe (anisotropic GGX,
+ * widened along the view) towards the nearest point of each source's
+ * rectangle. Static sources are binned by world cell, the strongest
+ * CELL_SLOTS per cell; moving ones come in a small uniform list picked
+ * nearest the camera each frame. Reflections see through walls, so reach is
+ * short and sources only shine out of their front.
+ */
+
+type Float = Node<'float'>;
+type Vec3Node = Node<'vec3'>;
+
+/** A light the wet road reflects, city space (z up), metres. */
+export interface ReflectSource {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  /** Outward unit normal: the side it shines from. */
+  readonly normal: readonly [number, number, number];
+  /** Half the rectangle's size across (horizontal) and up its face. */
+  readonly halfWidth: number;
+  readonly halfHeight: number;
+  /** Linear RGB times strength (candela-ish, as LightSpec's colour × intensity). */
+  readonly color: readonly [number, number, number];
+  /** Metres from the source past which its reflection is gone. */
+  readonly reach: number;
+}
+
+/** World cell for the static shortlist, metres. */
+export const CELL_SIZE = 16;
+/** Static sources per cell. */
+export const CELL_SLOTS = 8;
+/** Sources texture width. */
+const SOURCE_ROW = 1024;
+/** Cars whose lights the road reflects, nearest the camera; each has a head and a tail source. */
+export const MOVING_CARS = 12;
+
+/** The water film: Fresnel at normal incidence, and an artistic gain over physics. */
+const F0 = 0.02;
+const GAIN = 4;
+/** Linear light where highlights start to roll off. */
+const ROLL_OFF = 6;
+/** How much longer the glossy lobe runs along the view than across it. */
+const STRETCH = 8;
+/** Ripples: fine normal noise per metre and its slope. */
+const RIPPLE_SCALE = 2.6;
+const RIPPLE_SLOPE = 0.05;
+const SWELL_SCALE = 0.35;
+const SWELL_SLOPE = 0.03;
+/**
+ * Metres a pixel covers past which reflections fade out and stop being
+ * computed at all (district and overview heights).
+ */
+const FAR_FROM = 0.5;
+const FAR_TO = 1.1;
+/** Streaks: per metre across the view and along it; what a gap still reflects; their mean. */
+const STREAK_ACROSS = 1.3;
+const STREAK_ALONG = 0.11;
+const STREAK_GAP = 0.06;
+const STREAK_MEAN = 0.5;
+/** How much a drier patch of the film still reflects. */
+const PATCH_LOW = 0.2;
+
+/** Luminance of a linear colour. */
+function luminance(c: readonly [number, number, number]): number {
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+
+/** 1 within half the reach of a source, on the ground, smoothly to 0 at its reach: as the shader fades. */
+export function reachFade(d: number, reach: number): number {
+  const u = Math.min(1, Math.max(0, (reach - d) / (reach * 0.5)));
+  return u * u * (3 - 2 * u);
+}
+
+export interface SourceCells {
+  /** Cells per side over the city. */
+  readonly side: number;
+  /** Per cell, CELL_SLOTS source indices plus one (0 empty), row by row from the south. */
+  readonly slots: Float32Array;
+}
+
+/**
+ * For each CELL_SIZE cell over a city `size` metres across, the CELL_SLOTS
+ * sources that would reflect brightest somewhere in it: each source within
+ * reach of the cell, ranked by strength at the cell's nearest point; ties go
+ * to the lower index, so the list doesn't change between runs.
+ */
+export function binSources(sources: readonly ReflectSource[], size: number): SourceCells {
+  const side = Math.max(1, Math.ceil(size / CELL_SIZE));
+  const ranked: { index: number; score: number }[][] = Array.from({ length: side * side }, () => []);
+  sources.forEach((s, index) => {
+    const strength = luminance(s.color);
+    if (strength <= 0) {
+      return;
+    }
+    const i0 = Math.max(0, Math.floor((s.x - s.reach) / CELL_SIZE));
+    const i1 = Math.min(side - 1, Math.floor((s.x + s.reach) / CELL_SIZE));
+    const j0 = Math.max(0, Math.floor((s.y - s.reach) / CELL_SIZE));
+    const j1 = Math.min(side - 1, Math.floor((s.y + s.reach) / CELL_SIZE));
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        // Nearest point of the cell to the source, on the ground.
+        const nx = Math.min(Math.max(s.x, i * CELL_SIZE), (i + 1) * CELL_SIZE);
+        const ny = Math.min(Math.max(s.y, j * CELL_SIZE), (j + 1) * CELL_SIZE);
+        const d = Math.hypot(s.x - nx, s.y - ny);
+        if (d >= s.reach) {
+          continue;
+        }
+        // Brightness falls with distance, but a high sign's reflection lands far out: rank by reach.
+        const drop = Math.max(d * d + (s.reach * s.reach) / 16, 1);
+        ranked[j * side + i]?.push({ index, score: (strength * reachFade(d, s.reach)) / drop });
+      }
+    }
+  });
+  const slots = new Float32Array(side * side * CELL_SLOTS);
+  ranked.forEach((list, cell) => {
+    list.sort((a, b) => b.score - a.score || a.index - b.index);
+    for (let k = 0; k < Math.min(CELL_SLOTS, list.length); k++) {
+      slots[cell * CELL_SLOTS + k] = (list[k]?.index ?? -1) + 1;
+    }
+  });
+  return { side, slots };
+}
+
+/** Three space (y up, north -z) of a city-space vector. */
+function three(x: number, y: number, z: number): [number, number, number] {
+  return [x, z, -y];
+}
+
+function floatTexture(data: Float32Array, width: number, height: number): DataTexture {
+  const t = new DataTexture(data, width, height, RGBAFormat, FloatType);
+  t.magFilter = NearestFilter;
+  t.minFilter = NearestFilter;
+  t.generateMipmaps = false;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** Car lights as reflected: per car, where and which way, from the agent layer each frame. */
+export class MovingHighlights {
+  /** Per car, two vec4s: (x, y, z three space, cos heading) and (sin heading, brake, weight, length). */
+  readonly cars = uniformArray(
+    Array.from({ length: MOVING_CARS * 2 }, () => new Vector4()),
+    'vec4',
+  );
+  readonly count = uniform(0, 'int');
+  /** 0 turns moving highlights off. */
+  readonly on = uniform(1);
+  private picked: { d: number; x: number; y: number; z: number; h: number; brake: number; length: number }[] = [];
+  private eye: readonly [number, number, number] = [0, 0, 0];
+  private gathering = false;
+
+  /** Starts a frame's list; `eye` city space. */
+  begin(eye: readonly [number, number, number]): void {
+    this.eye = eye;
+    this.picked = [];
+    this.gathering = this.on.value > 0;
+  }
+
+  /** A moving car, city space, heading in radians from east; keeps it if among the nearest. */
+  offer(x: number, y: number, z: number, heading: number, brake: boolean, length = 4.4): void {
+    if (!this.gathering) {
+      return;
+    }
+    const d = Math.hypot(x - this.eye[0], y - this.eye[1], z - this.eye[2]);
+    const list = this.picked;
+    if (list.length > MOVING_CARS && d >= (list.at(-1)?.d ?? Infinity)) {
+      return;
+    }
+    let at = list.length;
+    while (at > 0 && (list[at - 1]?.d ?? 0) > d) {
+      at--;
+    }
+    list.splice(at, 0, { d, x, y, z, h: heading, brake: brake ? 1 : 0, length });
+    // One past the list, to fade the furthest out before it's swapped.
+    if (list.length > MOVING_CARS + 1) {
+      list.pop();
+    }
+  }
+
+  /** Writes the list to the shader. */
+  end(): void {
+    const list = this.picked;
+    const n = Math.min(MOVING_CARS, list.length);
+    const cut = list.length > MOVING_CARS ? (list[MOVING_CARS]?.d ?? Infinity) : Infinity;
+    const values = this.cars.array as Vector4[];
+    for (let k = 0; k < n; k++) {
+      const c = list[k];
+      if (c === undefined) {
+        continue;
+      }
+      const [x, y, z] = three(c.x, c.y, c.z);
+      // The furthest picked fade to nothing as they near the next one out.
+      const weight = Number.isFinite(cut) ? Math.min(1, Math.max(0, (cut - c.d) / (0.15 * cut))) : 1;
+      values[k * 2]?.set(x, y, z, Math.cos(c.h));
+      values[k * 2 + 1]?.set(Math.sin(c.h), c.brake, weight, c.length);
+    }
+    this.count.value = this.on.value > 0 ? n : 0;
+  }
+}
+
+/** The controls and lookups a wet road material reads. */
+export class WetRoads {
+  /** 0 dry, 1 soaked. */
+  readonly wetness = uniform(1);
+  /** 0 turns the reflected highlights off (static and moving), leaving puddles and pools. */
+  readonly reflect = uniform(1);
+  /** 0 by day: lamps and signs are off. */
+  readonly night = uniform(1);
+  readonly moving: MovingHighlights;
+  private readonly side = uniform(1);
+  private readonly citySize = uniform(1);
+  private readonly cellTexture = floatTexture(new Float32Array(4), 1, 1);
+  private readonly sourceA = floatTexture(new Float32Array(4), 1, 1);
+  private readonly sourceB = floatTexture(new Float32Array(4), 1, 1);
+  private readonly sourceC = floatTexture(new Float32Array(4), 1, 1);
+  /** Static sources set, for stats. */
+  sources = 0;
+
+  constructor(moving = new MovingHighlights()) {
+    this.moving = moving;
+  }
+
+  /** Sets the static sources for a city `size` metres across. */
+  setSources(sources: readonly ReflectSource[], size: number): void {
+    const { side, slots } = binSources(sources, size);
+    this.side.value = side;
+    this.citySize.value = size;
+    this.sources = sources.length;
+    const rows = Math.max(1, Math.ceil(sources.length / SOURCE_ROW));
+    const width = Math.min(SOURCE_ROW, Math.max(1, sources.length));
+    const a = new Float32Array(width * rows * 4);
+    const b = new Float32Array(width * rows * 4);
+    const c = new Float32Array(width * rows * 4);
+    sources.forEach((s, k) => {
+      const [x, y, z] = three(s.x, s.y, s.z);
+      const [nx, ny, nz] = three(...s.normal);
+      a.set([x, y, z, s.reach], k * 4);
+      b.set([nx, ny, nz, s.halfWidth], k * 4);
+      c.set([s.color[0], s.color[1], s.color[2], s.halfHeight], k * 4);
+    });
+    replace(this.cellTexture, slots, side * (CELL_SLOTS / 4), side);
+    replace(this.sourceA, a, width, rows);
+    replace(this.sourceB, b, width, rows);
+    replace(this.sourceC, c, width, rows);
+  }
+
+  /**
+   * The wet surface at this fragment: puddles (1 standing water), the
+   * rippled normal (three space) and the pixel's footprint in metres.
+   */
+  surface(): { puddles: Float; cover: Float; normal: Vec3Node; footprint: Float } {
+    const w = this.wetness;
+    const p = positionWorld;
+    const n = mx_noise_vec3(vec3(p.x.mul(0.09), p.z.mul(0.09), 2.2)).x;
+    // At full wetness the same puddles as before; drier, only their deepest middles.
+    const lo = float(0.15).add(float(1).sub(w).mul(0.6));
+    const puddles = smoothstep(lo, lo.add(0.4), n).mul(smoothstep(0, 0.1, w));
+    const footprint = length(fwidth(p));
+    const up = normalize(normalWorld);
+    const base = select(up.y.lessThan(0), up.negate(), up);
+    // Ripples fade before a pixel can no longer hold them, so they never swim.
+    const fine = float(1).sub(smoothstep(0.04, 0.16, footprint));
+    const broad = float(1).sub(smoothstep(0.4, 1.2, footprint));
+    const r = mx_noise_vec3(vec3(p.x.mul(RIPPLE_SCALE), p.z.mul(RIPPLE_SCALE), 7.7));
+    const s = mx_noise_vec3(vec3(p.x.mul(SWELL_SCALE), p.z.mul(SWELL_SCALE), 3.1));
+    // Standing water is flatter than the film over the asphalt's grain.
+    const still = float(1).sub(puddles.mul(0.6));
+    const tilt = vec3(r.x, 0, r.y)
+      .mul(fine.mul(RIPPLE_SLOPE))
+      .add(vec3(s.x, 0, s.y).mul(broad.mul(SWELL_SLOPE)))
+      .mul(still)
+      .mul(w);
+    // The film isn't even: drier patches a few metres across break a streak into pieces.
+    const cover = max(mix(float(PATCH_LOW), float(1), smoothstep(-0.25, 0.25, s.z)), puddles);
+    return { puddles, cover, normal: normalize(base.add(tilt)), footprint };
+  }
+
+  /**
+   * Light reflected towards the eye at this fragment, linear HDR, for a
+   * surface of `roughness` with ripple `normal` and `wet` water on it (0 to 1).
+   * `off` above 0 (the detail tint) skips it.
+   */
+  highlights(normal: Vec3Node, roughness: Float, wet: Float, footprint: Float, off: Float): Vec3Node {
+    const cellTexture = this.cellTexture;
+    const sourceA = this.sourceA;
+    const sourceB = this.sourceB;
+    const sourceC = this.sourceC;
+    const side = this.side;
+    const moving = this.moving;
+    const reflectOn = this.reflect;
+    const night = this.night;
+    const fn = Fn(() => {
+      const total = vec3(0, 0, 0).toVar();
+      const near = float(1).sub(smoothstep(FAR_FROM, FAR_TO, footprint));
+      const weight = near.mul(wet).mul(reflectOn).mul(night).mul(float(1).sub(off));
+      If(weight.greaterThan(0.002), () => {
+        const X = positionWorld;
+        const V = normalize(cameraPosition.sub(X));
+        const N = normal;
+        const R = reflect(V.negate(), N);
+        // Along the view on the surface, and across it.
+        const along = V.sub(N.mul(dot(V, N)));
+        const T = normalize(along.add(vec3(1e-4, 0, 0)));
+        const B = cross(N, T);
+        const alpha = max(roughness.mul(roughness), 0.002);
+        const at = alpha.mul(STRETCH);
+        const ab = alpha;
+
+        /** One rectangular source: centre C, outward normal S, half sizes, colour per metre². */
+        const shine = (
+          C: Vec3Node,
+          S: Vec3Node,
+          hw: Float,
+          hh: Float,
+          color: Vec3Node,
+          reach: Float,
+          focus: Float,
+        ): Vec3Node => {
+          const toC = C.sub(X);
+          // Fades over the outer half of its reach, measured on the ground.
+          const fade = smoothstep(reach, reach.mul(0.5), length(toC.xz));
+          // Where the reflected ray crosses the source's plane, clamped onto its rectangle.
+          const facing = dot(R, S);
+          const t = dot(toC, S).div(min(facing, -1e-3));
+          const hit = select(facing.lessThan(-1e-3).and(t.greaterThan(0)), X.add(R.mul(t)), C);
+          const across = normalize(vec3(S.z.negate(), 0, S.x).add(vec3(1e-4, 0, 0)));
+          const up = cross(S, across);
+          const local = hit.sub(C);
+          const pu = clamp(dot(local, across), hw.negate(), hw);
+          const pv = clamp(dot(local, up), hh.negate(), hh);
+          const P = C.add(across.mul(pu)).add(up.mul(pv));
+          const Lv = P.sub(X);
+          const dist = max(length(Lv), 0.5);
+          const L = Lv.div(dist);
+          const NoL = max(dot(N, L), 0);
+          // Only out of its front, sharper for headlamps.
+          const emit = pow(clamp(dot(S, L.negate()), 0, 1), focus);
+          const H = normalize(L.add(V));
+          const ht = dot(H, T).div(at);
+          const hb = dot(H, B).div(ab);
+          const hn = dot(H, N);
+          const k = ht.mul(ht).add(hb.mul(hb)).add(hn.mul(hn));
+          const D = float(1).div(at.mul(ab).mul(Math.PI).mul(k.mul(k)));
+          // The rectangle widens the lobe: keep its energy (Karis' representative point).
+          const size = hw.add(hh).div(dist.mul(2));
+          const norm = at.mul(ab).div(at.add(size).mul(ab.add(size)));
+          const VoH = clamp(dot(V, H), 0, 1);
+          const F = float(F0).add(float(1 - F0).mul(pow(float(1).sub(VoH), 5)));
+          const LoH = max(dot(L, H), 0.1);
+          const vis = float(0.25).div(LoH.mul(LoH));
+          return color
+            .mul(D.mul(norm).mul(F).mul(vis).mul(NoL).mul(emit).mul(fade))
+            .div(dist.mul(dist));
+        };
+
+        // Static sources, this cell's shortlist.
+        const cx = int(clamp(X.x.div(CELL_SIZE), 0, side.sub(1)));
+        const cy = int(clamp(X.z.negate().div(CELL_SIZE), 0, side.sub(1)));
+        const cell = cx.mul(CELL_SLOTS / 4);
+        const slot = (index: Float): void => {
+          If(index.greaterThan(0.5), () => {
+            const k = int(index).sub(1);
+            const at2 = ivec2(k.mod(SOURCE_ROW), k.div(SOURCE_ROW));
+            const a = textureLoad(sourceA, at2);
+            const b = textureLoad(sourceB, at2);
+            const c = textureLoad(sourceC, at2);
+            If(length(a.xz.sub(X.xz)).lessThan(a.w), () => {
+              total.addAssign(shine(a.xyz, b.xyz, b.w, c.w, c.rgb, a.w, float(1)));
+            });
+          });
+        };
+        for (let k = 0; k < CELL_SLOTS / 4; k++) {
+          const slots = textureLoad(cellTexture, ivec2(cell.add(k), cy));
+          slot(slots.x);
+          slot(slots.y);
+          slot(slots.z);
+          slot(slots.w);
+        }
+
+        // Moving: each car's tail lights behind it and headlamps ahead.
+        Loop(moving.count, ({ i }) => {
+          const p = moving.cars.element(i.mul(2)) as unknown as Node<'vec4'>;
+          const q = moving.cars.element(i.mul(2).add(1)) as unknown as Node<'vec4'>;
+          const fwd = vec3(p.w, 0, q.x.negate());
+          const centre = p.xyz;
+          If(length(centre.xz.sub(X.xz)).lessThan(CAR_REACH), () => {
+            const half = q.w.mul(0.5);
+            const tail = centre.sub(fwd.mul(half)).add(vec3(0, 0.8, 0));
+            const head = centre.add(fwd.mul(half)).add(vec3(0, 0.7, 0));
+            const red = vec3(...TAIL).mul(float(1).add(q.y.mul(BRAKE_GAIN - 1)));
+            const white = vec3(...HEAD);
+            const lit = shine(tail, fwd.negate(), float(0.7), float(0.08), red, float(CAR_REACH), float(1)).add(
+              shine(head, fwd, float(0.65), float(0.08), white, float(CAR_REACH), float(6)),
+            );
+            total.addAssign(lit.mul(q.z).mul(moving.on));
+          });
+        });
+        // Rain-pocked water breaks a reflection into streaks running towards the eye, so a wide
+        // sign shows as a few broken bars, with black asphalt between, not one wash. Past what a
+        // pixel can hold the streaks fade to their mean, so they never shimmer.
+        const streak = mx_noise_float(vec3(dot(X, B).mul(STREAK_ACROSS), dot(X, T).mul(STREAK_ALONG), 9.3));
+        const bars = mix(float(STREAK_GAP), float(1), smoothstep(-0.1, 0.3, streak));
+        const breakup = mix(bars, float(STREAK_MEAN), smoothstep(0.12, 0.45, footprint));
+        // Rolls off rather than clipping, so a lamp right below the eye doesn't flood the bloom.
+        const lit = total.mul(weight.mul(GAIN).mul(breakup));
+        const peak = max(max(lit.x, lit.y), lit.z);
+        total.assign(lit.div(peak.div(ROLL_OFF).add(1)));
+      });
+      return total;
+    });
+    return fn();
+  }
+
+  dispose(): void {
+    this.cellTexture.dispose();
+    this.sourceA.dispose();
+    this.sourceB.dispose();
+    this.sourceC.dispose();
+  }
+}
+
+/** How far a car's lights reflect, metres. */
+const CAR_REACH = 30;
+/** Tail and head light as reflected sources, candela-ish. */
+const TAIL: readonly [number, number, number] = [60, 3, 1.5];
+const HEAD: readonly [number, number, number] = [60, 62, 70];
+const BRAKE_GAIN = 2.2;
+
+function replace(texture: DataTexture, data: Float32Array, width: number, height: number): void {
+  texture.image = { data, width, height };
+  texture.needsUpdate = true;
+}
+
+/** For tests: luminance as binSources ranks it. */
+export const sourceStrength = (s: ReflectSource): number => luminance(s.color);

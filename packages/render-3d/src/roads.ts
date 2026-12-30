@@ -437,15 +437,35 @@ const TOP = Math.cos(Math.PI / 6);
 export function roadNormals(positions: Float32Array): Float32Array {
   const count = positions.length / 3;
   const normals = new Float32Array(count * 3);
-  // One slot per corner position, rounded to 1/32 m and packed in one number.
-  const slots = new Map<number, number>();
+  // One slot per corner position, rounded to 1/32 m, found in an open-addressed table of plain
+  // numbers: there are never more positions than corners, so a table twice that size never fills.
   const sums: number[] = [];
   const slot = new Int32Array(count).fill(-1);
+  const size = 2 ** Math.ceil(Math.log2(count * 2 + 2));
+  const mask = size - 1;
+  const keys = new Int32Array(size * 3);
+  const held = new Int32Array(size).fill(-1);
   const q = (n: number, bits: number): number =>
     Math.min(2 ** bits - 1, Math.max(0, Math.round(n * 32) + 2 ** (bits - 1)));
-  const keyOf = (v: number): number =>
-    (q(positions[v * 3] ?? 0, 18) * 2 ** 18 + q(positions[v * 3 + 1] ?? 0, 18)) * 2 ** 16 +
-    q(positions[v * 3 + 2] ?? 0, 16);
+  const slotOf = (v: number): number => {
+    const kx = q(positions[v * 3] ?? 0, 18);
+    const ky = q(positions[v * 3 + 1] ?? 0, 18);
+    const kz = q(positions[v * 3 + 2] ?? 0, 16);
+    let h = Math.imul(Math.imul(kx, 0x9e3779b1) ^ ky, 0x85ebca6b) ^ kz;
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    for (let i = (h ^ (h >>> 16)) & mask; ; i = (i + 1) & mask) {
+      const at = held[i] ?? -1;
+      if (at < 0) {
+        held[i] = sums.length;
+        keys[i * 3] = kx;
+        keys[i * 3 + 1] = ky;
+        keys[i * 3 + 2] = kz;
+        sums.push(0, 0, 0);
+        return sums.length - 3;
+      }
+      if (keys[i * 3] === kx && keys[i * 3 + 1] === ky && keys[i * 3 + 2] === kz) return at;
+    }
+  };
   for (let v = 0; v + 2 < count; v += 3) {
     const ax = positions[v * 3] ?? 0;
     const ay = positions[v * 3 + 1] ?? 0;
@@ -474,13 +494,7 @@ export function roadNormals(positions: Float32Array): Float32Array {
     }
     const up = nz < 0 ? -1 : 1;
     for (let k = 0; k < 3; k++) {
-      const key = keyOf(v + k);
-      let at = slots.get(key);
-      if (at === undefined) {
-        at = sums.length;
-        slots.set(key, at);
-        sums.push(0, 0, 0);
-      }
+      const at = slotOf(v + k);
       slot[v + k] = at;
       sums[at] = (sums[at] ?? 0) + nx * up;
       sums[at + 1] = (sums[at + 1] ?? 0) + ny * up;

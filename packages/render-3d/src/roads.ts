@@ -154,11 +154,13 @@ function lifted(
   field: Elevation,
   near: SlopedGrid,
   area: Bounds,
-): { level: (p: Point) => readonly [number, number]; zone?: Zone } {
+): { level: (p: Point) => readonly [number, number]; zone?: Zone; tallest: number } {
   const own = coatLevel(coat, lift);
   if (!field.raised) {
     return own;
   }
+  // Bases stop at the ground, which only ever makes a wall lower than the coat's own.
+  const { tallest } = own;
   const boxes = [
     ...(own.zone?.boxes.map((box) => ({ ...box, step: box.step ?? own.zone?.step ?? 2 })) ?? []),
     ...near(area).map((box) => ({ ...box, step: Math.max(MIN_STEP, box.step ?? 6) })),
@@ -168,7 +170,7 @@ function lifted(
     const h = field.at(p);
     return [Math.min(top + h, Math.max(field.ground(p), base + h)), top + h];
   };
-  return boxes.length > 0 ? { level, zone: { boxes, step: 2 } } : { level };
+  return boxes.length > 0 ? { level, zone: { boxes, step: 2 }, tallest } : { level, tallest };
 }
 
 /** A zone with every step `times` as long. */
@@ -179,30 +181,6 @@ const coarser = (zone: Zone | undefined, times: number): Zone | undefined =>
         step: zone.step * times,
         boxes: zone.boxes.map((box) => ({ ...box, step: (box.step ?? zone.step) * times })),
       };
-
-/**
- * Drops walls lower than `least`. A slab's walls come first, two triangles
- * per piece of outline, shaded below 1; its top follows, shaded 1.
- */
-function lowWallsOff(solid: { positions: number[]; shades: number[] }, least: number): void {
-  if (least <= 0) {
-    return;
-  }
-  const { positions, shades } = solid;
-  const keptPositions: number[] = [];
-  const keptShades: number[] = [];
-  let v = 0;
-  // Positions are Road Lab's (x, height, -north); a piece is pb, qb, qt, pb, qt, pt.
-  for (; v + 5 < shades.length / 3 && (shades[v * 3] ?? 1) < 1; v += 6) {
-    const y = (k: number): number => positions[(v + k) * 3 + 1] ?? 0;
-    if (Math.max(y(2) - y(1), y(5) - y(0)) >= least) {
-      keptPositions.push(...positions.slice(v * 3, (v + 6) * 3));
-      keptShades.push(...shades.slice(v * 3, (v + 6) * 3));
-    }
-  }
-  solid.positions = [...keptPositions, ...positions.slice(v * 3)];
-  solid.shades = [...keptShades, ...shades.slice(v * 3)];
-}
 
 /** Road Lab's slab, turned into the city's frame. */
 function toCity(solid: { positions: number[]; shades: number[] }): RoadMesh {
@@ -217,22 +195,6 @@ function toCity(solid: { positions: number[]; shades: number[] }): RoadMesh {
     shades[v] = solid.shades[v * 3] ?? 1;
   }
   return { positions, shades };
-}
-
-/** Keeps a deck's walls and drops its top, which the pavement and asphalt cover. */
-function wallsOnly(solid: { positions: number[]; shades: number[] }): void {
-  const positions: number[] = [];
-  const shades: number[] = [];
-  for (let v = 0; v < solid.shades.length; v += 9) {
-    if ((solid.shades[v] ?? 1) < 1) {
-      for (let k = 0; k < 9; k++) {
-        positions.push(solid.positions[v + k] ?? 0);
-        shades.push(solid.shades[v + k] ?? 0);
-      }
-    }
-  }
-  solid.positions = positions;
-  solid.shades = shades;
 }
 
 /**
@@ -314,15 +276,18 @@ export function roadJobs(city: City, detail = ROAD_DETAIL): RoadJobs {
         continue;
       }
       const area = boundsOf(region.flat());
-      const { level: at, zone } = lifted(coat, flat ? flats * FLAT_LIFT : 0, field, near, area);
-      const levels = detail.map(({ step, wall }) => {
-        const solid = slab(region, at, coarser(zone, step));
-        if (deck) {
-          wallsOnly(solid);
-        }
-        lowWallsOff(solid, wall);
-        return toCity(solid);
-      });
+      const lift = flat ? flats * FLAT_LIFT : 0;
+      const { level: at, zone, tallest } = lifted(coat, lift, field, near, area);
+      const levels = detail.map(({ step, wall }) =>
+        toCity(
+          slab(region, at, coarser(zone, step), {
+            // Walls that can't reach `wall` anywhere are left out without working out heights.
+            least: wall > tallest + 1e-6 ? Infinity : wall,
+            // A deck's top is covered by the pavement and asphalt.
+            top: !deck,
+          }),
+        ),
+      );
       if (levels.every((mesh) => mesh.shades.length === 0)) {
         continue;
       }

@@ -370,14 +370,26 @@ function refine(points: Point[], faces: readonly number[][], zone: Zone): number
   return corners;
 }
 
+// Which parts of a slab to build. `least` leaves out walls lower than that everywhere along a
+// piece, Infinity leaving out every wall; `top: false` leaves out the top.
+export interface SlabParts {
+  least?: number;
+  top?: boolean;
+}
+
 // A slab of the region: shaded walls along every outline, then the top. Shades are grey
 // multipliers of the material colour, 1 on top. Clipper hands back outer rings and holes with
 // opposite windings, so the same edge rule points every wall outward. Inside `zone` the slab is
 // cut finer so its height can follow the level function.
-export function slab(region: PathsD, level: Level, zone?: Zone): Solid {
+export function slab(
+  region: PathsD,
+  level: Level,
+  zone?: Zone,
+  { least = 0, top = true }: SlabParts = {},
+): Solid {
   const positions: number[] = [];
   const shades: number[] = [];
-  for (const ring of region) {
+  for (const ring of least === Infinity ? [] : region) {
     for (const [i, p0] of ring.entries()) {
       const q0 = ring[(i + 1) % ring.length] ?? p0;
       const d = Math.hypot(q0.x - p0.x, q0.y - p0.y);
@@ -392,7 +404,7 @@ export function slab(region: PathsD, level: Level, zone?: Zone): Solid {
         const p = points[k - 1] ?? p0;
         const q = points[k] ?? q0;
         const [qb, qt] = level(q);
-        if (pt - pb >= 1e-3 || qt - qb >= 1e-3) {
+        if ((pt - pb >= 1e-3 || qt - qb >= 1e-3) && Math.max(qt - qb, pt - pb) >= least) {
           positions.push(
             ...[p.x, pb, p.y, q.x, qb, q.y, q.x, qt, q.y],
             ...[p.x, pb, p.y, q.x, qt, q.y, p.x, pt, p.y],
@@ -403,6 +415,7 @@ export function slab(region: PathsD, level: Level, zone?: Zone): Solid {
       }
     }
   }
+  if (!top) return { positions, shades };
   // Each corner's height once, however many triangles share it.
   const { points, index } = roof(region, zone);
   const tops = points.map((p) => level(p)[1]);
@@ -560,19 +573,21 @@ const smooth = (t: number): number => t * t * (3 - 2 * t);
 const vertical = (t: number): number => (t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t));
 
 // A coat's heights, eased from its ramp heights at the ramp region to its own over the ramp length.
-export function coatLevel(coat: Coat, lift = 0): { level: Level; zone?: Zone } {
+// `tallest` is the most its top can stand over its base anywhere, so the highest its walls go.
+export function coatLevel(coat: Coat, lift = 0): { level: Level; zone?: Zone; tallest: number } {
   const base = coat.base ?? 0;
   // Only flat coats (paint) are lifted over what they cover. Raised coats keep their true heights,
   // so a rail head set flush in the asphalt really is flush.
   const raised = (coat.top ?? 0) - base > 1e-3;
   const top = (coat.top ?? 0) + (raised ? 0 : lift);
   const ramp = coat.ramp;
-  if (ramp === undefined) return { level: flatLevel(base, top) };
+  const flat = { level: flatLevel(base, top), tallest: Math.max(0, top - base) };
+  if (ramp === undefined) return flat;
   let distance: (p: Point) => number;
   let boxes: Box[];
   if (ramp.near !== undefined) {
     const lines = ramp.near.filter((line) => line.length > 0);
-    if (lines.length === 0) return { level: flatLevel(base, top) };
+    if (lines.length === 0) return flat;
     distance = distanceToLines(lines, ramp.length);
     boxes = lines.map((line) => boxOf(line, ramp.length));
   } else {
@@ -580,7 +595,7 @@ export function coatLevel(coat: Coat, lift = 0): { level: Level; zone?: Zone } {
     if (ramp.within !== undefined) {
       from = intersectD(from, positive(ramp.within), FillRule.NonZero, precision);
     }
-    if (from.length === 0) return { level: flatLevel(base, top) };
+    if (from.length === 0) return flat;
     const region = unionD(from, [], FillRule.NonZero, precision);
     distance = distanceTo(region, ramp.length);
     boxes = region.map((ring) => boxOf(ring, ramp.length));
@@ -593,6 +608,8 @@ export function coatLevel(coat: Coat, lift = 0): { level: Level; zone?: Zone } {
       return [lower[0] + (base - lower[0]) * t, lower[1] + (top - lower[1]) * t];
     },
     zone: { boxes, step: ramp.ease === 'vertical' ? 2 : 0.5 },
+    // The height eases between the ramp's and its own, so it stays within the two.
+    tallest: Math.max(0, top - base, lower[1] - lower[0]),
   };
 }
 

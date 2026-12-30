@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import type { RngState } from '@neon-transit/core';
 import { CentreStyle, nextFloat, nextInt, nextRange } from '@neon-transit/core';
 import type { Fields } from './fields.ts';
@@ -22,7 +23,7 @@ export function placeCentres(rng: RngState, f: Fields): Centre[] {
     let sum = 0;
     for (let k = 0; k < 8; k++) {
       const a = (k / 8) * Math.PI * 2;
-      sum += f.slope(x + Math.cos(a) * r, y + Math.sin(a) * r);
+      sum += f.slope(x + PortableMath.cos(a) * r, y + PortableMath.sin(a) * r);
     }
     return (sum + f.slope(x, y)) / 9;
   };
@@ -112,7 +113,7 @@ export function createDensity(
     let d = 0;
     for (const c of centres) {
       const r = Math.hypot(x - c.x, y - c.y) / c.radius;
-      d = Math.max(d, c.weight * Math.exp(-r * r * FALLOFF));
+      d = Math.max(d, c.weight * PortableMath.exp(-r * r * FALLOFF));
     }
     const wobble = fbm(noise, x / 600 + 13, y / 600 - 7, 3) * 0.18;
     const steep = Math.max(0, f.slope(x, y) - 0.12) * 4;

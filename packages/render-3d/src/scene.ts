@@ -1,3 +1,5 @@
+import type { BuildOut } from './build-outs.ts';
+import { BuildOutLayer } from './build-outs.ts';
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
@@ -58,10 +60,14 @@ export interface CityScene {
   update(eye: readonly [number, number, number]): void;
   /** Every finer level the last update wanted is built (none building or waiting). */
   readonly settled: boolean;
+  /** Finer levels a worker threw building: those units stay at a coarser level. */
+  readonly detailFailures: number;
   /** Debug: paint each terrain chunk, road block, building tile and lamp its detail level's colour. */
   /** Wires the detail tint into the building materials: call after anything else that changes them. */
   paintDetail(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
   setDetailTint(on: boolean): void;
+  /** The stops' build-outs: the pavement out over the parking strip, in the road coats' materials. */
+  setBuildOuts(outs: readonly BuildOut[]): void;
   dispose(): void;
 }
 
@@ -166,6 +172,11 @@ export async function createCityScene(
   triangles += roads.triangles;
   drawables += roads.drawables;
 
+  // Stops' build-outs, over the roads: set by the game as stops change.
+  const buildOuts = new BuildOutLayer(city, lit);
+  root.add(buildOuts.root);
+  owned.push(buildOuts);
+
   // Buildings, one mesh per material per tile, a level of detail per tile.
   const pools: Pool[] = [];
   const { buildings } = parts;
@@ -239,6 +250,9 @@ export async function createCityScene(
     get settled() {
       return workers.settled;
     },
+    get detailFailures() {
+      return workers.failed;
+    },
     paintDetail(materials) {
       buildingLayer.paintDetail(materials);
       // Frontages draw in their own set, so they stay solid when buildings don't.
@@ -249,6 +263,9 @@ export async function createCityScene(
       buildingLayer.detailTint = on;
       roads.detailTint = on;
       lampLayer.detailTint = on;
+    },
+    setBuildOuts(outs) {
+      buildOuts.set(outs);
     },
     setSeeThrough(on) {
       for (const name of MATERIALS) {

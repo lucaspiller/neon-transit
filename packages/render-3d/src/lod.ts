@@ -73,6 +73,8 @@ interface Offer {
   readonly job: LodJob;
   readonly arrive: (done: LodDone) => void;
   readonly start: () => void;
+  /** The worker threw building it; the layer keeps what it has. */
+  readonly fail: () => void;
 }
 
 /**
@@ -86,6 +88,8 @@ export class LodWorkers {
   private readonly idle: Worker[] = [];
   private offers: Offer[] = [];
   private readonly inHand = new Map<Worker, Offer>();
+  /** Jobs a worker threw on, never retried. */
+  failed = 0;
 
   /**
    * Takes over `given`, scene workers that already have the city (the ones
@@ -106,8 +110,18 @@ export class LodWorkers {
       workers.push(worker);
     }
     for (const worker of workers) {
+      // A throw in the worker's handler: the worker lives on, the job is lost.
       worker.onerror = (event) => {
-        console.error(`Detail worker failed: ${event.message}`);
+        const offer = this.inHand.get(worker);
+        console.error(
+          `Detail worker failed${offer === undefined ? '' : ` on ${JSON.stringify(offer.job)}`}: ${event.message}`,
+        );
+        if (offer !== undefined) {
+          this.inHand.delete(worker);
+          this.idle.push(worker);
+          this.failed++;
+          offer.fail();
+        }
       };
       worker.onmessage = ({ data }: MessageEvent<FromSceneWorker>) => {
         if (!('lod' in data)) {
@@ -129,9 +143,15 @@ export class LodWorkers {
   }
 
   /** A unit some layer wants at a level, `distance` from the camera; till the next dispatch. */
-  offer(distance: number, job: LodJob, start: () => void, arrive: (done: LodDone) => void): void {
+  offer(
+    distance: number,
+    job: LodJob,
+    start: () => void,
+    arrive: (done: LodDone) => void,
+    fail: () => void,
+  ): void {
     if (this.workers.length > 0) {
-      this.offers.push({ distance, job, start, arrive });
+      this.offers.push({ distance, job, start, arrive, fail });
     }
   }
 
@@ -170,6 +190,8 @@ interface Unit {
   readonly objects: (Object3D | undefined)[];
   /** Per level, a worker is building it. */
   readonly building: boolean[];
+  /** Per level, a worker threw building it: not asked again, a coarser level stands in. */
+  readonly failed: boolean[];
   /** Per level, the update it was last wanted at, to let go the stalest first. */
   readonly wanted: number[];
   readonly job: (level: number) => LodJob;
@@ -239,8 +261,9 @@ export class LodUnits {
       first.visible = true;
     }
     const building = objects.map(() => false);
+    const failed = objects.map(() => false);
     const wanted = objects.map(() => 0);
-    this.units.push({ box, objects, building, wanted, job, level: shown, shown });
+    this.units.push({ box, objects, building, failed, wanted, job, level: shown, shown });
     return this.units.length - 1;
   }
 
@@ -253,7 +276,11 @@ export class LodUnits {
       unit.wanted[unit.level] = this.updates;
       this.show(unit);
       const level = unit.level;
-      if (unit.objects[level] === undefined && unit.building[level] !== true) {
+      if (
+        unit.objects[level] === undefined &&
+        unit.building[level] !== true &&
+        unit.failed[level] !== true
+      ) {
         this.workers?.offer(
           distance,
           unit.job(level),
@@ -263,6 +290,10 @@ export class LodUnits {
           (done) => {
             unit.building[level] = false;
             this.arrive(u, level, done);
+          },
+          () => {
+            unit.building[level] = false;
+            unit.failed[level] = true;
           },
         );
       }

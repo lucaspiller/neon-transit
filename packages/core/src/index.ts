@@ -7,3 +7,4 @@ export * from './time.ts';
 export * from './city-hash.ts';
 export * from './street-index.ts';
 export * from './roads.ts';
+export * from '@neon-transit/roadlab/portable-math.ts';

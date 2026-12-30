@@ -1,4 +1,4 @@
-// yarn ridership [--seed N | --map NAME] [--line] [--hour H] [--population N] [--headway MIN] [--spacing M] [--buses N]
+// yarn ridership [--seed N | --map NAME] [--line] [--hour H] [--population N] [--headway MIN] [--spacing M] [--buses N] [--tram] [--trams N]
 // Tuning transit: runs the morning, optionally with a bus line on the
 // busiest commute corridor (on a test map: along the map), and prints how
 // trips went by straight-line distance, cars on the road and stuck by hour,
@@ -10,6 +10,7 @@ import type { TripRecord } from '@neon-transit/sim';
 import {
   busiestCommute,
   corridorLine,
+  corridorTram,
   isTestMap,
   mapEnds,
   Simulation,
@@ -21,7 +22,7 @@ import {
 import { parseInteger, runMain, withUsage } from './common.ts';
 
 const USAGE =
-  'yarn ridership [--seed N | --map NAME] [--line] [--hour H] [--population N] [--headway MIN] [--spacing M] [--buses N]';
+  'yarn ridership [--seed N | --map NAME] [--line] [--hour H] [--population N] [--headway MIN] [--spacing M] [--buses N] [--tram] [--trams N]';
 const say = (line: string): void => {
   process.stdout.write(`${line}\n`);
 };
@@ -44,6 +45,8 @@ runMain(async (args) => {
         headway: { type: 'string', default: '10' },
         spacing: { type: 'string', default: '350' },
         buses: { type: 'string', default: '40' },
+        tram: { type: 'boolean', default: false },
+        trams: { type: 'string', default: '20' },
       },
     }),
   );
@@ -70,6 +73,7 @@ runMain(async (args) => {
   const log = new TripLog(sim);
   log.runUntil(Math.round(FROM_HOUR * TICKS_PER_HOUR));
 
+  let busStops = 0;
   if (values.line) {
     const { west, east } = mapEnds(sim);
     const ends = map === undefined ? busiestCommute(sim) : { from: west, to: east, commuters: -1 };
@@ -81,7 +85,8 @@ runMain(async (args) => {
     commands.forEach((command, i) => {
       sim.enqueue({ tick: sim.tick + 1 + i, command });
     });
-    const stops = commands.filter((c) => c.type === 'placeStop').length / 2;
+    busStops = commands.filter((c) => c.type === 'placeStop').length;
+    const stops = busStops / 2;
     const a = sim.zones.centre(ends.from);
     const b = sim.zones.centre(ends.to);
     const between = ends.commuters >= 0 ? `, ${String(ends.commuters)} commuters between them` : '';
@@ -90,7 +95,27 @@ runMain(async (args) => {
         `${String(stops)} stops each way, every ${values.headway} game min, ${values.buses} buses`,
     );
   }
+  if (values.tram) {
+    if (map !== 'corridor') {
+      throw new Error('--tram is laid for the corridor map only');
+    }
+    const before = values.line ? { stops: busStops, depots: 1, lines: 1 } : { stops: 0, depots: 0, lines: 0 };
+    const commands = corridorTram(sim, {
+      headway: Number(values.headway),
+      trams: parseInteger('trams', values.trams, 1, 1000),
+      spacing: Number(values.spacing),
+      after: before,
+    });
+    const from = sim.tick + 100;
+    commands.forEach((command, i) => {
+      sim.enqueue({ tick: from + i, command });
+    });
+    const stops = commands.filter((c) => c.type === 'placeStop').length / 2;
+    say(`tram: along the boulevard, ${String(stops)} stops each way, every ${values.headway} game min, ${values.trams} trams`);
+  }
 
+  log.runUntil(sim.tick + 200);
+  for (const n of sim.output().notices) say(`notice: ${JSON.stringify(n)}`);
   say('');
   say('hour   driving  stuck  walking  waiting  riding   trips  boardings  bus trips  gave up');
   let last = { trips: log.trips.length, ...sim.transit.economy().stats };
@@ -128,10 +153,10 @@ runMain(async (args) => {
     say(shareRow(`${String(lo)}${hi === Infinity ? '+ m' : `-${String(hi)} m`}`, band));
   }
   say(shareRow('all', trips));
-  if (values.line) {
+  if (values.line || values.tram) {
     say(
       shareRow(
-        'with a bus way',
+        'with a transit way',
         trips.filter((t) => t.served),
       ),
     );

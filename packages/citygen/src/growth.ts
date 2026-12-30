@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import type { RngState } from '@neon-transit/core';
 import { CentreStyle, nextFloat, nextRange, StreetFlag, StreetKind } from '@neon-transit/core';
 import type { Centre } from './centres.ts';
@@ -109,7 +110,10 @@ export function growStreets(
     }
     const a = g.a[e] ?? 0;
     const b = g.b[e] ?? 0;
-    const heading = Math.atan2((g.y[b] ?? 0) - (g.y[a] ?? 0), (g.x[b] ?? 0) - (g.x[a] ?? 0));
+    const heading = PortableMath.atan2(
+      (g.y[b] ?? 0) - (g.y[a] ?? 0),
+      (g.x[b] ?? 0) - (g.x[a] ?? 0),
+    );
     for (const n of [a, b]) {
       for (const side of [1, -1]) {
         if (nextFloat(rng) < 0.55) {
@@ -153,14 +157,14 @@ export function growStreets(
       const slope = f.slope(fx, fy);
       if (slope > 0.06) {
         const gr = f.gradient(fx, fy);
-        const contour = Math.atan2(gr.gx, -gr.gy);
+        const contour = PortableMath.atan2(gr.gx, -gr.gy);
         const along = closestHeading(dir, [contour, contour + Math.PI]);
         const pull = Math.min((slope - 0.06) * 8, 0.85);
         dir = blendAngle(dir, along, pull);
       }
       const len = nextRange(rng, style.step[0], style.step[1]);
-      let tx = fx + Math.cos(dir) * len;
-      let ty = fy + Math.sin(dir) * len;
+      let tx = fx + PortableMath.cos(dir) * len;
+      let ty = fy + PortableMath.sin(dir) * len;
       if (tx < MARGIN || ty < MARGIN || tx > g.size - MARGIN || ty > g.size - MARGIN) {
         tx = Math.min(Math.max(tx, MARGIN), g.size - MARGIN);
         ty = Math.min(Math.max(ty, MARGIN), g.size - MARGIN);
@@ -188,7 +192,7 @@ export function growStreets(
       if (step === undefined || step.joined) {
         continue;
       }
-      const heading = Math.atan2((g.y[step.node] ?? 0) - fy, (g.x[step.node] ?? 0) - fx);
+      const heading = PortableMath.atan2((g.y[step.node] ?? 0) - fy, (g.x[step.node] ?? 0) - fx);
       push(
         {
           node: step.node,
@@ -254,7 +258,7 @@ function refill(
       }
       used.add(from);
       targets.push([x, y]);
-      const dir = Math.atan2(y - (g.y[from] ?? 0), x - (g.x[from] ?? 0));
+      const dir = PortableMath.atan2(y - (g.y[from] ?? 0), x - (g.x[from] ?? 0));
       push({ node: from, dir, kind: StreetKind.street, depth: 0, fill: true }, 0);
     }
   }
@@ -310,7 +314,7 @@ function blendAngle(a: number, b: number, t: number): number {
 }
 
 function wrap(a: number): number {
-  return Math.atan2(Math.sin(a), Math.cos(a));
+  return PortableMath.atan2(PortableMath.sin(a), PortableMath.cos(a));
 }
 
 /**
@@ -360,10 +364,10 @@ export function closeDeadEnds(g: Graph, f: Fields): void {
       let bestScore = Infinity;
       for (let r = 20; r <= 60 && best < 0; r += 20) {
         for (let k = -2; k <= 2; k++) {
-          const a = Math.atan2(dy, dx) + k * 0.45;
+          const a = PortableMath.atan2(dy, dx) + k * 0.45;
           const c = g.nearestNode(
-            nx + Math.cos(a) * r,
-            ny + Math.sin(a) * r,
+            nx + PortableMath.cos(a) * r,
+            ny + PortableMath.sin(a) * r,
             20,
             (o) => o === n || o === m || full(g, o),
           );

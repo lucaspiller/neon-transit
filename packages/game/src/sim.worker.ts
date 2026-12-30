@@ -8,6 +8,7 @@ import {
   isTestMap,
   Simulation,
   TEST_MAPS,
+  setUpTestMap,
   testMapOptions,
 } from '@neon-transit/sim';
 import { FLEET_KEYS } from './fleet.ts';
@@ -107,7 +108,6 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       scratch = undefined;
       speed = 0;
       owed = 0;
-      postOutput();
       return { city: save.city, tick: sim.tick };
     }
     case 'generate': {
@@ -133,10 +133,12 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
           ? { population: message.population }
           : testMapOptions(message.population, map),
       );
+      if (map !== undefined) {
+        setUpTestMap(sim, map);
+      }
       scratch = undefined;
       speed = 0;
       owed = 0;
-      postOutput();
       return { tick: sim.tick };
     }
     case 'advanceTo': {
@@ -155,6 +157,8 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       return current().ridersOn(message.bus);
     case 'citizen':
       return current().citizenDetail(message.citizen) ?? null;
+    case 'building':
+      return current().buildingDetail(message.lot) ?? null;
   }
 }
 
@@ -181,8 +185,15 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
     case 'hash':
     case 'riders':
     case 'citizen':
+    case 'building':
       try {
         post({ type: 'result', id: message.id, value: call(message) });
+        // The first output of a new simulation comes after its city, so the
+        // page builds the city while it is made: on a busy save it builds
+        // every walker's way to their door, which takes a good part of a second.
+        if (message.type === 'load' || message.type === 'populate') {
+          postOutput();
+        }
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
         post({ type: 'failed', id: message.id, message: text });

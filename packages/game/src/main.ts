@@ -9,14 +9,27 @@ import {
 } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
 import type { AgentStats, CityOverlayName, StopGhost, TransitDraft } from '@neon-transit/render-3d';
-import { CITY_OVERLAYS, fitShed, lotMiddle, startSceneWorkers } from '@neon-transit/render-3d';
+import {
+  CITY_OVERLAYS,
+  fitLot,
+  fitShed,
+  lotMiddle,
+  startSceneWorkers,
+} from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
 import { CityView, ground } from './city/view.ts';
 import { DebugPanel } from './city/debug-panel.ts';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
-import type { CitizenDetail, Command, DepotView, TrackPick, VehicleMode } from '@neon-transit/sim';
+import type {
+  BuildingDetail,
+  CitizenDetail,
+  Command,
+  DepotView,
+  TrackPick,
+  VehicleMode,
+} from '@neon-transit/sim';
 import {
   AgentKind,
   depotSite,
@@ -36,6 +49,8 @@ import { Desk } from './panel.ts';
 import type { PanelContext, PanelModel } from './panels.ts';
 import { busPanel, confirmFor, depotPanel, linePanel, withoutVisit } from './panels.ts';
 import { lotName, personPanel } from './person-panel.ts';
+import type { BuildingSite } from './building-panel.ts';
+import { buildingPanel, lotAt, lotShape } from './building-panel.ts';
 import type { Point, Rect } from './place.ts';
 import { rectOf } from './place.ts';
 import { installTooltips } from './tooltip.ts';
@@ -392,7 +407,9 @@ window.neonTransit = {
       mode === 'city' && city3d !== undefined && currentCity !== undefined
         ? city3d.toScreen(x, y, ground(currentCity, x, y))
         : (view?.worldToScreen(x, y) ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 });
-    clickTool({ x, y, street: snap(x, y), track: trackAt(x, y) }, shift, at);
+    const lot =
+      tools.tool === 'select' && currentCity !== undefined ? lotAt(currentCity, x, y) : undefined;
+    clickTool({ x, y, street: snap(x, y), track: trackAt(x, y), lot }, shift, at);
   },
   key(key) {
     sendCommands(tools.key(key));
@@ -594,6 +611,11 @@ let followZoom: typeof FOLLOW_CLOSE | undefined;
 const riders = new Map<number, { list: readonly Rider[]; asked: number }>();
 /** Each open person panel's citizen, as last asked, and when. */
 const people = new Map<number, { detail: CitizenDetail | undefined; asked: number }>();
+/** Each open building panel's lot, as last asked, and when; and what the page knows of it. */
+const buildings = new Map<
+  number,
+  { detail: BuildingDetail | undefined; asked: number; site: BuildingSite }
+>();
 /** A place lit from a person panel's row (home, work, where they're going), by lot. */
 let placeLit: { person: number; lot: number } | undefined;
 
@@ -644,6 +666,12 @@ function panelModel(panel: Panel, ctx: PanelContext): PanelModel | undefined {
         sameRef(following, panel.ref),
         (lot) => lotName(currentCity, lot),
       );
+    case 'building': {
+      const site = buildingSite(id);
+      return currentCity === undefined || site === undefined
+        ? undefined
+        : buildingPanel(ctx, currentCity, site, buildings.get(id)?.detail, panel.tab);
+    }
     case 'line': {
       const l = ctx.lines.find((x) => x.id === id);
       return l === undefined ? undefined : linePanel(ctx, l, panel.tab, panel.menu);
@@ -671,6 +699,21 @@ function showPanels(): void {
         const now = people.get(id);
         if (now !== undefined) {
           people.set(id, { ...now, detail: detail ?? undefined });
+          showPanels();
+        }
+      }, reportError);
+    }
+    const lotKnown = buildings.get(id);
+    if (
+      panel.ref.kind === 'building' &&
+      lotKnown !== undefined &&
+      performance.now() - lotKnown.asked > RIDERS_POLL
+    ) {
+      lotKnown.asked = performance.now();
+      call('building', { lot: id }).then((detail) => {
+        const now = buildings.get(id);
+        if (now !== undefined) {
+          now.detail = detail ?? undefined;
           showPanels();
         }
       }, reportError);
@@ -716,6 +759,9 @@ function frontChanged(panel: Panel | undefined): void {
 function panelClosed(ref: PanelRef): void {
   if (ref.kind === 'bus') {
     riders.delete(ref.id);
+  }
+  if (ref.kind === 'building') {
+    buildings.delete(ref.id);
   }
   if (ref.kind === 'person') {
     people.delete(ref.id);
@@ -919,6 +965,9 @@ function centreOf(ref: PanelRef): { x: number; y: number; z: number } | undefine
   if (kind === 'person') {
     return personPosition(id);
   }
+  if (kind === 'building') {
+    return lotCentre(id);
+  }
   if (kind === 'bus') {
     const at = busPosition(id);
     if (at !== undefined) {
@@ -977,13 +1026,29 @@ function personPosition(id: number): { x: number; y: number; z: number } | undef
   return detail === undefined ? undefined : lotCentre(detail.lot);
 }
 
+/** What the page knows of a lot for its panel, worked out once while its panel is open. */
+function buildingSite(lot: number): BuildingSite | undefined {
+  const city = currentCity;
+  if (city === undefined || lot < 0 || lot >= city.lots.block.length) {
+    return undefined;
+  }
+  let known = buildings.get(lot);
+  if (known === undefined) {
+    const { x, y } = lotShape(city, lot);
+    const site = { lot, shape: fitLot(city, lot)?.archetype, x, y };
+    known = { detail: undefined, asked: 0, site };
+    buildings.set(lot, known);
+  }
+  return known.site;
+}
+
 /** The middle of a lot, on the ground. */
 function lotCentre(lot: number): { x: number; y: number; z: number } | undefined {
   const at = currentCity === undefined ? undefined : lotMiddle(currentCity, lot);
   return at === undefined ? undefined : { x: at[0], y: at[1], z: at[2] };
 }
 
-/** Each frame: the front person panel's pin, where they're going, and a place lit from it. */
+/** Each frame: the front person panel's person in neon under a beam (or the bus they're on, or the building they're in), where they're going, and a place lit from it. */
 function showPersonMarks(): void {
   if (mode !== 'city' || city3d === undefined) {
     return;
@@ -991,12 +1056,16 @@ function showPersonMarks(): void {
   const id = tools.selection.person;
   const detail = id === undefined ? undefined : people.get(id)?.detail;
   if (id === undefined) {
-    city3d.setPersonMarks({});
+    // A building in the front panel glows, with its beam.
+    city3d.setPersonMarks({ place: tools.selection.building });
     return;
   }
   const at = personPosition(id);
   city3d.setPersonMarks({
-    person: at === undefined ? undefined : [at.x, at.y, at.z],
+    citizen: id,
+    at: at === undefined ? undefined : [at.x, at.y, at.z],
+    vehicle: detail?.phase === Phase.ride ? detail.bus : undefined,
+    here: detail?.phase === Phase.at ? detail.lot : undefined,
     dest: detail !== undefined && detail.dest !== detail.lot ? detail.dest : undefined,
     place: placeLit?.person === id ? placeLit.lot : undefined,
   });
@@ -1059,8 +1128,19 @@ function pickRadius(): number {
 function useTool(px: number, py: number, shift: boolean): void {
   const hit = pick(px, py);
   if (hit !== undefined) {
-    clickTool(hit, shift, { x: px, y: py });
+    clickTool({ ...hit, lot: tools.tool === 'select' ? lotUnder(px, py, hit) : undefined }, shift, {
+      x: px,
+      y: py,
+    });
   }
+}
+
+/** The building under a click: in 3D the one the ray meets first, on the map the lot the point's in. */
+function lotUnder(px: number, py: number, hit: CursorHit): number | undefined {
+  if (mode === 'city') {
+    return city3d?.pickLot(px, py);
+  }
+  return currentCity === undefined ? undefined : lotAt(currentCity, hit.x, hit.y);
 }
 
 /** A tool click at `hit`, `at` on screen: what it opens goes beside it, and a removal asks first. */

@@ -1,3 +1,4 @@
-import { describePinned } from './pinned-cities.ts';
+import { describePinned, describePinnedShared, GENERATED_PINNED } from './pinned-cities.ts';
 
-describePinned([42, 125, 186]);
+describePinned(GENERATED_PINNED.second);
+describePinnedShared();

@@ -1,3 +1,4 @@
+import { PortableMath } from './portable-math.ts';
 import type { Layout } from './geometry.ts';
 import { cross, dot, frame, mul, required } from './math.ts';
 import type { Point } from './math.ts';
@@ -65,7 +66,7 @@ const tightest = (50 * Math.PI) / 180;
 
 // The angle a pair of outward headings bends away from running straight: 0 is a straight line.
 const bendOf = (a: Point, b: Point): number =>
-  Math.PI - Math.abs(Math.atan2(cross(a, b), dot(a, b)));
+  Math.PI - Math.abs(PortableMath.atan2(cross(a, b), dot(a, b)));
 
 // Roads of this rank or above are big: 4 lanes or wider.
 const big = 2;

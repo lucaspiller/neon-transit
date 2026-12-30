@@ -45,45 +45,97 @@ export function buildRouteTable(
   inputs: RouteInputs,
   transit: TransitInputs = NO_TRANSIT,
 ): RouteTable {
-  const S = transit.stopIds.length;
-  const egress = new Float32Array(zones.count * S);
-  const Z = zones.count;
-  const N = network.nodeCount;
-  const walk = new Float32Array(Z * Z);
-  const drive = new Float32Array(Z * Z);
-  const nextWalk: Int32Array[] = [];
-  const nextDrive = new Int32Array(Z * N);
-  const driveFrom = new Float32Array(Z * N);
-  const dist = new Float64Array(N);
-  const heap = new MinHeap(N);
-  for (let dz = 0; dz < Z; dz++) {
-    const target = zones.node[dz] ?? 0;
-    const offset = dz * N;
-    const tree = walking.tree(target);
-    nextWalk.push(tree.next);
-    for (let oz = 0; oz < Z; oz++) {
-      walk[oz * Z + dz] = tree.dist[zones.node[oz] ?? 0] ?? Infinity;
-    }
-    for (let s = 0; s < S; s++) {
-      egress[dz * S + s] = tree.dist[transit.stopNode[s] ?? 0] ?? Infinity;
-    }
-    towards(network, target, inputs.driveTime, dist, nextDrive, offset, heap);
-    driveFrom.set(dist, offset);
-    for (let oz = 0; oz < Z; oz++) {
-      drive[oz * Z + dz] = dist[zones.node[oz] ?? 0] ?? Infinity;
-    }
+  return new RouteBuild(network, walking, zones, inputs).finish(transit);
+}
+
+/**
+ * A route table built a few destination zones at a time, so the work can be
+ * spread over ticks. The table is the same however it is sliced: each zone's
+ * part depends only on the inputs. The transit part is built in finish(), from
+ * the bus network as it is then.
+ */
+export class RouteBuild {
+  private zone = 0;
+  private readonly walk: Float32Array;
+  private readonly drive: Float32Array;
+  private readonly nextWalk: Int32Array[] = [];
+  private readonly nextDrive: Int32Array;
+  private readonly driveFrom: Float32Array;
+  private readonly dist: Float64Array;
+  private readonly heap: MinHeap;
+  private readonly network: RoadNetwork;
+  private readonly walking: WalkTrees;
+  private readonly zones: Zones;
+  readonly inputs: RouteInputs;
+
+  constructor(network: RoadNetwork, walking: WalkTrees, zones: Zones, inputs: RouteInputs) {
+    this.network = network;
+    this.walking = walking;
+    this.zones = zones;
+    this.inputs = inputs;
+    const Z = zones.count;
+    const N = network.nodeCount;
+    this.walk = new Float32Array(Z * Z);
+    this.drive = new Float32Array(Z * Z);
+    this.nextDrive = new Int32Array(Z * N);
+    this.driveFrom = new Float32Array(Z * N);
+    this.dist = new Float64Array(N);
+    this.heap = new MinHeap(N);
   }
-  return {
-    zones: Z,
-    nodes: N,
-    walk,
-    drive,
-    nextWalk,
-    nextDrive,
-    driveFrom,
-    parkingPenalty: Float32Array.from(inputs.parkingPenalty),
-    transit: buildTransitTable(walking, zones, transit, egress),
-  };
+
+  /** Builds up to `count` more destination zones. */
+  run(count: number): void {
+    const { network, zones, dist } = this;
+    const Z = zones.count;
+    const N = network.nodeCount;
+    const end = Math.min(Z, this.zone + count);
+    for (let dz = this.zone; dz < end; dz++) {
+      const target = zones.node[dz] ?? 0;
+      const offset = dz * N;
+      const tree = this.walking.tree(target);
+      this.nextWalk.push(tree.next);
+      for (let oz = 0; oz < Z; oz++) {
+        this.walk[oz * Z + dz] = tree.dist[zones.node[oz] ?? 0] ?? Infinity;
+      }
+      towards(network, target, this.inputs.driveTime, dist, this.nextDrive, offset, this.heap);
+      this.driveFrom.set(dist, offset);
+      for (let oz = 0; oz < Z; oz++) {
+        this.drive[oz * Z + dz] = dist[zones.node[oz] ?? 0] ?? Infinity;
+      }
+    }
+    this.zone = end;
+  }
+
+  /** Builds its share of the zones when they are split into `parts`. */
+  runShare(parts: number): void {
+    this.run(Math.ceil(this.zones.count / parts));
+  }
+
+  /** Builds the zones left and the transit part; the table. */
+  finish(transit: TransitInputs): RouteTable {
+    const { zones, walking } = this;
+    const Z = zones.count;
+    this.run(Z);
+    const S = transit.stopIds.length;
+    const egress = new Float32Array(Z * S);
+    for (let dz = 0; dz < Z; dz++) {
+      const tree = walking.tree(zones.node[dz] ?? 0);
+      for (let s = 0; s < S; s++) {
+        egress[dz * S + s] = tree.dist[transit.stopNode[s] ?? 0] ?? Infinity;
+      }
+    }
+    return {
+      zones: Z,
+      nodes: this.network.nodeCount,
+      walk: this.walk,
+      drive: this.drive,
+      nextWalk: this.nextWalk,
+      nextDrive: this.nextDrive,
+      driveFrom: this.driveFrom,
+      parkingPenalty: Float32Array.from(this.inputs.parkingPenalty),
+      transit: buildTransitTable(walking, zones, transit, egress),
+    };
+  }
 }
 
 /**

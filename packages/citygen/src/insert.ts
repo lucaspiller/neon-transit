@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import { StreetFlag, StreetKind } from '@neon-transit/core';
 import { MAX_ARMS } from '@neon-transit/roadlab/arms.ts';
 import type { Fields } from './fields.ts';
@@ -296,7 +297,7 @@ export function growStep(
     const cos = Math.abs(
       (ex * (jx - fx) + ey * (jy - fy)) / (Math.hypot(ex, ey) * Math.hypot(jx - fx, jy - fy) || 1),
     );
-    if (Math.acos(Math.min(cos, 1)) < minAngle) {
+    if (PortableMath.acos(Math.min(cos, 1)) < minAngle) {
       return undefined;
     }
     target = junctionOn(g, hit.edge, jx, jy, true);

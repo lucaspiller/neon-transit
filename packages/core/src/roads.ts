@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import { layout, roadBendRadius } from '@neon-transit/roadlab/geometry.ts';
 import type { Layout, Problem } from '@neon-transit/roadlab/geometry.ts';
@@ -138,13 +139,15 @@ function pathEnd(
   let shift = { x: 0, y: 0 };
   const [a, b] = streets;
   if (streets.length === 2 && a !== undefined && a.type === b?.type) {
-    const turn = Math.acos(Math.max(-1, Math.min(1, -(a.dir.x * b.dir.x + a.dir.y * b.dir.y))));
+    const turn = PortableMath.acos(
+      Math.max(-1, Math.min(1, -(a.dir.x * b.dir.x + a.dir.y * b.dir.y))),
+    );
     const inward = unitBetween({ x: 0, y: 0 }, { x: a.dir.x + b.dir.x, y: a.dir.y + b.dir.y });
     if (inward !== undefined && turn > 1e-5 && turn < Math.PI - Math.PI / 12) {
-      const by = roadBendRadius(a.type) * (1 / Math.cos(turn / 2) - 1);
+      const by = roadBendRadius(a.type) * (1 / PortableMath.cos(turn / 2) - 1);
       shift = { x: inward.x * by, y: inward.y * by };
       // Outside the wedge between the streets: off the curve's outside.
-      if (dir.x * inward.x + dir.y * inward.y < Math.cos((Math.PI - turn) / 2)) {
+      if (dir.x * inward.x + dir.y * inward.y < PortableMath.cos((Math.PI - turn) / 2)) {
         const out = by - (a.reach - PATH_OVERLAP);
         return { x: inward.x * out, y: inward.y * out };
       }
@@ -154,7 +157,7 @@ function pathEnd(
     a !== undefined &&
     b !== undefined &&
     streets.length === 2 &&
-    a.dir.x * b.dir.x + a.dir.y * b.dir.y < -Math.cos(Math.PI / 6);
+    a.dir.x * b.dir.x + a.dir.y * b.dir.y < -PortableMath.cos(Math.PI / 6);
   let out = 0;
   for (const street of streets) {
     const cos = dir.x * street.dir.x + dir.y * street.dir.y;
@@ -171,7 +174,7 @@ function pathEnd(
   // Out through more than half a turn between two streets, the corner rounds the back of the
   // node with their pavements, about as far out as the narrower's reaches.
   if (streets.length >= 2) {
-    const angle = (p: Point): number => Math.atan2(p.y, p.x);
+    const angle = (p: Point): number => PortableMath.atan2(p.y, p.x);
     const ccw = (from: Point): number =>
       (((angle(from) - angle(dir)) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
     // The nearest street either way round from the path.

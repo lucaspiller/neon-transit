@@ -8,7 +8,7 @@ import { buildLot, chooseArchetype, fitLot, lotRing, lotSeed } from './fit.ts';
 import { lampPools, placeLamps } from './lamps.ts';
 import { buildLightMap } from './lightmap.ts';
 import { ROAD_DETAIL, roadJobs } from './roads.ts';
-import { buildTerrain, TERRAIN_STEPS } from './terrain.ts';
+import { TERRAIN_STEPS, terrainJobs } from './terrain.ts';
 
 let city: City;
 beforeAll(() => {
@@ -93,7 +93,11 @@ describe('city geometry', () => {
   }, 30_000);
 
   test('roads and terrain are well-formed meshes', () => {
-    const levels = TERRAIN_STEPS.map((_, level) => buildTerrain(city, level));
+    // One set of jobs for every level: they share the earthworked ground, which is most of the cost.
+    const jobs = terrainJobs(city);
+    const levels = TERRAIN_STEPS.map((_, level) =>
+      Array.from({ length: jobs.count }, (_, job) => jobs.build(job, level)).flat(),
+    );
     expect(levels[0]?.length).toBeGreaterThan(1);
     levels.forEach((terrain, level) => {
       expect(terrain.length).toBe(levels[0]?.length);

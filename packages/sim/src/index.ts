@@ -1,4 +1,5 @@
 export * from './choice.ts';
+export * from './building-detail.ts';
 export * from './citizens.ts';
 export * from './citizen-detail.ts';
 export * from './bus-network.ts';
@@ -16,3 +17,4 @@ export * from './zones.ts';
 export * from './tram-track.ts';
 export { Held } from './traffic.ts';
 export * from './test-maps.ts';
+export * from './scenario-network.ts';

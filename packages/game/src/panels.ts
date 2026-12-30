@@ -109,8 +109,8 @@ export type Block =
 export interface PanelModel {
   /** Which thing it shows, e.g. "line:2": a new key resets the panel (tab, popover). */
   readonly key: string;
-  /** Prefix for element ids: line, depot, bus or person. */
-  readonly kind: 'line' | 'depot' | 'bus' | 'person';
+  /** Prefix for element ids: line, depot, bus, person or building. */
+  readonly kind: 'line' | 'depot' | 'bus' | 'person' | 'building';
   readonly title: string;
   readonly swatch?: string | undefined;
   readonly status: string;

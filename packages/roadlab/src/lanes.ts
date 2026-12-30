@@ -1,3 +1,4 @@
+import { PortableMath } from './portable-math.ts';
 import type { Layout } from './geometry.ts';
 import { atDistance, cross, dot, frame, mul, offset, required } from './math.ts';
 import type { Point } from './math.ts';
@@ -111,7 +112,7 @@ export function laneLinks(graph: Network, layout: Layout): LaneLinks {
         .filter((other) => other.road !== arm.road && other.outgoing.length > 0)
         .map((other) => ({
           other,
-          angle: Math.atan2(cross(heading, other.heading), dot(heading, other.heading)),
+          angle: PortableMath.atan2(cross(heading, other.heading), dot(heading, other.heading)),
         }));
       // On a bend, the only other arm is the continuation regardless of its angle.
       // At a junction, reserve "straight" for the best-aligned outgoing arm.

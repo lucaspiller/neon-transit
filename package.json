@@ -22,6 +22,7 @@
     "bench": "node packages/cli/src/bench.ts",
     "probe": "node packages/cli/src/probe.ts",
     "ridership": "node packages/cli/src/ridership.ts",
+    "bench:game": "node packages/cli/src/game-bench.ts",
     "bench:roads": "node packages/cli/src/road-bench.ts",
     "walkcheck": "node packages/cli/src/walkcheck.ts",
     "new-save": "node packages/cli/src/new-save.ts",

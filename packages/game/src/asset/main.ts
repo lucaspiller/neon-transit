@@ -8,7 +8,9 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import {
   AssetBuilder,
+  carReflectionLevel,
   createMaterials,
+  setCarBody,
   detailsOf,
   findGenerator,
   GENERATORS,
@@ -19,6 +21,7 @@ import {
   toObject3D,
   triangleCount,
 } from '@neon-transit/assets';
+import { vehicleShadow } from './vehicle-shadow.ts';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import type { AssetGenerator } from '@neon-transit/assets';
@@ -178,6 +181,7 @@ function dayLights(): Object3D[] {
 }
 
 const materials = createMaterials();
+const automotiveMaterials = createMaterials({ automotive: true });
 
 // A patch of wet asphalt to stand on.
 const nightGround = new AssetBuilder()
@@ -194,8 +198,13 @@ const near = uniform(1);
 const far = uniform(100);
 const debugMaterials = new Map<string, MeshBasicNodeMaterial>();
 
-function debugMaterial(view: View, name: MaterialName, made: AssetMaterial): MeshBasicNodeMaterial {
-  const key = `${view}:${name}`;
+function debugMaterial(
+  view: View,
+  name: MaterialName,
+  made: AssetMaterial,
+  automotive: boolean,
+): MeshBasicNodeMaterial {
+  const key = `${view}:${name}:${String(automotive)}`;
   let material = debugMaterials.get(key);
   if (material !== undefined) {
     return material;
@@ -230,14 +239,15 @@ function debugMaterial(view: View, name: MaterialName, made: AssetMaterial): Mes
   return material;
 }
 
-function applyView(root: Object3D, view: View): void {
+function applyView(root: Object3D, view: View, automotive = false): void {
   root.traverse((object) => {
     if (!(object instanceof Mesh)) {
       return;
     }
     const name = object.name as MaterialName;
-    const made = materials[name];
-    object.material = view === 'beauty' ? made.material : debugMaterial(view, name, made);
+    const made = (automotive ? automotiveMaterials : materials)[name];
+    object.material =
+      view === 'beauty' ? made.material : debugMaterial(view, name, made, automotive);
   });
 }
 
@@ -428,6 +438,7 @@ function renderCells(): void {
     }
     renderer.setCanvasTarget(cell.target);
     renderer.toneMapping = cell.stage.lit ? ACESFilmicToneMapping : NoToneMapping;
+    carReflectionLevel.value = cell.look === 'night' ? 0.3 : 1;
     cell.pipeline.render();
     if (cell.distance !== undefined) {
       camera.position.copy(position);
@@ -498,6 +509,9 @@ function dispose(root: Group): void {
   root.traverse((object) => {
     if (object instanceof Mesh) {
       (object.geometry as BufferGeometry).dispose();
+      if (object.userData['contactShadow'] === true) {
+        (object.material as MeshBasicNodeMaterial).dispose();
+      }
     }
   });
   root.removeFromParent();
@@ -572,8 +586,13 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
       // Asset and lights side by side: each is turned from asset space on its own.
       const root = new Group();
       const asset = toObject3D(build, materials);
-      applyView(asset, look === 'night' || look === 'day' ? 'beauty' : look);
+      // Every level gets the car finishes, bent about its own body, so the levels read alike.
+      applyView(asset, look === 'night' || look === 'day' ? 'beauty' : look, true);
+      setCarBody(asset, build);
       root.add(asset);
+      if (stage.lit && level === 'ultra') {
+        root.add(vehicleShadow(build));
+      }
       if (stage.lit) {
         root.add(
           toObject3D({ parts: new Map(), lights: build.lights }, materials, { lights: true }),
@@ -608,7 +627,8 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
   // Framed on the first column: every detail level, so none is cut off.
   const box = new Box3();
   for (const cell of cells.filter((_, index) => index % columns === 0)) {
-    box.expandByObject(cell.root);
+    // The asset alone: a contact shadow is wider than the car.
+    box.expandByObject(cell.root.children[0] ?? cell.root);
   }
   frameCamera(
     box.getBoundingSphere(new Sphere()),

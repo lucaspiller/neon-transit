@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import type { RngState } from '@neon-transit/core';
 import { nextRange, SEA_LEVEL, StreetKind } from '@neon-transit/core';
 import type { Centre } from './centres.ts';
@@ -41,8 +42,8 @@ const BLEND = 90;
 const MARGIN = 50;
 
 function corners(x: number, y: number, angle: number, length: number, width: number): Ring {
-  const ux = Math.cos(angle);
-  const uy = Math.sin(angle);
+  const ux = PortableMath.cos(angle);
+  const uy = PortableMath.sin(angle);
   const hl = length / 2;
   const hw = width / 2;
   const ring: number[] = [];
@@ -59,8 +60,8 @@ function corners(x: number, y: number, angle: number, length: number, width: num
 
 /** Signed distance outside the site's rectangle (negative inside). */
 export function siteDistance(site: AirportSite, x: number, y: number): number {
-  const ux = Math.cos(site.angle);
-  const uy = Math.sin(site.angle);
+  const ux = PortableMath.cos(site.angle);
+  const uy = PortableMath.sin(site.angle);
   const dx = x - site.x;
   const dy = y - site.y;
   const a = Math.abs(dx * ux + dy * uy) - site.length / 2;
@@ -101,8 +102,8 @@ export function findAirportSite(
       let lo = Infinity;
       let hi = -Infinity;
       let wet = false;
-      const ux = Math.cos(angle);
-      const uy = Math.sin(angle);
+      const ux = PortableMath.cos(angle);
+      const uy = PortableMath.sin(angle);
       const hl = length / 2 + BLEND;
       const hw = width / 2 + BLEND;
       for (let s = -hl; s <= hl && !wet; s += 40) {

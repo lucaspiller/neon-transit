@@ -1,6 +1,7 @@
-import { hashCity } from '@neon-transit/core';
+import { hashCity, type City } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import { generateCity } from './generate.ts';
+import { testCity } from './test-cities.ts';
 import { validateCity } from './validate.ts';
 
 /**
@@ -9,25 +10,50 @@ import { validateCity } from './validate.ts';
  * along with the goldens (see AGENTS.md).
  */
 export const PINNED: Readonly<Record<number, string>> = {
-  7: '536ffd4d',
-  42: '56c82905',
-  48: 'da670b64',
-  125: 'd4fd806f',
-  186: '020f5fbc',
+  7: '8577baaa',
+  42: '1f73888f',
+  48: '16bf0251',
+  125: 'd823facb',
+  186: '7332d914',
 };
 
+/** Seeds the global setup already generates, in fresh worker threads: checked from there. */
+const SHARED_PINNED = [7, 42] as const;
 /**
- * Generates each seed in turn, in one process, and checks its hash and that it passes every
- * check. The pins come from fresh processes, so state leaking from one call into the next (a
- * module-level cache, a shared RNG) changes a later seed's hash: give each file two seeds or more.
- * Seeds are split across files because Vitest runs files in parallel, the tests in one in turn.
+ * Seeds each file generates itself, in turn in one process. The pins come from fresh processes, so
+ * state leaking from one call into the next (a module-level cache, a shared RNG) changes a later
+ * seed's hash: the first file generates two seeds or more, so that shows up there. Seeds are split
+ * across files because Vitest runs files in parallel, the tests in one in turn.
  */
+export const GENERATED_PINNED = { first: [48, 125], second: [186] } as const;
+
+/** Hashes a city against its pin and runs every check on it. */
+function checkPinned(seed: number, city: City): void {
+  expect(hashCity(city)).toBe(PINNED[seed]);
+  expect(validateCity(city)).toEqual([]);
+}
+
+/** Generates each seed in turn, in one process, and checks its hash and that it passes every check. */
 export function describePinned(seeds: readonly number[]): void {
   describe('generateCity', () => {
     test.each(seeds)('seed %i hashes to its pin and passes every check', (seed) => {
-      const city = generateCity(seed);
-      expect(hashCity(city)).toBe(PINNED[seed]);
-      expect(validateCity(city)).toEqual([]);
+      checkPinned(seed, generateCity(seed));
     });
   });
+}
+
+/** The same checks on the cities the global setup generated, without generating them again. */
+export function describePinnedShared(): void {
+  describe('shared test cities', () => {
+    test.each(SHARED_PINNED)('seed %i hashes to its pin and passes every check', (seed) => {
+      checkPinned(seed, testCity(seed));
+    });
+  });
+}
+
+/** Every pinned seed is checked by one of the files, and only once. */
+export function checkedSeeds(): number[] {
+  return [...SHARED_PINNED, ...GENERATED_PINNED.first, ...GENERATED_PINNED.second].sort(
+    (a, b) => a - b,
+  );
 }

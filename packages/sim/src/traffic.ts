@@ -185,8 +185,7 @@ export class Traffic {
   private waited = new Float64Array(0);
   private flags = new Uint8Array(0);
   private dest = new Int32Array(0);
-  debugReroutes = 0;
-  debugDetours = 0;
+  debugOff = [0, 0, 0, 0];
   /** VehicleSpec.after per slot, MAX_AHEAD each, and how many. */
   private afters = new Int32Array(0);
   private afterCount = new Uint8Array(0);
@@ -587,6 +586,7 @@ export class Traffic {
     let allowed = fixed || rank < 0 || (mask & (1 << leaveRank)) !== 0;
     // In the wrong lane with no room left to move over (or stuck waiting to for long
     // enough): any turn this lane allows, finding a new way on from there.
+    let offWhy = 0;
     const tooLate = (globalThis as { NOLATE?: boolean }).NOLATE !== true && along + LANE_CHANGE_MIN > gate + 1;
     if (
       !allowed &&
@@ -602,7 +602,7 @@ export class Traffic {
         this.nextMask[s] = ALL;
         this.afterCount[s] = 0;
         allowed = true;
-        this.debugReroutes++;
+        offWhy = tooLate ? 1 : 2;
       } else if ((this.waited[s] ?? 0) >= 2 * WRONG_LANE_WAIT) {
         // A lane that leads nowhere (it should never be): squeeze into the nearest that does.
         allowed = true;
@@ -630,7 +630,7 @@ export class Traffic {
         this.next[s] = other;
         this.nextMask[s] = ALL;
         this.afterCount[s] = 0;
-        this.debugDetours++;
+        offWhy = 3;
       }
     }
     if (nearJunction) {
@@ -888,6 +888,9 @@ export class Traffic {
     }
     if ((globalThis as { TRACE?: number }).TRACE === this.owner[s]) {
       console.log('TRACE', { d, along, v, v0, gate, dist, next, rank, to, leaveRank, allowed, mask, nearJunction, enter, conn, acc, limit, stopAt, why, x1, v1, edge, go, firstOnEdge, waited: this.waited[s], want });
+    }
+    if (edge !== d) {
+      this.debugOff[offWhy] = (this.debugOff[offWhy] ?? 0) + 1;
     }
     this.outEdge[s] = edge;
     this.outAlong[s] = x1;

@@ -630,6 +630,9 @@ export class Traffic {
     const gate = Math.max(0, length - front);
     const mask = this.mask[s] ?? ALL;
     const count = lanes.lanes(d);
+    if (v === 0 && rank >= 0 && to === rank && along >= 0 && this.queued(s, d, rank, along, front, gate, style, fixed, mask, count)) {
+      return;
+    }
 
     // How fast it would go with the road to itself: the street, its own top, round corners.
     // On its own track (rank NO_LANE) a tram keeps its own speed.
@@ -981,6 +984,71 @@ export class Traffic {
         : limit < Infinity
           ? Held.following
           : Held.free;
+  }
+
+  /**
+   * The quick step for a vehicle stopped in a queue, writing its outputs
+   * if it is one: standing, in one lane, with the vehicle ahead on its
+   * street within its standstill gap (so following alone keeps it there:
+   * the junction is the business of whoever is first), and not trying to
+   * move over, turn off or detour this tick.
+   * Exactly what step would do for it, without the rest.
+   */
+  private queued(
+    s: number,
+    d: number,
+    rank: number,
+    along: number,
+    front: number,
+    gate: number,
+    style: DriveStyle,
+    fixed: boolean,
+    mask: number,
+    count: number,
+  ): boolean {
+    const next = this.next[s] ?? -1;
+    const allowed = fixed || (mask & (1 << rank)) !== 0;
+    if (
+      // A bus's own stop; in the wrong lane (it may take another turn); held long near the junction (it may detour).
+      (this.stop[s] ?? Infinity) < Infinity ||
+      (!allowed && next >= 0) ||
+      (gate - along <= JUNCTION_LOOK && (this.waited[s] ?? 0) >= JAM_DETOUR)
+    ) {
+      return false;
+    }
+    const want = this.want[s] ?? 0;
+    if (!fixed && count > 1 && allowed && (this.tick + (this.owner[s] ?? 0)) % CHOOSE_EVERY === 0) {
+      // Looking for a better lane this tick.
+      return false;
+    }
+    const e = this.slotEntry[s] ?? 0;
+    if (e <= (this.laneStart[this.lanes.key(d, rank)] ?? 0) || this.entryGhost[e - 1] !== 0) {
+      return false;
+    }
+    const l = this.entrySlot[e - 1] ?? 0;
+    const tail = (this.entryPos[e - 1] ?? 0) - (this.back[l] ?? 0);
+    if (Math.max(tail - along - front, 0.05) > style.gap) {
+      return false;
+    }
+    this.outEdge[s] = d;
+    this.outAlong[s] = along;
+    this.outSpeed[s] = 0;
+    this.outLane[s] = rank;
+    this.outLaneTo[s] = rank;
+    this.outShift[s] = this.shift[s] ?? 0;
+    this.outFrom[s] = this.from[s] ?? -1;
+    this.outFromLane[s] = this.fromLane[s] ?? 0;
+    this.outAccel[s] = 0;
+    this.outIndicator[s] =
+      want !== 0
+        ? want > 0
+          ? Turn.right
+          : Turn.left
+        : next >= 0 && gate - along < INDICATE_REACH
+          ? this.lanes.turnKind(d, next)
+          : 0;
+    this.outHeld[s] = Held.following;
+    return true;
   }
 
   /**

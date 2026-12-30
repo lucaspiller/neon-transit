@@ -4,8 +4,9 @@ import { generateCity } from './generate.ts';
 import { validateCity } from './validate.ts';
 
 /**
- * Pinned output for a spread of seeds (flat, hilly, the hardest to fill), so a speed-up can prove
- * it changed nothing. A deliberate generator change updates these along with the goldens.
+ * Pinned output for a spread of seeds (flat, hilly, the hardest to fill), so a change to the cities
+ * is never a surprise. The cities aren't fixed: a change that makes different cities updates these
+ * along with the goldens (see AGENTS.md).
  */
 export const PINNED: Readonly<Record<number, string>> = {
   7: '23262d0f',

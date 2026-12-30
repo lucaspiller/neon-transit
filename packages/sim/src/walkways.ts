@@ -45,6 +45,10 @@ export class Walkways {
   /** Per corner (same index as `arms`: corner i runs from arm i to arm i + 1): a point round it, city space; NaN for none. */
   readonly apexX: Float64Array;
   readonly apexY: Float64Array;
+  /** Per corner, CSR: the way round it along the pavement, city space, in either order (see round). */
+  private readonly roundStart: Int32Array;
+  private readonly roundX: Float64Array;
+  private readonly roundY: Float64Array;
   /** Per directed edge out of a node: metres from the node along its street where walkers cross it. */
   private readonly ringZ: Float64Array;
   /** Per arm (same index as `arms`): 1 where walkers cross it on a zebra or round a dead end. */
@@ -71,8 +75,10 @@ export class Walkways {
     // Arms in Road Lab's corner order at junctions; at other nodes any order goes round.
     const ring: number[][] = Array.from({ length: n }, () => []);
     const corners: ({ x: number; y: number } | undefined)[][] = Array.from({ length: n }, () => []);
+    /** Per node, per corner: the way round it on the pavement, city space. */
+    const rounds: { x: number; y: number }[][][] = Array.from({ length: n }, () => []);
     const ordered = new Uint8Array(n);
-    for (const junction of layout.junctions) {
+    for (const junction of [...layout.junctions, ...layout.transitions]) {
       const node = junction.node;
       ordered[node] = 1;
       const list = required(ring[node]);
@@ -80,16 +86,18 @@ export class Walkways {
         list.push(start ? 2 * road : 2 * road + 1);
       }
       const centre = network.nodes[node] ?? { x: 0, y: 0 };
+      // Half a pavement out from the kerb, away from the node; Road Lab's y is south.
+      const out = (p: { x: number; y: number }): { x: number; y: number } => {
+        const dx = p.x - centre.x;
+        const dy = p.y - centre.y;
+        const d = Math.hypot(dx, dy) || 1;
+        return { x: p.x + (dx / d) * KERB_TO_PAVEMENT, y: -(p.y + (dy / d) * KERB_TO_PAVEMENT) };
+      };
       corners[node] = junction.kerbs.map((kerb) => {
         const mid = kerb[kerb.length >> 1];
-        if (mid === undefined) return undefined;
-        const dx = mid.x - centre.x;
-        const dy = mid.y - centre.y;
-        const d = Math.hypot(dx, dy) || 1;
-        // From the kerb's middle half a pavement out, away from the node; Road Lab's y is south.
-        const out = 0.9;
-        return { x: mid.x + (dx / d) * out, y: -(mid.y + (dy / d) * out) };
+        return mid === undefined ? undefined : out(mid);
       });
+      rounds[node] = junction.kerbs.map((kerb) => thin(kerb).map(out));
     }
     for (let e = 0; e < m; e++) {
       const a = from[e] ?? 0;
@@ -126,6 +134,49 @@ export class Walkways {
         this.ringZ[atStart ? 2 * e : 2 * e + 1] = atStart ? s : length - s;
       }
     }
+
+    // Round a bend: along its curve, a pavement out either side; corner i
+    // starts on arm i's right, so takes the side that starts nearer there.
+    for (const bend of layout.bends) {
+      const v = bend.node;
+      const base = this.armStart[v] ?? 0;
+      if ((this.armStart[v + 1] ?? 0) - base !== 2) continue;
+      const rows = thinRows(bend.rows);
+      const wide = Math.max(...[0, 1].map((i) => this.pavement((this.arms[base + i] ?? 0) >> 1)));
+      const sides = [1, -1].map((k) =>
+        rows.map((r) => ({
+          // Right of the way along is (-dir.y, dir.x) with Road Lab's y south.
+          x: r.p.x - r.dir.y * wide * k,
+          y: -(r.p.y + r.dir.x * wide * k),
+        })),
+      );
+      rounds[v] = [0, 1].map((i) => {
+        const start = this.placeAt(this.arms[base + i] ?? 0, 1);
+        const near = (way: { x: number; y: number }[]): number =>
+          Math.min(
+            Math.hypot((way[0]?.x ?? 0) - start.x, (way[0]?.y ?? 0) - start.y),
+            Math.hypot((way.at(-1)?.x ?? 0) - start.x, (way.at(-1)?.y ?? 0) - start.y),
+          );
+        return near(required(sides[0])) <= near(required(sides[1]))
+          ? required(sides[0])
+          : required(sides[1]);
+      });
+    }
+    this.roundStart = new Int32Array(total + 1);
+    const rx: number[] = [];
+    const ry: number[] = [];
+    for (let v = 0; v < n; v++) {
+      const base = this.armStart[v] ?? 0;
+      for (let i = base; i < (this.armStart[v + 1] ?? 0); i++) {
+        for (const p of rounds[v]?.[i - base] ?? []) {
+          rx.push(p.x);
+          ry.push(p.y);
+        }
+        this.roundStart[i + 1] = rx.length;
+      }
+    }
+    this.roundX = Float64Array.from(rx);
+    this.roundY = Float64Array.from(ry);
 
     this.crossable = new Uint8Array(total);
     this.armIndex = new Int32Array(2 * m).fill(-1);
@@ -248,14 +299,23 @@ export class Walkways {
     const go = (i: number, s: number): void => {
       if (i === at && s === atSide) return;
       if (i !== at) {
-        // Along the pavement round a corner, by its apex where there is one.
-        const corner = s < 0 ? (i - 1 + count) % count : i;
-        const ax = this.apexX[base + corner] ?? Number.NaN;
-        if (!Number.isNaN(ax)) {
-          out.x.push(ax);
-          out.y.push(this.apexY[base + corner] ?? 0);
-          out.z.push(Number.NaN);
-          out.cross.push(-1);
+        // Along the pavement round a corner, the way it curves, from the end nearer.
+        const corner = base + (s < 0 ? (i - 1 + count) % count : i);
+        const a = this.roundStart[corner] ?? 0;
+        const b = this.roundStart[corner + 1] ?? 0;
+        if (b > a) {
+          const lx = out.x.at(-1) ?? 0;
+          const ly = out.y.at(-1) ?? 0;
+          const fromStart =
+            Math.hypot((this.roundX[a] ?? 0) - lx, (this.roundY[a] ?? 0) - ly) <=
+            Math.hypot((this.roundX[b - 1] ?? 0) - lx, (this.roundY[b - 1] ?? 0) - ly);
+          for (let k = 0; k < b - a; k++) {
+            const j = fromStart ? a + k : b - 1 - k;
+            out.x.push(this.roundX[j] ?? 0);
+            out.y.push(this.roundY[j] ?? 0);
+            out.z.push(Number.NaN);
+            out.cross.push(-1);
+          }
         }
       }
       const d = required(this.arms[base + i]);
@@ -299,6 +359,20 @@ export class Walkways {
     return { x: place.x, y: place.y };
   }
 
+  /** Where arm `d` is crossed, on side `side` of it. */
+  private placeAt(d: number, side: number): { x: number; y: number } {
+    const e = d >> 1;
+    const length = this.lanes.roadLength[e] ?? 0;
+    const forward = (d & 1) === 0;
+    const z = this.ringZ[d] ?? 0;
+    const place = this.lanes.atS(
+      e,
+      forward ? z : length - z,
+      (forward ? side : -side) * this.pavement(e),
+    );
+    return { x: place.x, y: place.y };
+  }
+
   /** Appends the point where arm `d` is crossed, on side `side` of it. */
   private place(out: WalkPath, d: number, side: number): void {
     const e = d >> 1;
@@ -319,6 +393,36 @@ export class Walkways {
   private pavement(e: number): number {
     return PAVEMENT_CENTRE[(this.city.edges.kind[e] ?? 0) as StreetKind];
   }
+}
+
+/** Metres from a kerb to the middle of the pavement behind it. */
+const KERB_TO_PAVEMENT = 0.9;
+/** Metres apart the points of a way round a corner are kept, at least. */
+const ROUND_STEP = 1.5;
+
+/** Points of a polyline at least ROUND_STEP apart, keeping both ends. */
+function thin<T extends { x: number; y: number }>(points: readonly T[]): T[] {
+  return thinBy(points, (p) => p);
+}
+
+function thinRows<T extends { p: { x: number; y: number } }>(rows: readonly T[]): T[] {
+  return thinBy(rows, (r) => r.p);
+}
+
+function thinBy<T>(items: readonly T[], at: (item: T) => { x: number; y: number }): T[] {
+  const kept: T[] = [];
+  for (const [i, item] of items.entries()) {
+    const last = kept.at(-1);
+    const p = at(item);
+    if (
+      last === undefined ||
+      i === items.length - 1 ||
+      Math.hypot(p.x - at(last).x, p.y - at(last).y) >= ROUND_STEP
+    ) {
+      kept.push(item);
+    }
+  }
+  return kept;
 }
 
 function required<T>(value: T | undefined): T {

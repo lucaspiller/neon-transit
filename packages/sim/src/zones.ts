@@ -21,6 +21,13 @@ export class Zones {
   /** Per lot: centre and zone. */
   readonly lotX: Float64Array;
   readonly lotY: Float64Array;
+  /**
+   * Per lot: its door, where people come out and go in: just inside the
+   * middle of the lot's side facing its street, where the building's front
+   * is (see render-3d's fitLot), so nobody appears in a back yard.
+   */
+  readonly doorX: Float64Array;
+  readonly doorY: Float64Array;
   readonly lotZone: Int32Array;
   /**
    * Per lot: the drivable street node its trips start from (the nearer end
@@ -32,11 +39,10 @@ export class Zones {
    * Per lot, for walkers: the pavement in front of it, on its side of the
    * street it fronts, as the state (see walk-routes.ts) toward `lotNode`,
    * or -1 where it fronts no walkable street; metres along that state's
-   * edge to the lot; and seconds to walk between there and the door.
+   * edge to the lot.
    */
   readonly frontState: Int32Array;
   readonly frontAlong: Float64Array;
-  readonly frontDoor: Float64Array;
   /** Per street node: the zone whose cell it's in, or -1. Trips end at the first node in their zone. */
   readonly nodeZone: Int32Array;
   /** Per zone: its street nodes (those with it as nodeZone), in order. */
@@ -133,9 +139,18 @@ export class Zones {
       this.lotNode[l] = node;
       this.lotDoor[l] = (best * DOOR_DETOUR) / WALK_SPEED;
     }
+    this.doorX = Float64Array.from(this.lotX);
+    this.doorY = Float64Array.from(this.lotY);
+    for (let l = 0; l < lotCount; l++) {
+      const e = front[l] ?? -1;
+      if (e >= 0 && e < network.edgeCount) {
+        const door = frontDoorOf(city, l, network, e, this.lotX[l] ?? 0, this.lotY[l] ?? 0);
+        this.doorX[l] = door.x;
+        this.doorY[l] = door.y;
+      }
+    }
     this.frontState = new Int32Array(lotCount).fill(-1);
     this.frontAlong = new Float64Array(lotCount);
-    this.frontDoor = new Float64Array(lotCount);
     for (let l = 0; l < lotCount; l++) {
       const e = front[l] ?? -1;
       if (e < 0 || e >= network.edgeCount || (network.walkTime[2 * e] ?? Infinity) === Infinity) {
@@ -149,8 +164,8 @@ export class Zones {
       if (span === 0) {
         continue;
       }
-      const px = (this.lotX[l] ?? 0) - network.x(a);
-      const py = (this.lotY[l] ?? 0) - network.y(a);
+      const px = (this.doorX[l] ?? 0) - network.x(a);
+      const py = (this.doorY[l] ?? 0) - network.y(a);
       const t = Math.min(Math.max((px * dx + py * dy) / (span * span), 0), 1);
       const cross = dx * py - dy * px;
       // (-dy, dx) is left of a → b.
@@ -159,7 +174,6 @@ export class Zones {
       const toHead = this.lotNode[l] === b || (this.lotNode[l] !== a && t > 0.5);
       this.frontState[l] = toHead ? walkState(2 * e, side) : walkState(2 * e + 1, -side);
       this.frontAlong[l] = (toHead ? t : 1 - t) * length;
-      this.frontDoor[l] = ((Math.abs(cross) / span) * DOOR_DETOUR) / WALK_SPEED;
     }
     this.nodeZone = Int32Array.from({ length: network.nodeCount }, (_, v) =>
       network.drivable[v] === 1 ? (this.zoneOfCell[cellOf(network.x(v), network.y(v))] ?? -1) : -1,
@@ -241,6 +255,74 @@ export class Zones {
       y: (Math.floor(c / this.cols) + 0.5) * ZONE_SIZE,
     };
   }
+}
+
+/** Metres in from the lot's front a door is: inside the building's wall, set back a little from the lot's. */
+const DOOR_INSET = 1.5;
+
+/**
+ * The door of lot `l`, centred at (cx, cy), fronting street edge e: the
+ * middle of the lot's side nearest that street, DOOR_INSET toward the centre.
+ */
+function frontDoorOf(
+  city: City,
+  l: number,
+  network: RoadNetwork,
+  e: number,
+  cx: number,
+  cy: number,
+): { x: number; y: number } {
+  const [begin, end] = polygonRange(city.lots.polygons, l);
+  const { x, y } = city.lots.polygons;
+  const ax = network.x(network.tail[2 * e] ?? 0);
+  const ay = network.y(network.tail[2 * e] ?? 0);
+  const bx = network.x(network.head[2 * e] ?? 0);
+  const by = network.y(network.head[2 * e] ?? 0);
+  const n = end - begin;
+  const px = (i: number): number => x[begin + (((i % n) + n) % n)] ?? 0;
+  const py = (i: number): number => y[begin + (((i % n) + n) % n)] ?? 0;
+  let best = Infinity;
+  let side = 0;
+  for (let i = 0; i < n; i++) {
+    const d = segmentDistance((px(i) + px(i + 1)) / 2, (py(i) + py(i + 1)) / 2, ax, ay, bx, by);
+    if (d < best) {
+      best = d;
+      side = i;
+    }
+  }
+  // The whole side, over vertices that barely bend it (fitLot simplifies them away).
+  const straight = (i: number): boolean => {
+    const ux = px(i) - px(i - 1);
+    const uy = py(i) - py(i - 1);
+    const vx = px(i + 1) - px(i);
+    const vy = py(i + 1) - py(i);
+    return Math.abs(ux * vy - uy * vx) < 0.1 * Math.hypot(ux, uy) * Math.hypot(vx, vy);
+  };
+  let from = side;
+  let to = side + 1;
+  for (let k = 0; k < n - 2 && straight(from); k++) from--;
+  for (let k = 0; k < n - 2 && straight(to) && to - from < n; k++) to++;
+  const mx = (px(from) + px(to)) / 2;
+  const my = (py(from) + py(to)) / 2;
+  const dx = cx - mx;
+  const dy = cy - my;
+  const d = Math.hypot(dx, dy);
+  const k = d > 0 ? Math.min(DOOR_INSET, d / 2) / d : 0;
+  return { x: mx + dx * k, y: my + dy * k };
+}
+
+function segmentDistance(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
 }
 
 /** One use's lots grouped by zone, with running totals for weighted picks. */

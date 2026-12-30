@@ -9,6 +9,9 @@ import { Held, isTestMap, Simulation, TEST_MAPS, testMapOptions } from '@neon-tr
 import { parseInteger, runMain, withUsage } from './common.ts';
 
 const USAGE = 'yarn probe [--seed N | --map NAME] [--population N] [--hour H] [--edges a,b]';
+const say = (line: string): void => {
+  process.stdout.write(`${line}\n`);
+};
 const HELD = Object.fromEntries(Object.entries(Held).map(([k, v]) => [v, k]));
 
 runMain(async (args) => {
@@ -124,19 +127,19 @@ runMain(async (args) => {
       }
     }
   }
-  console.log(`indicators: ${String(agree)} agree with the turn, ${String(disagree)} don't`);
-  console.log(
+  say(`indicators: ${String(agree)} agree with the turn, ${String(disagree)} don't`);
+  say(
     `lane changes: ${String(shiftAgree)} drift the way they indicate, ${String(shiftDisagree)} don't`,
   );
   for (const e of examples) {
-    console.log('  ' + e);
+    say(`  ${e}`);
   }
   const t = s.traffic;
   const ctz = s.citizens;
   const lanes = s.network.lanes;
   for (const road of roads) {
     for (const d of [2 * road, 2 * road + 1]) {
-      console.log(
+      say(
         `\nedge ${String(d)} (road ${String(road)}): lane length ${lanes.laneLength(d).toFixed(1)}, ${String(lanes.lanes(d))} lanes`,
       );
       for (let c = 0; c < ctz.count; c++) {
@@ -145,8 +148,8 @@ runMain(async (args) => {
         }
         const slot = s.carSlot[c] ?? -1;
         const f = (name: string): string => (slot >= 0 ? String(t[name]?.[slot]) : '?');
-        console.log(
-          `  car ${String(c)} along ${(ctz['along']?.[c] ?? 0).toFixed(1)} v ${(ctz['speed']?.[c] ?? 0).toFixed(2)} lane ${String(ctz['lane']?.[c])}->${String(ctz['laneTo']?.[c])} next ${f('next')} mask ${f('mask')} want ${f('want')} waited ${f('waited')} held ${slot >= 0 ? HELD[t['outHeld']?.[slot] ?? 0] : '?'}`,
+        say(
+          `  car ${String(c)} along ${(ctz['along']?.[c] ?? 0).toFixed(1)} v ${(ctz['speed']?.[c] ?? 0).toFixed(2)} lane ${String(ctz['lane']?.[c])}->${String(ctz['laneTo']?.[c])} next ${f('next')} mask ${f('mask')} want ${f('want')} waited ${f('waited')} held ${slot >= 0 ? (HELD[t['outHeld']?.[slot] ?? 0] ?? '?') : '?'}`,
         );
       }
     }

@@ -5,7 +5,7 @@ import { layout } from './geometry.ts';
 import { point } from './math.ts';
 import { addRoad, nodeLevel } from './network.ts';
 import { groundAt, hills } from './terrain.ts';
-import { earthworks } from './terrain3d.ts';
+import { earthworkArea, earthworks } from './terrain3d.ts';
 
 const terrain = hills();
 
@@ -89,6 +89,24 @@ describe('terrain', () => {
       );
       const road = lift.surface(p);
       if (road !== undefined) expect(ground.heights[k]).toBeLessThan(road);
+    }
+  });
+
+  it('earthworks part of the ground the same as all of it', () => {
+    const graph = { ...example(), terrain };
+    const result = layout(graph);
+    const fields = [elevation(graph, result)];
+    const paved = [...result.streets, ...result.junctions, ...result.bends].map(
+      ({ pavement }) => pavement,
+    );
+    const all = earthworks(terrain, fields, paved);
+    // Columns and rows across the example's roads, with edges through their earthworks.
+    const [left, right, from, to] = [150, 230, 120, 190];
+    const part = earthworkArea(terrain, fields, paved, left, right, from, to);
+    for (let j = from; j < to; j++) {
+      for (let i = left; i < right; i++) {
+        expect(part[(j - from) * (right - left) + i - left]).toBe(all.heights[j * all.cols + i]);
+      }
     }
   });
 });

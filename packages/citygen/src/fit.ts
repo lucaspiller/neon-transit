@@ -9,6 +9,7 @@ import { dropDeadBridges, foldEdge, keepMainComponent, MIN_EDGE } from './cleanu
 import type { Fields } from './fields.ts';
 import type { Graph } from './graph.ts';
 import { clearOfWater } from './insert.ts';
+import { count } from './timings.ts';
 
 /**
  * Makes the street graph fit Road Lab's rules, the same rules the editor holds a player to. Lays
@@ -49,6 +50,9 @@ export function fitRoadLab(
     );
     problems = [];
     layout(network, { problems, memo });
+    count('layouts');
+    count('fitRounds');
+    count('fitProblems', problems.length);
     if (problems.length === 0) {
       break;
     }
@@ -80,6 +84,7 @@ export function fitRoadLab(
         changed++;
       }
     }
+    count('fitFixes', changed);
     dropDeadBridges(g);
     keepMainComponent(g);
     if (changed === 0) {
@@ -568,6 +573,9 @@ export function settleKinds(
   for (let round = 0; round < 8; round++) {
     const problems: Problem[] = [];
     layout(streetNetwork(nodes, edges, ground), { problems, memo });
+    count('layouts');
+    count('settleRounds');
+    count('settleProblems', problems.length);
     // The upgrade that broke a rule is on a street the problem names, or else on a neighbour: a
     // wider street next door takes a transition or junction out of this one.
     let changed = 0;
@@ -600,6 +608,7 @@ export function settleKinds(
         }
       }
     }
+    count('settleReverts', changed);
     if (changed === 0) {
       break;
     }

@@ -8,3 +8,11 @@ Full cities are slow to run and hard to read. For cars, buses, trams and walkers
 - **Watching one in the game:** `yarn dev`, then open `/?map=grid&time=07:30&mode=city`. Add `&population=N` to change the crowd (default `TEST_MAP_POPULATION`). It loads in about a second.
 - **Without the game:** `yarn probe --map grid --hour 8.5 --edges 0,1,2` runs the map to 08:30 and lists every car on those streets (road numbers; each has two directions). Without `--map` it runs a full city (`--seed`, default 42).
 - **In tests:** `new Simulation(TEST_MAPS.grid(), undefined, { population: TEST_MAP_POPULATION })`. It runs fast enough to check behaviour over a simulated morning. For traffic, `testMapOptions()` instead makes walking cost more, so most people drive (the game and `yarn probe` use it on test maps). Sim and drawing tests use a test map; `testCity(seed)` (a generated city) is for tests of the generator, or of meshes that need real, messy geometry.
+
+## Generated cities are not fixed
+
+The pinned city hashes (`packages/citygen/src/pinned-cities.ts`) and the goldens are there to catch
+changes nobody meant to make, not to freeze the cities. When a change to generation, Road Lab or
+anything they use makes for different cities, that is expected: update the pins and goldens in the
+same branch, say why in the commit, and check the new cities still pass `validateCity`. Don't
+twist a design, or give up a simpler one, just to keep the same hashes.

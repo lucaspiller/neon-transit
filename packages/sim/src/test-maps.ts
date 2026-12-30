@@ -300,6 +300,16 @@ export const NIGHT_AVENUE_PLAZAS: readonly (readonly [number, number, number, nu
 ];
 
 /**
+ * Paved approaches on nightAvenue, city space metres: the area [x0, y0, x1, y1] to pave and
+ * furnish, and the door it leads to, kept clear. One runs from the avenue kerb east along the
+ * lot fronts north of the viaduct to the midrise entrance behind the train in avenue-close.
+ */
+export const NIGHT_AVENUE_APPROACHES: readonly {
+  readonly area: readonly [number, number, number, number];
+  readonly door: readonly [number, number];
+}[] = [{ area: [410, 436, 492, 458], door: [434, 458] }];
+
+/**
  * The elevated line staged over nightAvenue, city space metres: from the south-west, over the
  * boulevard just west of the junction, then straight east along y ≈ 452 through its station
  * (platform middle near (520, 450)). A visual fixture only: the sim knows nothing of it.

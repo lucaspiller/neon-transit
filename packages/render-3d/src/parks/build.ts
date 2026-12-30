@@ -54,8 +54,8 @@ const LAWN = [0x1c3118, 0x213719, 0x1a2e1c, 0x22341a] as const;
 const FOREST_FLOOR = 0x1e2516;
 const SLAB: Paint = { color: scale(srgb(0x4c4842), 0.8) };
 const EDGE: Paint = { color: scale(srgb(0x6e6a63), 0.8) };
-const PATH: Paint = { color: scale(srgb(0x80735f), 0.8) };
-const ROUND: Paint = { color: scale(srgb(0x6e675d), 0.8) };
+const PATH: Paint = { color: scale(srgb(0x655b4c), 0.8) };
+const ROUND: Paint = { color: scale(srgb(0x57524a), 0.8) };
 
 /** The grid the ground is cut on at a level, and the height it's laid at. */
 function groundFor(plan: ParkPlan, level: number): { cells: Cells | number; height: Height } {

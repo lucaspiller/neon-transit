@@ -123,12 +123,37 @@ function textMesh(
   return mesh;
 }
 
+// What a mark's meshes are made from: everything about it but what it stands for, and the heights
+// under its points to the centimetre. Two marks with one signature make the same meshes, give or
+// take less than a centimetre of height, which no one can see under an overlay.
+function signature(mark: Mark, lift: ((p: Point) => number) | undefined, zoom: number): string {
+  const { lift: _, data: __, ...rest } = mark;
+  const points =
+    mark.kind === 'line' ? mark.points : mark.kind === 'area' ? mark.polygon : [mark.at];
+  const heights = lift === undefined ? '' : points.map((p) => lift(p).toFixed(2)).join();
+  const sized = mark.kind === 'pole' || ('screen' in mark && (mark.screen ?? false));
+  return `${JSON.stringify(rest)}|${heights}|${sized ? String(zoom) : ''}`;
+}
+
+// Stops a layer's marks drawing behind the layers under it: drawn first in the layer, it clears
+// the depth buffer and draws nothing.
+const clearer = new THREE.MeshBasicMaterial({
+  transparent: true,
+  opacity: 0,
+  depthTest: false,
+  depthWrite: false,
+  colorWrite: false,
+});
+
 export class OverlayLayer {
   readonly group = new THREE.Group();
   private meshes: THREE.Mesh[] = [];
+  // The meshes of each mark built, by its signature, kept for the next build.
+  private built = new Map<string, THREE.Mesh[][]>();
   private shapes: Mark[] = [];
   private builtZoom = 0;
   private screenSized = false;
+  private readonly clear = new THREE.Mesh(new THREE.BufferGeometry(), clearer);
   // Marks lie on this height field (the roads), unless they bring their own.
   height: ((p: Point) => number) | undefined;
 
@@ -138,6 +163,11 @@ export class OverlayLayer {
   constructor(owner: Scene3D, order: number) {
     this.owner = owner;
     this.order = order;
+    this.clear.frustumCulled = false;
+    this.clear.renderOrder = order - 0.5;
+    this.clear.onBeforeRender = (renderer) => {
+      renderer.clearDepth();
+    };
     owner.scene.add(this.group);
   }
 
@@ -151,14 +181,14 @@ export class OverlayLayer {
     if (this.screenSized && this.builtZoom !== this.owner.view.zoom) this.build();
   }
 
+  // Each mark's meshes are kept from the last build when it is the same mark on the same heights,
+  // so an edit builds only the marks it changed.
   private build(): void {
-    for (const { geometry, material: m } of this.meshes) {
-      geometry.dispose();
-      // Free the label texture but not its material: disposing the last textured material makes
-      // three.js drop the shader and compile it again for the next label, a ~100 ms stall.
-      if (m instanceof THREE.MeshBasicMaterial && m.map !== null) m.map.dispose();
-    }
-    this.group.clear();
+    const old = this.built;
+    this.built = new Map();
+    // Not group.clear(), which takes each child out on its own and so goes quadratic.
+    for (const child of this.group.children) child.parent = null;
+    this.group.children.length = 0;
     this.meshes = [];
     const zoom = this.owner.view.zoom;
     this.builtZoom = zoom;
@@ -169,100 +199,116 @@ export class OverlayLayer {
     // Occluded marks draw before any layer clears the depth buffer (the first is at 10), so the
     // roads still hide them.
     let behind = 2;
-    let occluded = false;
-    let onTop: THREE.Mesh | undefined;
-    const add = (mesh: THREE.Mesh): void => {
+    // Each mesh sits a hair above the last so later marks win; poles stand where they are.
+    const add = (mesh: THREE.Mesh, occluded: boolean): void => {
       if (occluded) {
         mesh.renderOrder = behind;
         behind += 0.001;
       } else {
         mesh.renderOrder = order++;
-        onTop ??= mesh;
       }
-      mesh.frustumCulled = false;
+      const base = mesh.userData['y'] as number | undefined;
+      if (base !== undefined) mesh.position.y = base + this.meshes.length * 0.002;
       this.meshes.push(mesh);
       this.group.add(mesh);
     };
-    // Opaque marks are solid slabs. Each one sits a hair above the last so later marks win.
-    let lift: ((p: Point) => number) | undefined;
-    const solid = (region: PathsD, color: string, opacity: number): void => {
-      const top = overlayLift + overlayDepth + this.meshes.length * 0.002;
-      const base = opacity === 1 ? overlayLift : top;
-      const flat = flatLevel(base, top);
-      const ground = lift;
-      const level =
-        ground === undefined
-          ? flat
-          : (p: Point): readonly [number, number] => {
-              const h = ground(p);
-              return [base + h, top + h];
-            };
-      add(new THREE.Mesh(solidGeometry(slab(region, level)), material(color, opacity)));
-    };
     for (const mark of this.shapes) {
-      const opacity = mark.opacity ?? 1;
-      lift = mark.lift ?? this.height;
-      occluded = mark.occluded ?? false;
-      if (mark.kind === 'line') {
-        const unit = mark.screen === true ? 1 / zoom : 1;
-        const pieces =
-          mark.dash === undefined
-            ? [mark.points]
-            : dashes(mark.points, mark.dash[0] * unit, mark.dash[1] * unit, 0);
-        solid(strokeRegion(pieces, mark.width * unit, mark.round), mark.color, opacity);
-      } else if (mark.kind === 'dot') {
-        const width = (mark.width ?? 1) / (mark.screen === true ? zoom : 1);
-        if (mark.fill !== undefined) solid(ringRegion(mark.at, mark.radius), mark.fill, opacity);
-        if (mark.stroke !== undefined) {
-          const inner = Math.max(0, mark.radius - width / 2);
-          solid(ringRegion(mark.at, mark.radius + width / 2, inner), mark.stroke, opacity);
+      const lift = mark.lift ?? this.height;
+      const key = signature(mark, lift, zoom);
+      const made = old.get(key)?.pop() ?? this.make(mark, lift, zoom);
+      const list = this.built.get(key);
+      if (list === undefined) this.built.set(key, [made]);
+      else list.push(made);
+      for (const mesh of made) add(mesh, mark.occluded ?? false);
+    }
+    for (const list of old.values()) {
+      for (const made of list) {
+        for (const { geometry, material: m } of made) {
+          geometry.dispose();
+          // Free the label texture but not its material: disposing the last textured material
+          // makes three.js drop the shader and compile it again for the next label, a ~100 ms
+          // stall.
+          if (m instanceof THREE.MeshBasicMaterial && m.map !== null) m.map.dispose();
         }
-      } else if (mark.kind === 'area') {
-        solid(fillRegion([mark.polygon]), mark.fill, opacity * (mark.fillOpacity ?? 1));
-        const first = mark.polygon[0];
-        if (mark.stroke !== undefined && first !== undefined) {
-          solid(strokeRegion([[...mark.polygon, first]], mark.width ?? 1), mark.stroke, opacity);
-        }
-      } else if (mark.kind === 'pole') {
-        const width = mark.width / zoom;
-        const [dash, gap] = [mark.dash[0] / zoom, mark.dash[1] / zoom];
-        const [low, high] = [Math.min(mark.from, mark.to), Math.max(mark.from, mark.to)];
-        for (let h = low; h < high; h += dash + gap) {
-          const length = Math.min(dash, high - h);
-          const piece = new THREE.Mesh(
-            new THREE.BoxGeometry(width, length, width),
-            plain(mark.color, opacity),
-          );
-          piece.position.set(mark.at.x, overlayLift + h + length / 2, mark.at.y);
-          add(piece);
-        }
-      } else {
-        const text = textMesh(
-          mark.text,
-          mark.at.x,
-          mark.at.y,
-          mark.size,
-          mark.color,
-          mark.halo,
-          mark.haloWidth,
-        );
-        text.position.y =
-          overlayLift + overlayDepth + this.meshes.length * 0.002 + (lift?.(mark.at) ?? 0);
-        text.material.opacity = opacity;
-        add(text);
       }
     }
     // Each layer starts on a clear depth buffer: overlays always show over the roads and the
     // layers below, but still hide their own back walls.
-    const first = onTop;
-    if (first !== undefined) {
-      const own = first.onBeforeRender.bind(first);
-      first.onBeforeRender = (renderer, ...rest) => {
-        renderer.clearDepth();
-        own(renderer, ...rest);
-      };
-    }
+    if (order > this.order) this.group.add(this.clear);
     this.owner.render();
+  }
+
+  // One mark's meshes, at the foot of the layer's stack.
+  private make(mark: Mark, lift: ((p: Point) => number) | undefined, zoom: number): THREE.Mesh[] {
+    const made: THREE.Mesh[] = [];
+    const opacity = mark.opacity ?? 1;
+    // Opaque marks are solid slabs.
+    const solid = (region: PathsD, color: string, alpha: number): void => {
+      const top = overlayLift + overlayDepth;
+      const base = alpha === 1 ? overlayLift : top;
+      const flat = flatLevel(base, top);
+      const level =
+        lift === undefined
+          ? flat
+          : (p: Point): readonly [number, number] => {
+              const h = lift(p);
+              return [base + h, top + h];
+            };
+      const mesh = new THREE.Mesh(solidGeometry(slab(region, level)), material(color, alpha));
+      mesh.frustumCulled = false;
+      mesh.userData['y'] = 0;
+      made.push(mesh);
+    };
+    if (mark.kind === 'line') {
+      const unit = mark.screen === true ? 1 / zoom : 1;
+      const pieces =
+        mark.dash === undefined
+          ? [mark.points]
+          : dashes(mark.points, mark.dash[0] * unit, mark.dash[1] * unit, 0);
+      solid(strokeRegion(pieces, mark.width * unit, mark.round), mark.color, opacity);
+    } else if (mark.kind === 'dot') {
+      const width = (mark.width ?? 1) / (mark.screen === true ? zoom : 1);
+      if (mark.fill !== undefined) solid(ringRegion(mark.at, mark.radius), mark.fill, opacity);
+      if (mark.stroke !== undefined) {
+        const inner = Math.max(0, mark.radius - width / 2);
+        solid(ringRegion(mark.at, mark.radius + width / 2, inner), mark.stroke, opacity);
+      }
+    } else if (mark.kind === 'area') {
+      solid(fillRegion([mark.polygon]), mark.fill, opacity * (mark.fillOpacity ?? 1));
+      const first = mark.polygon[0];
+      if (mark.stroke !== undefined && first !== undefined) {
+        solid(strokeRegion([[...mark.polygon, first]], mark.width ?? 1), mark.stroke, opacity);
+      }
+    } else if (mark.kind === 'pole') {
+      const width = mark.width / zoom;
+      const [dash, gap] = [mark.dash[0] / zoom, mark.dash[1] / zoom];
+      const [low, high] = [Math.min(mark.from, mark.to), Math.max(mark.from, mark.to)];
+      for (let h = low; h < high; h += dash + gap) {
+        const length = Math.min(dash, high - h);
+        const piece = new THREE.Mesh(
+          new THREE.BoxGeometry(width, length, width),
+          plain(mark.color, opacity),
+        );
+        piece.position.set(mark.at.x, overlayLift + h + length / 2, mark.at.y);
+        piece.frustumCulled = false;
+        made.push(piece);
+      }
+    } else {
+      const text = textMesh(
+        mark.text,
+        mark.at.x,
+        mark.at.y,
+        mark.size,
+        mark.color,
+        mark.halo,
+        mark.haloWidth,
+      );
+      text.userData['y'] = overlayLift + overlayDepth + (lift?.(mark.at) ?? 0);
+      text.material.opacity = opacity;
+      text.frustumCulled = false;
+      made.push(text);
+    }
+    return made;
   }
 }
 

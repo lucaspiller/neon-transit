@@ -90,12 +90,34 @@ describe('performance', { retry: 2 }, () => {
       view: { center: point(0, 0), zoom: 4, yaw: 0, pitch: 0 },
       render: () => undefined,
     } as unknown as Scene3D;
-    const overlay = new OverlayLayer(owner, 1_000_000);
-    overlay.height = elevation(graph, result).at;
     const marks = drawGraph(graph, result, 'overlay', 4, false).filter(
       (mark) => mark.kind !== 'text',
     );
-    expect(fastest(() => (overlay.marks = marks))).toBeLessThan(20);
+    // A new layer each run: a layer keeps the marks it built.
+    const build = (): OverlayLayer => {
+      const overlay = new OverlayLayer(owner, 1_000_000);
+      overlay.height = elevation(graph, result).at;
+      overlay.marks = marks;
+      return overlay;
+    };
+    const fresh = fastest(build);
+    expect(fresh).toBeLessThan(20);
+    // After moving a node, only the marks it moved are built again: the two builds of an edit,
+    // there and back, take well under the time of building everything once.
+    const overlay = build();
+    const moved = moveNode(graph, 0, add(required(graph.nodes[0]), point(4, 3)));
+    const next = layout(moved);
+    const after = drawGraph(moved, next, 'overlay', 4, false).filter(
+      (mark) => mark.kind !== 'text',
+    );
+    const [here, there] = [elevation(graph, result).at, elevation(moved, next).at];
+    const edit = fastest(() => {
+      overlay.height = here;
+      overlay.marks = marks;
+      overlay.height = there;
+      overlay.marks = after;
+    });
+    expect(edit).toBeLessThan(fresh / 2);
   });
 
   it('earthworks the ground again only round an edit', () => {

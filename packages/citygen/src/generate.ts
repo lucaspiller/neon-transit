@@ -22,6 +22,7 @@ import { cleanupGraph } from './cleanup.ts';
 import { fitRoadLab, matchBendKinds, settleKinds } from './fit.ts';
 import { Graph } from './graph.ts';
 import { closeDeadEnds, growStreets } from './growth.ts';
+import { count, endTimings, stage, startTimings } from './timings.ts';
 import { createNoise } from './noise.ts';
 import { closeGaps, demoteStrayMainRoads, linkDistricts } from './network.ts';
 import { layMajorRoads } from './roads.ts';
@@ -43,13 +44,16 @@ export interface GenerateOptions {
 
 /** Seed in, city out. Deterministic for a given seed, options and CITYGEN_VERSION. */
 export function generateCity(seed: number, options: GenerateOptions = {}): City {
+  startTimings(seed);
   const rng = createRng(seed);
   const generated = generateTerrain(rng, CITY_SIZE, TERRAIN_SAMPLES);
   const given = options.terrain ?? generated;
   const terrain = { samples: given.samples, heights: Float32Array.from(given.heights) };
   const firstFields = createFields(terrain.heights, terrain.samples, CITY_SIZE);
   const noise = createNoise(rng);
+  stage('terrain');
   const centres = placeCentres(rng, firstFields);
+  stage('centres');
   const core = centres[0];
   if (core === undefined) {
     throw new Error('No centres');
@@ -69,14 +73,19 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
 
   const g = new Graph(CITY_SIZE);
   const loop = site === undefined ? [] : layAirportLoop(g, site);
+  stage('airport');
   layMajorRoads(rng, g, fields, noise, centres);
   if (loop.length > 0) {
     layAirportAccess(g, fields, noise, loop, core);
   }
+  stage('majorRoads');
   const density = createDensity(centres, fields, noise);
   growStreets(rng, g, fields, centres, density);
+  stage('growStreets');
   closeDeadEnds(g, fields);
+  stage('closeDeadEnds');
   closeGaps(g, fields, noise);
+  stage('closeGaps');
   const onAirport = (e: number): boolean => {
     const a = g.a[e] ?? 0;
     const b = g.b[e] ?? 0;
@@ -91,9 +100,11 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
     );
   };
   cleanupGraph(g, fields, onAirport);
+  stage('cleanupGraph');
   // One memo for every layout of this city: each reuses what the last found for unchanged roads.
   const memo = layoutMemo();
   fitRoadLab(g, fields, terrain, CITY_SIZE, onAirport, undefined, memo);
+  stage('fitRoadLab');
   const { nodes, edges } = compactGraph(g, (x, y) => fields.height(x, y));
 
   // Blocks: faces of the street graph.
@@ -146,6 +157,7 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   // Districts come before lots: main roads are filled in between them, and
   // lot frontage depends on street kind.
   const districts = makeDistricts(rng, blockX, blockY, blockArea, centres, fields);
+  stage('blocks');
   // Main roads join the districts, on streets Road Lab will take wider: a street that had to step
   // back down is avoided on the next try.
   const kindsBefore = Uint8Array.from(edges.kind);
@@ -160,12 +172,16 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
       banned,
     );
     matchBendKinds(nodes, edges);
+    stage('linkDistricts');
     const reverted = settleKinds(nodes, edges, kindsBefore, terrain, CITY_SIZE, memo);
+    stage('settleKinds');
     let fresh = 0;
     for (const e of reverted) {
       fresh += 1 - (banned[e] ?? 0);
       banned[e] = 1;
     }
+    count('settleAttempts');
+    count('bannedEdges', fresh);
     // Nothing new banned: the next try would repeat this one exactly, so this is where it ends.
     if (fresh === 0) {
       break;
@@ -183,12 +199,18 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
     core,
     airportDistance,
   );
+  stage('industry');
 
   // Lots keep off Road Lab's pavements. Frontage scales so every city lands
   // in the target lot count.
-  const pavements = pavementPieces(
-    layout(streetNetwork(nodes, edges, roadTerrain(terrain, CITY_SIZE)), { problems: [], memo }),
-  );
+  const laidOut = layout(streetNetwork(nodes, edges, roadTerrain(terrain, CITY_SIZE)), {
+    problems: [],
+    memo,
+  });
+  count('layouts');
+  stage('finalLayout');
+  const pavements = pavementPieces(laidOut);
+  stage('pavementPieces');
   const cut = (scale: number): LotDraft[] =>
     cutLots(rng, { nodes, edges, size: CITY_SIZE }, pavements, faces, built, fields, {
       shape: (x, y, block) => {
@@ -215,7 +237,9 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   for (let pass = 0; pass < 3 && (drafts.length < 4300 || drafts.length > 5700); pass++) {
     scale *= Math.min(Math.max(drafts.length / 5000, 0.5), 2);
     drafts = cut(scale);
+    count('lotRecuts');
   }
+  stage('cutLots');
   const land = assignLandUse(
     rng,
     drafts,
@@ -229,8 +253,9 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
     industryHubs,
     airportDistance,
   );
+  stage('assignLandUse');
 
-  return {
+  const city: City = {
     seed,
     generator: CITYGEN_VERSION,
     size: CITY_SIZE,
@@ -259,6 +284,9 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
     },
     districts: { name: districts.name, labelX: districts.labelX, labelY: districts.labelY },
   };
+  stage('pack');
+  endTimings();
+  return city;
 }
 
 function toPolygons(rings: readonly Ring[]): Polygons {

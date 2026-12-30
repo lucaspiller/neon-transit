@@ -1,4 +1,3 @@
-import { Matrix4 } from 'three';
 import { rotateX, signPaint } from '../components.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { AssetBuilder, place } from '../kit/build.ts';
@@ -10,6 +9,17 @@ import { Random } from '../random.ts';
 import { LINE_COLORS } from './bus.ts';
 import type { MeshData } from '../kit/mesh.ts';
 import { hazardLamps } from './hazards.ts';
+import type { Doorway, VehicleModel } from './doors.ts';
+import {
+  assemble,
+  besideDoors,
+  bodyWithDoorways,
+  doorLeaf,
+  doorwayInterior,
+  doorwayShell,
+  leafWidth,
+  sideStrip,
+} from './doors.ts';
 
 /** Which end of the tram a car is: a cab at the front, at the back, or neither. */
 export type TramEnd = 'front' | 'rear' | 'middle';
@@ -30,24 +40,42 @@ export interface TramOptions {
   readonly carLength?: number;
   /** Metres between car middles: a car and a joint. */
   readonly spacing?: number;
+  /** How far the right-hand doors are drawn open, 0 shut to 1 open. */
+  readonly open?: number;
+  /** `high` adds the interior seen through open doors. */
+  readonly detail?: 'high' | 'standard';
 }
 
 const WIDTH = 2.4;
 const HEIGHT = 3.4;
 const CLEARANCE = 0.35;
 
-/** Turns an extrusion along z into one along x, as for the bus. */
-const ALONG_X = new Matrix4().set(0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1);
+/** Doorway size, metres. */
+const DOOR_WIDTH = 1.3;
+const DOOR_HEIGHT = 2.15;
+
+export interface TramCarPictureOptions extends TramCarOptions {
+  /** How far the right-hand doors are drawn open, 0 shut to 1 open. */
+  readonly open?: number;
+  /** `high` adds the interior seen through open doors. */
+  readonly detail?: 'high' | 'standard';
+}
+
+/** One tram car as one build (see tramCarModel for the parts the game moves). */
+export function tramCar(options: TramCarPictureOptions): AssetBuild {
+  return assemble(tramCarModel(options), options.open ?? 0, options.detail === 'high');
+}
 
 /**
  * One car of an articulated low-floor tram, facing +x, centred on the
  * origin at rail level. The cab ends get a raked windscreen, head and tail
  * lights and the destination sign; every car gets a lit window band, a
- * pair of doors on the right (-y), a pantograph-free roof pod, the line
- * colour as a glowing stripe and a bogie under its middle. Drawn once per
- * car so the game can bend a tram at its joints.
+ * double doorway on both sides (stops can be on either), a pantograph-free
+ * roof pod, the line colour as a glowing stripe and a bogie under its
+ * middle. Drawn once per car so the game can bend a tram at its joints;
+ * the door leaves and the interior are models of their own (doors.ts).
  */
-export function tramCar(options: TramCarOptions): AssetBuild {
+export function tramCarModel(options: TramCarOptions): VehicleModel {
   const random = new Random(options.seed);
   const b = new AssetBuilder();
   const length = options.length ?? 8;
@@ -55,22 +83,49 @@ export function tramCar(options: TramCarOptions): AssetBuild {
   const lineHex = options.lineColor ?? random.pick(LINE_COLORS);
   const half = length / 2;
   const bodyH = HEIGHT - CLEARANCE;
+  const halfWidth = WIDTH / 2;
   const cabFront = end === 'front';
   const cabRear = end === 'rear';
 
+  // A doorway through each car towards one end, clear of the bogie under the middle:
+  // by the driver in a cab car.
+  const doorX = (cabFront ? 1 : cabRear ? -1 : random.pick([-1, 1])) * (half - 1.7);
+  const doorways: Doorway[] = [
+    {
+      x: doorX,
+      width: DOOR_WIDTH,
+      sill: CLEARANCE + 0.03,
+      top: CLEARANCE + 0.03 + DOOR_HEIGHT,
+      sides: [-1, 1],
+    },
+  ];
+
   // Body, light grey with the livery low down.
   const shell: Paint = { color: scale(srgb(0xd9dee6), random.range(0.18, 0.28)) };
-  const section = roundRect(WIDTH, bodyH, 0.32, 3);
-  b.add(
-    'paint',
-    extrude(section, length, shell, { bevel: cabFront || cabRear ? 0.4 : 0.05, bevelBottom: true }),
-    place(-half, 0, CLEARANCE + bodyH / 2).multiply(ALONG_X),
-  );
-  b.add(
-    'rubber',
-    box(length - 0.2, WIDTH + 0.02, 0.3, { color: srgb(HEX.rubber) }),
-    place(0, 0, CLEARANCE),
-  );
+  bodyWithDoorways(b, {
+    section: roundRect(WIDTH, bodyH, 0.32, 3),
+    length,
+    centreZ: CLEARANCE + bodyH / 2,
+    bevel: cabFront || cabRear ? 0.4 : 0.05,
+    paint: shell,
+    doorways,
+    halfWidth,
+  });
+  for (const side of [-1, 1] as const) {
+    sideStrip(
+      b,
+      'rubber',
+      -half + 0.1,
+      half - 0.1,
+      doorways,
+      side,
+      side * (halfWidth + 0.005),
+      CLEARANCE,
+      0.02,
+      0.3,
+      { color: srgb(HEX.rubber) },
+    );
+  }
 
   // Window band, both sides.
   const interior = light(random.pick([0xfff1d6, 0xd8f2ff, 0xffe6c2]), random.range(0.45, 0.7));
@@ -78,27 +133,20 @@ export function tramCar(options: TramCarOptions): AssetBuild {
   const bandH = 1.25;
   const bandLength = length - 0.9;
   const pillar: Paint = { color: scale(srgb(HEX.metal), 0.7) };
-  for (const side of [-1, 1]) {
-    const y = side * (WIDTH / 2 + 0.005);
-    b.add('glow', box(bandLength, 0.02, bandH, { color: interior }), place(0, y, bandZ));
-    const panes = Math.max(2, Math.round(bandLength / random.range(1.6, 2.1)));
+  const panes = Math.max(2, Math.round(bandLength / random.range(1.6, 2.1)));
+  for (const side of [-1, 1] as const) {
+    const y = side * (halfWidth + 0.005);
+    sideStrip(b, 'glow', -bandLength / 2, bandLength / 2, doorways, side, y, bandZ, 0.02, bandH, {
+      color: interior,
+    });
     for (let i = 0; i <= panes; i++) {
       const x = -bandLength / 2 + (i * bandLength) / panes;
-      b.add('rubber', box(0.1, 0.04, bandH, pillar), place(x, y, bandZ));
+      if (besideDoors(x - 0.05, x + 0.05, doorways, side).length === 1) {
+        b.add('rubber', box(0.1, 0.04, bandH, pillar), place(x, y, bandZ));
+      }
     }
   }
-
-  // A double door on the right of each car.
-  const doorX = random.range(-0.4, 0.4);
-  const y = -(WIDTH / 2 + 0.012);
-  b.add('rubber', box(1.4, 0.03, 2.45, { color: srgb(HEX.rubber) }), place(doorX, y, CLEARANCE));
-  for (const dx of [-0.32, 0.32]) {
-    b.add(
-      'glow',
-      box(0.6, 0.035, 2.2, { color: scale(interior, 0.6) }),
-      place(doorX + dx, y, CLEARANCE + 0.12),
-    );
-  }
+  doorwayShell(b, doorways, halfWidth, interior);
 
   // Cabs: windscreen, destination sign, head or tail lights.
   const destColor = random.pick([0xffa63d, 0xffffff, 0xb4ff2b]);
@@ -139,11 +187,19 @@ export function tramCar(options: TramCarOptions): AssetBuild {
 
   // Livery: a glowing stripe under the windows, and one on the roof.
   const stripeZ = CLEARANCE + random.range(0.4, 0.55);
-  for (const side of [-1, 1]) {
-    b.add(
+  for (const side of [-1, 1] as const) {
+    sideStrip(
+      b,
       'glow',
-      box(length - 0.3, 0.02, 0.12, { color: light(lineHex, 4) }),
-      place(0, side * (WIDTH / 2 + 0.01), stripeZ),
+      -half + 0.15,
+      half - 0.15,
+      doorways,
+      side,
+      side * (halfWidth + 0.01),
+      stripeZ,
+      0.02,
+      0.12,
+      { color: light(lineHex, 4) },
     );
   }
   b.add(
@@ -175,8 +231,14 @@ export function tramCar(options: TramCarOptions): AssetBuild {
       b.add('metal', cylinder(0.35, 0.15, hub, 12), at);
     }
   }
-  b.add('rubber', box(2.6, WIDTH - 0.5, 0.25, tyre), place(0, 0, 0.3));
-  return b.build();
+  b.add('rubber', box(2.6, WIDTH - 0.5, 0.2, tyre), place(0, 0, 0.15));
+  return {
+    body: b.build(),
+    leaf: doorLeaf(leafWidth(DOOR_WIDTH), DOOR_HEIGHT - 0.02, scale(interior, 0.4)),
+    interior: doorwayInterior(doorways, halfWidth, interior),
+    doorways,
+    halfWidth,
+  };
 }
 
 export interface TramJointOptions {
@@ -238,7 +300,14 @@ export function tram(options: TramOptions): AssetBuild {
   for (let c = 0; c < cars; c++) {
     const end: TramEnd = c === 0 ? 'front' : c === cars - 1 ? 'rear' : 'middle';
     b.include(
-      tramCar({ seed: seed + c, lineColor, end, length: carLength }),
+      tramCar({
+        seed: seed + c,
+        lineColor,
+        end,
+        length: carLength,
+        ...(options.open === undefined ? {} : { open: options.open }),
+        ...(options.detail === undefined ? {} : { detail: options.detail }),
+      }),
       place(first - c * spacing, 0, 0),
     );
   }

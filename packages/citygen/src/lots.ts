@@ -129,14 +129,21 @@ function turn(ring: Ring, a: number, b: number, c: number): number {
   );
 }
 
-/** Drops repeated vertices and vertices within 1 cm of the line through their neighbours. */
+/**
+ * Drops repeated vertices and vertices within 1 cm of the line through their neighbours, one at a
+ * time, each judged against the vertices kept so far. Dropping one changes only the judgement of
+ * its two neighbours, so the scan goes on from the one before it (from the start when it was the
+ * last, whose next is the first) instead of from the start each time.
+ */
 function trim(ring: Ring): Ring {
-  let out = ring;
-  for (let changed = true; changed && out.length >= 6;) {
-    changed = false;
+  if (ring.length < 6) {
+    return ring;
+  }
+  const out = ring.slice();
+  for (let from = 0; out.length >= 6;) {
     const n = out.length / 2;
-    const next: Ring = [];
-    for (let i = 0; i < n; i++) {
+    let dropped = -1;
+    for (let i = from; i < n; i++) {
       const h = (i - 1 + n) % n;
       const j = (i + 1) % n;
       const chord = Math.hypot(
@@ -148,16 +155,15 @@ function trim(ring: Ring): Ring {
         (out[i * 2 + 1] ?? 0) - (out[h * 2 + 1] ?? 0),
       );
       if (near < 0.01 || (chord > 0.01 && Math.abs(turn(out, h, i, j)) / chord < 0.01)) {
-        changed = true;
-        // Drop one vertex per pass round so neighbours are judged against kept points.
-        for (let k = i + 1; k < n; k++) {
-          next.push(out[k * 2] ?? 0, out[k * 2 + 1] ?? 0);
-        }
+        dropped = i;
         break;
       }
-      next.push(out[i * 2] ?? 0, out[i * 2 + 1] ?? 0);
     }
-    out = next;
+    if (dropped < 0) {
+      break;
+    }
+    out.splice(dropped * 2, 2);
+    from = dropped === n - 1 ? 0 : Math.max(0, dropped - 1);
   }
   return out;
 }

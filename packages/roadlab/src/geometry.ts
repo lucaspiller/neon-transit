@@ -141,7 +141,11 @@ export interface Layout {
 }
 
 function ring(a: Point[], b: Point[]): Point[] {
-  return [...a, ...b.toReversed()];
+  const out = a.slice();
+  for (let k = b.length - 1; k >= 0; k--) {
+    out.push(required(b[k]));
+  }
+  return out;
 }
 
 export function sweepEdge(rows: Station[], width: number): Point[] {
@@ -152,16 +156,19 @@ export function sweepStrip(rows: Station[], from: number, to: number): Point[] {
   return ring(sweepEdge(rows, from), sweepEdge(rows, to));
 }
 
+// Each edge, at -half and half, runs forward from every sample to the next. Written out in
+// scalars (the arithmetic of offset, sub and dot) as layout checks every road with it.
 function checkWidth(rows: Station[], half: number): boolean {
-  for (const [i, r] of rows.entries()) {
-    const q = rows[i + 1];
-    if (q !== undefined) {
-      const forward = add(r.dir, q.dir);
-      if (
-        [-half, half].some(
-          (w) => dot(sub(offset(q.p, q.dir, w), offset(r.p, r.dir, w)), forward) <= 0,
-        )
-      ) {
+  for (let i = 0; i + 1 < rows.length; i++) {
+    const r = required(rows[i]);
+    const q = required(rows[i + 1]);
+    const fx = r.dir.x + q.dir.x;
+    const fy = r.dir.y + q.dir.y;
+    for (let side = 0; side < 2; side++) {
+      const w = side === 0 ? -half : half;
+      const dx = q.p.x + -q.dir.y * w - (r.p.x + -r.dir.y * w);
+      const dy = q.p.y + q.dir.x * w - (r.p.y + r.dir.x * w);
+      if (dx * fx + dy * fy <= 0) {
         return false;
       }
     }
@@ -196,10 +203,17 @@ export function sweep(rows: Station[], type: RoadType, capStart = false, capEnd 
 }
 
 function bounds(poly: Point[]): [number, number, number, number] {
-  return poly.reduce<[number, number, number, number]>(
-    ([l, t, r, b], p) => [Math.min(l, p.x), Math.min(t, p.y), Math.max(r, p.x), Math.max(b, p.y)],
-    [Infinity, Infinity, -Infinity, -Infinity],
-  );
+  let l = Infinity;
+  let t = Infinity;
+  let r = -Infinity;
+  let b = -Infinity;
+  for (const p of poly) {
+    l = Math.min(l, p.x);
+    t = Math.min(t, p.y);
+    r = Math.max(r, p.x);
+    b = Math.max(b, p.y);
+  }
+  return [l, t, r, b];
 }
 
 function crossing(road: Street, rail: Street, roadHalf: number): Point[] {
@@ -371,12 +385,16 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
 
   function edge(arm: Arm, from: number, to: number, width: number): Point[] {
     const rows = required(samples[arm.id]);
-    const distances = (arm.start ? rows : rows.toReversed()).map(({ s }) =>
-      arm.start ? s : required(lengths[arm.id]) - s,
-    );
-    return [from, ...distances.filter((s) => s > from && s < to), to].map(
-      (s) => at(arm, s, width).p,
-    );
+    const total = required(lengths[arm.id]);
+    const out = [at(arm, from, width).p];
+    for (let k = 0; k < rows.length; k++) {
+      const s = arm.start ? required(rows[k]).s : total - required(rows[rows.length - 1 - k]).s;
+      if (s > from && s < to) {
+        out.push(at(arm, s, width).p);
+      }
+    }
+    out.push(at(arm, to, width).p);
+    return out;
   }
 
   function corner(c: Corner, outer: boolean): Point[] {
@@ -388,11 +406,20 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
     const b = at(c.b, c.to, widthB);
     const handle = outer ? c.outerHandle : c.handle;
     const curve: Curve = [a.p, sub(a.p, mul(a.dir, handle)), sub(b.p, mul(b.dir, handle)), b.p];
-    return [
-      ...edge(c.a, c.from, c.a.trim, widthA).slice(1).reverse(),
-      ...stations(curve).map(({ p }) => p),
-      ...edge(c.b, c.to, c.b.trim, widthB).slice(1),
-    ];
+    // Edge a from the far end back to the corner, the fillet, then edge b out from it.
+    const before = edge(c.a, c.from, c.a.trim, widthA);
+    const out: Point[] = [];
+    for (let k = before.length - 1; k >= 1; k--) {
+      out.push(required(before[k]));
+    }
+    for (const { p } of stations(curve)) {
+      out.push(p);
+    }
+    const after = edge(c.b, c.to, c.b.trim, widthB);
+    for (let k = 1; k < after.length; k++) {
+      out.push(required(after[k]));
+    }
+    return out;
   }
 
   const railPortals = new Set(
@@ -420,11 +447,13 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       b.trim *= scale;
     }
     const to = total - b.trim;
-    const rows = [
-      atDistance(road.curve, all, a.trim),
-      ...all.filter(({ s }) => s > a.trim && s < to),
-      atDistance(road.curve, all, to),
-    ];
+    const rows = [atDistance(road.curve, all, a.trim)];
+    for (const row of all) {
+      if (row.s > a.trim && row.s < to) {
+        rows.push(row);
+      }
+    }
+    rows.push(atDistance(road.curve, all, to));
     if (types[road.type].lanes >= 4 && !hasBendRadius(road.curve, roadBendRadius(road.type))) {
       fail('This wide road needs a broader curve. Move the bend handle or extend the road.', {
         roads: [id],

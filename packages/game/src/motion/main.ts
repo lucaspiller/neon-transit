@@ -12,6 +12,8 @@ interface Clip {
   readonly id: string;
   readonly kind: string;
   readonly title: string;
+  /** What to look for, and anything still to confirm. */
+  readonly note?: string;
   /** Tick the clip starts at, and how long it runs, seconds at 1x. */
   readonly tick: number;
   readonly seconds: number;
@@ -43,6 +45,7 @@ function element<T extends HTMLElement>(selector: string, type: new () => T): T 
 const list = element('#list', HTMLElement);
 const frame = element('#game', HTMLIFrameElement);
 const title = element('#title', HTMLSpanElement);
+const note = element('#note', HTMLDivElement);
 const status = element('#status', HTMLDivElement);
 const speedsBox = element('#speeds', HTMLSpanElement);
 const restartButton = element('#restart', HTMLButtonElement);
@@ -71,6 +74,8 @@ function play(clip: Clip): void {
   current = clip;
   startedAt = undefined;
   title.textContent = `${clip.title} · ${clip.subject}`;
+  note.textContent = clip.note ?? '';
+  note.hidden = clip.note === undefined;
   status.textContent = 'loading…';
   status.hidden = false;
   for (const [id, button] of buttons) {
@@ -83,6 +88,8 @@ function play(clip: Clip): void {
     hud: '0',
     view: `${String(clip.x)},${String(clip.y)},${String(clip.span)}`,
     speed: String(speed),
+    // "car 12" → mark=car:12: the game points at what the clip follows.
+    mark: clip.subject.replace(' ', ':'),
   });
   frame.src = `/?${query.toString()}`;
   const url = new URL(window.location.href);

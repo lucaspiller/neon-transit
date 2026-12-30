@@ -1072,6 +1072,50 @@ function showAgents(output: OutputMessage): void {
   );
 }
 
+/**
+ * ?mark=car:12 (or walker:, bus:, tram:, stop:, by citizen, bus or stop id): an
+ * arrow over it in the 3D view, so the movement viewer's clips say which one to watch.
+ */
+const markWanted = /^(car|walker|bus|tram|stop):(\d+)$/.exec(
+  new URLSearchParams(window.location.search).get('mark') ?? '',
+);
+const markTag = document.createElement('div');
+markTag.id = 'mark';
+markTag.hidden = true;
+document.body.append(markTag);
+
+/** Metres above the ground the mark floats, by what it marks. */
+const MARK_HEIGHT: Readonly<Record<string, number>> = {
+  car: 2.5,
+  walker: 2.6,
+  bus: 4.2,
+  tram: 4.6,
+  stop: 4,
+};
+
+function showMark(): void {
+  if (markWanted === null || mode !== 'city' || city3d === undefined) {
+    markTag.hidden = true;
+    return;
+  }
+  const [, kind = '', idText = ''] = markWanted;
+  const id = Number(idText);
+  let at: { x: number; y: number; z: number } | undefined;
+  if (kind === 'car' || kind === 'walker') {
+    const p = city3d.agentAt(id);
+    at = p === undefined ? undefined : { x: p[0], y: p[1], z: p[2] };
+  } else if (kind === 'stop') {
+    at = lastOutput?.transit.stops.find((s) => s.id === id);
+  } else {
+    at = busPosition(id);
+  }
+  markTag.hidden = at === undefined;
+  if (at !== undefined) {
+    const p = city3d.toScreen(at.x, at.y, at.z + (MARK_HEIGHT[kind] ?? 3));
+    markTag.style.transform = `translate(${String(p.x)}px, ${String(p.y)}px)`;
+  }
+}
+
 let lastFrame = performance.now();
 
 function frame(now: number): void {
@@ -1081,6 +1125,7 @@ function frame(now: number): void {
   if (mode === 'city') {
     city3d?.frame(performance.now(), dt);
     debugPanel.update(city3d, now);
+    showMark();
   } else if (dirty && view !== undefined) {
     view.render();
     dirty = false;

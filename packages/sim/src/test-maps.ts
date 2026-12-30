@@ -91,7 +91,7 @@ export function isTestMap(name: string): name is TestMapName {
 export const TEST_MAP_POPULATION = 3000;
 
 /** How much more walking costs on a test map: short enough to walk anywhere, so most would, and it's for watching traffic. */
-export const TEST_MAP_WALK_COST = 4;
+export const TEST_MAP_WALK_COST = 2.75;
 
 /** Simulation options for a test map: TEST_MAP_POPULATION people (or `population`) who mostly drive. */
 export function testMapOptions(population?: number): SimOptions {

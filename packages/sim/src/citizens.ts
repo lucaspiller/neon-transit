@@ -116,6 +116,8 @@ export const CITIZEN_FIELDS = {
    * while still on the connector through the junction from `from`.
    */
   along: Float64Array,
+  /** Driving: the tick they came onto `edge` (or pulled out into its lane), for the router's drive times. */
+  edgeTick: Int32Array,
   /** Driving: the directed edge they came off onto `edge`, or -1 from the kerb. */
   from: Int32Array,
   /** Driving: metres a second. */

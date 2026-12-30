@@ -143,4 +143,28 @@ describe('saves', () => {
       decodeSave(text.replace(`"version":${String(SAVE_VERSION)}`, '"version":99')),
     ).toThrow(/version 99/);
   });
+
+  test('keep what cars took on each street, and load without it from version 12', () => {
+    const sim = new Simulation(city, undefined, { population });
+    sim.runUntil(7.5 * TICKS_PER_HOUR);
+    const snapshot = sim.snapshot();
+    expect(snapshot.driveLeft?.some((tick) => tick >= 0)).toBe(true);
+    const resumed = new Simulation(city, decodeSave(encodeSave({ city, sim: snapshot })).sim);
+    expect(resumed.hash()).toBe(sim.hash());
+    sim.runUntil(end);
+    resumed.runUntil(end);
+    expect(resumed.hash()).toBe(sim.hash());
+
+    // Version 12: no edgeTick on citizens, no averages.
+    const { edgeTick: _, ...citizens } = snapshot.citizens;
+    const { driveSeconds: _s, driveLeft: _l, ...old } = { ...snapshot, citizens };
+    const text = encodeSave({ city, sim: old as typeof snapshot }).replace(
+      `"version":${String(SAVE_VERSION)}`,
+      '"version":12',
+    );
+    const loaded = new Simulation(city, decodeSave(text).sim);
+    expect(loaded.snapshot().citizens.edgeTick.every((tick) => tick === snapshot.tick)).toBe(true);
+    expect(loaded.snapshot().driveLeft?.every((tick) => tick === -1)).toBe(true);
+    loaded.runUntil(end);
+  });
 });

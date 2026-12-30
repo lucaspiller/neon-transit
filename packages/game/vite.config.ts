@@ -1,9 +1,44 @@
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type { Connect, Plugin } from 'vite';
 import { defineConfig } from 'vite';
 
 const SAVES_DIR = fileURLToPath(new URL('../../saves/', import.meta.url));
+
+/** A hash of the sim's source (not its tests): clips made with other sim code may not show what they say. */
+function simFingerprint(): string {
+  const dir = fileURLToPath(new URL('../sim/src/', import.meta.url));
+  const hash = createHash('sha256');
+  for (const name of readdirSync(dir)
+    .filter((n) => n.endsWith('.ts') && !n.endsWith('.test.ts'))
+    .sort()) {
+    hash.update(name).update(readFileSync(dir + name));
+  }
+  return hash.digest('hex').slice(0, 16);
+}
+
+/** Serves GET /sim-fingerprint: simFingerprint() now, for the movement viewer to check its clips against. */
+function serveSimFingerprint(): Plugin {
+  const handle: Connect.NextHandleFunction = (request, response, next) => {
+    if (request.url !== '/sim-fingerprint') {
+      next();
+      return;
+    }
+    response.setHeader('Content-Type', 'text/plain');
+    response.end(simFingerprint());
+  };
+  return {
+    name: 'serve-sim-fingerprint',
+    configureServer: (server) => {
+      server.middlewares.use(handle);
+    },
+    configurePreviewServer: (server) => {
+      server.middlewares.use(handle);
+    },
+  };
+}
 
 /**
  * Serves GET /saves/<file> from the repo's saves/ directory, in dev and
@@ -52,7 +87,7 @@ function serveSaves(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [serveSaves()],
+  plugins: [serveSaves(), serveSimFingerprint()],
   build: {
     rolldownOptions: {
       input: {

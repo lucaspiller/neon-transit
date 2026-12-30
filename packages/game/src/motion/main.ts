@@ -21,6 +21,8 @@ interface Clip {
 
 interface Clips {
   readonly save: string;
+  /** Fingerprint of the sim code the clips were found with (see /sim-fingerprint). */
+  readonly sim?: string;
   readonly clips: readonly Clip[];
 }
 
@@ -43,6 +45,7 @@ const restartButton = element('#restart', HTMLButtonElement);
 const loopButton = element('#loop', HTMLButtonElement);
 const nextButton = element('#next', HTMLButtonElement);
 const bar = element('#progress div', HTMLDivElement);
+const warning = element('#stale', HTMLDivElement);
 
 const params = new URLSearchParams(window.location.search);
 let speed = Number(params.get('speed') ?? '1');
@@ -144,6 +147,10 @@ async function start(): Promise<void> {
     return;
   }
   data = (await response.json()) as Clips;
+  const now = await fetch('/sim-fingerprint').then(async (r) => (r.ok ? r.text() : undefined));
+  if (now !== undefined && now !== data.sim) {
+    warning.hidden = false;
+  }
   let kind = '';
   for (const clip of data.clips) {
     if (clip.kind !== kind) {

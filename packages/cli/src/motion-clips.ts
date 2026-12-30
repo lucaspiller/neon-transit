@@ -19,6 +19,20 @@ import {
   tuning,
 } from '@neon-transit/sim';
 import { parseInteger, runMain, UserError, withUsage, writeSave } from './common.ts';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync as readSource } from 'node:fs';
+
+/** A hash of the sim's source (not its tests): clips made with other sim code may not show what they say. */
+function simFingerprint(): string {
+  const dir = fileURLToPath(new URL('../../sim/src/', import.meta.url));
+  const hash = createHash('sha256');
+  for (const name of readdirSync(dir)
+    .filter((n) => n.endsWith('.ts') && !n.endsWith('.test.ts'))
+    .sort()) {
+    hash.update(name).update(readSource(dir + name));
+  }
+  return hash.digest('hex').slice(0, 16);
+}
 
 const USAGE = 'yarn motion-clips [--population N] [--until HH:MM]';
 const SAVES = fileURLToPath(new URL('../../../saves/', import.meta.url));
@@ -304,7 +318,7 @@ runMain(async (args) => {
   }
   await writeFile(
     `${SAVES}motion-clips.json`,
-    `${JSON.stringify({ save: SAVE_NAME, saveTick, clips }, null, 2)}\n`,
+    `${JSON.stringify({ save: SAVE_NAME, saveTick, sim: simFingerprint(), clips }, null, 2)}\n`,
   );
   for (const c of clips) {
     process.stdout.write(

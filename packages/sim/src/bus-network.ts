@@ -3,6 +3,8 @@ import { MAX_AHEAD, NO_LANE, PICK_LANE, SHORT_STREET, VehicleKind } from './traf
 import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
   cityRoads,
+  heightAt,
+  SEA_LEVEL,
   SECONDS_PER_TICK,
   PAVEMENT_CENTRE,
   stopDirected,
@@ -1223,11 +1225,9 @@ export class BusNetwork {
     );
   }
 
-  /** Where buses park: the depot lot's centre, at the height of the street it fronts. */
+  /** Where buses park: the depot lot's centre, on the ground there. */
   private shed(depot: DepotState): { x: number; y: number; z: number } {
     const lots = this.host.city.lots.polygons;
-    const net = this.host.network;
-    const heights = this.host.city.nodes.z;
     let x = 0;
     let y = 0;
     const a = lots.start[depot.lot] ?? 0;
@@ -1237,12 +1237,9 @@ export class BusNetwork {
       y += lots.y[k] ?? 0;
     }
     const corners = Math.max(e - a, 1);
-    const ends = [net.tail[2 * depot.edge] ?? 0, net.head[2 * depot.edge] ?? 0];
-    return {
-      x: x / corners,
-      y: y / corners,
-      z: ((heights[ends[0] ?? 0] ?? 0) + (heights[ends[1] ?? 0] ?? 0)) / 2,
-    };
+    x /= corners;
+    y /= corners;
+    return { x, y, z: Math.max(heightAt(this.host.city, x, y), SEA_LEVEL) };
   }
 
   private freeTime(mode: VehicleMode = 'bus'): (d: number) => number {
@@ -3082,6 +3079,12 @@ export class BusNetwork {
    * through the junction and onto the segment before when it has to.
    */
   private behind(i: number, back: number): VehiclePlace {
+    const { seg, along } = this.backFrom(i, back);
+    return this.placeOn(i, seg, along);
+  }
+
+  /** Segment and metres into it `back` metres behind vehicle i along its way; before its first segment, `along` goes below 0. */
+  private backFrom(i: number, back: number): { seg: number; along: number } {
     const b = this.buses;
     const net = this.host.network;
     let seg = b.seg[i] ?? 0;
@@ -3109,23 +3112,65 @@ export class BusNetwork {
       along += into + net.lanes.laneLength(edges[prev] ?? 0);
       seg = prev;
     }
-    return this.placeOn(i, seg, along);
+    return { seg, along };
   }
 
-  /** Each car of tram i (out slot k): its middle, between its own two ends, so the cars bend at the joints. */
+  /**
+   * Each car of tram i (out slot k): its middle, between its own two ends, so
+   * the cars bend at the joints. The cars follow the way the tram goes: along
+   * the track, and across its yard on the straight between the shed and the
+   * gate, so a tram part way out of its depot (or in) trails back into the
+   * yard rather than swinging out over the lanes.
+   */
   private placeCars(i: number, k: number, out: BusOutput): void {
+    const b = this.buses;
     const head = { x: out.busX[k] ?? 0, y: out.busY[k] ?? 0, z: out.busZ[k] ?? 0 };
-    const heading = out.busHeading[k] ?? 0;
-    const inYard = (this.buses.yard[i] ?? 0) !== 0;
-    // Across the yard the tram is straight, behind its nose.
-    const at = (metres: number): { x: number; y: number; z: number } =>
-      inYard || metres <= 0
-        ? {
-            x: head.x - Math.cos(heading) * metres,
-            y: head.y - Math.sin(heading) * metres,
-            z: head.z,
-          }
-        : this.behind(i, metres);
+    const yard = b.yard[i] ?? 0;
+    const depot = this.depots.find((d) => d.id === b.depot[i]);
+    const trip = b.mode[i] === BusMode.out ? this.trips.get(b.id[i] ?? -1) : undefined;
+    const shed = depot === undefined ? undefined : this.shed(depot);
+    /** `metres` from point `p` towards point `q`, and on past it in a straight line. */
+    const towards = (
+      p: { x: number; y: number; z: number },
+      q: { x: number; y: number; z: number },
+      metres: number,
+    ): { x: number; y: number; z: number } => {
+      const span = Math.max(Math.hypot(q.x - p.x, q.y - p.y), 1e-6);
+      const f = metres / span;
+      return {
+        x: p.x + (q.x - p.x) * f,
+        y: p.y + (q.y - p.y) * f,
+        z: p.z + (q.z - p.z) * Math.min(f, 1),
+      };
+    };
+    let at: (metres: number) => { x: number; y: number; z: number };
+    if (shed !== undefined && yard > 0) {
+      // Pulling out: the nose part way from the shed to the gate, the rest behind it towards (and in) the shed.
+      const gate = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
+      at = (metres) => towards(head, shed, metres);
+      if (Math.hypot(head.x - shed.x, head.y - shed.y) < 1e-3) {
+        // Still in the shed: lined up the way it will go.
+        at = (metres) => towards(head, gate, -metres);
+      }
+    } else if (shed !== undefined && yard < 0) {
+      // Pulling in: the nose across the yard, the rest behind it back to the gate and along the street.
+      const gate = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
+      const crossed = Math.hypot(head.x - gate.x, head.y - gate.y);
+      at = (metres) =>
+        metres <= crossed ? towards(head, gate, metres) : this.behind(i, metres - crossed);
+    } else if (shed !== undefined && trip !== undefined && depot !== undefined) {
+      // Out of the yard and off to its line: what hasn't reached the street yet is still crossing the yard.
+      const join = this.host.network.lanes.alongOf(trip.edges[0] ?? 0, 0.5);
+      const gate = this.placeOn(i, 0, join);
+      at = (metres) => {
+        const { seg, along } = this.backFrom(i, metres);
+        return seg === 0 && along < join
+          ? towards(gate, shed, join - along)
+          : this.placeOn(i, seg, along);
+      };
+    } else {
+      at = (metres) => (metres <= 0 ? head : this.behind(i, metres));
+    }
     for (let c = 0; c < TRAM_CARS; c++) {
       const front = at(c * TRAM_CAR_SPACING);
       const rear = at(c * TRAM_CAR_SPACING + TRAM_CAR_LENGTH);

@@ -694,7 +694,11 @@ export class Traffic {
     return true;
   }
 
-  /** After run(): whether nobody but slot `skip` takes up any of lane `rank` of d from `lo` to `hi` metres in. */
+  /**
+   * After run(): whether nobody but slot `skip` takes up any of lane `rank` of
+   * d from `lo` to `hi` metres in, or is coming up on it from behind with less
+   * than PULL_OUT_LOOK seconds of its speed to spare.
+   */
   laneClear(d: number, rank: number, lo: number, hi: number, skip: number): boolean {
     const key = this.lanes.key(d, rank);
     if (!this.isTouched(key)) {
@@ -703,7 +707,9 @@ export class Traffic {
     for (let k = this.laneStart[key] ?? 0; k < this.endOf(key); k++) {
       const l = this.entrySlot[k] ?? 0;
       const pos = this.entryPos[k] ?? 0;
-      if (l !== skip && pos + (this.front[l] ?? 0) > lo && pos - (this.back[l] ?? 0) < hi) {
+      const ahead =
+        pos + (this.front[l] ?? 0) + (pos < lo ? (this.speed[l] ?? 0) * PULL_OUT_LOOK : 0);
+      if (l !== skip && ahead > lo && pos - (this.back[l] ?? 0) < hi) {
         return false;
       }
     }

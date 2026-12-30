@@ -42,3 +42,6 @@ dist-ssr
 # Raw downloads for yarn refcities
 /.cache/reference-cities
 /scratch
+# Built by yarn motion-clips
+/saves/motion.json
+/saves/motion-clips.json

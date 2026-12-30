@@ -2044,7 +2044,8 @@ export class Simulation {
             (ctz.along[c] ?? 0) - CAR_BODY.back > at - CAR_BODY.back - 1 &&
             (ctz.laneTo[c] ?? -1) === kerbLane
           ) {
-            traffic.keepAt(e, kerbLane, at, CAR_BODY);
+            // Firm once it is backing in: one that got close anyway stops as short as it can.
+            traffic.keepAt(e, kerbLane, at, CAR_BODY, (ctz.park[c] ?? 0) > 0);
           }
           if ((ctz.park[c] ?? 0) > 0) {
             continue; // Out of the lane's queue, backing in.

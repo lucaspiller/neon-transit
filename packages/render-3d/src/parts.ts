@@ -1,8 +1,8 @@
 import type { City } from '@neon-transit/core';
 import type { BuildingStats, BuildingTile, TileDone } from './buildings.ts';
 import { tileJobs, tileStats } from './buildings.ts';
-import type { RoadPiece } from './roads.ts';
-import { ROAD_DETAIL, roadJobs } from './roads.ts';
+import type { RoadBlock } from './roads.ts';
+import { ROAD_DETAIL, roadBlockJobs } from './roads.ts';
 import type { TerrainChunk } from './terrain.ts';
 import { TERRAIN_STEPS, terrainJobs } from './terrain.ts';
 
@@ -17,57 +17,67 @@ export interface SceneParts {
   /** Tiles with buildings, in tile order. */
   readonly tiles: readonly BuildingTile[];
   readonly buildings: BuildingStats;
-  /** At the coarsest level only, in the order `buildRoads` gives. */
-  readonly roads: readonly RoadPiece[];
+  /** Blocks with roads, at the coarsest level only, row by row from the north-west. */
+  readonly roads: readonly RoadBlock[];
 }
 
 /**
  * The jobs, numbered: each row of terrain chunks, then each building tile, then
- * each road chunk.
+ * each road block.
  */
 export interface PartJobs {
   readonly count: number;
   build(job: number): PartDone;
+  /** Every job number, in the order to hand them out: the longest kind (roads) first. */
+  readonly order: readonly number[];
 }
 
 export type PartDone =
   | { readonly kind: 'terrain'; readonly chunks: readonly TerrainChunk[] }
   | { readonly kind: 'tile'; readonly done: TileDone }
-  | { readonly kind: 'roads'; readonly pieces: readonly RoadPiece[] };
+  | { readonly kind: 'roads'; readonly block: RoadBlock | undefined };
 
 export function partJobs(city: City): PartJobs & { readonly buildings: number } {
   const terrain = terrainJobs(city);
   const tiles = tileJobs(city);
   // Only the coarsest levels: the finer ones are built near the camera (LodWorkers).
-  const roads = roadJobs(city, ROAD_DETAIL.slice(-1));
+  const coarsest = ROAD_DETAIL[ROAD_DETAIL.length - 1];
+  if (coarsest === undefined) {
+    throw new Error('No road detail levels');
+  }
+  const roads = roadBlockJobs(city, coarsest);
+  const before = terrain.count + tiles.count;
   const build = (job: number): PartDone => {
     if (job < terrain.count) {
       return { kind: 'terrain', chunks: terrain.build(job, TERRAIN_STEPS.length - 1) };
     }
-    if (job < terrain.count + tiles.count) {
+    if (job < before) {
       return { kind: 'tile', done: tiles.build(job - terrain.count) };
     }
-    return { kind: 'roads', pieces: roads.build(job - terrain.count - tiles.count) };
+    const block = job - before;
+    return {
+      kind: 'roads',
+      block: roads.build(block % roads.side, Math.floor(block / roads.side)),
+    };
   };
-  return {
-    count: terrain.count + tiles.count + roads.count,
-    buildings: tiles.buildings,
-    build,
-  };
+  const count = before + roads.count;
+  // Long jobs first, so the last to finish are short ones and no thread waits on another.
+  const order = Array.from({ length: count }, (_, job) => (job + before) % count);
+  return { count, buildings: tiles.buildings, build, order };
 }
 
 /** Puts finished jobs, in job order, together into the scene's parts. */
 function assemble(buildings: number, done: readonly PartDone[]): SceneParts {
   const terrain: TerrainChunk[] = [];
   const tiles: TileDone[] = [];
-  const roads: RoadPiece[] = [];
+  const roads: RoadBlock[] = [];
   for (const part of done) {
     if (part.kind === 'terrain') {
       terrain.push(...part.chunks);
     } else if (part.kind === 'tile') {
       tiles.push(part.done);
-    } else {
-      roads.push(...part.pieces);
+    } else if (part.block !== undefined) {
+      roads.push(part.block);
     }
   }
   return {
@@ -121,8 +131,9 @@ export async function buildPartsInWorkers(
       let next = 0;
       let finished = 0;
       const give = (worker: Worker): void => {
-        if (next < jobs.count) {
-          worker.postMessage({ job: next++ } satisfies ToPartWorker);
+        const job = jobs.order[next++];
+        if (job !== undefined) {
+          worker.postMessage({ job } satisfies ToPartWorker);
         }
       };
       for (const worker of workers) {

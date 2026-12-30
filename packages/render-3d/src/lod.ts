@@ -3,7 +3,7 @@ import type { City } from '@neon-transit/core';
 import type { BufferGeometry, Object3D } from 'three/webgpu';
 import { Mesh } from 'three/webgpu';
 import type { PackedMesh, TileMesh } from './pack.ts';
-import type { RoadPiece } from './roads.ts';
+import type { RoadBlock } from './roads.ts';
 import type { TerrainChunk } from './terrain.ts';
 
 /**
@@ -62,7 +62,8 @@ export type LodJob =
 /** A built job, as it comes back. */
 export type LodDone =
   | { readonly kind: 'tile'; readonly meshes: ReadonlyMap<TileMesh, PackedMesh> }
-  | { readonly kind: 'road'; readonly pieces: readonly RoadPiece[] }
+  /** Undefined for a block with no roads at that level. */
+  | { readonly kind: 'road'; readonly block: RoadBlock | undefined }
   | { readonly kind: 'terrain'; readonly chunk: TerrainChunk };
 
 /** What the page tells an LOD worker: the city once, then a job at a time. */

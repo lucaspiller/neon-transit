@@ -333,6 +333,121 @@ export function roadJobs(city: City, detail = ROAD_DETAIL): RoadJobs {
   return { count: levels.length * chunks, build };
 }
 
+/** One coat of a road block at one level: its pieces put together, ready to draw. */
+export interface RoadCoatMesh {
+  readonly coat: string;
+  /** City space, z up. */
+  readonly positions: Float32Array;
+  readonly shades: Float32Array;
+  /** From roadNormals, over the whole block, so tops shade smoothly across its chunks. */
+  readonly normals: Float32Array;
+}
+
+/** A block of ROAD_BLOCK × ROAD_BLOCK chunks at one level: a mesh per coat. */
+export interface RoadBlock {
+  /** Column and row of blocks, from the north-west. */
+  readonly i: number;
+  readonly j: number;
+  /** In the order each coat first comes in the block's pieces. */
+  readonly coats: readonly RoadCoatMesh[];
+  /** Min x, y, z, max x, y, z over every coat, city space. */
+  readonly box: readonly number[];
+  readonly triangles: number;
+}
+
+/**
+ * The city's roads at one level of detail as jobs a block each, numbered row
+ * by row from the north-west. The merging and normals happen in the job, so
+ * a worker can do them and the page only hands the arrays to the GPU.
+ */
+export interface RoadBlockJobs {
+  /** Blocks across the city, per side. */
+  readonly side: number;
+  readonly count: number;
+  /** Undefined for a block with no roads. */
+  build(i: number, j: number): RoadBlock | undefined;
+}
+
+export function roadBlockJobs(city: City, detail: RoadDetail): RoadBlockJobs {
+  const jobs = roadJobs(city, [detail]);
+  const chunkSide = Math.ceil(city.size / ROAD_CHUNK);
+  const chunks = chunkSide * chunkSide;
+  const side = Math.ceil(chunkSide / ROAD_BLOCK);
+  const build = (i: number, j: number): RoadBlock | undefined => {
+    // The block's chunks, on every layer: as roadJobs numbers them, layer by layer.
+    const pieces: RoadPiece[] = [];
+    for (let layer = 0; layer * chunks < jobs.count; layer++) {
+      for (let cj = j * ROAD_BLOCK; cj < Math.min(chunkSide, (j + 1) * ROAD_BLOCK); cj++) {
+        for (let ci = i * ROAD_BLOCK; ci < Math.min(chunkSide, (i + 1) * ROAD_BLOCK); ci++) {
+          pieces.push(...jobs.build(layer * chunks + cj * chunkSide + ci));
+        }
+      }
+    }
+    return mergeBlock(i, j, pieces);
+  };
+  return { side, count: side * side, build };
+}
+
+/** A block's arrays' buffers, to hand over from a worker rather than copy. */
+export function roadBuffers(block: RoadBlock | undefined): ArrayBuffer[] {
+  const buffers: ArrayBuffer[] = [];
+  for (const { positions, shades, normals } of block?.coats ?? []) {
+    for (const view of [positions, shades, normals]) {
+      if (view.buffer instanceof ArrayBuffer) {
+        buffers.push(view.buffer);
+      }
+    }
+  }
+  return buffers;
+}
+
+/** A block's pieces (their first level) put together a coat at a time. */
+export function mergeBlock(
+  i: number,
+  j: number,
+  pieces: readonly RoadPiece[],
+): RoadBlock | undefined {
+  const byCoat = new Map<string, RoadMesh[]>();
+  for (const piece of pieces) {
+    const mesh = piece.levels[0];
+    if (mesh === undefined) {
+      continue;
+    }
+    const list = byCoat.get(piece.coat);
+    if (list === undefined) {
+      byCoat.set(piece.coat, [mesh]);
+    } else {
+      list.push(mesh);
+    }
+  }
+  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  let triangles = 0;
+  const coats: RoadCoatMesh[] = [];
+  for (const [coat, meshes] of byCoat) {
+    const positions = new Float32Array(meshes.reduce((n, m) => n + m.positions.length, 0));
+    if (positions.length === 0) {
+      continue;
+    }
+    const shades = new Float32Array(positions.length / 3);
+    let at = 0;
+    for (const mesh of meshes) {
+      positions.set(mesh.positions, at * 3);
+      shades.set(mesh.shades, at);
+      at += mesh.shades.length;
+    }
+    for (let v = 0; v < positions.length; v += 3) {
+      for (let axis = 0; axis < 3; axis++) {
+        const p = positions[v + axis] ?? 0;
+        box[axis] = Math.min(box[axis] ?? p, p);
+        box[axis + 3] = Math.max(box[axis + 3] ?? p, p);
+      }
+    }
+    triangles += shades.length / 3;
+    coats.push({ coat, positions, shades, normals: roadNormals(positions) });
+  }
+  return coats.length === 0 ? undefined : { i, j, coats, box, triangles };
+}
+
 /** Every chunk's coats, built. */
 export function buildRoads(city: City, detail = ROAD_DETAIL): RoadPiece[] {
   const jobs = roadJobs(city, detail);

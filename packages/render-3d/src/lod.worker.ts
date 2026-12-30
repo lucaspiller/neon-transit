@@ -3,8 +3,8 @@ import type { TileJobs } from './buildings.ts';
 import { tileJobs } from './buildings.ts';
 import type { FromLodWorker, LodDone, LodJob, ToLodWorker } from './lod.ts';
 import { packedBuffers } from './pack.ts';
-import type { RoadJobs, RoadPiece } from './roads.ts';
-import { ROAD_BLOCK, ROAD_CHUNK, ROAD_DETAIL, roadJobs } from './roads.ts';
+import type { RoadBlockJobs } from './roads.ts';
+import { ROAD_DETAIL, roadBlockJobs, roadBuffers } from './roads.ts';
 import type { TerrainJobs } from './terrain.ts';
 import { terrainJobs } from './terrain.ts';
 
@@ -19,7 +19,7 @@ let city: City | undefined;
 // Each set up when first needed: a worker may never be asked for some.
 let tiles: TileJobs | undefined;
 let terrain: TerrainJobs | undefined;
-const roads = new Map<number, RoadJobs>();
+const roads = new Map<number, RoadBlockJobs>();
 
 scope.onmessage = ({ data }) => {
   if ('city' in data) {
@@ -44,31 +44,29 @@ function build(city: City, job: LodJob): LodDone {
   }
   let jobs = roads.get(job.level);
   if (jobs === undefined) {
-    jobs = roadJobs(city, ROAD_DETAIL.slice(job.level, job.level + 1));
+    const detail = ROAD_DETAIL[job.level];
+    if (detail === undefined) {
+      throw new Error(`No road detail level ${String(job.level)}`);
+    }
+    jobs = roadBlockJobs(city, detail);
     roads.set(job.level, jobs);
   }
-  // The block's chunks, on every layer: as roadJobs numbers them, layer by layer.
-  const side = Math.ceil(city.size / ROAD_CHUNK);
-  const chunks = side * side;
-  const pieces: RoadPiece[] = [];
-  for (let layer = 0; layer * chunks < jobs.count; layer++) {
-    for (let cj = job.j * ROAD_BLOCK; cj < Math.min(side, (job.j + 1) * ROAD_BLOCK); cj++) {
-      for (let ci = job.i * ROAD_BLOCK; ci < Math.min(side, (job.i + 1) * ROAD_BLOCK); ci++) {
-        pieces.push(...jobs.build(layer * chunks + cj * side + ci));
-      }
-    }
-  }
-  return { kind: 'road', pieces };
+  return { kind: 'road', block: jobs.build(job.i, job.j) };
 }
 
 function buffersOf(done: LodDone): ArrayBuffer[] {
   if (done.kind === 'tile') {
     return packedBuffers(done.meshes.values());
   }
-  const views: ArrayBufferView[] =
-    done.kind === 'terrain'
-      ? [done.chunk.positions, done.chunk.normals, done.chunk.uvs, done.chunk.index]
-      : done.pieces.flatMap((piece) => piece.levels.flatMap((m) => [m.positions, m.shades]));
+  if (done.kind === 'road') {
+    return roadBuffers(done.block);
+  }
+  const views: ArrayBufferView[] = [
+    done.chunk.positions,
+    done.chunk.normals,
+    done.chunk.uvs,
+    done.chunk.index,
+  ];
   const buffers = new Set<ArrayBuffer>();
   for (const view of views) {
     if (view.buffer instanceof ArrayBuffer) {

@@ -20,7 +20,6 @@ import type { Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
 import { buildLightMap } from './lightmap.ts';
-import { ROAD_BLOCK, ROAD_CHUNK } from './roads.ts';
 import { RoadLayer } from './road-lod.ts';
 import { buildPartsInWorkers } from './parts.ts';
 import { BuildingLayer } from './building-layer.ts';
@@ -156,13 +155,7 @@ export async function createCityScene(
   add(waterMesh, 2);
 
   // Roads, a level of detail per block of chunks.
-  const roads = new RoadLayer(
-    parts.roads,
-    Math.ceil(city.size / ROAD_CHUNK),
-    ROAD_BLOCK,
-    lit,
-    workers,
-  );
+  const roads = new RoadLayer(parts.roads, lit, workers);
   root.add(roads.root);
   owned.push(roads);
   triangles += roads.triangles;

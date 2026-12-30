@@ -1,6 +1,7 @@
 import type { FromPartWorker, PartDone, PartJobs, ToPartWorker } from './parts.ts';
 import { packedBuffers } from './pack.ts';
 import { partJobs } from './parts.ts';
+import { roadBuffers } from './roads.ts';
 
 /** Builds scene parts for `buildPartsInWorkers`: given the city, then job numbers. */
 interface Scope {
@@ -33,9 +34,7 @@ function buffersOf(part: PartDone): ArrayBuffer[] {
   } else if (part.kind === 'tile') {
     return packedBuffers(part.done.tile?.levels.flatMap((level) => [...level.values()]) ?? []);
   } else {
-    for (const { positions, shades } of part.pieces.flatMap((piece) => piece.levels)) {
-      views.push(positions, shades);
-    }
+    return roadBuffers(part.block);
   }
   const buffers = new Set<ArrayBuffer>();
   for (const view of views) {

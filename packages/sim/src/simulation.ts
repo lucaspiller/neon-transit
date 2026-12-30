@@ -159,6 +159,8 @@ const BRAKE_ACCEL = 1;
 const PASSED_GOAL = 1;
 /** Seconds of driving within which a car finds its own way onto the street it aims to park on (see toAim). */
 const AIM_REACH = 600;
+/** Bytes of toAim distances kept at once, 8 per directed edge per street aimed at. */
+const AIM_CACHE_BYTES = 32 * 1024 * 1024;
 /** Eases 0 to 1 in and out (smoothstep). */
 function smooth(f: number): number {
   return f * f * (3 - 2 * f);
@@ -573,9 +575,11 @@ export class Simulation {
   /** And the lanes to be in for it, on this edge and the next (Traffic.routeMasks). */
   private wayMask: Int32Array;
   private wayWant: Int32Array;
-  /** Per directed edge, seconds from its tail onto street `aimFor` (see toAim); for which street and route build. */
-  private aimDist = new Float64Array(0);
-  private aimFor = -1;
+  /**
+   * Per street aimed at, per directed edge, seconds from its tail onto it
+   * (see toAim), most recently used last; for the route build `aimRoutes`.
+   */
+  private readonly aimDist = new Map<number, Float64Array>();
   private aimRoutes = -1;
   private readonly aimHeap = new MinHeap();
   /** Per directed edge, how many drivers aim to park on it (see aimForSpace); counted afresh each tick it's needed. */
@@ -2657,14 +2661,31 @@ export class Simulation {
    */
   private toAim(aim: number): Float64Array {
     const net = this.network;
-    if (this.aimFor === aim && this.aimRoutes === this.routesBuilt) {
-      return this.aimDist;
+    const cache = this.aimDist;
+    if (this.aimRoutes !== this.routesBuilt) {
+      cache.clear();
+      this.aimRoutes = this.routesBuilt;
+    }
+    const kept = cache.get(aim);
+    if (kept !== undefined) {
+      cache.delete(aim);
+      cache.set(aim, kept);
+      return kept;
     }
     const driveTime = this.routeInputs.driveTime;
-    if (this.aimDist.length !== driveTime.length) {
-      this.aimDist = new Float64Array(driveTime.length);
+    let dist: Float64Array = new Float64Array(0);
+    if (cache.size >= Math.max(1, Math.floor(AIM_CACHE_BYTES / (8 * driveTime.length)))) {
+      // The street aimed at least recently makes room, and its array is reused.
+      for (const [oldest, reused] of cache) {
+        cache.delete(oldest);
+        dist = reused;
+        break;
+      }
     }
-    const dist = this.aimDist.fill(Infinity);
+    if (dist.length !== driveTime.length) {
+      dist = new Float64Array(driveTime.length);
+    }
+    dist.fill(Infinity);
     const heap = this.aimHeap;
     heap.clear();
     dist[aim] = 0;
@@ -2690,8 +2711,7 @@ export class Simulation {
         }
       }
     }
-    this.aimFor = aim;
-    this.aimRoutes = this.routesBuilt;
+    cache.set(aim, dist);
     return dist;
   }
 

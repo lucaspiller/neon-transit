@@ -113,6 +113,8 @@ const BRAKE_SPEED = 1.5;
 const BRAKE_GAIN = 1.8;
 /** A lit indicator over an unlit one (the asset's off level). */
 const INDICATOR_GAIN = 20;
+/** A lit reversing light over an unlit one. */
+const REVERSE_GAIN = 25;
 /** Indicator flashes a second. */
 const BLINK_HZ = 1.4;
 /** Further than this between outputs is a jump (a car out of a garage), not a drive. */
@@ -397,11 +399,15 @@ export class AgentLayer {
       const moved = continuing && dx * dx + dy * dy > 0.01;
       // A car seen for the first time counts as moving, so it doesn't arrive braking.
       this.speedOf[id] = continuing ? Math.hypot(dx, dy) / (this.frameGap / 1000) : BRAKE_SPEED * 2;
-      const heading = moved
-        ? (frame.heading?.[i] ?? Math.atan2(dy, dx))
-        : continuing
-          ? (this.toH[id] ?? 0)
-          : (frame.heading?.[i] ?? this.streetHeading(x, y));
+      // Cars face the way the sim has them even when creeping (backing slowly into a space).
+      const facing = isCar(kind) ? frame.heading?.[i] : undefined;
+      const heading =
+        facing ??
+        (moved
+          ? (frame.heading?.[i] ?? Math.atan2(dy, dx))
+          : continuing
+            ? (this.toH[id] ?? 0)
+            : (frame.heading?.[i] ?? this.streetHeading(x, y)));
       if (!continuing) {
         this.fromH[id] = heading;
       }
@@ -568,8 +574,10 @@ export class AgentLayer {
       (given > 0
         ? ((given - 1) & 1) !== 0
         : this.kindOf[id] === AgentKind.stuckCar || (this.speedOf[id] ?? 0) < BRAKE_SPEED);
+    const reversing = !parked && given > 0 && ((given - 1) & 8) !== 0;
     const signals = batch.signals.array;
-    signals[n * 3] = stopped ? 1 : 0;
+    // x: 1 brake lights, plus 2 reversing.
+    signals[n * 3] = (stopped ? 1 : 0) + (reversing ? 2 : 0);
     signals[n * 3 + 1] = parked ? 0 : (this.turnOf[id] ?? 0);
     signals[n * 3 + 2] = fract1(hash * 31.7);
   }
@@ -751,14 +759,20 @@ function carGlow(clock: Node<'float'>): MeshBasicNodeMaterial {
   const signal = attribute('carSignal', 'vec3');
   const tail = step(CarLamp.tail - 0.5, role).mul(step(role, CarLamp.tail + 0.5));
   const left = step(CarLamp.indicatorLeft - 0.5, role).mul(step(role, CarLamp.indicatorLeft + 0.5));
-  const right = step(CarLamp.indicatorRight - 0.5, role);
+  const right = step(CarLamp.indicatorRight - 0.5, role).mul(
+    step(role, CarLamp.indicatorRight + 0.5),
+  );
+  const reverse = step(CarLamp.reverse - 0.5, role);
+  const braking = fract(signal.x.mul(0.5)).mul(2);
+  const reversing = step(1.5, signal.x);
   const blink = step(0.5, fract(clock.mul(BLINK_HZ).add(signal.z)));
   const indicating = left
     .mul(step(0.5, signal.y))
     .add(right.mul(step(signal.y, -0.5)))
     .mul(blink);
   const gain = float(1)
-    .add(tail.mul(signal.x).mul(BRAKE_GAIN - 1))
+    .add(tail.mul(braking).mul(BRAKE_GAIN - 1))
+    .add(reverse.mul(reversing).mul(REVERSE_GAIN - 1))
     .add(indicating.mul(INDICATOR_GAIN - 1));
   const material = new MeshBasicNodeMaterial();
   material.colorNode = attribute('color', 'vec3').mul(gain);

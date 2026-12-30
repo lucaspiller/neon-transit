@@ -138,9 +138,9 @@ export interface SimSnapshot {
  */
 export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4, parkedCar: 5 } as const;
 
-/** A car's lights as SimOutput.agentSignal packs them: brake lights, and the indicator (Turn: 1 left, -1 right). */
-export function signalBits(brake: boolean, indicator: number): number {
-  return (brake ? 1 : 0) | (indicator > 0 ? 2 : indicator < 0 ? 4 : 0);
+/** A car's lights as SimOutput.agentSignal packs them: brake lights, the indicator (Turn: 1 left, -1 right) and reversing lights. */
+export function signalBits(brake: boolean, indicator: number, reverse = false): number {
+  return (brake ? 1 : 0) | (indicator > 0 ? 2 : indicator < 0 ? 4 : 0) | (reverse ? 8 : 0);
 }
 
 /** Braking harder than this, m/s², shows the brake lights. */
@@ -183,7 +183,7 @@ export interface SimOutput extends BusOutput, FleetOutput {
   readonly agentZ: Float32Array;
   /** Travel direction in radians, atan2(dy, dx); 0 for someone waiting at a node. */
   readonly agentHeading: Float32Array;
-  /** Cars: bit 0 brake lights; bits 1 and 2 the indicator, left and right (see signalBits). */
+  /** Cars: bit 0 brake lights; bits 1 and 2 the indicator, left and right; bit 3 reversing (see signalBits). */
   readonly agentSignal: Uint8Array;
   /** Per agent: a car's look (picks its model and colour), the same car keeping it parked and driven. */
   readonly agentLook: Int32Array;
@@ -841,15 +841,16 @@ export class Simulation {
         agentSignal[i] = signalBits((ctz.speed[c] ?? 0) < STOPPED_SPEED, 0);
       }
       // Parking: indicating towards the kerb from a little before, then brakes on in the space.
-      // Setting off: brakes on settling in, then indicating out into the lane.
+      // Backing in: reversing lights too. Setting off: indicating out from the moment the driver is in.
       const goal = ctz.goal[c] ?? 0;
       const park = ctz.park[c] ?? 0;
-      if (goal > 0 && park >= 1 && (ctz.space[c] ?? 0) > 0) {
+      const space = (ctz.space[c] ?? 0) > 0;
+      if (goal > 0 && park >= 1 && space) {
         agentSignal[i] = signalBits(true, 0);
       } else if (goal > 0 && goal - (ctz.along[c] ?? 0) < PULL_IN_SIGNAL) {
-        agentSignal[i] = signalBits(true, Turn.right);
+        agentSignal[i] = signalBits(true, Turn.right, park > 0 && space);
       } else if (goal === 0 && park >= 1 && (ctz.wait[c] ?? 0) * SECONDS_PER_TICK < SIT_SECONDS) {
-        agentSignal[i] = signalBits(true, 0);
+        agentSignal[i] = signalBits(true, Turn.left);
       } else if (goal === 0 && park > 0) {
         agentSignal[i] = signalBits(false, Turn.left);
       }
@@ -1008,7 +1009,10 @@ export class Simulation {
       const f = Math.min(park, 1);
       let share: number;
       let slope: number;
-      if (goal > 0 && (ctz.space[c] ?? 0) > 0) {
+      // Backing in, the back of the car follows the curve into the space and the nose swings out after it.
+      const backing = goal > 0 && (ctz.space[c] ?? 0) > 0;
+      const pivot = backing ? CAR_BODY.back : 0;
+      if (backing) {
         // Backing in: the back swings in first, then it straightens up.
         const u = smooth(f);
         const span = goal - (this.parking.along[(ctz.space[c] ?? 0) - 1] ?? 0);
@@ -1023,13 +1027,20 @@ export class Simulation {
         share = smooth(f);
         slope = -(over * 6 * f * (1 - f)) / PULL_OUT_LENGTH;
       }
-      const place = lanes.onLane(e, ctz.along[c] ?? 0, lane + over * share);
+      const place = lanes.onLane(e, (ctz.along[c] ?? 0) - pivot, lane + over * share);
       const turn = -Math.atan(slope);
       const cos = Math.cos(turn);
       const sin = Math.sin(turn);
       const dx = place.dx * cos - place.dy * sin;
       const dy = place.dx * sin + place.dy * cos;
-      return { ...place, dx, dy, heading: Math.atan2(dy, dx) };
+      return {
+        ...place,
+        x: place.x + dx * pivot,
+        y: place.y + dy * pivot,
+        dx,
+        dy,
+        heading: Math.atan2(dy, dx),
+      };
     }
     return this.placeRanked(
       ctz.from[c] ?? -1,

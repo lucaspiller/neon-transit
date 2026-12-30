@@ -82,6 +82,8 @@ export function streetLanes(city: City): StreetLanes {
   return lanes;
 }
 
+const NO_LINKS = new Int32Array(0);
+
 export class StreetLanes {
   readonly edgeCount: number;
   /** Per street edge: the Road Lab road's length, node to node, metres. */
@@ -115,7 +117,14 @@ export class StreetLanes {
   /** Per (directed edge in, directed edge out): which way it turns (Turn). */
   private readonly turnKinds = new Map<number, number>();
   private readonly connectors = new Map<string, Connector>();
-  private readonly rankConnectors = new Map<number, Connector>();
+  /** Turns by directed edge in (CSR from turnStart): the edge out, its links, kind and connectors by rank. */
+  private readonly turnStart: Int32Array;
+  private readonly turnOut: Int32Array;
+  private readonly turnLinks: Int32Array[] = [];
+  private readonly turnKindOf: number[] = [];
+  private readonly turnRank: Connector[][] = [];
+  /** Connectors by rank for turns with no lane link (back the way it came, a dead end). */
+  private readonly looseConnectors = new Map<number, Connector>();
   /** Lanes over all directed edges: lane keys run from 0 to this (see key). */
   readonly laneCount: number;
   /** Per turn (turnKey), its connectors by `turn`'s pick, for turnConnector. */
@@ -231,6 +240,36 @@ export class StreetLanes {
     for (const [key, list] of pairs) {
       this.turns.set(key, Int32Array.from(list));
     }
+    // The same turns by directed edge in, for lookups without a map: CSR of the edges out.
+    const byIn: number[][] = Array.from({ length: 2 * m }, () => []);
+    for (const key of this.turns.keys()) {
+      byIn[Math.floor(key / (2 * m))]?.push(key % (2 * m));
+    }
+    this.turnStart = new Int32Array(2 * m + 1);
+    const outs: number[] = [];
+    for (let d = 0; d < 2 * m; d++) {
+      this.turnStart[d] = outs.length;
+      for (const n of byIn[d] ?? []) {
+        outs.push(n);
+        const key = this.turnKey(d, n);
+        this.turnLinks.push(this.turns.get(key) ?? NO_LINKS);
+        this.turnKindOf.push(this.turnKinds.get(key) ?? Turn.straight);
+        this.turnRank.push([]);
+      }
+    }
+    this.turnStart[2 * m] = outs.length;
+    this.turnOut = Int32Array.from(outs);
+  }
+
+  /** The index of the turn from d onto n in the turn* arrays; -1 for none. */
+  private turnIndex(d: number, n: number): number {
+    const end = this.turnStart[d + 1] ?? 0;
+    for (let t = this.turnStart[d] ?? 0; t < end; t++) {
+      if (this.turnOut[t] === n) {
+        return t;
+      }
+    }
+    return -1;
   }
 
   /** Car lanes each way on directed edge d. */
@@ -261,7 +300,8 @@ export class StreetLanes {
 
   /** Which way going from directed edge d onto n turns (Turn); straight on with no link. */
   turnKind(d: number, n: number): number {
-    return this.turnKinds.get(this.turnKey(d, n)) ?? Turn.straight;
+    const t = d < 0 ? -1 : this.turnIndex(d, n);
+    return t < 0 ? Turn.straight : (this.turnKindOf[t] ?? Turn.straight);
   }
 
   /** The path through the node from lane `leave` of `from` to lane `enter` of d, by rank (see connector). */
@@ -269,11 +309,18 @@ export class StreetLanes {
     if (from < 0 || from === d) {
       return NO_CONNECTOR;
     }
-    const key = (this.turnKey(from, d) * 16 + leave) * 16 + enter;
-    let connector = this.rankConnectors.get(key);
+    const t = this.turnIndex(from, d);
+    const key = leave * 16 + enter;
+    const list = t >= 0 ? this.turnRank[t] : undefined;
+    let connector =
+      list !== undefined ? list[key] : this.looseConnectors.get((this.turnKey(from, d) * 16 + leave) * 16 + enter);
     if (connector === undefined) {
       connector = this.connector(from, this.right(from, leave), d, this.right(d, enter));
-      this.rankConnectors.set(key, connector);
+      if (list !== undefined) {
+        list[key] = connector;
+      } else {
+        this.looseConnectors.set((this.turnKey(from, d) * 16 + leave) * 16 + enter, connector);
+      }
     }
     return connector;
   }
@@ -351,7 +398,8 @@ export class StreetLanes {
 
   /** Every lane link from d onto n, as leave, enter pairs; empty when there is none. */
   links(d: number, n: number): Int32Array {
-    return this.turns.get(this.turnKey(d, n)) ?? new Int32Array(0);
+    const t = d < 0 ? -1 : this.turnIndex(d, n);
+    return t < 0 ? NO_LINKS : (this.turnLinks[t] ?? NO_LINKS);
   }
 
   /**

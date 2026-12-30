@@ -41,6 +41,10 @@ function material(color: string, opacity: number): THREE.MeshBasicMaterial {
       opacity,
       depthWrite: opacity === 1,
       side: THREE.DoubleSide,
+      // Otherwise three.js draws a transparent double-sided mesh twice, back faces then front,
+      // flipping the material's side in between, which makes it look its shader up again for
+      // every mark every frame. Marks are thin slabs that don't need it.
+      forceSinglePass: true,
     });
     materials.set(key, m);
   }
@@ -108,6 +112,7 @@ function textMesh(
       depthTest: false,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
     }),
   );
   mesh.position.set(x, 0, y);

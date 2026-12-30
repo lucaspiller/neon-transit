@@ -1,12 +1,13 @@
 import type { AssetBuild, AssetMaterial, MaterialName, MeshData } from '@neon-transit/assets';
 import {
-  bus,
   busHazards,
+  busModel,
   busStop,
   HAZARD_OFF,
+  INTERIOR_RANGE,
   srgb,
   toGeometry,
-  tramCar,
+  tramCarModel,
   tramHazards,
   tramJoint,
 } from '@neon-transit/assets';
@@ -53,6 +54,7 @@ import type { RailTrack } from './rails.ts';
 import { railMesh } from './rails.ts';
 import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
+import { DoorSet } from './vehicle-doors.ts';
 
 /**
  * The player's bus network in 3D: a glowing ribbon per line along the
@@ -236,6 +238,10 @@ const HAZARD_ON = 3 / HAZARD_OFF;
 const DOOR_BUSY = 2.6;
 /** A bus this near the door, metres, is in the doorway. */
 const DOORWAY = 9;
+/** Seconds a vehicle's doors take to open or shut, real time. */
+const DOOR_SECONDS = 1.1;
+/** A stop further than this from a dwelling tram, metres, isn't the one it's at. */
+const STOP_REACH = 40;
 
 interface Glide {
   fx: number;
@@ -248,11 +254,15 @@ interface Glide {
   th: number;
   line: number;
   seen: number;
-  /** Standing at a stop, hazard lights on. */
+  /** Standing at a stop: hazard lights on, doors open. */
   hazard: boolean;
   /** A tram's cars, from and to (x, y, z, heading each); undefined for a bus. */
   cf?: Float32Array;
   ct?: Float32Array;
+  /** How far its doors are open, 0 shut to 1, eased towards `hazard`. */
+  open: number;
+  /** The side its doors open on, the stop's: -1 right, 1 left. */
+  side: 1 | -1;
 }
 
 /** One line's buses: the bus model in its livery, a mesh per material sharing one matrix buffer. */
@@ -263,6 +273,8 @@ interface Fleet {
   readonly cars?: readonly InstancedMesh[][];
   /** Per vehicle slot, 1 with its hazard lights on: one per hazard lamp mesh (a bus's, a tram's cabs). */
   readonly hazards: readonly InstancedBufferAttribute[];
+  /** Door leaves, interiors and door light: one for a bus, one per kind of car (front, middle, rear) for a tram. */
+  readonly doors: readonly DoorSet[];
 }
 
 export class TransitLayer {
@@ -320,6 +332,10 @@ export class TransitLayer {
   private frameNumber = 0;
   private frameTime = 0;
   private frameGap = 100;
+  /** When update() last ran, ms, to move the doors by. */
+  private lastUpdate: number | undefined;
+  /** The camera update() was last given, for the updates set() makes. */
+  private eye: readonly [number, number, number] | undefined;
   private readonly matrix = new Matrix4();
   private readonly turn = new Quaternion();
   /** placeTram's cars where they are drawn this frame, x, y, z, heading each. */
@@ -528,9 +544,23 @@ export class TransitLayer {
     return mesh;
   }
 
-  /** Moves the buses to `now`. */
-  update(now: number): void {
+  /**
+   * Moves the buses to `now`, and their doors. `eye` is the camera, city
+   * space: vehicles near it with their doors open show their interior.
+   */
+  update(now: number, eye?: readonly [number, number, number]): void {
     const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
+    const dt = Math.min(0.25, Math.max(0, (now - (this.lastUpdate ?? now)) / 1000));
+    this.lastUpdate = now;
+    for (const fleet of this.fleets.values()) {
+      for (const doors of fleet.doors) {
+        doors.begin();
+      }
+    }
+    const seen = eye ?? this.eye;
+    this.eye = seen;
+    const near = (x: number, y: number, z: number): boolean =>
+      seen !== undefined && Math.hypot(x - seen[0], y - seen[1], z - seen[2]) < INTERIOR_RANGE;
     const used = new Map<number, number>();
     this.drawn.length = 0;
     const picked = this.selectedBus === undefined ? undefined : this.glides.get(this.selectedBus);
@@ -556,8 +586,9 @@ export class TransitLayer {
       for (const hazard of fleet.hazards) {
         hazard.array[slot] = g.hazard ? 1 : 0;
       }
+      g.open = Math.min(1, Math.max(0, g.open + ((g.hazard ? 1 : -1) * dt) / DOOR_SECONDS));
       if (g.ct !== undefined && fleet.cars !== undefined) {
-        this.placeTram(g, fleet.cars, slot, alpha);
+        this.placeTram(g, fleet, slot, alpha, near);
         continue;
       }
       const h = g.fh + angleTo(g.fh, g.th) * alpha;
@@ -566,8 +597,12 @@ export class TransitLayer {
       this.drawn.push(this.at.x, this.at.y);
       this.matrix.compose(this.at, this.turn, this.one);
       fleet.meshes[0]?.setMatrixAt(slot, this.matrix);
+      fleet.doors[0]?.add(this.matrix, g.open, g.side, near(this.at.x, this.at.y, this.at.z));
     }
     for (const [line, fleet] of this.fleets) {
+      for (const doors of fleet.doors) {
+        doors.end();
+      }
       const count = used.get(line) ?? 0;
       for (const hazard of fleet.hazards) {
         hazard.needsUpdate = true;
@@ -596,10 +631,17 @@ export class TransitLayer {
   }
 
   /** Tram `slot`'s cars, each between its from and to place: the cab first, then the middles, then the rear cab. */
-  private placeTram(g: Glide, cars: readonly InstancedMesh[][], slot: number, alpha: number): void {
+  private placeTram(
+    g: Glide,
+    fleet: Fleet,
+    slot: number,
+    alpha: number,
+    near: (x: number, y: number, z: number) => boolean,
+  ): void {
     const from = g.cf ?? g.ct;
     const to = g.ct;
-    if (from === undefined || to === undefined) {
+    const cars = fleet.cars;
+    if (from === undefined || to === undefined || cars === undefined) {
       return;
     }
     const pose = this.tramPose;
@@ -616,6 +658,7 @@ export class TransitLayer {
       const kind = c === 0 ? 0 : c === TRAM_CARS - 1 ? 2 : 1;
       const index = kind === 1 ? slot * (TRAM_CARS - 2) + c - 1 : slot;
       cars[kind]?.[0]?.setMatrixAt(index, this.matrix);
+      fleet.doors[kind]?.add(this.matrix, g.open, g.side, near(this.at.x, this.at.y, this.at.z));
     }
     // Each joint sits between the back of one car and the front of the next, turned halfway.
     const half = TRAM_CAR_LENGTH / 2;
@@ -655,18 +698,32 @@ export class TransitLayer {
     if (existing !== undefined && existing.capacity >= needed) {
       return existing;
     }
-    for (const mesh of existing?.meshes ?? []) {
-      mesh.removeFromParent();
-      mesh.geometry.dispose();
+    if (existing !== undefined) {
+      dropFleet(existing);
     }
     const capacity = Math.max(4, Math.ceil(needed * 1.5));
     const hazards: InstancedBufferAttribute[] = [];
+    const doors: DoorSet[] = [];
     const cars = TRAM_KINDS.map((end, kind) => {
       const count = capacity * (TRAM_PER_KIND[kind] ?? 1);
-      const build =
+      const model =
         end === 'joint'
-          ? tramJoint({ length: TRAM_JOINT_LENGTH })
-          : tramCar({ seed: 7, lineColor: colour, end, length: TRAM_CAR_LENGTH });
+          ? undefined
+          : tramCarModel({ seed: 7, lineColor: colour, end, length: TRAM_CAR_LENGTH });
+      const build = model?.body ?? tramJoint({ length: TRAM_JOINT_LENGTH });
+      if (model !== undefined) {
+        doors.push(
+          new DoorSet(
+            model,
+            count,
+            this.materials,
+            this.root,
+            `tram-${String(line)}-${end}`,
+            this.carLights,
+            this.lights,
+          ),
+        );
+      }
       const meshes: InstancedMesh[] = [];
       for (const [name, mesh] of build.parts) {
         if (mesh.vertexCount === 0) {
@@ -712,7 +769,7 @@ export class TransitLayer {
       }
       return meshes;
     });
-    const fleet: Fleet = { meshes: cars.flat(), capacity, cars, hazards };
+    const fleet: Fleet = { meshes: cars.flat(), capacity, cars, hazards, doors };
     this.fleets.set(key, fleet);
     return fleet;
   }
@@ -1125,10 +1182,7 @@ export class TransitLayer {
 
   private clearFleets(): void {
     for (const fleet of this.fleets.values()) {
-      for (const mesh of fleet.meshes) {
-        mesh.removeFromParent();
-        mesh.geometry.dispose();
-      }
+      dropFleet(fleet);
     }
     this.fleets.clear();
   }
@@ -1140,13 +1194,11 @@ export class TransitLayer {
       return existing;
     }
     if (existing !== undefined) {
-      for (const mesh of existing.meshes) {
-        mesh.removeFromParent();
-        mesh.geometry.dispose();
-      }
+      dropFleet(existing);
     }
     const capacity = Math.max(8, Math.ceil(needed * 1.5));
-    const build = bus({ seed: 11, lineColor: colour, length: BUS_LENGTH });
+    const model = busModel({ seed: 11, lineColor: colour, length: BUS_LENGTH });
+    const build = model.body;
     const meshes: InstancedMesh[] = [];
     for (const [name, mesh] of build.parts) {
       if (mesh.vertexCount === 0) {
@@ -1193,7 +1245,16 @@ export class TransitLayer {
       meshes.push(splats);
       this.lights.add(splats);
     }
-    const fleet = { meshes, capacity, hazards };
+    const doors = new DoorSet(
+      model,
+      capacity,
+      this.materials,
+      this.root,
+      `bus-${String(line)}`,
+      this.carLights,
+      this.lights,
+    );
+    const fleet = { meshes, capacity, hazards, doors: [doors] };
     this.fleets.set(line, fleet);
     return fleet;
   }
@@ -1208,6 +1269,38 @@ export class TransitLayer {
     mesh.frustumCulled = false;
     this.root.add(mesh);
     return mesh;
+  }
+
+  /**
+   * The side a vehicle at (x, y) facing `heading` opens its doors on: a bus
+   * always on the right, by the kerb; a tram on the side of the nearest
+   * stop, measured from its middle (it can stop at a platform either side).
+   */
+  private doorSide(
+    frame: TransitFrame,
+    x: number,
+    y: number,
+    heading: number,
+    cars: Float32Array | undefined,
+  ): 1 | -1 {
+    if (cars === undefined) {
+      return -1;
+    }
+    const mid = (TRAM_CARS / 2) * 4;
+    const mx = ((cars[mid - 4] ?? x) + (cars[mid] ?? x)) / 2;
+    const my = ((cars[mid - 3] ?? y) + (cars[mid + 1] ?? y)) / 2;
+    const h = cars[mid - 1] ?? heading;
+    let best = STOP_REACH;
+    let side: 1 | -1 = -1;
+    for (const stop of frame.transit.stops) {
+      const d = Math.hypot(stop.x - mx, stop.y - my);
+      if (d < best) {
+        best = d;
+        const cross = Math.cos(h) * (stop.y - my) - Math.sin(h) * (stop.x - mx);
+        side = cross > 0 ? 1 : -1;
+      }
+    }
+    return side;
   }
 
   private setBuses(frame: TransitFrame, now: number): void {
@@ -1240,9 +1333,9 @@ export class TransitLayer {
     for (const line of [...this.fleets.keys()]) {
       const own = line >= TRAM_KEY - 1 ? line - TRAM_KEY : line;
       if (!perLine.has(line) || !colours.has(own)) {
-        for (const mesh of this.fleets.get(line)?.meshes ?? []) {
-          mesh.removeFromParent();
-          mesh.geometry.dispose();
+        const fleet = this.fleets.get(line);
+        if (fleet !== undefined) {
+          dropFleet(fleet);
         }
         this.fleets.delete(line);
       }
@@ -1290,6 +1383,9 @@ export class TransitLayer {
         g.fh += angleTo(g.fh, g.th) * alpha;
         // A bus standing at a stop keeps facing the way it was.
         const moved = Math.hypot(x - g.tx, y - g.ty) > 0.05;
+        if (hazard && !g.hazard) {
+          g.side = this.doorSide(frame, x, y, moved ? h : g.th, cars);
+        }
         Object.assign(g, { tx: x, ty: y, tz: z, th: moved ? h : g.th, seen: stamp, hazard });
       } else {
         this.glides.set(id, {
@@ -1305,6 +1401,8 @@ export class TransitLayer {
           seen: stamp,
           hazard,
           ...(cars !== undefined && { cf: cars, ct: cars }),
+          open: hazard ? 1 : 0,
+          side: hazard ? this.doorSide(frame, x, y, h, cars) : -1,
         });
       }
     }
@@ -1314,6 +1412,14 @@ export class TransitLayer {
       }
     }
     this.update(now);
+  }
+}
+
+/** Removes a fleet's meshes from the scene and frees their geometry. */
+function dropFleet(fleet: Fleet): void {
+  for (const mesh of [...fleet.meshes, ...fleet.doors.flatMap((d) => d.meshes)]) {
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
   }
 }
 

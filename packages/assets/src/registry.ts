@@ -10,6 +10,7 @@ import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
 import { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
+import { INTERIOR_RANGE } from './generators/doors.ts';
 import { busStop } from './generators/stop.ts';
 import { tram } from './generators/tram.ts';
 import { sampleTenement, tenement } from './generators/tenement.ts';
@@ -70,6 +71,24 @@ function carBuild(seed: number, options?: GenerateOptions): AssetBuild {
  * 300 m tile by the camera's distance to it (the tile's nearest building).
  */
 const CITY_BUILDING = { details: DETAILS, detail: 'medium', detailFrom: DETAIL_FROM } as const;
+
+/** Buses and trams: doors shut or open, and `high` adds the interior seen through open doors. */
+const VEHICLE_DOORS = {
+  variants: ['shut', 'open'],
+  details: ['high', 'standard'],
+  detail: 'standard',
+  detailFrom: [0, INTERIOR_RANGE],
+} as const;
+
+function doorOptions(options?: GenerateOptions): {
+  open: number;
+  detail: 'high' | 'standard';
+} {
+  return {
+    open: options?.variant === 'open' ? 1 : 0,
+    detail: options?.detail === 'high' ? 'high' : 'standard',
+  };
+}
 
 export const GENERATORS: readonly AssetGenerator[] = [
   {
@@ -139,14 +158,16 @@ export const GENERATORS: readonly AssetGenerator[] = [
     kind: 'kit',
     summary: 'Standard 12 m city bus',
     front: 50,
-    generate: (seed) => bus({ seed }),
+    ...VEHICLE_DOORS,
+    generate: (seed, options) => bus({ seed, ...doorOptions(options) }),
   },
   {
     name: 'tram',
     kind: 'kit',
     summary: 'Articulated 4-car low-floor tram, 34 m',
     front: 50,
-    generate: (seed) => tram({ seed }),
+    ...VEHICLE_DOORS,
+    generate: (seed, options) => tram({ seed, ...doorOptions(options) }),
   },
   {
     name: 'car',

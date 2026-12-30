@@ -1,10 +1,20 @@
-import { Matrix4 } from 'three';
 import { rotateX, signPaint } from '../components.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { AssetBuilder, place } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
 import { roundRect } from '../kit/polygon.ts';
 import { box, cylinder, extrude } from '../kit/shapes.ts';
+import type { Doorway, VehicleModel } from './doors.ts';
+import {
+  assemble,
+  besideDoors,
+  bodyWithDoorways,
+  doorLeaf,
+  doorwayInterior,
+  doorwayShell,
+  leafWidth,
+  sideStrip,
+} from './doors.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 import type { MeshData } from '../kit/mesh.ts';
@@ -25,20 +35,34 @@ export interface BusOptions {
 const WIDTH = 2.55;
 const HEIGHT = 3.05;
 const CLEARANCE = 0.32;
+/** Doorway size, metres: the leaves are half as wide each. */
+const DOOR_WIDTH = 1.3;
+const DOOR_HEIGHT = 2.15;
+
+export interface BusPictureOptions extends BusOptions {
+  /** How far open the doors are drawn, 0 shut to 1 open. */
+  readonly open?: number;
+  /** `high` adds the interior seen through open doors. */
+  readonly detail?: 'high' | 'standard';
+}
 
 /**
- * Turns an extrusion along z into one along x: the profile's x becomes the
- * bus's width (y) and its y the height (z).
+ * The standard city bus, facing +x, centred on the origin at road level,
+ * as one build (see busModel for the parts the game moves).
  */
-const ALONG_X = new Matrix4().set(0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1);
+export function bus(options: BusPictureOptions): AssetBuild {
+  return assemble(busModel(options), options.open ?? 0, options.detail === 'high');
+}
 
 /**
  * The standard city bus, facing +x, centred on the origin at road level.
  * A dark body around its lights: lit interior through the windows, the
  * destination sign, headlights, tail lights and a livery stripe in the line
- * colour. Doors are on the right (-y), for driving on the right.
+ * colour. Doors are on the right (-y), for driving on the right: real
+ * holes in the body, with their leaves and the interior behind them as
+ * models of their own so the game can open them (doors.ts).
  */
-export function bus(options: BusOptions): AssetBuild {
+export function busModel(options: BusOptions): VehicleModel {
   const random = new Random(options.seed);
   const b = new AssetBuilder();
   const length = options.length ?? random.range(11.6, 12.4);
@@ -46,18 +70,47 @@ export function bus(options: BusOptions): AssetBuild {
   const line = srgb(lineHex);
   const half = length / 2;
   const bodyH = HEIGHT - CLEARANCE;
+  const halfWidth = WIDTH / 2;
+
+  // Doors on the right side, clear of the wheel arches.
+  const doors = length > 11 ? random.pick([2, 3, 3]) : 2;
+  const doorXs = doors === 3 ? [half - 1.45, 0.2, -half + 2.2] : [half - 1.45, -0.6];
+  const doorways: Doorway[] = doorXs.map((x) => ({
+    x,
+    width: DOOR_WIDTH,
+    sill: CLEARANCE + 0.04,
+    top: CLEARANCE + 0.04 + DOOR_HEIGHT,
+    sides: [-1],
+  }));
 
   // Body: a rounded section pushed along the length, bevelled at the ends.
   const livery: Paint = { color: scale(line, random.range(0.08, 0.16)) };
-  const section = roundRect(WIDTH, bodyH, 0.28, 3);
-  const body = extrude(section, length, livery, { bevel: 0.18, bevelBottom: true });
-  b.add('paint', body, place(-half, 0, CLEARANCE + bodyH / 2).multiply(ALONG_X));
-  // Black skirt along the bottom.
-  b.add(
-    'rubber',
-    box(length - 0.3, WIDTH + 0.02, 0.35, { color: srgb(HEX.rubber) }),
-    place(0, 0, CLEARANCE),
-  );
+  bodyWithDoorways(b, {
+    section: roundRect(WIDTH, bodyH, 0.28, 3),
+    length,
+    centreZ: CLEARANCE + bodyH / 2,
+    bevel: 0.18,
+    paint: livery,
+    doorways,
+    halfWidth,
+  });
+  // Black skirt along the bottom, stopping at the doors.
+  const skirt: Paint = { color: srgb(HEX.rubber) };
+  for (const side of [-1, 1] as const) {
+    sideStrip(
+      b,
+      'rubber',
+      -half + 0.15,
+      half - 0.15,
+      doorways,
+      side,
+      side * (halfWidth + 0.005),
+      CLEARANCE,
+      0.02,
+      0.35,
+      skirt,
+    );
+  }
 
   // Side windows: a lit band split by dark pillars, on both sides.
   const interior = light(random.pick([0xcfe6ff, 0xfff1d6, 0xd8f2ff]), random.range(0.4, 0.65));
@@ -66,33 +119,21 @@ export function bus(options: BusOptions): AssetBuild {
   const bandLength = length - 3.2;
   const bandX = -0.6;
   const pillar: Paint = { color: scale(srgb(HEX.metal), 0.8) };
-  for (const side of [-1, 1]) {
-    const y = side * (WIDTH / 2 + 0.005);
-    b.add('glow', box(bandLength, 0.02, bandH, { color: interior }), place(bandX, y, bandZ));
+  for (const side of [-1, 1] as const) {
+    const y = side * (halfWidth + 0.005);
+    const x0 = bandX - bandLength / 2;
+    sideStrip(b, 'glow', x0, x0 + bandLength, doorways, side, y, bandZ, 0.02, bandH, {
+      color: interior,
+    });
     const panes = Math.round(bandLength / 1.45);
     for (let i = 0; i <= panes; i++) {
-      const x = bandX - bandLength / 2 + (i * bandLength) / panes;
-      b.add('rubber', box(0.12, 0.04, bandH, pillar), place(x, y, bandZ));
+      const x = x0 + (i * bandLength) / panes;
+      if (besideDoors(x - 0.06, x + 0.06, doorways, side).length === 1) {
+        b.add('rubber', box(0.12, 0.04, bandH, pillar), place(x, y, bandZ));
+      }
     }
   }
-
-  // Doors on the right side: tall lit glass in a dark frame.
-  const doors = length > 11 ? random.pick([2, 3, 3]) : 2;
-  const doorXs = doors === 3 ? [half - 1.6, 0.2, -half + 2.2] : [half - 1.6, -0.6];
-  for (const x of doorXs) {
-    const y = -(WIDTH / 2 + 0.012);
-    b.add('rubber', box(1.4, 0.03, 2.5, { color: srgb(HEX.rubber) }), place(x, y, CLEARANCE + 0.1));
-    b.add(
-      'glow',
-      box(0.58, 0.035, 2.2, { color: scale(interior, 0.6) }),
-      place(x - 0.31, y, CLEARANCE + 0.25),
-    );
-    b.add(
-      'glow',
-      box(0.58, 0.035, 2.2, { color: scale(interior, 0.6) }),
-      place(x + 0.31, y, CLEARANCE + 0.25),
-    );
-  }
+  doorwayShell(b, doorways, halfWidth, interior);
 
   // Windscreen, with the destination sign above it.
   const front = half + 0.005;
@@ -142,11 +183,19 @@ export function bus(options: BusOptions): AssetBuild {
 
   // Livery stripe: the line colour, glowing, along both sides under the windows.
   const stripeZ = CLEARANCE + random.range(0.75, 0.95);
-  for (const side of [-1, 1]) {
-    b.add(
+  for (const side of [-1, 1] as const) {
+    sideStrip(
+      b,
       'glow',
-      box(length - 0.8, 0.02, 0.09, { color: light(lineHex, 4) }),
-      place(0, side * (WIDTH / 2 + 0.01), stripeZ),
+      -half + 0.4,
+      half - 0.4,
+      doorways,
+      side,
+      side * (halfWidth + 0.01),
+      stripeZ,
+      0.02,
+      0.09,
+      { color: light(lineHex, 4) },
     );
   }
   // The roof: an AC pod and a stripe of the line colour.
@@ -178,7 +227,13 @@ export function bus(options: BusOptions): AssetBuild {
       b.add('metal', cylinder(0.28, 0.32, hub, 10), at);
     }
   }
-  return b.build();
+  return {
+    body: b.build(),
+    leaf: doorLeaf(leafWidth(DOOR_WIDTH), DOOR_HEIGHT - 0.02, scale(interior, 0.4)),
+    interior: doorwayInterior(doorways, halfWidth, interior),
+    doorways,
+    halfWidth,
+  };
 }
 
 /** A bus `length` metres long's hazard lights, front and back (see hazardLamps). */

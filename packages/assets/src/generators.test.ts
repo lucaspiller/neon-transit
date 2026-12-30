@@ -21,6 +21,9 @@ const BUDGET: Record<string, number> = {
   'frontage-full': 2500,
   bus: 2000,
   tram: 5000,
+  // With the interior seen through open doors.
+  'bus-high': 3000,
+  'tram-high': 6000,
   // Drawn thousands of times: a few hundred at most, and far less far away.
   car: 300,
   'car-high': 1500,

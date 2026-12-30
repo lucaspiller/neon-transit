@@ -1,9 +1,9 @@
-import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { describe, expect, test } from 'vitest';
 import { streetLanes } from './lanes.ts';
+import { TEST_MAPS } from './test-maps.ts';
 import { Walkways } from './walkways.ts';
 
-const city = testCity(7);
+const city = TEST_MAPS.grid();
 const lanes = streetLanes(city);
 const walkways = new Walkways(city, lanes);
 
@@ -40,7 +40,8 @@ describe('walkways', () => {
         if (!(rightOfA > 0 && leftOfB > 0)) wrong++;
       }
     }
-    expect(checked).toBeGreaterThan(50);
-    expect(wrong / checked).toBeLessThan(0.05);
+    // Every corner of the grid's T and cross junctions.
+    expect(checked).toBe(26);
+    expect(wrong).toBe(0);
   });
 });

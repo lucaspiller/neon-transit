@@ -313,7 +313,8 @@ function poseFor(city: City, view: View): CameraPose {
       // At a bus window's height on the near pavement, looking up the avenue at the junction.
       const [x, y] = avenueJunction(city);
       const g = ground(city, x, y);
-      return { eye: [x - 9, y - 70, g + 4.5], target: [x + 4, y, g + 5] };
+      // Just clear of the median's lamp post, which otherwise splits the frame.
+      return { eye: [x - 7, y - 74, g + 4.5], target: [x + 5, y, g + 5] };
     }
   }
 }

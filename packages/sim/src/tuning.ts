@@ -140,6 +140,15 @@ export const ZEBRA_PATIENCE = 4 / MOVEMENT_SPEED;
 export const JAM_DETOUR = 8 / MOVEMENT_SPEED;
 /** Seconds a route counts for each driver standing in a lane queue ahead (a jam costs time beyond its slow speed). */
 export const QUEUE_DELAY = 3 / MOVEMENT_SPEED;
+/**
+ * What the router learns from cars leaving a street: each one moves the
+ * street's average time on it this share of the way to its own time (older
+ * ones weigh less by e every DRIVE_MEMORY_HOURS too), and once nobody has
+ * left it for a while, what the average says beyond the formula fades by e
+ * every DRIVE_MEMORY_HOURS, so a cleared street doesn't stay slow.
+ */
+export const DRIVE_SAMPLE_WEIGHT = 0.25;
+export const DRIVE_MEMORY_HOURS = 0.25;
 /** A detour is taken only if the way on from it is at most this many times as long as the way it wanted, plus DETOUR_EXTRA seconds. */
 export const DETOUR_STRETCH = 1.3;
 export const DETOUR_EXTRA = 20 / MOVEMENT_SPEED;

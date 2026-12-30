@@ -10,7 +10,7 @@ import { DEFAULT_PROFILE, START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 12;
+export const SAVE_VERSION = 13;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -101,6 +101,9 @@ export function decodeSave(text: string): Save {
   }
   if (version <= 11) {
     upgraded = withLooked(upgraded);
+  }
+  if (version <= 12) {
+    upgraded = withEdgeTick(upgraded);
   }
   return { city: record['city'] as City, sim: upgraded };
 }
@@ -249,6 +252,17 @@ function withLooked(sim: SimSnapshot): SimSnapshot {
   return {
     ...sim,
     citizens: { ...sim.citizens, looked: new Int32Array(sim.citizens.count) },
+  };
+}
+
+/**
+ * Version 13 keeps when each driver came onto their street: as if just now.
+ * The router's drive time averages start empty (they're optional on SimSnapshot).
+ */
+function withEdgeTick(sim: SimSnapshot): SimSnapshot {
+  return {
+    ...sim,
+    citizens: { ...sim.citizens, edgeTick: new Int32Array(sim.citizens.count).fill(sim.tick) },
   };
 }
 

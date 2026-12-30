@@ -14,13 +14,16 @@ import { Random } from '../random.ts';
  * A tree is a `TreeSpec` (species, height, seed). Everything else (lean,
  * crown lobes, branches, colours) is drawn from the seed up front, before
  * any level is consulted, so a spec gives the same tree at every level and
- * on every thread. Each level keeps the crown's height, width and colour:
+ * on every thread. Each level keeps the crown's height and its place:
  *
  * - `full` (to 100 m): a tapering trunk, branches to the crown's lobes,
  *   lumpy lobes with soft normals; a spruce's tiers of star-cut skirts.
  * - `medium` (to 400 m): the trunk and the same lobes, cut to octahedra.
  * - `low` (to 1200 m): a three-sided trunk and one six-sided crown, 24 tris at most.
  * - `lowest`: a four-sided kite from the trunk's foot to the crown's top, 8 tris.
+ *
+ * The far levels (`low`, `lowest`) flare the crown a little wider and lift
+ * its green, so trees read at district height through size and contrast.
  *
  * Trunk at the origin, z up, metres. The trunk starts 0.4 m below 0 so a
  * tree stood on a slope shows no gap. No lights: an uplight belongs to the
@@ -814,32 +817,56 @@ function crown(mesh: MeshData, p: Plan): void {
       const a = p.yaw + (i / sides) * Math.PI * 2;
       return [Math.cos(a) * r, Math.sin(a) * r, z];
     });
-  const ring = ringAt(p.waist, R);
+  const ring = ringAt(p.waist, R * FAR_FLARE.low);
   const middle: Vec3 = [0, 0, p.waist];
-  const under = scale(p.leaf, 0.75);
+  const leaf = farLeaf(p);
+  const under = scale(leaf, 0.9);
   if (p.conifer) {
     const top: Vec3 = [0, 0, h];
     const bottom: Vec3 = [0, 0, p.waist + (h - p.waist) * 0.1];
     for (let i = 0; i < sides; i++) {
       const a = ring[i];
       const b = ring[(i + 1) % sides];
-      softTri(mesh, a, b, top, middle, p.leaf, 0.5);
+      softTri(mesh, a, b, top, middle, leaf, 0.5);
       softTri(mesh, b, a, bottom, middle, under, 0.5);
     }
     return;
   }
-  const crest = ringAt(h, R * 0.5);
+  const crest = ringAt(h, R * FAR_FLARE.low * 0.55);
   const bottom: Vec3 = [0, 0, cb];
   for (let i = 0; i < sides; i++) {
     const j = (i + 1) % sides;
     softTri(mesh, ring[j], ring[i], bottom, middle, under, 0.5);
-    softTri(mesh, ring[i], ring[j], crest[j], middle, p.leaf, 0.5);
-    softTri(mesh, ring[i], crest[j], crest[i], middle, p.leaf, 0.5);
+    softTri(mesh, ring[i], ring[j], crest[j], middle, leaf, 0.5);
+    softTri(mesh, ring[i], crest[j], crest[i], middle, leaf, 0.5);
   }
   for (let i = 1; i + 1 < sides; i++) {
-    softTri(mesh, crest[0], crest[i], crest[i + 1], middle, scale(p.leaf, 1.05), 0.5);
+    softTri(mesh, crest[0], crest[i], crest[i + 1], middle, scale(leaf, 1.05), 0.5);
   }
 }
+
+/**
+ * The far levels' leaf colour: the crown's own, lifted toward a fresh mid
+ * green so it reads against the grey-green ground and the haze rather than
+ * as a dark blob. Conifers stay darker than broadleaves.
+ */
+function farLeaf(p: Plan): Vec3 {
+  const lifted = mixColor(p.leaf, srgb(0x4f7a34), 0.55);
+  // Keep each species' darkness relative to a birch, softened.
+  return scale(lifted, Math.min(1.1, Math.sqrt(luma(p.leaf) / BIRCH_LUMA)));
+}
+
+function luma(c: Vec3): number {
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+
+const BIRCH_LUMA = luma(scale(srgb(0x3b4a24), 0.95));
+
+/**
+ * How much wider the far crowns are than the near ones: a five-sided ring
+ * and a four-point kite cover only part of the round crown they stand for.
+ */
+const FAR_FLARE = { low: 1.12, lowest: 1.25 } as const;
 
 /** The farthest level: 8 triangles from the trunk's foot through the crown's widest ring to its top. */
 function kite(mesh: MeshData, p: Plan): void {
@@ -847,21 +874,24 @@ function kite(mesh: MeshData, p: Plan): void {
   const ring: Vec3[] = [];
   for (let i = 0; i < 4; i++) {
     const a = p.yaw + (i / 4) * Math.PI * 2;
-    ring.push([Math.cos(a) * R, Math.sin(a) * R, p.waist]);
+    const r = R * FAR_FLARE.lowest;
+    ring.push([Math.cos(a) * r, Math.sin(a) * r, p.waist]);
   }
   const top: Vec3 = [0, 0, h];
   const foot: Vec3 = [0, 0, -0.4];
   const middle: Vec3 = [0, 0, p.waist];
-  const dark = scale(p.leaf, 0.4);
+  const leaf = farLeaf(p);
+  const under = scale(leaf, 0.9);
   for (let i = 0; i < 4; i++) {
     const a = ring[i] ?? top;
     const b = ring[(i + 1) % 4] ?? top;
-    softTri(mesh, a, b, top, middle, p.leaf, 0.5);
-    // Leaf colour at the ring fading to bark at the foot.
-    const n = blend(faceNormal(b, a, foot), [0, 0, -1], 0);
-    mesh.vertex(b, soft(b, middle, n, 0.5), [0, 0], paint(scale(p.leaf, 0.75)));
-    mesh.vertex(a, soft(a, middle, n, 0.5), [0, 0], paint(scale(p.leaf, 0.75)));
-    mesh.vertex(foot, n, [0, 0], paint(dark));
+    softTri(mesh, a, b, top, middle, leaf, 0.5);
+    // The lower half is what a view from above at an angle sees most of:
+    // leaf-coloured, its normals tipped up so it lights like the crown.
+    const n = blend(faceNormal(b, a, foot), [0, 0, 1], 0.35);
+    mesh.vertex(b, soft(b, middle, n, 0.5), [0, 0], paint(under));
+    mesh.vertex(a, soft(a, middle, n, 0.5), [0, 0], paint(under));
+    mesh.vertex(foot, n, [0, 0], paint(under));
   }
 }
 

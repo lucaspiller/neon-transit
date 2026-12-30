@@ -83,6 +83,8 @@ export function earthworkArea(
   const natural = new Float32Array(w * (r1 - r0));
   // How far each vertex is moved, and whether a road decided it (NaN: no road on it).
   const shift = new Float32Array(w * (r1 - r0)).fill(Number.NaN);
+  // On a road, the highest the earth may come there: just under the road (NaN: no road on it).
+  const ceiling = new Float32Array(w * (r1 - r0)).fill(Number.NaN);
   // 1 under a paved outline's box, 2 within the band of one: the rest is left as it is.
   const near = new Uint8Array(w * (r1 - r0));
   for (const outline of paved) {
@@ -120,6 +122,7 @@ export function earthworkArea(
       const weight =
         gap <= fillUp ? 1 : gap >= bridgeAt ? 0 : (bridgeAt - gap) / (bridgeAt - fillUp);
       shift[k] = weight * (road - under - h);
+      ceiling[k] = road - under;
     }
   }
   // Off the roads, the nearest road vertex's shift, fading out across the band.
@@ -137,6 +140,7 @@ export function earthworkArea(
       }
       let best = Infinity;
       let moved = 0;
+      let lowest = Infinity;
       for (let b = Math.max(0, j - reach); b <= Math.min(rows - 1, j + reach); b++) {
         for (let a = Math.max(0, i - reach); a <= Math.min(cols - 1, i + reach); a++) {
           const s = required(shift[(b - r0) * w + a - c0]);
@@ -146,12 +150,20 @@ export function earthworkArea(
             best = d;
             moved = s;
           }
+          if (d <= 1.5 * spacing) {
+            lowest = Math.min(lowest, required(ceiling[(b - r0) * w + a - c0]));
+          }
         }
       }
-      // Vertices a cell from a road take its full shift, so no ground triangle spans a road edge
-      // above the asphalt; then the bank slopes back.
+      // Vertices a cell from a road take its full shift, then the bank slopes back.
       const gone = Math.max(0, best - 1.5 * spacing);
       if (gone < band) heights[out] = required(natural[k]) + moved * (1 - gone / band);
+      // A ground triangle with a corner on a road spans that road's edge, so its other corners
+      // must not stand above the road either. The nearest road's shift alone doesn't see to that:
+      // on a hillside the ground beside a road starts higher than under it, and between the legs
+      // of a hairpin the nearest road can be the upper leg, metres above the lower one. Every
+      // corner within a diagonal of a road vertex stays under the lowest such road.
+      heights[out] = Math.min(required(heights[out]), lowest);
     }
   }
   return heights;

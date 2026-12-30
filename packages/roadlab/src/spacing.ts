@@ -234,9 +234,9 @@ function merged(old: Hits, added: Hits, round: number): Hits {
 
 /**
  * The search kept between checks: each road's line, by its samples; the lines of the last check,
- * filed by grid cell; and the corner and reach their hits were found with. A line unchanged, with
- * no line come or gone within reach of it, finds the same again, so only roads near a change are
- * searched. Only the last check's lines are held.
+ * filed by grid cell; and the reach their hits were found with. A line unchanged, with no line
+ * come or gone within reach of it, finds the same again, so only roads near a change are searched.
+ * Only the last check's lines are held.
  */
 export interface SpacingMemo {
   round: number;
@@ -411,10 +411,16 @@ export function checkSpacing(
   const current: Line[] = [];
   let maxReach = 0;
   let maxRoom = 0;
-  let minX = Infinity;
-  let minY = Infinity;
   for (let id = 0; id < count; id++) {
     const road = required(roads[id]);
+    // Railways and raised roads aren't checked, but still set how far the search looks.
+    maxReach = Math.max(maxReach, reach(road.type));
+    maxRoom = Math.max(maxRoom, roomBeside(road.type));
+    const raised = (graph.nodes[road.a]?.h ?? 0) !== 0 || (graph.nodes[road.b]?.h ?? 0) !== 0;
+    if (road.type === 'rail' || raised) {
+      lineOf.push(undefined);
+      continue;
+    }
     const own = samples[id] ?? [];
     const ends = endsOf[id] ?? [];
     let line = memo.lines.get(own);
@@ -426,18 +432,6 @@ export function checkSpacing(
       line = makeLine(ends, own, road.type, halves);
       memo.lines.set(own, line);
     }
-    // Railways and raised roads aren't checked, but still set the scan's corner and reach.
-    maxReach = Math.max(maxReach, line.reach);
-    maxRoom = Math.max(maxRoom, line.room);
-    if (line.xs.length > 0) {
-      minX = Math.min(minX, line.left);
-      minY = Math.min(minY, line.bottom);
-    }
-    const raised = (graph.nodes[road.a]?.h ?? 0) !== 0 || (graph.nodes[road.b]?.h ?? 0) !== 0;
-    if (road.type === 'rail' || raised) {
-      lineOf.push(undefined);
-      continue;
-    }
     if (line.round === round) {
       line = { ...line, round: 0, inGrid: false, hits: undefined, found: 0 };
     }
@@ -446,7 +440,7 @@ export function checkSpacing(
     lineOf.push(line);
     current.push(line);
   }
-  const key = `${String(minX)},${String(minY)},${String(maxReach)},${String(maxRoom)}`;
+  const key = `${String(maxReach)},${String(maxRoom)}`;
   const keep = key === memo.key;
   memo.key = key;
 
@@ -532,8 +526,9 @@ export function checkSpacing(
   for (const line of whole) line.whole = round;
   for (const line of besides) line.beside = round;
 
-  const orderX = (x: number): number => Math.floor((x - minX) / CELL);
-  const orderY = (y: number): number => Math.floor((y - minY) / CELL);
+  // The scan runs on a grid fixed in space, so an edit far away doesn't change its order here.
+  const orderX = (x: number): number => Math.floor(x / CELL);
+  const orderY = (y: number): number => Math.floor(y / CELL);
   const near: Line[] = [];
   for (const line of current) {
     const all = line.whole === round;

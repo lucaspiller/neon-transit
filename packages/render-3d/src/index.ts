@@ -33,6 +33,6 @@ export { lightVehicles } from './surfaces.ts';
 export { MovingHighlights, WetRoads } from './wet.ts';
 export type { ElevatedLine, ElevatedOptions, ElevatedStats } from './elevated.ts';
 export { createElevatedLine } from './elevated.ts';
-export type { Plaza } from './elevated-plazas.ts';
+export type { Approach, Plaza } from './elevated-plazas.ts';
 export { Centreline, trainAt } from './elevated-path.ts';
 export type { Timetable, TrainState } from './elevated-path.ts';

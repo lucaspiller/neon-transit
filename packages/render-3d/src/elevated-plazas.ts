@@ -67,14 +67,171 @@ function underDeck(ground: Ground, x: number, y: number, margin: number): boolea
 }
 
 /** Paves and furnishes every plaza, then plants the strip along the viaduct. */
-export function furnish(parts: Parts, ground: Ground, plazas: readonly Plaza[]): void {
-  // Pave them all first, so their slabs are under everything placed after.
+export function furnish(
+  parts: Parts,
+  ground: Ground,
+  plazas: readonly Plaza[],
+  approaches: readonly Approach[] = [],
+): void {
+  // Pave them all first, so their slabs are under everything placed after,
+  // and keep the ground in front of every door clear.
   for (const plaza of plazas) {
     pave(parts, ground, plaza);
+  }
+  for (const a of approaches) {
+    paveApproach(parts, ground, a);
   }
   alongViaduct(parts, ground);
   for (const plaza of plazas) {
     fill(parts, ground, plaza);
+  }
+  for (const a of approaches) {
+    furnishApproach(parts, ground, a);
+  }
+}
+
+/**
+ * The paved ground in front of a building's entrance: plainer than a plaza,
+ * a forecourt rather than a square. `door` is the middle of the doorway on
+ * one of the area's edges.
+ */
+export interface Approach {
+  readonly area: Plaza;
+  readonly door: XY;
+}
+
+/** Lower than a plaza's slabs, so where the two overlap the plaza is on top. */
+const APPROACH_SLAB = 0.06;
+const APPROACH_PAINT: Paint = { color: scale(srgb(0x2a2a2e), 0.7) };
+const BOLLARD: Paint = { color: scale(srgb(0x2a2e36), 1.2) };
+
+/** Which way is into the area from its door: the unit step away from the door's edge. */
+function inward([x0, y0, x1, y1]: Plaza, [dx, dy]: XY): XY {
+  const gaps: [number, XY][] = [
+    [Math.abs(dy - y0), [0, 1]],
+    [Math.abs(dy - y1), [0, -1]],
+    [Math.abs(dx - x0), [1, 0]],
+    [Math.abs(dx - x1), [-1, 0]],
+  ];
+  gaps.sort((a, b) => a[0] - b[0]);
+  return gaps[0]?.[1] ?? [0, -1];
+}
+
+function paveApproach(parts: Parts, ground: Ground, { area, door }: Approach): void {
+  const [x0, y0, x1, y1] = area;
+  const w = x1 - x0;
+  const d = y1 - y0;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const z = ground.heightAt(cx, cy);
+  parts.add('paving', shapes.box(w, d, APPROACH_SLAB, APPROACH_PAINT), place(cx, cy, z));
+  // Narrow slabs laid away from the frontage, so the paving leads to the door.
+  const [ix, iy] = inward(area, door);
+  if (ix === 0) {
+    for (let x = x0 + 1.5; x < x1 - 0.5; x += 1.5) {
+      parts.add('paving', shapes.box(0.05, d, APPROACH_SLAB + 0.004, JOINT_PAINT), place(x, cy, z));
+    }
+  } else {
+    for (let y = y0 + 1.5; y < y1 - 0.5; y += 1.5) {
+      parts.add('paving', shapes.box(w, 0.05, APPROACH_SLAB + 0.004, JOINT_PAINT), place(cx, y, z));
+    }
+  }
+  // A kerb on the edge opposite the door's, and nothing in the door's way.
+  ground.taken.segment(door, [door[0] + ix * 9, door[1] + iy * 9], 3);
+}
+
+function furnishApproach(parts: Parts, ground: Ground, { area, door }: Approach): void {
+  const [x0, y0, x1, y1] = area;
+  const { random, taken } = ground;
+  const [ix, iy] = inward(area, door);
+  const floor = (x: number, y: number): number => ground.heightAt(x, y) + APPROACH_SLAB;
+  const inside = (x: number, y: number, inset: number): boolean =>
+    x > x0 + inset && x < x1 - inset && y > y0 + inset && y < y1 - inset;
+  // Along the frontage: x on the door's edge runs (fx, fy); out from it (ix, iy).
+  const fx = iy;
+  const fy = -ix;
+  const along = ix === 0 ? x1 - x0 : y1 - y0;
+  const doorAt = ix === 0 ? door[0] - x0 : door[1] - y0;
+
+  // Light at the door, on the paving where the canopy throws it.
+  ground.pool(door[0] + ix * 3, door[1] + iy * 3, floor(...door), 6, light(WARM, 0.32));
+
+  // A low line of lit bollards and a few trees along the frontage, 4.5 m out,
+  // broken in front of the door.
+  const row = 4.5;
+  const start: XY = [ix === 0 ? x0 : door[0] + ix * row, ix === 0 ? door[1] + iy * row : y0];
+  let n = 0;
+  for (let t = 1.5; t < along - 1; t += 2) {
+    const x = start[0] + Math.abs(fx) * t;
+    const y = start[1] + Math.abs(fy) * t;
+    n++;
+    if (Math.abs(t - doorAt) < 5 || !inside(x, y, 0.5) || !ground.clear(x, y, 0.5)) {
+      continue;
+    }
+    if (n % 6 === 3 && taken.free(x, y, 1.6)) {
+      const z = floor(x, y);
+      parts.include(tree(random, random.range(5, 6)), place(x, y, z, random.range(0, 6)));
+      ground.pool(x, y, z, 3.5, light(WARM, 0.14));
+      taken.add(x, y, 1.3);
+    } else if (taken.free(x, y, 0.3)) {
+      const lit = n % 3 === 0;
+      parts.add('metal', shapes.cylinder(0.11, 0.9, BOLLARD, 8), place(x, y, floor(x, y)));
+      if (lit) {
+        parts.add(
+          'glow',
+          shapes.cylinder(0.1, 0.08, { color: light(WARM, 3) }, 8),
+          place(x, y, floor(x, y) + 0.78),
+        );
+        ground.pool(x, y, floor(x, y), 2.2, light(WARM, 0.12));
+      }
+      taken.add(x, y, 0.3);
+    }
+  }
+
+  // Two lamps either side of the door, out by the bollards.
+  for (const side of [-1, 1]) {
+    const x = door[0] + ix * (row + 1.2) + fx * side * 9;
+    const y = door[1] + iy * (row + 1.2) + fy * side * 9;
+    if (inside(x, y, 0.5) && ground.clear(x, y, 0.8) && taken.free(x, y, 0.6)) {
+      const z = floor(x, y);
+      parts.include(streetLamp(random.seed(), 'lantern'), place(x, y, z, 0));
+      ground.pool(x, y, z, 6, light(WARM, 0.18));
+      taken.add(x, y, 0.6);
+    }
+  }
+
+  // A rack against the frontage, off to one side of the door.
+  const rackT = doorAt + (doorAt > along / 2 ? -1 : 1) * 14;
+  const rx = (ix === 0 ? x0 + rackT : door[0]) + ix * 1.6;
+  const ry = (ix === 0 ? door[1] : y0 + rackT) + iy * 1.6;
+  if (inside(rx, ry, 1) && taken.free(rx, ry, 2.4)) {
+    parts.include(bikeRack(random), place(rx, ry, floor(rx, ry), Math.atan2(fy, fx) + Math.PI / 2));
+    taken.add(rx, ry, 2.4);
+  }
+
+  // A few people: some going in or coming out, a pair talking, a walker.
+  const spots: { x: number; y: number; turn: number }[] = [];
+  for (let k = 0; k < 3; k++) {
+    const out = random.range(1.5, 6);
+    const off = random.range(-2, 2);
+    const x = door[0] + ix * out + fx * off;
+    const y = door[1] + iy * out + fy * off;
+    const toDoor = Math.atan2(door[1] - y, door[0] - x);
+    spots.push({ x, y, turn: random.chance(0.5) ? toDoor : toDoor + Math.PI });
+  }
+  for (let k = 0; k < 4; k++) {
+    const x = random.range(x0 + 1, x1 - 1);
+    const y = random.range(y0 + 1, y1 - 1);
+    spots.push({ x, y, turn: random.range(0, Math.PI * 2) });
+  }
+  for (const p of spots) {
+    if (
+      inside(p.x, p.y, 0.4) &&
+      ground.clear(p.x, p.y, 0.4) &&
+      (taken.free(p.x, p.y, 0.35) || Math.hypot(p.x - door[0], p.y - door[1]) < 7)
+    ) {
+      parts.include(figure(random, random.chance(0.25)), place(p.x, p.y, floor(p.x, p.y), p.turn));
+    }
   }
 }
 

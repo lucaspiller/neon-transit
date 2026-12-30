@@ -1,4 +1,9 @@
-import { NIGHT_AVENUE_PLAZAS, NIGHT_AVENUE_VIADUCT, TEST_MAPS } from '@neon-transit/sim';
+import {
+  NIGHT_AVENUE_APPROACHES,
+  NIGHT_AVENUE_PLAZAS,
+  NIGHT_AVENUE_VIADUCT,
+  TEST_MAPS,
+} from '@neon-transit/sim';
 import { describe, expect, it } from 'vitest';
 import { clearOfStreets, createElevatedLine } from './elevated.ts';
 import { deckProfile, sweep } from './elevated-models.ts';
@@ -123,5 +128,23 @@ describe('the night avenue fixture', () => {
     expect(a.stats.draws).toBe(line.stats.draws);
     a.dispose();
     b.dispose();
+  });
+
+  it('paves the approach and keeps the ground in front of its door clear', () => {
+    const plazas = createElevatedLine(city, {
+      path: NIGHT_AVENUE_VIADUCT,
+      station: { near: [520, 450], length: 70 },
+      plazas: NIGHT_AVENUE_PLAZAS,
+    });
+    const both = createElevatedLine(city, {
+      path: NIGHT_AVENUE_VIADUCT,
+      station: { near: [520, 450], length: 70 },
+      plazas: NIGHT_AVENUE_PLAZAS,
+      approaches: NIGHT_AVENUE_APPROACHES,
+    });
+    expect(both.stats.triangles).toBeGreaterThan(plazas.stats.triangles);
+    expect(both.stats.draws).toBe(plazas.stats.draws);
+    plazas.dispose();
+    both.dispose();
   });
 });

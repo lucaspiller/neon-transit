@@ -27,7 +27,7 @@ import {
 } from 'three/webgpu';
 import { attribute, smoothstep, uniform, uv, vec3 } from 'three/tsl';
 import type { TrainState, Timetable, XY } from './elevated-path.ts';
-import type { Plaza } from './elevated-plazas.ts';
+import type { Approach, Plaza } from './elevated-plazas.ts';
 import { furnish, Taken } from './elevated-plazas.ts';
 import { arrivalTime, Centreline, trainAt } from './elevated-path.ts';
 import {
@@ -83,6 +83,8 @@ export interface ElevatedOptions {
    * and furnish: trees, benches, kiosks, bike racks, lanterns and people.
    */
   readonly plazas?: readonly Plaza[];
+  /** Paved ground in front of building entrances: a quieter forecourt than a plaza. */
+  readonly approaches?: readonly Approach[];
 }
 
 export interface ElevatedStats {
@@ -335,6 +337,7 @@ export function createElevatedLine(city: City, options: ElevatedOptions): Elevat
       },
     },
     options.plazas ?? [],
+    options.approaches ?? [],
   );
 
   addParts(outside, outsideMaterials, 'shell');

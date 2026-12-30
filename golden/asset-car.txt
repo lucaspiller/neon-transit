@@ -1,5 +1,5 @@
-hash       9c0315bb
-triangles  174
-size       3.8 x 1.8 x 1.4
+hash       7f8c182a
+triangles  234
+size       4.8 x 1.9 x 1.5
 lights     0
-parts      glass glow paint rubber
+parts      glass glow metal paint rubber

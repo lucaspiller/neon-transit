@@ -1,7 +1,14 @@
-import type { Node } from 'three/webgpu';
-import { DoubleSide, MeshStandardNodeMaterial } from 'three/webgpu';
+import type { Node, Object3D } from 'three/webgpu';
+import {
+  DoubleSide,
+  Mesh,
+  MeshPhysicalNodeMaterial,
+  MeshStandardNodeMaterial,
+  Vector3,
+} from 'three/webgpu';
 import {
   abs,
+  atan,
   attribute,
   clamp,
   float,
@@ -14,15 +21,22 @@ import {
   mix,
   mx_noise_float,
   positionLocal,
+  modelWorldMatrix,
+  normalWorld,
+  positionWorld,
+  cameraPosition,
+  reflect,
+  vec4,
   select,
   smoothstep,
   step,
+  uniform,
   uv,
   vec2,
   vec3,
 } from 'three/tsl';
 import { LAND_USES } from '@neon-transit/core';
-import type { MaterialName } from './kit/build.ts';
+import type { AssetBuild, MaterialName } from './kit/build.ts';
 import { srgb, USE_HEX } from './palette.ts';
 
 /** The node graph of a material, kept so debug views can show one part of it. */
@@ -397,17 +411,286 @@ function clear(): AssetMaterial {
   return made;
 }
 
-/** Makes one of each material. Share them across every asset on screen. */
-export function createMaterials(): Record<MaterialName, AssetMaterial> {
+/**
+ * What a car's glossy surfaces mirror, by world direction (y up): a dark
+ * street below, a skyline of block silhouettes at the horizon, a sky bright
+ * at the horizon and deep overhead, and a ceiling of soft light strips that
+ * roll across the hood and roof as the camera turns. Fixed, so it reads the
+ * same on every stage; cheap arithmetic, no texture.
+ */
+/**
+ * How bright streetReflection is: 1 by day; the viewer lowers it at night,
+ * when a car mirrors a dark sky rather than a bright one.
+ */
+export const carReflectionLevel = uniform(1);
+
+/** 0 by day, 1 at night (carReflectionLevel 0.3). */
+function nightAmount(): Float {
+  return float(1).sub(carReflectionLevel).div(0.7).clamp(0, 1);
+}
+
+/**
+ * `soft` (glass) blends the skyline's blocks into one another, blurs its top and dims the pale
+ * horizon, so on a pane it reads as a soft dark band, not a jagged pale sliver.
+ */
+function streetReflection(d: Vec3Node, soft = false): Vec3Node {
+  const up = d.y;
+  const around = atan(d.z, d.x).mul(9.5);
+  const block = floor(around);
+  const blockHeight = (at: Float) => hash(at.add(17)).mul(0.2).add(0.04);
+  const height = soft
+    ? mix(blockHeight(block), blockHeight(block.add(1)), smoothstep(0, 1, fract(around)))
+    : blockHeight(block);
+  const building = soft ? smoothstep(height.add(0.06), height.sub(0.06), up) : step(up, height);
+  const horizon = soft ? vec3(0.2, 0.22, 0.27) : vec3(0.55, 0.6, 0.68);
+  const sky = mix(horizon, vec3(0.07, 0.1, 0.17), smoothstep(0.05, 0.6, up));
+  const street = mix(vec3(0.01, 0.01, 0.013), vec3(0.05, 0.05, 0.06), smoothstep(-0.4, 0, up));
+  const above = mix(sky, vec3(0.03, 0.032, 0.045), building);
+  // Light strips crossing the car, soft-edged, high overhead.
+  const strips = smoothstep(0.32, 0.12, abs(fract(d.x.mul(1.6)).sub(0.5))).mul(
+    smoothstep(0.5, 0.75, up),
+  );
+  return select(up.lessThan(0), street, above)
+    .add(vec3(1.5, 1.45, 1.4).mul(strips))
+    .mul(carReflectionLevel);
+}
+
+const BODY_CENTRE = 'carBodyCentre';
+const BODY_HALF = 'carBodyHalf';
+/** The Kroner Ultra's body, where the car finishes were tuned; for meshes setCarBody hasn't seen. */
+const KRONER_CENTRE = new Vector3(0, 0, 0.65);
+const KRONER_HALF = new Vector3(2.5, 1, 0.7);
+
+function bodyOf(key: string, fallback: Vector3) {
+  return uniform(fallback.clone()).onObjectUpdate(({ object }) => {
+    const value: unknown = object?.userData[key];
+    return value instanceof Vector3 ? value : fallback;
+  });
+}
+
+/** Per mesh, so one set of car finishes serves a saloon and a lorry on the same screen. */
+const bodyCentre = bodyOf(BODY_CENTRE, KRONER_CENTRE);
+const bodyHalf = bodyOf(BODY_HALF, KRONER_HALF);
+
+/**
+ * Sets the body the car finishes bend their reflections about (see
+ * carReflection) on every mesh of `asset`, from the bounds of `build`.
+ * The body is an ellipsoid on the asset's origin in plan, a little below
+ * half height, slightly longer and wider than the bounds and flatter than
+ * them: the proportions tuned on the Kroner Ultra, whose bounds of 4.968 by
+ * 1.962 by 1.485 m give half-sizes (2.5, 1, 0.7) about z 0.65.
+ */
+export function setCarBody(asset: Object3D, build: AssetBuild): void {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (const mesh of build.parts.values()) {
+    const p = mesh.positions;
+    for (let i = 0; i < p.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        const v = p[i + k] ?? 0;
+        min[k] = Math.min(min[k] ?? v, v);
+        max[k] = Math.max(max[k] ?? v, v);
+      }
+    }
+  }
+  const [x0 = 0, y0 = 0, z0 = 0] = min;
+  const [x1 = 0, y1 = 0, z1 = 0] = max;
+  const height = z1 - z0;
+  const centre = new Vector3(0, 0, z0 + (height * 0.65) / 1.485);
+  const half = new Vector3(
+    ((x1 - x0) * 2.5) / 4.968,
+    ((y1 - y0) * 1) / 1.962,
+    (height * 0.7) / 1.485,
+  );
+  asset.traverse((object) => {
+    if (object instanceof Mesh) {
+      object.userData[BODY_CENTRE] = centre;
+      object.userData[BODY_HALF] = half;
+    }
+  });
+}
+
+/**
+ * The car's facets are flat, so a true mirror shows one colour per face.
+ * This bends each normal toward the body's outward direction, as if every
+ * panel were gently crowned, so highlights roll across a face as the camera
+ * turns. `crown` is how far: about 0.4 for paint, less for glass. The body
+ * is the mesh's own, set by setCarBody.
+ */
+function carReflection(crown: number, f0: number): { reflected: Vec3Node; fresnel: Float } {
+  const out = positionLocal.sub(bodyCentre).div(bodyHalf);
+  const bend = modelWorldMatrix.mul(vec4(out, 0)).xyz;
+  const n = normalWorld.add(bend.mul(crown)).normalize();
+  const toEye = cameraPosition.sub(positionWorld).normalize();
+  const facing = n.dot(toEye).clamp(0, 1);
+  return {
+    reflected: reflect(toEye.negate(), n),
+    fresnel: float(1)
+      .sub(facing)
+      .pow(5)
+      .mul(1 - f0)
+      .add(f0),
+  };
+}
+
+/**
+ * Car finishes for one hero vehicle: clearcoat paint, blue-black glazing and
+ * chrome, each mirroring streetReflection through emission weighted by
+ * Fresnel, so the reflection never washes into the diffuse colour.
+ */
+/**
+ * A car paint's night look without the car finish (no coat, no reflection): the albedo, pulled
+ * off the stage's violet sky, and the street light bounced onto the sides. Exactly the paint and
+ * no glow by day (`carReflectionLevel` 1); for cars that can't afford carPaint, as the city's.
+ */
+export function nightPaint(paint: Vec3Node): { color: Vec3Node; emissive: Vec3Node } {
+  const { albedo, glow } = paintAtNight(paint);
+  return { color: albedo, emissive: glow };
+}
+
+function paintAtNight(paint: Vec3Node) {
+  // 0 by day, 1 at night. At night the stage's blue sky and rim light reach the paint through
+  // every term at once (diffuse, base and coat lobes, the reflection) and add up to a violet
+  // wash; each is pulled toward burgundy, and the reflection kept to the grazing upper edges.
+  const night = nightAmount();
+  // Other paints: at night the blue sky turns pale paint violet, so the less saturated a paint,
+  // the more it drinks blue; saturated paints keep their hue.
+  // 1 on burgundy (dark, strongly red, as the Kroner's), whose tints the car paint was tuned
+  // on; 0 keeps every other paint true. Exact, so a paint is one or the other.
+  const burgundy = step(paint.g.mul(4), paint.r)
+    .mul(step(paint.b.mul(2), paint.r))
+    .mul(step(paint.r, 0.5));
+  const top = max(max(paint.r, paint.g), paint.b);
+  const spread = top.sub(min(min(paint.r, paint.g), paint.b)).div(max(top, 0.001));
+  const pale = float(1)
+    .sub(smoothstep(0.45, 0.8, spread))
+    .mul(night);
+  // Panels facing the sky drink blue on every paint (teal roofs turn saturated blue otherwise);
+  // pale paints also lose red on the sides, which the orange street light warms.
+  const skyward = normalWorld.y.clamp(0, 1);
+  // Dark paints (not burgundy) go black under the night lights; lifted by their own colour and
+  // given a cool sky sheen, so blue, green and black still tell apart.
+  const dark = float(1)
+    .sub(smoothstep(0.04, 0.2, top))
+    .mul(night)
+    .mul(float(1).sub(burgundy));
+  const albedo = paint.mul(
+    mix(
+      mix(
+        mix(vec3(1, 1, 1), vec3(1, 0.88, 0.55), skyward.mul(night)),
+        mix(vec3(0.8, 0.9, 1), vec3(1, 0.88, 0.55), skyward),
+        pale,
+      ),
+      mix(vec3(0.95, 0.62, 0.42), vec3(1, 0.35, 0.15), night),
+      burgundy,
+    ),
+  );
+  // Warm on burgundy and saturated paint, neutral on pale paint, which turns peach otherwise.
+  const bounce = mix(
+    mix(vec3(1, 0.75, 0.6), vec3(0.75, 0.85, 1), pale),
+    vec3(1, 0.75, 0.6),
+    burgundy,
+  );
+  // At night, warm street light bounced onto the sides, so the body reads mid-dark red.
+  const glow = albedo
+    .mul(bounce)
+    .mul(float(1).sub(normalWorld.y.abs()).mul(0.7).add(0.3))
+    .mul(night.mul(0.2).add(dark.mul(1.1)));
+  return { night, burgundy, skyward, dark, albedo, glow };
+}
+
+function carPaint(): AssetMaterial {
+  const { reflected, fresnel } = carReflection(0.45, 0.04);
+  const { night, burgundy, skyward, dark, albedo, glow } = paintAtNight(vertexColor());
+  const env = streetReflection(reflected);
+  const material = new MeshPhysicalNodeMaterial();
+  const nodes: MaterialNodes = {
+    // Burgundy pigment drinks blue.
+    color: albedo,
+    emissive: env
+      .mul(fresnel)
+      .mul(mix(float(1), fresnel.mul(4).clamp(0, 1), night))
+      .mul(0.85)
+      .add(glow)
+      .add(env.mul(dark.mul(0.08))),
+    roughness: float(0.36),
+    metalness: float(0),
+  };
+  material.colorNode = nodes.color;
+  material.emissiveNode = nodes.emissive;
+  material.roughnessNode = nodes.roughness;
+  material.metalnessNode = nodes.metalness;
+  // Red flake under the coat: the broad base lobe is tinted, only the coat's is neutral.
+  material.specularColorNode = mix(
+    vec3(1, 1, 1),
+    mix(vec3(1, 0.3, 0.25), vec3(0.6, 0.08, 0.04), night),
+    burgundy,
+  );
+  // The grazing edge of the base lobe stays white whatever its colour; dimmed at night.
+  // Other paints: the blue sky and rim light glint off large skyward curves at night;
+  // kept to a soft sheen there.
+  const sheen = float(1).sub(skyward.mul(night).mul(float(1).sub(burgundy)).mul(0.8));
+  material.specularIntensityNode = mix(float(1), float(0.25), night).mul(sheen);
+  material.clearcoatNode = mix(float(0.75), float(0.08), night).mul(sheen);
+  material.clearcoatRoughnessNode = mix(float(0.1), float(0.04), night);
+  return { material, nodes };
+}
+
+function glassReflection(): Vec3Node {
+  const { reflected, fresnel } = carReflection(0.2, 0.1);
+  return streetReflection(reflected, true)
+    .mul(fresnel)
+    .mul(vec3(1.1, 1.3, 1.65));
+}
+
+function carGlass(): AssetMaterial {
+  return standard({
+    color: vec3(0.004, 0.006, 0.012),
+    emissive: glassReflection(),
+    roughness: float(0.3),
+    metalness: float(0),
+  });
+}
+
+function chrome(): AssetMaterial {
+  return standard({
+    color: vertexColor().mul(0.6),
+    // Brighter at night than the dimmed reflection alone, so trim and wheels still catch light.
+    emissive: streetReflection(carReflection(0.3, 1).reflected)
+      .mul(vertexColor())
+      .mul(mix(float(1.3), float(3.2), nightAmount())),
+    roughness: float(0.12),
+    metalness: float(1),
+  });
+}
+
+/** Matte, clean black: no stains or grime. */
+function tyre(): AssetMaterial {
+  return standard({
+    color: vertexColor().mul(0.7),
+    emissive: vec3(0, 0, 0),
+    roughness: float(0.95),
+    metalness: float(0),
+  });
+}
+
+/**
+ * Makes one of each material. Share them across every asset on screen.
+ * `automotive` swaps paint, metal, glass and rubber for the car finishes.
+ */
+export function createMaterials(options?: {
+  automotive?: boolean;
+}): Record<MaterialName, AssetMaterial> {
+  const car = options?.automotive === true;
   return {
     facade: facade(),
     roof: roof(),
     paving: paving(),
     stone: surface(0.85, 0, 1, WALL_ALBEDO),
-    metal: surface(0.45, 0.7),
-    paint: surface(0.35, 0.25, 1),
-    rubber: surface(0.9, 0),
-    glass: surface(0.05, 0.5),
+    metal: car ? chrome() : surface(0.45, 0.7),
+    paint: car ? carPaint() : surface(0.35, 0.25, 1),
+    rubber: car ? tyre() : surface(0.9, 0),
+    glass: car ? carGlass() : surface(0.05, 0.5),
     clear: clear(),
     glow: glow(),
     sign: sign(),

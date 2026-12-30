@@ -90,8 +90,8 @@ const WALL_GAIN = 7;
 const WALL_REACH = 7;
 /** Headlights sit low: their light climbs a wall only a few metres. */
 const CAR_WALL_REACH = 3.5;
-/** Car light on cars and buses, which are dark paint and need more of it to show. */
-const VEHICLE_GAIN = 6;
+/** Car light on cars and buses: enough to show on dark paint without blowing out light paint and chrome. */
+const VEHICLE_GAIN = 2;
 
 /** Bare ground between lots: dark earth and paving, damp. */
 export function groundMaterial(

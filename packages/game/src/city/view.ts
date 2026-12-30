@@ -1,4 +1,4 @@
-import { createMaterials } from '@neon-transit/assets';
+import { carReflectionLevel, createMaterials } from '@neon-transit/assets';
 import {
   NIGHT_AVENUE_APPROACHES,
   NIGHT_AVENUE_PLAZAS,
@@ -280,6 +280,7 @@ export class CityView {
     for (const light of this.nightLights) {
       light.visible = !on;
     }
+    carReflectionLevel.value = on ? 1 : 0.3;
     this.glow.setDay(on);
     this.current?.built.setDay(on);
     this.elevated?.setDay(on);

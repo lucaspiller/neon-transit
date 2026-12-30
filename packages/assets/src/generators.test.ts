@@ -4,6 +4,7 @@ import { triangleCount } from './kit/build.ts';
 import type { AssetGenerator } from './registry.ts';
 import { detailsOf, GENERATORS } from './registry.ts';
 import { boundsOf, hashBuild } from './summary.ts';
+import { solidTube } from './generators/vehicle-tube.ts';
 
 function height(build: AssetBuild): number {
   return boundsOf(build).max[2];
@@ -29,6 +30,97 @@ const BUDGET: Record<string, number> = {
   'car-high': 1500,
   'car-low': 60,
   'car-lowest': 40,
+  recovery: 450,
+  'recovery-ultra': 4001,
+  'recovery-high': 1000,
+  'recovery-low': 100,
+  'recovery-lowest': 55,
+  refuse: 450,
+  'refuse-ultra': 4001,
+  'refuse-high': 1000,
+  'refuse-low': 100,
+  'refuse-lowest': 55,
+  ambulance: 250,
+  'ambulance-ultra': 2501,
+  'ambulance-high': 550,
+  'ambulance-low': 65,
+  'ambulance-lowest': 41,
+  kroner: 240,
+  'kroner-ultra': 2001,
+  'kroner-high': 500,
+  'kroner-low': 60,
+  'kroner-lowest': 40,
+  policeCar: 240,
+  'policeCar-ultra': 2001,
+  'policeCar-high': 500,
+  'policeCar-low': 60,
+  'policeCar-lowest': 40,
+  cementMixer: 450,
+  'cementMixer-ultra': 4001,
+  'cementMixer-high': 1000,
+  'cementMixer-low': 100,
+  'cementMixer-lowest': 60,
+  reeferTruck: 450,
+  'reeferTruck-ultra': 4001,
+  'reeferTruck-high': 1000,
+  'reeferTruck-low': 100,
+  'reeferTruck-lowest': 60,
+  utilityVan: 250,
+  'utilityVan-ultra': 2501,
+  'utilityVan-high': 550,
+  'utilityVan-low': 65,
+  'utilityVan-lowest': 41,
+  parcelVan: 250,
+  'parcelVan-ultra': 2501,
+  'parcelVan-high': 550,
+  'parcelVan-low': 65,
+  'parcelVan-lowest': 41,
+  fireEngine: 450,
+  'fireEngine-ultra': 4001,
+  'fireEngine-high': 1000,
+  'fireEngine-low': 100,
+  'fireEngine-lowest': 55,
+  articulatedLorry: 550,
+  'articulatedLorry-ultra': 5001,
+  'articulatedLorry-high': 1200,
+  'articulatedLorry-low': 120,
+  'articulatedLorry-lowest': 65,
+  // The bare rigid 6x4; TRUCK_LAYOUT_BUDGET has the layouts that need more.
+  truck: 240,
+  'truck-ultra': 2501,
+  'truck-high': 500,
+  'truck-low': 60,
+  'truck-lowest': 40,
+  brandBoard: 2700,
+  'brandBoard-ultra': 3100,
+  'brandBoard-standard': 1500,
+  'brandBoard-low': 800,
+  'brandBoard-lowest': 700,
+  'kroner-taxi': 240,
+  'kroner-taxi-ultra': 2001,
+  'kroner-taxi-high': 500,
+  'kroner-taxi-low': 60,
+  'kroner-taxi-lowest': 40,
+  vektorVan: 240,
+  'vektorVan-ultra': 2001,
+  'vektorVan-high': 500,
+  'vektorVan-low': 60,
+  'vektorVan-lowest': 40,
+  sfera: 240,
+  'sfera-ultra': 2001,
+  'sfera-high': 500,
+  'sfera-low': 60,
+  'sfera-lowest': 40,
+  vektor: 240,
+  'vektor-ultra': 2001,
+  'vektor-high': 500,
+  'vektor-low': 60,
+  'vektor-lowest': 40,
+  nordwerk: 240,
+  'nordwerk-ultra': 2001,
+  'nordwerk-high': 500,
+  'nordwerk-low': 60,
+  'nordwerk-lowest': 40,
   // The city's far buildings: the main masses only.
   'tenement-lowest': 100,
   'midrise-lowest': 150,
@@ -54,6 +146,26 @@ const HEIGHT: Record<string, [number, number]> = {
   bus: [3, 3.6],
   tram: [3.4, 4],
   car: [1.3, 2.1],
+  kroner: [1.1, 2.1],
+  vektor: [1.1, 2.1],
+  nordwerk: [1.1, 2.1],
+  sfera: [1.1, 2.1],
+  // About 1.97 m; the ultra ladder rack reaches 2.07.
+  vektorVan: [1.1, 2.1],
+  'kroner-taxi': [1.1, 2.1],
+  // The light bar takes it to 2.0 m.
+  policeCar: [1.1, 2.1],
+  cementMixer: [3, 4.5],
+  articulatedLorry: [3, 4.5],
+  fireEngine: [2.5, 4],
+  utilityVan: [1.5, 2.5],
+  parcelVan: [2.5, 3.2],
+  reeferTruck: [3, 4.5],
+  truck: [2.5, 3.5],
+  brandBoard: [28, 29],
+  recovery: [2.7, 4.4],
+  refuse: [3, 3.7],
+  ambulance: [2.5, 3.1],
   stop: [2.5, 3.5],
   lamp: [4, 12],
   // A park's trees, the registry's sample setting.
@@ -80,7 +192,10 @@ describe.each(LEVELS)('%s', (name, generate, generator: AssetGenerator) => {
   test('same seed, same asset; different seeds differ', () => {
     const hashes = SEEDS.map((seed) => hashBuild(generate(seed)));
     expect(SEEDS.map((seed) => hashBuild(generate(seed)))).toEqual(hashes);
-    expect(new Set(hashes).size).toBeGreaterThan(SEEDS.length * 0.9);
+    // A review sheet: the seed only picks the two brands on its billboard and fascia.
+    if (generator.name !== 'brandBoard') {
+      expect(new Set(hashes).size).toBeGreaterThan(SEEDS.length * 0.9);
+    }
   });
 
   test('stays within its triangle budget and height range', () => {
@@ -101,6 +216,108 @@ describe.each(LEVELS)('%s', (name, generate, generator: AssetGenerator) => {
       }
     }
   });
+});
+
+test('vehicle tube triangles face their outward normals', () => {
+  const mesh = solidTube(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [2, 0.3, 0],
+    ],
+    0.1,
+    { color: [1, 1, 1] },
+    8,
+  );
+  for (let i = 0; i < mesh.positions.length; i += 9) {
+    const [ax = 0, ay = 0, az = 0, bx = 0, by = 0, bz = 0, cx = 0, cy = 0, cz = 0] =
+      mesh.positions.slice(i, i + 9);
+    const ux = bx - ax,
+      uy = by - ay,
+      uz = bz - az;
+    const vx = cx - ax,
+      vy = cy - ay,
+      vz = cz - az;
+    const dot =
+      (uy * vz - uz * vy) * (mesh.normals[i] ?? 0) +
+      (uz * vx - ux * vz) * (mesh.normals[i + 1] ?? 0) +
+      (ux * vy - uy * vx) * (mesh.normals[i + 2] ?? 0);
+    expect(dot).toBeGreaterThan(0);
+  }
+});
+
+const ULTRA = GENERATORS.filter((g) => g.details?.includes('ultra') === true);
+
+/** Triangles whose normals aren't unit length or point against their winding. */
+function badNormals(build: AssetBuild): string[] {
+  const bad: string[] = [];
+  for (const [material, mesh] of build.parts) {
+    const p = mesh.positions;
+    const n = mesh.normals;
+    for (let i = 0; i < p.length; i += 9) {
+      const at = (k: number): number => p[i + k] ?? NaN;
+      const ux = at(3) - at(0),
+        uy = at(4) - at(1),
+        uz = at(5) - at(2);
+      const vx = at(6) - at(0),
+        vy = at(7) - at(1),
+        vz = at(8) - at(2);
+      const fx = uy * vz - uz * vy,
+        fy = uz * vx - ux * vz,
+        fz = ux * vy - uy * vx;
+      // Slivers under about a square millimetre have no reliable winding.
+      const face = Math.hypot(fx, fy, fz) > 2e-6;
+      for (let v = 0; v < 9; v += 3) {
+        const [x = NaN, y = NaN, z = NaN] = n.slice(i + v, i + v + 3);
+        const unit = Math.abs(Math.hypot(x, y, z) - 1) < 1e-3;
+        if (!unit || (face && fx * x + fy * y + fz * z <= 0)) {
+          bad.push(`${material} triangle ${String(i / 9)}`);
+          break;
+        }
+      }
+    }
+  }
+  return bad.slice(0, 10);
+}
+
+test.each(ULTRA)('$name ultra normals are unit length and agree with face winding', (g) => {
+  expect(badNormals(g.generate(1, { detail: 'ultra' }))).toEqual([]);
+});
+
+/** The truck layouts' budgets where they differ from the bare rigid 6x4's: the third axle costs. */
+const TRUCK_LAYOUT_BUDGET: Record<string, number> = {
+  'rigid8x4-ultra': 2801,
+  'tractor6x2-ultra': 2801,
+  'tractor6x2-standard': 300,
+  'rigid8x4-standard': 260,
+  'rigid8x4-low': 65,
+  'tractor4x2-low': 65,
+  'tractor6x2-low': 80,
+};
+const TRUCK = GENERATORS.find((g) => g.name === 'truck');
+
+test.each(TRUCK?.variants ?? [])('truck %s holds up at every level', (variant) => {
+  const truck = TRUCK;
+  if (truck === undefined) {
+    throw new Error('no truck generator');
+  }
+  const [low, high] = HEIGHT['truck'] ?? [0, 0];
+  for (const detail of detailsOf(truck)) {
+    const budget =
+      TRUCK_LAYOUT_BUDGET[`${variant}-${String(detail)}`] ??
+      BUDGET[detail === truck.detail ? 'truck' : `truck-${String(detail)}`] ??
+      0;
+    const builds = SEEDS.map((seed) =>
+      truck.generate(seed, detail === undefined ? { variant } : { variant, detail }),
+    );
+    expect(new Set(builds.map(hashBuild)).size).toBeGreaterThan(SEEDS.length * 0.9);
+    for (const build of builds) {
+      expect(triangleCount(build), `${variant} ${String(detail)}`).toBeLessThan(budget);
+      expect(height(build)).toBeGreaterThan(low);
+      expect(height(build)).toBeLessThan(high);
+    }
+  }
+  expect(badNormals(truck.generate(1, { variant, detail: 'ultra' }))).toEqual([]);
 });
 
 test('detail levels take over further and further away', () => {

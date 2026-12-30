@@ -55,6 +55,8 @@ import {
  */
 
 export const VehicleKind = { car: 0, bus: 1, tram: 2 } as const;
+/** Who goes first at a junction, by VehicleKind: trams, then buses, then cars. */
+const PRIORITY: readonly number[] = [0, 1, 2];
 const NO_BODY: Body = { front: 0, back: 0 };
 
 /** What held a vehicle back (Traffic.outHeld). */
@@ -1564,11 +1566,11 @@ export class Traffic {
     if (inside) {
       return true;
     }
-    // Who goes first: trams, then the priority road, then whoever has the other on their left.
-    const tramMe = (this.kind[s] ?? 0) === VehicleKind.tram;
-    const tramThem = (this.kind[t] ?? 0) === VehicleKind.tram;
-    if (tramMe !== tramThem) {
-      return tramThem;
+    // Who goes first: trams, then buses, then the priority road, then whoever has the other on their left.
+    const kindMe = this.kind[s] ?? VehicleKind.car;
+    const kindThem = this.kind[t] ?? VehicleKind.car;
+    if (kindMe !== kindThem) {
+      return (PRIORITY[kindThem] ?? 0) > (PRIORITY[kindMe] ?? 0);
     }
     const me = lanes.standing[d] ?? 0;
     const them = lanes.standing[a] ?? 0;

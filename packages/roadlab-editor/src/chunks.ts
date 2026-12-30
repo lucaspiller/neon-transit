@@ -132,6 +132,58 @@ class Hash {
   }
 }
 
+// A layout's node surfaces by key and its level crossings by road, and a network's tram lanes and
+// links by road, found once for all the chunks a build signs.
+interface Index {
+  junctions: Map<string, Layout['junctions'][number]>;
+  bends: Map<string, Layout['bends'][number]>;
+  transitions: Map<string, Layout['transitions'][number]>;
+  crossings: Map<number, Point[]>;
+}
+const indexes = new WeakMap<Layout, Index>();
+function indexFor(l: Layout): Index {
+  let found = indexes.get(l);
+  if (found !== undefined) return found;
+  const byNode = <T extends { node: number }>(list: readonly T[]): Map<string, T> =>
+    new Map(list.map((surface) => [nodeKey(surface.node), surface]));
+  const crossings = new Map<number, Point[]>();
+  for (const crossing of l.crossings) {
+    const list = crossings.get(crossing.road);
+    if (list === undefined) crossings.set(crossing.road, [crossing.p]);
+    else list.push(crossing.p);
+  }
+  found = {
+    junctions: byNode(l.junctions),
+    bends: byNode(l.bends),
+    transitions: byNode(l.transitions),
+    crossings,
+  };
+  indexes.set(l, found);
+  return found;
+}
+interface Trams {
+  lanes: Map<number, number[]>;
+  links: Map<number, Network['tramLinks'][number][]>;
+}
+const trams = new WeakMap<Network, Trams>();
+function tramsFor(g: Network): Trams {
+  let found = trams.get(g);
+  if (found !== undefined) return found;
+  found = { lanes: new Map(), links: new Map() };
+  for (const lane of g.tramLanes) {
+    const list = found.lanes.get(lane.road);
+    if (list === undefined) found.lanes.set(lane.road, [lane.lane]);
+    else list.push(lane.lane);
+  }
+  for (const link of g.tramLinks) {
+    const list = found.links.get(link.a.road);
+    if (list === undefined) found.links.set(link.a.road, [link]);
+    else list.push(link);
+  }
+  trams.set(g, found);
+  return found;
+}
+
 // Everything that shapes a chunk's meshes: its surfaces' outlines, lanes and paint, their heights,
 // layers and track, but not road or node numbers, which an edit elsewhere can change.
 function signature(g: Network, l: Layout, chunk: Chunk, only: (key: string) => boolean): string {
@@ -145,11 +197,8 @@ function signature(g: Network, l: Layout, chunk: Chunk, only: (key: string) => b
     }
     return found;
   };
-  const byNode = <T extends { node: number }>(list: readonly T[]): Map<string, T> =>
-    new Map(list.map((surface) => [nodeKey(surface.node), surface]));
-  const junctions = byNode(l.junctions);
-  const bends = byNode(l.bends);
-  const transitions = byNode(l.transitions);
+  const { junctions, bends, transitions, crossings } = indexFor(l);
+  const { lanes: tramLanes, links: tramLinks } = tramsFor(g);
   const points = (list: readonly Point[]): void => {
     hash.add(list.length);
     for (const { x, y } of list) {
@@ -194,12 +243,9 @@ function signature(g: Network, l: Layout, chunk: Chunk, only: (key: string) => b
     if (road === undefined) continue;
     const info = g.roads[road];
     if (info !== undefined) hash.text(info.type);
-    for (const lane of g.tramLanes) if (lane.road === road) hash.add(lane.lane);
-    for (const crossing of l.crossings) {
-      if (crossing.road === road) points([crossing.p]);
-    }
-    for (const link of g.tramLinks) {
-      if (link.a.road !== road) continue;
+    for (const lane of tramLanes.get(road) ?? []) hash.add(lane);
+    for (const p of crossings.get(road) ?? []) points([p]);
+    for (const link of tramLinks.get(road) ?? []) {
       const connection = l.trackConnections.get(link);
       if (connection !== undefined) rows(connection.rows);
     }

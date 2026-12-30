@@ -1187,9 +1187,9 @@ async function load(text: string): Promise<number> {
   return loaded.tick;
 }
 
-/** Generates the seed's city in the worker and shows it. */
-async function generate(seed: number): Promise<number> {
-  const generated = await call('generate', { seed });
+/** Generates the seed's city (or builds a test map) in the worker and shows it. */
+async function generate(seed: number, map?: string, population?: number): Promise<number> {
+  const generated = await call('generate', { seed, map, population });
   show(generated.city, generated.generateMs);
   return generated.tick;
 }
@@ -1198,7 +1198,7 @@ async function generate(seed: number): Promise<number> {
 
 interface UrlOptions {
   /** A save name, or a seed to generate when there's no save. */
-  source: { save: string } | { seed: number };
+  source: { save: string } | { seed: number; map?: string; population?: number };
   target: (saveTick: number) => number;
   speed: number;
   overlay: MapOverlay | undefined;
@@ -1255,6 +1255,19 @@ function urlOptions(): UrlOptions {
     }
     source = { seed };
   }
+  // A small hand-built map for watching traffic (TEST_MAPS in the sim).
+  const mapParam = params.get('map');
+  if (mapParam !== null) {
+    const populationParam = params.get('population');
+    const population = populationParam === null ? undefined : Number(populationParam);
+    if (population !== undefined && !(Number.isInteger(population) && population >= 0)) {
+      throw new Error(`population=${String(populationParam)} must be a whole number`);
+    }
+    source =
+      population === undefined
+        ? { seed: 1, map: mapParam }
+        : { seed: 1, map: mapParam, population };
+  }
   const viewParam = params.get('view');
   let focus: UrlOptions['focus'];
   if (viewParam !== null) {
@@ -1291,7 +1304,7 @@ async function start(): Promise<void> {
   focus = options.focus;
   let saveTick: number;
   if ('seed' in options.source) {
-    saveTick = await generate(options.source.seed);
+    saveTick = await generate(options.source.seed, options.source.map, options.source.population);
   } else {
     const { save } = options.source;
     const response = await fetch(`/saves/${encodeURIComponent(save)}`);

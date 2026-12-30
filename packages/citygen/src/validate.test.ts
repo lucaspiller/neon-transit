@@ -178,7 +178,7 @@ describe('validateCity', () => {
     expect(checks(island, 'connected')).toEqual([
       'connected: street graph: 2 nodes cut off from the main 4',
     ]);
-    const stairs: Spec = { ...island, edges: [...island.edges, [0, 5, 0, StreetFlag.stairs]] };
+    const stairs: Spec = { ...island, edges: [...island.edges, [0, 5, 0, StreetFlag.path]] };
     expect(checks(stairs, 'connected')).toEqual([
       'connected: graph without stairs: 2 nodes cut off from the main 4',
     ]);

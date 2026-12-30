@@ -1,5 +1,6 @@
 import type { City, StreetKind } from '@neon-transit/core';
-import { cityRoads, PAVEMENT_CENTRE, surfaceAt } from '@neon-transit/core';
+import { cityRoads, PAVEMENT_CENTRE, StreetFlag, surfaceAt } from '@neon-transit/core';
+import { pathWidth } from '@neon-transit/roadlab/network.ts';
 import { end as zebraEnd, zebras } from '@neon-transit/roadlab/zebras.ts';
 import type { StreetLanes } from './lanes.ts';
 import { NO_ZEBRA_TIME, ZEBRA_TIME } from './tuning.ts';
@@ -100,11 +101,107 @@ export class Walkways {
       rounds[node] = junction.kerbs.map((kerb) => thin(kerb).map(out));
     }
     for (let e = 0; e < m; e++) {
+      if (this.isPath(e)) continue;
       const a = from[e] ?? 0;
       const b = to[e] ?? 0;
       if (ordered[a] === 0) required(ring[a]).push(2 * e);
       if (ordered[b] === 0 && b !== a) required(ring[b]).push(2 * e + 1);
     }
+    // Elsewhere clockwise, as Road Lab orders a junction's arms: corner i is right of arm i.
+    for (let v = 0; v < n; v++) {
+      if (ordered[v] === 0) required(ring[v]).sort((p, q) => this.angle(q) - this.angle(p));
+    }
+
+    this.ringZ = new Float64Array(2 * m);
+    for (let e = 0; e < m; e++) {
+      const length = lanes.roadLength[e] ?? 0;
+      for (const atStart of [true, false]) {
+        const zebra = byEnd.get(zebraEnd(e, atStart));
+        const s = zebra?.s ?? (atStart ? lanes.streetStart[e] : lanes.streetEnd[e]) ?? 0;
+        this.ringZ[atStart ? 2 * e : 2 * e + 1] = atStart ? s : length - s;
+      }
+    }
+
+    // Round a bend: along its curve, a pavement out either side; corner i
+    // starts on arm i's right, so takes the side that starts nearer there.
+    for (const bend of layout.bends) {
+      const v = bend.node;
+      const arms = required(ring[v]);
+      if (arms.length !== 2) continue;
+      const rows = thinRows(bend.rows);
+      const wide = Math.max(...arms.map((d) => this.pavement(d >> 1)));
+      const sides = [1, -1].map((k) =>
+        rows.map((r) => ({
+          // Right of the way along is (-dir.y, dir.x) with Road Lab's y south.
+          x: r.p.x - r.dir.y * wide * k,
+          y: -(r.p.y + r.dir.x * wide * k),
+        })),
+      );
+      rounds[v] = arms.map((d) => {
+        const start = this.placeAt(d, 1);
+        const near = (way: { x: number; y: number }[]): number =>
+          Math.min(
+            Math.hypot((way[0]?.x ?? 0) - start.x, (way[0]?.y ?? 0) - start.y),
+            Math.hypot((way.at(-1)?.x ?? 0) - start.x, (way.at(-1)?.y ?? 0) - start.y),
+          );
+        return near(required(sides[0])) <= near(required(sides[1]))
+          ? required(sides[0])
+          : required(sides[1]);
+      });
+    }
+
+    // A path stops on the pavement of a corner: it goes into the ring there, and splits the
+    // corner's way round where it meets it.
+    for (let e = 0; e < m; e++) {
+      if (!this.isPath(e)) continue;
+      for (const d of [2 * e, 2 * e + 1]) {
+        const v = ((d & 1) === 0 ? from[e] : to[e]) ?? 0;
+        if ((d & 1) === 1 && v === from[e]) continue;
+        const arms = required(ring[v]);
+        const k = arms.length;
+        const angle = this.angle(d);
+        // Clockwise turn from one way out to another, in (0, 2π].
+        const cw = (p: number, q: number): number => tau - ((((q - p) % tau) + tau) % tau || tau);
+        let i = 0;
+        while (
+          i < k &&
+          cw(this.angle(required(arms[i])), angle) >=
+            cw(this.angle(required(arms[i])), this.angle(required(arms[(i + 1) % k])))
+        ) {
+          i++;
+        }
+        if (k === 0 || i === k) {
+          arms.push(d);
+          continue;
+        }
+        arms.splice(i + 1, 0, d);
+        const way = rounds[v]?.[i];
+        if (way === undefined) continue;
+        const mouth = this.placeAt(d, 0);
+        let cut = 0;
+        way.forEach((p, j) => {
+          const best = required(way[cut]);
+          if (
+            Math.hypot(p.x - mouth.x, p.y - mouth.y) <
+            Math.hypot(best.x - mouth.x, best.y - mouth.y)
+          ) {
+            cut = j;
+          }
+        });
+        const one = way.slice(0, cut + 1);
+        const two = way.slice(cut);
+        // The first half runs from arm i: the one with an end nearer where arm i is crossed.
+        const start = this.placeAt(required(arms[i]), 1);
+        const gap = (p: { x: number; y: number } | undefined): number =>
+          p === undefined ? Infinity : Math.hypot(p.x - start.x, p.y - start.y);
+        const halves = gap(one[0]) <= gap(two.at(-1)) ? [one, two] : [two, one];
+        required(rounds[v]).splice(i, 1, ...halves);
+        const apexes = halves.map((half) => half[half.length >> 1]);
+        if (corners[v]?.[i] !== undefined) required(corners[v]).splice(i, 1, ...apexes);
+        else corners[v]?.splice(i, 0, undefined);
+      }
+    }
+
     this.armStart = new Int32Array(n + 1);
     for (let v = 0; v < n; v++) {
       this.armStart[v + 1] = (this.armStart[v] ?? 0) + required(ring[v]).length;
@@ -125,43 +222,6 @@ export class Walkways {
       });
     }
 
-    this.ringZ = new Float64Array(2 * m);
-    for (let e = 0; e < m; e++) {
-      const length = lanes.roadLength[e] ?? 0;
-      for (const atStart of [true, false]) {
-        const zebra = byEnd.get(zebraEnd(e, atStart));
-        const s = zebra?.s ?? (atStart ? lanes.streetStart[e] : lanes.streetEnd[e]) ?? 0;
-        this.ringZ[atStart ? 2 * e : 2 * e + 1] = atStart ? s : length - s;
-      }
-    }
-
-    // Round a bend: along its curve, a pavement out either side; corner i
-    // starts on arm i's right, so takes the side that starts nearer there.
-    for (const bend of layout.bends) {
-      const v = bend.node;
-      const base = this.armStart[v] ?? 0;
-      if ((this.armStart[v + 1] ?? 0) - base !== 2) continue;
-      const rows = thinRows(bend.rows);
-      const wide = Math.max(...[0, 1].map((i) => this.pavement((this.arms[base + i] ?? 0) >> 1)));
-      const sides = [1, -1].map((k) =>
-        rows.map((r) => ({
-          // Right of the way along is (-dir.y, dir.x) with Road Lab's y south.
-          x: r.p.x - r.dir.y * wide * k,
-          y: -(r.p.y + r.dir.x * wide * k),
-        })),
-      );
-      rounds[v] = [0, 1].map((i) => {
-        const start = this.placeAt(this.arms[base + i] ?? 0, 1);
-        const near = (way: { x: number; y: number }[]): number =>
-          Math.min(
-            Math.hypot((way[0]?.x ?? 0) - start.x, (way[0]?.y ?? 0) - start.y),
-            Math.hypot((way.at(-1)?.x ?? 0) - start.x, (way.at(-1)?.y ?? 0) - start.y),
-          );
-        return near(required(sides[0])) <= near(required(sides[1]))
-          ? required(sides[0])
-          : required(sides[1]);
-      });
-    }
     this.roundStart = new Int32Array(total + 1);
     const rx: number[] = [];
     const ry: number[] = [];
@@ -179,6 +239,13 @@ export class Walkways {
     this.roundY = Float64Array.from(ry);
 
     this.crossable = new Uint8Array(total);
+    const streetsAt = (v: number): number => {
+      let count = 0;
+      for (let i = this.armStart[v] ?? 0; i < (this.armStart[v + 1] ?? 0); i++) {
+        if (!this.isPath((this.arms[i] ?? 0) >> 1)) count++;
+      }
+      return count;
+    };
     this.armIndex = new Int32Array(2 * m).fill(-1);
     this.turnStart = new Int32Array(n + 1);
     for (let v = 0; v < n; v++) {
@@ -190,7 +257,8 @@ export class Walkways {
         const zebra = byEnd.get(zebraEnd(d >> 1, (d & 1) === 0));
         // A zebra on this arm at this node (a mid-block one sits at its own node).
         const here = zebra?.node === v;
-        this.crossable[base + i] = here || count === 1 ? 1 : 0;
+        // Over a path, or round a street's dead end (paths aside), walkers just go.
+        this.crossable[base + i] = here || this.isPath(d >> 1) || streetsAt(v) === 1 ? 1 : 0;
       }
       this.turnStart[v + 1] = (this.turnStart[v] ?? 0) + 4 * count * count;
     }
@@ -233,7 +301,11 @@ export class Walkways {
     const from = side > 0 ? at : (at - 1 + count) % count;
     const to = goalSide > 0 ? goal : (goal - 1 + count) % count;
     const price = (i: number): number =>
-      this.crossable[base + i] === 1 ? ZEBRA_TIME : NO_ZEBRA_TIME;
+      this.isPath((this.arms[base + i] ?? 0) >> 1)
+        ? 0
+        : this.crossable[base + i] === 1
+          ? ZEBRA_TIME
+          : NO_ZEBRA_TIME;
     let ahead = 0;
     for (let k = 0; k < (to - from + count) % count; k++) {
       ahead += price((from + k + 1) % count);
@@ -390,11 +462,28 @@ export class Walkways {
     out.cross.push(-1);
   }
 
+  /** Metres from the centre line out to where walkers go: on a path, either half of it. */
   private pavement(e: number): number {
-    return PAVEMENT_CENTRE[(this.city.edges.kind[e] ?? 0) as StreetKind];
+    return this.isPath(e)
+      ? pathWidth / 4
+      : PAVEMENT_CENTRE[(this.city.edges.kind[e] ?? 0) as StreetKind];
+  }
+
+  private isPath(e: number): boolean {
+    return ((this.city.edges.flags[e] ?? 0) & StreetFlag.path) !== 0;
+  }
+
+  /** The way directed edge d leaves its tail node, radians anticlockwise from east. */
+  private angle(d: number): number {
+    const { from, to } = this.city.edges;
+    const { x, y } = this.city.nodes;
+    const e = d >> 1;
+    const [a, b] = (d & 1) === 0 ? [from[e] ?? 0, to[e] ?? 0] : [to[e] ?? 0, from[e] ?? 0];
+    return Math.atan2((y[b] ?? 0) - (y[a] ?? 0), (x[b] ?? 0) - (x[a] ?? 0));
   }
 }
 
+const tau = 2 * Math.PI;
 /** Metres from a kerb to the middle of the pavement behind it. */
 const KERB_TO_PAVEMENT = 0.9;
 /** Metres apart the points of a way round a corner are kept, at least. */

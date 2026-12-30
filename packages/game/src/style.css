@@ -131,6 +131,16 @@ body {
   text-shadow: 0 0 8px rgb(255 43 214 / 70%);
 }
 
+#hud #pages a {
+  color: #19e6ff;
+  text-decoration: none;
+  font-size: 0.9em;
+}
+
+#hud #pages a:hover {
+  text-decoration: underline;
+}
+
 #hud #clock-row {
   align-items: baseline;
   gap: 8px;

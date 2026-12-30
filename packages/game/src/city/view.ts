@@ -400,7 +400,7 @@ export class CityView {
   frame(now: number, dt: number): void {
     this.controls.update(dt);
     this.current?.agents.update(now, this.eye());
-    this.current?.transit.update(now);
+    this.current?.transit.update(now, this.eye());
     this.render();
     this.numbers.update(this.camera, this.width, this.height);
   }

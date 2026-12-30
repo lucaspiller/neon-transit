@@ -341,7 +341,7 @@ function lotUseTable(city: City): DataTexture {
 }
 
 /**
- * A flat ribbon over every street but stairs, narrower than the road and a
+ * A flat ribbon over every street but paths, narrower than the road and a
  * little above it, along Road Lab's centre line node to node and at its
  * heights. `edges` gets (edge, vertex count) pairs in vertex order, for
  * recolouring.
@@ -352,7 +352,7 @@ function buildRibbons(city: City, edges: number[]): BufferGeometry {
   const { network, layout } = cityRoads(city);
   for (let e = 0; e < city.edges.from.length; e++) {
     const rows = layout.samples[e] ?? [];
-    if (((city.edges.flags[e] ?? 0) & StreetFlag.stairs) !== 0 || rows.length < 2) {
+    if (((city.edges.flags[e] ?? 0) & StreetFlag.path) !== 0 || rows.length < 2) {
       continue;
     }
     const w = types[ROAD_TYPE[(city.edges.kind[e] ?? 0) as StreetKind]].half * 0.7;

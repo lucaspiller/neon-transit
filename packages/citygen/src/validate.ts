@@ -211,7 +211,7 @@ function checkReferences(city: City, report: Report): void {
       bad(`node ${String(n)} at (${fmt(x)}, ${fmt(y)}) is outside the city`, x, y);
     }
   }
-  const knownFlags = StreetFlag.bridge | StreetFlag.stairs | StreetFlag.narrow;
+  const knownFlags = StreetFlag.bridge | StreetFlag.path | StreetFlag.narrow;
   for (let e = 0; e < edges.from.length; e++) {
     const a = edges.from[e] ?? -1;
     const b = edges.to[e] ?? -1;
@@ -423,7 +423,7 @@ function components(
   const sets = new UnionFind(nodeCount);
   const used = new Uint8Array(nodeCount);
   for (let e = 0; e < from.length; e++) {
-    if (!stairs && ((flags[e] ?? 0) & StreetFlag.stairs) !== 0) {
+    if (!stairs && ((flags[e] ?? 0) & StreetFlag.path) !== 0) {
       continue;
     }
     const a = from[e] ?? 0;

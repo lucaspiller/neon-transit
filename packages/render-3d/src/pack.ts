@@ -89,14 +89,22 @@ export class MeshBatch {
   }
 }
 
+/**
+ * A tile mesh's key: its material, or `front:` and its material for the
+ * frontages (paths and gardens), which draw in a set of their own that
+ * stays solid when the buildings go see-through.
+ */
+export type TileMesh = MaterialName | `front:${MaterialName}`;
+
 /** Collects whole builds per material, each moved to its place in the city. */
 export class BuildBatch {
-  private readonly batches = new Map<MaterialName, MeshBatch>();
+  private readonly batches = new Map<TileMesh, MeshBatch>();
   readonly lights: LightSpec[] = [];
 
-  add(build: AssetBuild, x: number, y: number, z: number, lot = -1): void {
+  /** `front`: a frontage's build, kept apart (see TileMesh). */
+  add(build: AssetBuild, x: number, y: number, z: number, lot = -1, front = false): void {
     for (const [material, mesh] of build.parts) {
-      this.mesh(material).add(mesh, x, y, z, lot);
+      this.mesh(material, front).add(mesh, x, y, z, lot);
     }
     for (const light of build.lights) {
       const [lx, ly, lz] = light.position;
@@ -104,11 +112,12 @@ export class BuildBatch {
     }
   }
 
-  mesh(material: MaterialName): MeshBatch {
-    let batch = this.batches.get(material);
+  mesh(material: MaterialName, front = false): MeshBatch {
+    const key: TileMesh = front ? `front:${material}` : material;
+    let batch = this.batches.get(key);
     if (batch === undefined) {
       batch = new MeshBatch(material);
-      this.batches.set(material, batch);
+      this.batches.set(key, batch);
     }
     return batch;
   }
@@ -121,11 +130,11 @@ export class BuildBatch {
     return sum;
   }
 
-  pack(): Map<MaterialName, PackedMesh> {
-    const out = new Map<MaterialName, PackedMesh>();
-    for (const [material, batch] of this.batches) {
+  pack(): Map<TileMesh, PackedMesh> {
+    const out = new Map<TileMesh, PackedMesh>();
+    for (const [key, batch] of this.batches) {
       if (batch.vertexCount > 0) {
-        out.set(material, batch.pack());
+        out.set(key, batch.pack());
       }
     }
     return out;

@@ -360,7 +360,7 @@ export function growStep(
     if (grade > MAX_STAIRS_GRADE || len > 70 || kind > StreetKind.street) {
       return undefined;
     }
-    flags = StreetFlag.stairs;
+    flags = StreetFlag.path;
   }
   if (target < 0) {
     target = g.addNode(tx, ty);

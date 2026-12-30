@@ -1,7 +1,7 @@
 import type { Layout } from './geometry.ts';
 import { atDistance, dot, offset, required } from './math.ts';
 import type { Point } from './math.ts';
-import { types, verge } from './network.ts';
+import { carries, types, verge } from './network.ts';
 import type { Network } from './network.ts';
 
 // Pedestrian crossings (zebras, Swedish M10): one across each arm of every junction where 3 or
@@ -65,7 +65,8 @@ export function zebras(graph: Network, layout: Layout): Zebras {
   if (cached !== undefined) return cached;
   const list: Zebra[] = [];
   const byEnd = new Map<number, Zebra>();
-  const walkable = (road: number): boolean => required(graph.roads[road]).type !== 'rail';
+  // Roads walkers cross on zebras: not railways, and not paths, which are all pavement.
+  const crossed = (road: number): boolean => carries(required(graph.roads[road]).type);
   const span = (road: number): { from: number; to: number } => {
     const rows = required(layout.streets[road]).rows;
     return { from: required(rows[0]).s, to: required(rows.at(-1)).s };
@@ -91,12 +92,12 @@ export function zebras(graph: Network, layout: Layout): Zebras {
   // Junction arms.
   const meeting = graph.nodes.map((): number[] => []);
   graph.roads.forEach((road, id) => {
-    if (!walkable(id)) return;
+    if (!crossed(id)) return;
     required(meeting[road.a]).push(id);
     if (road.b !== road.a) required(meeting[road.b]).push(id);
   });
   graph.roads.forEach((road, id) => {
-    if (!walkable(id)) return;
+    if (!crossed(id)) return;
     const street = required(layout.streets[id]);
     const { from, to } = span(id);
     const room = to - from;
@@ -119,7 +120,7 @@ export function zebras(graph: Network, layout: Layout): Zebras {
     }
   });
 
-  // Runs between junctions: chains of roads through nodes where exactly 2 walkable roads meet.
+  // Runs between junctions: chains of roads through nodes where exactly 2 crossed roads meet.
   const through = (node: number): boolean => required(meeting[node]).length === 2;
   const seen = new Set<number>();
   const run = (startNode: number, first: number): void => {
@@ -215,12 +216,12 @@ export function zebras(graph: Network, layout: Layout): Zebras {
   };
   // Runs start at junctions and dead ends; what is left after is loops with no junction at all.
   graph.roads.forEach((road, id) => {
-    if (!walkable(id) || seen.has(id)) return;
+    if (!crossed(id) || seen.has(id)) return;
     if (!through(road.a)) run(road.a, id);
     else if (!through(road.b)) run(road.b, id);
   });
   graph.roads.forEach((road, id) => {
-    if (walkable(id) && !seen.has(id)) run(road.a, id);
+    if (crossed(id) && !seen.has(id)) run(road.a, id);
   });
 
   const result = { list, byEnd };

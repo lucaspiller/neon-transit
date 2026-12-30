@@ -1,0 +1,132 @@
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
+import { describe, expect, test } from 'vitest';
+import type { Citizens } from './citizens.ts';
+import { Phase } from './citizens.ts';
+import type { Crossings } from './crossings.ts';
+import type { Parking } from './parking.ts';
+import { Space } from './parking.ts';
+import { Simulation } from './simulation.ts';
+import { TEST_MAPS, testMapOptions } from './test-maps.ts';
+import { CAR_BODY } from './tuning.ts';
+
+// Ways traffic used to lock up for good, a test each: on the grid test map where it shows there.
+// On it, edge 7 is the 1.5 m stub from junction 9 to node 12: directed 14 goes 9 to 12, 15 comes back.
+
+interface Inside {
+  citizens: Citizens;
+  parking: Parking;
+  crossings: Crossings;
+  traffic: {
+    yieldsTo(
+      s: number,
+      d: number,
+      n: number,
+      t: number,
+      a: number,
+      b: number,
+      inside: boolean,
+    ): boolean;
+  };
+  lookForSpace(c: number, e: number, last: boolean): void;
+  aimForSpace(c: number, e: number): void;
+  wayOn(c: number, e: number): number;
+  freeSpaces(d: number): number;
+}
+
+function grid(): Inside {
+  return new Simulation(TEST_MAPS.grid(), undefined, testMapOptions()) as unknown as Inside;
+}
+
+describe('jams clear', () => {
+  test('a car leaving a stub does not wait for one in the junction going onto that stub', () => {
+    const inside = grid();
+    const t = inside.traffic;
+    // s from the stub (15) into junction 9, turning left onto 27; t in the junction from the west (12), straight on.
+    // Onto the stub, t is nowhere s goes: waiting for it, with t waiting on s to clear the stub, locked both.
+    expect(t.yieldsTo(0, 15, 27, 1, 12, 14, true)).toBe(false);
+    // Into the same street as s, it still is.
+    expect(t.yieldsTo(0, 15, 27, 1, 12, 27, true)).toBe(true);
+  });
+
+  test('a car never makes for a parking goal past the stop line', () => {
+    const inside = grid();
+    const p = inside.parking;
+    const ctz = inside.citizens;
+    const c = 0;
+    let past = 0;
+    for (let i = 0; i < p.state.length; i++) {
+      const e = p.edge[i] ?? 0;
+      const gate = inside.crossings.gate(e, CAR_BODY);
+      if ((p.along[i] ?? 0) + CAR_BODY.front + 4 < gate) continue;
+      past++;
+      // The only space free on its street, the street the car aims for, the car just into it.
+      const saved = p.state.slice();
+      for (let j = p.start[e] ?? 0; j < (p.start[e + 1] ?? 0); j++) p.state[j] = Space.parked;
+      p.state[i] = Space.empty;
+      ctz.aim[c] = e + 1;
+      ctz.along[c] = -20;
+      ctz.speed[c] = 0;
+      ctz.goal[c] = 0;
+      ctz.space[c] = 0;
+      inside.lookForSpace(c, e, true);
+      const goal = ctz.goal.at(c) ?? 0;
+      if (goal !== 0) {
+        expect(goal).toBeLessThanOrEqual(gate);
+        expect(goal).toBeGreaterThanOrEqual((p.along[i] ?? 0) + CAR_BODY.front);
+      }
+      p.state.set(saved);
+    }
+    expect(past).toBeGreaterThan(0);
+  });
+
+  test('a car aiming for the far side of the street it is on finds its way round to it', () => {
+    // Needs real streets: on the grid any way back comes round right. Heading for the street's
+    // end node, half of these drove past it in the wrong direction for good, its way in a U-turn there.
+    const sim = new Simulation(testCity(42), undefined, { population: 100 });
+    const inside = sim as unknown as Inside;
+    const net = sim.network;
+    const ctz = inside.citizens;
+    const p = inside.parking;
+    let tried = 0;
+    let lost = 0;
+    for (let aim = 0; aim < net.carSpeed.length; aim += 7) {
+      const tail = net.tail[aim] ?? 0;
+      if (
+        (net.carSpeed[aim] ?? 0) <= 0 ||
+        (net.carSpeed[aim ^ 1] ?? 0) <= 0 ||
+        p.start[aim] === p.start[aim + 1] ||
+        (sim.zones.nodeZone[tail] ?? -1) < 0
+      ) {
+        continue;
+      }
+      tried++;
+      ctz.aim[0] = aim + 1;
+      let at = aim ^ 1;
+      for (let k = 0; k < 40 && at !== aim && at >= 0; k++) {
+        at = inside.wayOn(0, at);
+      }
+      if (at !== aim) lost++;
+    }
+    expect(tried).toBeGreaterThan(100);
+    expect(lost).toBe(0);
+  });
+
+  test('drivers looking for a space spread over streets with room, not all onto the nearest', () => {
+    const inside = grid();
+    const ctz = inside.citizens;
+    const dest = ctz.dest[0] ?? 0;
+    const aims = new Map<number, number>();
+    for (let c = 0; c < 60; c++) {
+      ctz.phase[c] = Phase.drive;
+      ctz.dest[c] = dest;
+      ctz.aim[c] = 0;
+      inside.aimForSpace(c, 0);
+      const aim = (ctz.aim[c] ?? 0) - 1;
+      aims.set(aim, (aims.get(aim) ?? 0) + 1);
+    }
+    expect(aims.size).toBeGreaterThan(1);
+    for (const [aim, count] of aims) {
+      expect(count).toBeLessThanOrEqual(inside.freeSpaces(aim));
+    }
+  });
+});

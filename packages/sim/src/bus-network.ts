@@ -2615,6 +2615,10 @@ export class BusNetwork {
         this.moneyNow += line.fare;
         this.statsNow.fareIncome += line.fare;
         this.statsNow.boardings++;
+        if (((ctz.flags[c] ?? 0) & CitizenFlag.rode) === 0) {
+          ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.rode;
+          this.statsNow.busTrips++;
+        }
         const books = this.ledger(line.id);
         books.today.boardings++;
         books.today.fares += line.fare;
@@ -2676,20 +2680,49 @@ export class BusNetwork {
     return short > 0 ? Math.min(short / (0.6 * BUS_TOP_SPEED), BUS_HOLD_MAX) : 0;
   }
 
-  /** Off the bus at a stop: change to another line if the route table says so, else walk on. */
-  /** Rider c off at a stop, out of the door at tick `off`: to wait there for their next line, or to walk on. */
+  /** Rider c off at a stop, out of the door at tick `off`: to walk to a nearby stop for a change, wait there for their next line, or walk on. */
   private alight(c: number, stopId: number, off: number): void {
     const host = this.host;
     const ctz = host.citizens;
     const stop = this.stopById(stopId);
     ctz.node[c] = stop === undefined ? 0 : stopNode(host.network, stop);
-    if (this.waitAt(c, stopId, off)) {
+    const change = this.changeTo(c, stopId);
+    if (change < 0 && this.waitAt(c, stopId, off)) {
       ctz.bus[c] = -1;
-    } else if (stop === undefined) {
+      return;
+    }
+    if (stop === undefined) {
       host.walkOn(c, ctz.node[c] ?? 0);
     } else {
       host.walkFrom(c, stop, off);
     }
+    if (change >= 0) {
+      // Off to a nearby stop to board there, the way someone walks to their first stop.
+      ctz.stop[c] = change;
+      ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.toStop;
+    }
+  }
+
+  /**
+   * Off the bus at a stop: the id of a nearby stop to walk to and board at,
+   * when the route table says that's the best way on, else -1. Once there
+   * they board or walk on; they never change again on foot.
+   */
+  private changeTo(c: number, stopId: number): number {
+    const host = this.host;
+    const ctz = host.citizens;
+    const T = host.routes.transit;
+    const s = this.tableIndex(stopId);
+    if (s < 0) {
+      return -1;
+    }
+    const row = (host.zones.lotZone[ctz.dest[c] ?? 0] ?? 0) * T.stops + s;
+    const to = T.changeStop[row] ?? -1;
+    const cost = T.changeCost[row] ?? Infinity;
+    if (to < 0 || cost >= (T.rideCost[row] ?? Infinity) || cost >= (T.walkCost[row] ?? Infinity)) {
+      return -1;
+    }
+    return T.stopIds[to] ?? -1;
   }
 
   // --- Passengers ---
@@ -2721,7 +2754,6 @@ export class BusNetwork {
     }
     ctz.stop[c] = T.stopIds[s] ?? -1;
     ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.toStop;
-    this.statsNow.busTrips++;
     return true;
   }
 
@@ -2962,6 +2994,8 @@ export class BusNetwork {
     return {
       stopIds: Int32Array.from(this.stops, (s) => s.id),
       stopNode: Int32Array.from(this.stops, (s) => stopNode(net, s)),
+      stopX: Float64Array.from(this.stops, (s) => net.lanes.centre(s.edge, s.t).x),
+      stopY: Float64Array.from(this.stops, (s) => net.lanes.centre(s.edge, s.t).y),
       lines,
     };
   }

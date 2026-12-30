@@ -16,8 +16,14 @@ const BUDGET: Record<string, number> = {
   tower: 3000,
   house: 1000,
   shed: 2000,
+  // In front of every building near the camera, and only there.
+  frontage: 1200,
+  'frontage-full': 2500,
   bus: 2000,
   tram: 5000,
+  // With the interior seen through open doors.
+  'bus-high': 3000,
+  'tram-high': 6000,
   // Drawn thousands of times: a few hundred at most, and far less far away.
   car: 300,
   'car-high': 1500,
@@ -45,6 +51,8 @@ const HEIGHT: Record<string, [number, number]> = {
   car: [1.3, 2.1],
   stop: [2.5, 3.5],
   lamp: [4, 12],
+  // From the skirt under the paving to the top of a garden tree.
+  frontage: [0.5, 10],
 };
 
 const SEEDS = Array.from({ length: 20 }, (_, i) => i + 1);

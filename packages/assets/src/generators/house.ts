@@ -67,9 +67,10 @@ export function house(input: BuildingInput): AssetBuild {
     ),
   );
 
-  // Front door with a porch lamp, the brightest thing about the place.
+  // Front door with a porch lamp, the brightest thing about the place. In the
+  // middle, where people come out (the simulation's door) and the path is.
   const width = edgeLength(lot, front);
-  const t = random.pick([0.25, 0.5, 0.75]);
+  const t = 0.5;
   if (width > 3) {
     if (shows(1)) {
       b.add('metal', box(1, 0.08, 2.1, { color: srgb(0x1a1412) }), edgeFrame(lot, front, t, 0, 0));

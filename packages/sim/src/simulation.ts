@@ -24,6 +24,8 @@ import type {
 import { BusNetwork } from './bus-network.ts';
 import { type Drawn, Doorways } from './boarding.ts';
 import { directWalkSeconds, journeyCosts, modeShares, parkingPenalty } from './choice.ts';
+import type { CitizenDetail } from './citizen-detail.ts';
+import { citizenDetail } from './citizen-detail.ts';
 import type { Citizens } from './citizens.ts';
 import {
   Activity,
@@ -65,6 +67,8 @@ import {
   PARK_SEARCH,
   WALK_SPEED,
   QUEUE_DELAY,
+  DRIVE_MEMORY_HOURS,
+  DRIVE_SAMPLE_WEIGHT,
   GIVE_UP_WAIT,
   STOPPED_SPEED,
   YARD_LOOK,
@@ -126,6 +130,9 @@ export interface SimSnapshot {
   readonly demandIn: Float32Array;
   /** What the route table in use was built from. */
   readonly routeInputs: RouteInputs;
+  /** Per directed edge: cars' average seconds on it, and the tick the last one left it (-1 none). Old saves have neither. */
+  readonly driveSeconds?: Float32Array;
+  readonly driveLeft?: Int32Array;
   readonly nextRouteTick: number;
   readonly stats: SimStats;
   readonly pending: readonly StampedCommand[];
@@ -150,6 +157,8 @@ export function signalBits(brake: boolean, indicator: number, reverse = false): 
 const BRAKE_ACCEL = 1;
 /** Metres either side of its goal a car pulling in counts as there, or past it. */
 const PASSED_GOAL = 1;
+/** Seconds of driving within which a car finds its own way onto the street it aims to park on (see toAim). */
+const AIM_REACH = 600;
 /** Eases 0 to 1 in and out (smoothstep). */
 function smooth(f: number): number {
   return f * f * (3 - 2 * f);
@@ -294,6 +303,12 @@ export interface SimOptions {
    * drive: for test maps, too small for a walk to put anyone off. Not saved.
    */
   readonly walkCost?: number | undefined;
+  /**
+   * Share of people who can drive, the same everywhere, instead of the share
+   * by home density (driveShareAt): for test maps. Only for a fresh
+   * simulation; each citizen's flag is saved.
+   */
+  readonly driveShare?: number | undefined;
 }
 
 const DEMAND_DECAY_EVERY = 25;
@@ -529,6 +544,9 @@ export class Simulation {
   private readonly demandOut: Float32Array;
   private readonly demandIn: Float32Array;
   private routeInputs: RouteInputs;
+  /** Per directed edge: what cars leaving it took on it, for the router (see captureRouteInputs). */
+  private readonly driveSeconds: Float32Array;
+  private readonly driveLeft: Int32Array;
   private routes: RouteTable;
   private nextRouteTick: number;
   private rebuildNow = false;
@@ -555,6 +573,14 @@ export class Simulation {
   /** And the lanes to be in for it, on this edge and the next (Traffic.routeMasks). */
   private wayMask: Int32Array;
   private wayWant: Int32Array;
+  /** Per directed edge, seconds from its tail onto street `aimFor` (see toAim); for which street and route build. */
+  private aimDist = new Float64Array(0);
+  private aimFor = -1;
+  private aimRoutes = -1;
+  private readonly aimHeap = new MinHeap();
+  /** Per directed edge, how many drivers aim to park on it (see aimForSpace); counted afresh each tick it's needed. */
+  private aimers = new Int32Array(0);
+  private aimersTick = -1;
   /** How many times the route table has been built, so findWay knows its answers are stale. */
   private routesBuilt = 0;
   /**
@@ -574,6 +600,14 @@ export class Simulation {
     this.zones = new Zones(city, this.network);
     const edges = this.network.edgeCount;
     this.load = new Int32Array(2 * edges);
+    this.driveSeconds =
+      snapshot?.driveSeconds === undefined
+        ? new Float32Array(2 * edges)
+        : Float32Array.from(snapshot.driveSeconds);
+    this.driveLeft =
+      snapshot?.driveLeft === undefined
+        ? new Int32Array(2 * edges).fill(-1)
+        : Int32Array.from(snapshot.driveLeft);
     this.crossings = new Crossings(this.network.lanes);
     this.traffic = new Traffic(this.network, this.crossings);
     if (snapshot === undefined) {
@@ -584,6 +618,7 @@ export class Simulation {
         this.zones,
         this.rng,
         options.population ?? DEFAULT_POPULATION,
+        options.driveShare,
       );
       this.parking = new Parking(this.network.lanes, this.lotDriveways());
       this.parking.fill(INITIAL_PARKED_SHARE);
@@ -699,6 +734,11 @@ export class Simulation {
     return this.stats;
   }
 
+  /** Everyone's state, to read only; for tests and tools such as `yarn ridership`. */
+  get people(): Readonly<Citizens> {
+    return this.citizens;
+  }
+
   /** Queue a command. It applies before `tick` is stepped. */
   enqueue(stamped: StampedCommand): void {
     if (!Number.isInteger(stamped.tick) || stamped.tick < this.tickNow) {
@@ -785,6 +825,8 @@ export class Simulation {
         driveTime: Float32Array.from(this.routeInputs.driveTime),
         parkingPenalty: Float32Array.from(this.routeInputs.parkingPenalty),
       },
+      driveSeconds: Float32Array.from(this.driveSeconds),
+      driveLeft: Int32Array.from(this.driveLeft),
       nextRouteTick: this.nextRouteTick,
       stats: { ...this.stats },
       pending: [...this.pending],
@@ -796,6 +838,14 @@ export class Simulation {
   /** Who is on a bus (by id): the stop each gets off at and the tick they got on. */
   ridersOn(busId: number): { citizen: number; alight: number; boardedTick: number }[] {
     return this.transit.ridersOn(busId);
+  }
+
+  /** What the person panel shows about citizen `c`; undefined for no such citizen. */
+  citizenDetail(c: number): CitizenDetail | undefined {
+    if (!Number.isInteger(c) || c < 0 || c >= this.citizens.count) {
+      return undefined;
+    }
+    return citizenDetail(this.citizens, this.zones, this.routes, this.walkCost, c, this.tickNow);
   }
 
   hash(): string {
@@ -811,6 +861,8 @@ export class Simulation {
       .bytes(this.demandIn)
       .bytes(this.routeInputs.driveTime)
       .bytes(this.routeInputs.parkingPenalty)
+      .bytes(this.driveSeconds)
+      .bytes(this.driveLeft)
       .number(this.nextRouteTick);
     for (const value of Object.values(this.stats) as number[]) {
       h.number(value);
@@ -1750,7 +1802,7 @@ export class Simulation {
       const { from, to, kind, flags } = this.city.edges;
       const kerb = new Float64Array(this.network.nodeCount);
       for (let e = 0; e < from.length; e++) {
-        if (((flags[e] ?? 0) & StreetFlag.stairs) !== 0) {
+        if (((flags[e] ?? 0) & StreetFlag.path) !== 0) {
           continue;
         }
         const pavement = PAVEMENT_CENTRE[(kind[e] ?? 0) as StreetKind];
@@ -1901,21 +1953,47 @@ export class Simulation {
     const driveTime = new Float32Array(2 * net.edgeCount);
     // The queue on each street now: drivers standing in it hold up whoever comes next.
     const standing = new Float32Array(driveTime.length);
+    // And the longest any car standing in it (in the lane, not at the kerb) has been on it, in seconds.
+    const longest = new Float32Array(driveTime.length);
     const ctz = this.citizens;
     for (let c = 0; c < ctz.count; c++) {
       const e = ctz.edge[c] ?? -1;
       if (ctz.phase[c] === Phase.drive && e >= 0 && (ctz.speed[c] ?? 0) < STOPPED_SPEED) {
         standing[e] = (standing[e] ?? 0) + 1;
+        if ((ctz.park[c] ?? 0) === 0) {
+          const on = (this.tickNow - (ctz.edgeTick[c] ?? this.tickNow)) * SECONDS_PER_TICK;
+          longest[e] = Math.max(longest[e] ?? 0, on);
+        }
       }
     }
+    const memory = DRIVE_MEMORY_HOURS * TICKS_PER_HOUR;
     for (let d = 0; d < driveTime.length; d++) {
       const speed = this.carSpeedOn(d);
-      driveTime[d] =
-        speed === 0 || this.closed[d >> 1] === 1
-          ? Infinity
-          : net.lengthOf(d) / speed +
-            (net.signal[net.head[d] ?? 0] === 1 ? SIGNAL_DELAY : 0) +
-            ((standing[d] ?? 0) * QUEUE_DELAY) / Math.max(1, net.lanes.lanes(d));
+      if (speed === 0 || this.closed[d >> 1] === 1) {
+        driveTime[d] = Infinity;
+        continue;
+      }
+      const formula =
+        net.lengthOf(d) / speed +
+        (net.signal[net.head[d] ?? 0] === 1 ? SIGNAL_DELAY : 0) +
+        ((standing[d] ?? 0) * QUEUE_DELAY) / Math.max(1, net.lanes.lanes(d));
+      // What cars that left it took, beyond the formula, fading since the last one left.
+      const left = this.driveLeft[d] ?? -1;
+      const seen =
+        left < 0
+          ? formula
+          : formula +
+            Math.max(0, (this.driveSeconds[d] ?? 0) - formula) *
+              Math.exp(-(this.tickNow - left) / memory);
+      driveTime[d] = Math.max(formula, seen, longest[d] ?? 0);
+    }
+    // Drivers circling for a space (none free by the door), by the zone they're bound for.
+    const searching = new Int32Array(this.zones.count);
+    for (let c = 0; c < ctz.count; c++) {
+      if (ctz.phase[c] === Phase.drive && (ctz.aim[c] ?? 0) > 0) {
+        const z = this.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
+        searching[z] = (searching[z] ?? 0) + 1;
+      }
     }
     const parkingPenaltyByZone = new Float32Array(this.zones.count);
     for (let z = 0; z < this.zones.count; z++) {
@@ -1925,7 +2003,7 @@ export class Simulation {
         spaces += this.parking.spacesOn[e] ?? 0;
         parked += this.parking.takenOn[e] ?? 0;
       }
-      parkingPenaltyByZone[z] = parkingPenalty(parked, spaces);
+      parkingPenaltyByZone[z] = parkingPenalty(parked, spaces, searching[z] ?? 0);
     }
     return { driveTime, parkingPenalty: parkingPenaltyByZone };
   }
@@ -2022,7 +2100,7 @@ export class Simulation {
       this.stats.walkTrips++;
     } else {
       const [, drive, bus] = modeShares(
-        journeyCosts(this.routes, zones, origin, dest, this.walkCost),
+        journeyCosts(this.routes, zones, origin, dest, this.walkCost, ctz.drives[c] === 1),
       );
       const pick = nextFloat(this.rng);
       ctz.mode[c] = pick < drive ? Mode.drive : pick < drive + bus ? Mode.bus : Mode.walk;
@@ -2344,6 +2422,9 @@ export class Simulation {
       const kerb = (ctz.goal[c] ?? 0) === 0 && (ctz.park[c] ?? 0) >= 1;
       this.parking.set(space, kerb ? Space.parked : Space.empty);
     }
+    // Still pulling out of a driveway (see driveStep): it won't finish now, so the next car may come.
+    const park = Math.min(ctz.park[c] ?? 0, 1);
+    this.leaveDriveway(c, ctz.edge[c] ?? 0, (ctz.along[c] ?? 0) - PULL_OUT_LENGTH * (1 - park));
     ctz.space[c] = 0;
     ctz.goal[c] = 0;
     ctz.park[c] = 0;
@@ -2527,6 +2608,23 @@ export class Simulation {
   private wayOn(c: number, e: number): number {
     const net = this.network;
     const node = net.head[e] ?? 0;
+    const aim = (this.citizens.aim[c] ?? 0) - 1;
+    if (aim >= 0) {
+      // Near the street it aims to park on: the quickest way onto it by the turns there are.
+      const dist = this.toAim(aim);
+      let best = -1;
+      let bestDist = Infinity;
+      for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
+        const n = net.outEdges[i] ?? 0;
+        if ((dist[n] ?? Infinity) < bestDist && net.lanes.links(e, n).length > 0) {
+          best = n;
+          bestDist = dist[n] ?? Infinity;
+        }
+      }
+      if (best >= 0) {
+        return best;
+      }
+    }
     const way = this.routeOn(c, node);
     if (way !== (e ^ 1)) {
       return way;
@@ -2552,6 +2650,52 @@ export class Simulation {
       }
     }
     return best;
+  }
+
+  /**
+   * Per directed edge, seconds from its tail onto street `aim`, by the turns
+   * there are, up to AIM_REACH (Infinity beyond, or with no way). Heading at
+   * the street's end node instead circles for good where its way in is a
+   * U-turn there, or through a street of the next zone.
+   */
+  private toAim(aim: number): Float64Array {
+    const net = this.network;
+    if (this.aimFor === aim && this.aimRoutes === this.routesBuilt) {
+      return this.aimDist;
+    }
+    const driveTime = this.routeInputs.driveTime;
+    if (this.aimDist.length !== driveTime.length) {
+      this.aimDist = new Float64Array(driveTime.length);
+    }
+    const dist = this.aimDist.fill(Infinity);
+    const heap = this.aimHeap;
+    heap.clear();
+    dist[aim] = 0;
+    heap.push(0, aim);
+    while (heap.length > 0) {
+      const at = heap.peekKey();
+      const n = heap.pop();
+      if (at > (dist[n] ?? Infinity)) {
+        continue;
+      }
+      const tail = net.tail[n] ?? 0;
+      for (let i = net.inStart[tail] ?? 0; i < (net.inStart[tail + 1] ?? 0); i++) {
+        const p = net.inEdges[i] ?? 0;
+        const via = at + (driveTime[p] ?? Infinity);
+        if (
+          via < (dist[p] ?? Infinity) &&
+          via <= AIM_REACH &&
+          (net.carSpeed[p] ?? 0) > 0 &&
+          net.lanes.links(p, n).length > 0
+        ) {
+          dist[p] = via;
+          heap.push(via, p);
+        }
+      }
+    }
+    this.aimFor = aim;
+    this.aimRoutes = this.routesBuilt;
+    return dist;
   }
 
   /** The zone citizen c drives for: their destination's, or that of the street they aim to park on. */
@@ -2869,9 +3013,14 @@ export class Simulation {
     }
     if (to !== e) {
       // Through a junction.
+      if ((ctz.from[c] ?? -1) >= 0) {
+        // Came on at its start, so this was the whole street.
+        this.leftEdge(e, ctz.edgeTick[c] ?? this.tickNow);
+      }
       this.leaveEdge(e);
       this.load[to] = (this.load[to] ?? 0) + 1;
       ctz.edge[c] = to;
+      ctz.edgeTick[c] = this.tickNow;
       ctz.from[c] = t.outFrom[slot] ?? e;
       ctz.fromLane[c] = t.outFromLane[slot] ?? 0;
       if (((ctz.flags[c] ?? 0) & CitizenFlag.ditching) !== 0) {
@@ -2957,6 +3106,18 @@ export class Simulation {
   }
 
   /**
+   * Where a car stops to back into kerb space i, as lookForSpace has it:
+   * PARK_PAST beyond it but short of the junction, and -1 with no room to
+   * back in short of it: a goal the car can't reach would hold it and the
+   * queue behind for good.
+   */
+  private parkGoal(i: number): number {
+    const at = this.parking.along[i] ?? 0;
+    const reach = this.network.lanes.laneLength(this.parking.edge[i] ?? 0) - CAR_BODY.front - 0.5;
+    return at + MIN_BACK_IN > reach ? -1 : Math.min(at + PARK_PAST, reach);
+  }
+
+  /**
    * Citizen c, driving on e, has found nowhere to park by the destination:
    * drives on to the street with the free space nearest it, within
    * PARK_SEARCH. With none, pulls off into a driveway on the next street.
@@ -2969,11 +3130,20 @@ export class Simulation {
     const dest = ctz.dest[c] ?? 0;
     const lx = zones.lotX[dest] ?? 0;
     const ly = zones.lotY[dest] ?? 0;
+    const aimers = this.countAimers();
     let best = -1;
     let bestWalk = PARK_SEARCH;
     p.near(lx, ly, PARK_SEARCH, (i) => {
       const d = p.edge[i] ?? 0;
-      if (p.state[i] !== Space.empty || d === e || (zones.nodeZone[net.tail[d] ?? 0] ?? -1) < 0) {
+      if (
+        p.state[i] !== Space.empty ||
+        d === e ||
+        (zones.nodeZone[net.tail[d] ?? 0] ?? -1) < 0 ||
+        this.parkGoal(i) < 0 ||
+        (aimers[d] ?? 0) >= this.freeSpaces(d)
+      ) {
+        // A street with as many already on their way to it as it has spaces free is as good as full:
+        // all heading for the one nearest left, most circle the block for good.
         return;
       }
       const walk = Math.hypot((p.doorX[i] ?? 0) - lx, (p.doorY[i] ?? 0) - ly);
@@ -3000,8 +3170,41 @@ export class Simulation {
       }
     }
     ctz.aim[c] = best + 1;
+    aimers[best] = (aimers[best] ?? 0) + 1;
     this.wayEdge[c] = -1;
     ctz.looked[c] = 0;
+  }
+
+  /** Per directed edge, the drivers aiming to park on it now. */
+  private countAimers(): Int32Array {
+    const ctz = this.citizens;
+    if (this.aimersTick === this.tickNow) {
+      return this.aimers;
+    }
+    if (this.aimers.length !== this.network.carSpeed.length) {
+      this.aimers = new Int32Array(this.network.carSpeed.length);
+    }
+    const aimers = this.aimers.fill(0);
+    for (let c = 0; c < ctz.count; c++) {
+      const aim = (ctz.aim[c] ?? 0) - 1;
+      if (aim >= 0 && ctz.phase[c] === Phase.drive) {
+        aimers[aim] = (aimers[aim] ?? 0) + 1;
+      }
+    }
+    this.aimersTick = this.tickNow;
+    return aimers;
+  }
+
+  /** Empty kerb spaces on directed edge d a car can park in. */
+  private freeSpaces(d: number): number {
+    const p = this.parking;
+    let free = 0;
+    for (let i = p.start[d] ?? 0; i < (p.start[d + 1] ?? 0); i++) {
+      if (p.state[i] === Space.empty && this.parkGoal(i) >= 0) {
+        free++;
+      }
+    }
+    return free;
   }
 
   /** Citizen c's car is pulled in at its goal on e: left in its space (or gone up a driveway), and they walk to the door. */
@@ -3094,6 +3297,7 @@ export class Simulation {
     // Its space stays held till it's out in the lane (see driveStep).
     ctz.park[c] = 1 - 1e-3;
     ctz.wait[c] = 0;
+    ctz.edgeTick[c] = this.tickNow;
     // A new trip: looks for a space along this street too, if it ends here.
     ctz.looked[c] = 0;
     this.load[e] = (this.load[e] ?? 0) + 1;
@@ -3127,6 +3331,7 @@ export class Simulation {
     }
     this.load[next] = (this.load[next] ?? 0) + 1;
     ctz.edge[c] = next;
+    ctz.edgeTick[c] = this.tickNow;
     ctz.from[c] = -1;
     ctz.fromLane[c] = 0;
     ctz.along[c] = 0;
@@ -3149,6 +3354,19 @@ export class Simulation {
       e,
       clampLane(ctz.lane[c] ?? -1, lanes.lanes(e)),
     );
+  }
+
+  /** A car that came onto directed edge d at tick `since` leaves it at its end: folds its time into d's average. */
+  private leftEdge(d: number, since: number): void {
+    const took = (this.tickNow - since) * SECONDS_PER_TICK;
+    const last = this.driveLeft[d] ?? -1;
+    const keep =
+      last < 0
+        ? 0
+        : (1 - DRIVE_SAMPLE_WEIGHT) *
+          Math.exp(-(this.tickNow - last) / (DRIVE_MEMORY_HOURS * TICKS_PER_HOUR));
+    this.driveSeconds[d] = keep * (this.driveSeconds[d] ?? 0) + (1 - keep) * took;
+    this.driveLeft[d] = this.tickNow;
   }
 
   private leaveEdge(e: number): void {

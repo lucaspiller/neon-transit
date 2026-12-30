@@ -90,7 +90,7 @@ export function depotEligible(city: City, lot: number): boolean {
   if (edge < 0 || edges.kind[edge] === StreetKind.lane) {
     return false;
   }
-  if (((edges.flags[edge] ?? 0) & (StreetFlag.stairs | StreetFlag.bridge)) !== 0) {
+  if (((edges.flags[edge] ?? 0) & (StreetFlag.path | StreetFlag.bridge)) !== 0) {
     return false;
   }
   return lotArea(city, lot) >= DEPOT_MIN_AREA;

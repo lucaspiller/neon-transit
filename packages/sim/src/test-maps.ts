@@ -80,6 +80,89 @@ export const TEST_MAPS = {
     }
     return tinyCity(nodes, edges, lots, 650);
   },
+  /**
+   * A commuter corridor, 2.4 km by 600 m: four streets east to west, 150 m
+   * apart (a street, the avenue, a street, then a boulevard on the south
+   * edge), joined every 150 m by cross streets. Homes in the west, offices
+   * and shops in the east, homes and shops mixed between, so the morning
+   * runs the length of it, and corner shops keep some trips short. Some
+   * cross streets are missing: the north street and the avenue aren't
+   * joined from x = 550 to 1150, nor the south street and the boulevard
+   * from x = 1450 to 1900, so stops 150 m apart there are a long walk.
+   * Lots get denser to the east: suburbs, a mixed middle, a dense centre.
+   */
+  corridor: (): City => {
+    const cols = Array.from({ length: 17 }, (_, i) => 100 + 150 * i);
+    const rows = [100, 250, 400, 550];
+    const rowKind = [Kind.street, Kind.avenue, Kind.street, Kind.boulevard];
+    const nodes: TinyNode[] = [];
+    for (const y of rows) {
+      for (const x of cols) {
+        nodes.push([x, y]);
+      }
+    }
+    const at = (r: number, c: number): number => r * cols.length + c;
+    // Cross streets left out, by the row they leave going south: [row, first column, last column].
+    const missing: [number, number, number][] = [
+      [0, 3, 7],
+      [2, 9, 12],
+    ];
+    const joined = (r: number, c: number): boolean =>
+      !missing.some(([mr, c0, c1]) => mr === r && c >= c0 && c <= c1);
+    const edges: TinyEdge[] = [];
+    const fronts: { edge: number; x0: number; y0: number; x1: number; y1: number }[] = [];
+    const add = (from: number, to: number, kind: StreetKind): void => {
+      edges.push({ from, to, kind });
+      const [x0, y0] = nodes[from] ?? [0, 0];
+      const [x1, y1] = nodes[to] ?? [0, 0];
+      fronts.push({ edge: edges.length - 1, x0, y0, x1, y1 });
+    };
+    for (let r = 0; r < rows.length; r++) {
+      for (let c = 0; c + 1 < cols.length; c++) {
+        add(at(r, c), at(r, c + 1), rowKind[r] ?? Kind.street);
+      }
+    }
+    for (let c = 0; c < cols.length; c++) {
+      for (let r = 0; r + 1 < rows.length; r++) {
+        if (joined(r, c)) {
+          add(at(r, c), at(r + 1, c), Kind.street);
+        }
+      }
+    }
+    // Two lots each side of every street, set back from it; none in the middle of a block twice.
+    const lots: TinyLot[] = [];
+    const taken = new Set<string>();
+    for (const f of fronts) {
+      const len = Math.hypot(f.x1 - f.x0, f.y1 - f.y0);
+      const ux = (f.x1 - f.x0) / len;
+      const uy = (f.y1 - f.y0) / len;
+      for (const t of [0.38, 0.62]) {
+        for (const side of [-1, 1]) {
+          const x = f.x0 + (f.x1 - f.x0) * t - uy * side * 32;
+          const y = f.y0 + (f.y1 - f.y0) * t + ux * side * 32;
+          const key = `${String(Math.round(x))},${String(Math.round(y))}`;
+          if (taken.has(key)) {
+            continue;
+          }
+          taken.add(key);
+          // A corner shop on every fourth lot in the homes, so errands can be short.
+          const shop = lots.length % 4 === 0;
+          const uses: Partial<Record<LandUse, number>> =
+            x < 900
+              ? shop
+                ? { homes: 10, retail: 4 }
+                : { homes: 20 }
+              : x < 1700
+                ? { homes: 10, retail: 3, office: 3 }
+                : { office: 15, retail: 5 };
+          // Suburbs in the west, denser to the offices in the east (who can drive, paid parking).
+          const density = x < 900 ? 0.3 : x < 1700 ? 0.55 : 0.8;
+          lots.push({ x, y, front: f.edge, uses, side: 24, density });
+        }
+      }
+    }
+    return tinyCity(nodes, edges, lots, 2700);
+  },
 } as const satisfies Record<string, () => City>;
 
 export type TestMapName = keyof typeof TEST_MAPS;
@@ -94,10 +177,25 @@ export const TEST_MAP_POPULATION = 3000;
 /** How much more walking costs on a test map: short enough to walk anywhere, so most would, and it's for watching traffic. */
 export const TEST_MAP_WALK_COST = 2.75;
 
-/** Simulation options for a test map: TEST_MAP_POPULATION people (or `population`) who mostly drive. */
-export function testMapOptions(population?: number): SimOptions {
-  return { population: population ?? TEST_MAP_POPULATION, walkCost: TEST_MAP_WALK_COST };
+/**
+ * Simulation options for a test map: TEST_MAP_POPULATION people (or
+ * `population`) who can all drive and mostly do. The corridor is for
+ * transit, so its people weigh walking as everyone does, can drive or not
+ * by their home's density as in a generated city, and there are more of them.
+ */
+export function testMapOptions(population?: number, map?: TestMapName): SimOptions {
+  if (map === 'corridor') {
+    return { population: population ?? CORRIDOR_POPULATION };
+  }
+  return {
+    population: population ?? TEST_MAP_POPULATION,
+    walkCost: TEST_MAP_WALK_COST,
+    driveShare: 1,
+  };
 }
+
+/** People on the corridor map unless the URL says otherwise. */
+export const CORRIDOR_POPULATION = 6000;
 
 /** A bus line along the avenue and the north street, its depot by the avenue. */
 const BUS: Command[] = [

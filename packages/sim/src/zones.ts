@@ -1,5 +1,5 @@
 import type { City, LandUse } from '@neon-transit/core';
-import { LAND_USES, polygonRange } from '@neon-transit/core';
+import { frontSetback, LAND_USES, polygonRange } from '@neon-transit/core';
 import type { RoadNetwork } from './network.ts';
 import { DOOR_DETOUR, NEAREST_SHOPS, WALK_SPEED, ZONE_SIZE } from './tuning.ts';
 import { walkState } from './walk-routes.ts';
@@ -51,6 +51,8 @@ export class Zones {
   readonly kerbEdges: readonly Int32Array[];
   /** Per zone: lots of each use with their capacity, for picking destinations. */
   readonly uses: Readonly<Record<LandUse, ZoneUse>>;
+  /** Per zone: its lots' mean density, 0 (village) to 1 (old core); sets paid parking. */
+  readonly density: Float32Array;
   /** Per zone: the nearest shops for daily goods. */
   readonly nearestShops: readonly Int32Array[];
 
@@ -109,6 +111,12 @@ export class Zones {
       meanX[z] = (meanX[z] ?? 0) + (this.lotX[l] ?? 0);
       meanY[z] = (meanY[z] ?? 0) + (this.lotY[l] ?? 0);
       lotsIn[z] = (lotsIn[z] ?? 0) + 1;
+    }
+    this.density = new Float32Array(zones);
+    for (let l = 0; l < lotCount; l++) {
+      const z = this.lotZone[l] ?? 0;
+      this.density[z] =
+        (this.density[z] ?? 0) + (city.lots.density[l] ?? 0) / Math.max(lotsIn[z] ?? 0, 1);
     }
     const finder = new NodeFinder(network, cols, cellOf);
     this.node = new Int32Array(zones);
@@ -257,7 +265,7 @@ export class Zones {
   }
 }
 
-/** Metres in from the lot's front a door is: inside the building's wall, set back a little from the lot's. */
+/** Metres in from the building's front a door is (see frontSetback): just inside its wall. */
 const DOOR_INSET = 1.5;
 
 /**
@@ -302,8 +310,23 @@ function frontDoorOf(
   let to = side + 1;
   for (let k = 0; k < n - 2 && straight(from); k++) from--;
   for (let k = 0; k < n - 2 && straight(to) && to - from < n; k++) to++;
-  const mx = (px(from) + px(to)) / 2;
-  const my = (py(from) + py(to)) / 2;
+  // The building stands back from the side: its door is in from there.
+  const sx = px(to) - px(from);
+  const sy = py(to) - py(from);
+  const span = Math.hypot(sx, sy) || 1;
+  let nx = -sy / span;
+  let ny = sx / span;
+  if ((cx - px(from)) * nx + (cy - py(from)) * ny < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  let depth = 0;
+  for (let i = 0; i < n; i++) {
+    depth = Math.max(depth, (px(i) - px(from)) * nx + (py(i) - py(from)) * ny);
+  }
+  const back = frontSetback(city.lots, l, city.seed, depth);
+  const mx = (px(from) + px(to)) / 2 + nx * back;
+  const my = (py(from) + py(to)) / 2 + ny * back;
   const dx = cx - mx;
   const dy = cy - my;
   const d = Math.hypot(dx, dy);

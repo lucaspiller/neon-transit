@@ -1,12 +1,16 @@
-import type { AssetBuild } from './kit/build.ts';
+import type { AssetBuild, MaterialName } from './kit/build.ts';
+import { place } from './kit/build.ts';
+import { MeshData } from './kit/mesh.ts';
 import { atDetail, DETAIL_FROM, DETAILS } from './kit/detail.ts';
 import { fittedGenerator } from './generators/building.ts';
 import { bus } from './generators/bus.ts';
+import { frontage, FRONTAGE_STYLES, sampleFrontage } from './generators/frontage.ts';
 import { car, CAR_DETAILS, CAR_TYPES } from './generators/car.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
 import { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
+import { INTERIOR_RANGE } from './generators/doors.ts';
 import { busStop } from './generators/stop.ts';
 import { tram } from './generators/tram.ts';
 import { sampleTenement, tenement } from './generators/tenement.ts';
@@ -68,6 +72,24 @@ function carBuild(seed: number, options?: GenerateOptions): AssetBuild {
  */
 const CITY_BUILDING = { details: DETAILS, detail: 'medium', detailFrom: DETAIL_FROM } as const;
 
+/** Buses and trams: doors shut or open, and `high` adds the interior seen through open doors. */
+const VEHICLE_DOORS = {
+  variants: ['shut', 'open'],
+  details: ['high', 'standard'],
+  detail: 'standard',
+  detailFrom: [0, INTERIOR_RANGE],
+} as const;
+
+function doorOptions(options?: GenerateOptions): {
+  open: number;
+  detail: 'high' | 'standard';
+} {
+  return {
+    open: options?.variant === 'open' ? 1 : 0,
+    detail: options?.detail === 'high' ? 'high' : 'standard',
+  };
+}
+
 export const GENERATORS: readonly AssetGenerator[] = [
   {
     name: 'tenement',
@@ -110,18 +132,42 @@ export const GENERATORS: readonly AssetGenerator[] = [
     generate: fittedGenerator(sampleShed, shed),
   },
   {
+    name: 'frontage',
+    kind: 'fitted',
+    summary: 'Path from a front door to the pavement, and the garden or forecourt round it',
+    front: 200,
+    variants: FRONTAGE_STYLES,
+    // The city draws frontages only on its nearer two levels.
+    details: ['full', 'medium'],
+    detail: 'medium',
+    detailFrom: DETAIL_FROM.slice(0, 2),
+    generate: (seed: number, options?: GenerateOptions): AssetBuild => {
+      const input = sampleFrontage(
+        seed,
+        FRONTAGE_STYLES.find((style) => style === options?.variant),
+      );
+      // Up onto the viewer's floor where the door is up steps.
+      return lifted(
+        atDetail(options?.detail, () => frontage(input)),
+        -Math.min(0, ...input.ground),
+      );
+    },
+  },
+  {
     name: 'bus',
     kind: 'kit',
     summary: 'Standard 12 m city bus',
     front: 50,
-    generate: (seed) => bus({ seed }),
+    ...VEHICLE_DOORS,
+    generate: (seed, options) => bus({ seed, ...doorOptions(options) }),
   },
   {
     name: 'tram',
     kind: 'kit',
     summary: 'Articulated 4-car low-floor tram, 34 m',
     front: 50,
-    generate: (seed) => tram({ seed }),
+    ...VEHICLE_DOORS,
+    generate: (seed, options) => tram({ seed, ...doorOptions(options) }),
   },
   {
     name: 'car',
@@ -164,6 +210,20 @@ export const GENERATORS: readonly AssetGenerator[] = [
       ),
   },
 ];
+
+/** A build moved up by z metres. */
+function lifted(build: AssetBuild, z: number): AssetBuild {
+  if (z === 0) {
+    return build;
+  }
+  const parts = new Map<MaterialName, MeshData>();
+  for (const [material, mesh] of build.parts) {
+    const copy = new MeshData();
+    copy.append(mesh, place(0, 0, z));
+    parts.set(material, copy);
+  }
+  return { ...build, parts };
+}
 
 export function findGenerator(name: string): AssetGenerator | undefined {
   return GENERATORS.find((g) => g.name === name);

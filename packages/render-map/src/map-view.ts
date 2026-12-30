@@ -14,6 +14,7 @@ import {
 } from '@neon-transit/core';
 import type { LandUse } from '@neon-transit/core';
 import { draw } from '@neon-transit/roadlab/draw.ts';
+import { pathWidth } from '@neon-transit/roadlab/network.ts';
 import type { TramLane, TramLink } from '@neon-transit/roadlab/network.ts';
 import { linkTrack, visibleLaneTrack } from '@neon-transit/roadlab/tram.ts';
 import type { Coat } from '@neon-transit/roadlab/draw.ts';
@@ -232,7 +233,7 @@ const PAVEMENT_COLOR = 0x2a3456;
 const MEDIAN_COLOR = 0x1d4a34;
 const MARKING_COLOR = 0x0a1024;
 const BRIDGE_CASING = 0xf4f8ff;
-const STAIRS_COLOR = 0x9d8cff;
+const PATH_COLOR = 0x9d8cff;
 const BOUNDARY_COLOR = 0xe6dcff;
 
 /** Margin around the city, as a fraction of its size. */
@@ -799,7 +800,7 @@ function asphaltColor(kind: StreetKind): Vector3 {
 /**
  * Road Lab's road surfaces, flat: pavements, then asphalt coloured by street
  * kind, then boulevard medians. Junctions take the colour of their biggest
- * street. Stairs have no surface; they are drawn as dashes.
+ * street. Paths have no surface here; they are drawn as solid lines.
  */
 function createRoadSurfaces(
   { city, roads }: StreetGeometry,
@@ -807,11 +808,11 @@ function createRoadSurfaces(
 ): Mesh<BufferGeometry, ShaderMaterial> {
   const { layout, network } = roads;
   const { from, to, kind, flags } = city.edges;
-  const isStairs = (e: number): boolean => ((flags[e] ?? 0) & StreetFlag.stairs) !== 0;
-  // Per node, the biggest street kind meeting there; -1 for stairs only.
+  const isPath = (e: number): boolean => ((flags[e] ?? 0) & StreetFlag.path) !== 0;
+  // Per node, the biggest street kind meeting there; -1 for paths only.
   const nodeKind = new Int8Array(network.nodes.length).fill(-1);
   for (let e = 0; e < from.length; e++) {
-    if (isStairs(e)) {
+    if (isPath(e)) {
       continue;
     }
     for (const n of [from[e] ?? 0, to[e] ?? 0]) {
@@ -820,12 +821,12 @@ function createRoadSurfaces(
   }
   const areas: { surface: Surface; kind: StreetKind }[] = [];
   layout.streets.forEach((surface, e) => {
-    if (!isStairs(e)) {
+    if (!isPath(e)) {
       areas.push({ surface, kind: (kind[e] ?? 0) as StreetKind });
     }
   });
   for (const bend of layout.bends) {
-    if (!bend.ends.some(({ road }) => isStairs(road))) {
+    if (bend.type !== 'path') {
       areas.push({ surface: bend, kind: kindOf(bend.type) });
     }
   }
@@ -918,16 +919,16 @@ function markingSegments(coats: readonly Coat[]): Segment[] {
 
 /**
  * Bottom to top: a glow under the major streets, a bright casing under
- * bridges, Road Lab's road surfaces, their painted lines, then stairs as
- * dashes along the centre line.
+ * bridges, Road Lab's road surfaces, their painted lines, then paths as solid
+ * lines along the middle, from pavement to pavement.
  */
 function createStreetLayers(streets: StreetGeometry): Mesh<BufferGeometry, ShaderMaterial>[] {
-  const isStairs = (flags: number): boolean => (flags & StreetFlag.stairs) !== 0;
+  const isPath = (flags: number): boolean => (flags & StreetFlag.path) !== 0;
   const isBridge = (flags: number): boolean => (flags & StreetFlag.bridge) !== 0;
   const coats = draw(streets.roads.network, streets.roads.layout);
   const glow = createSegments(
     streetLines(streets, (_e, kind, flags) =>
-      kind < 2 || isStairs(flags)
+      kind < 2 || isPath(flags)
         ? undefined
         : {
             width: STREET_WIDTH[kind] * 2.2,
@@ -960,15 +961,15 @@ function createStreetLayers(streets: StreetGeometry): Mesh<BufferGeometry, Shade
     widthScale: 1,
     opacity: 0.8,
   });
-  const stairs = createSegments(
+  const paths = createSegments(
     streetLines(streets, (_e, _kind, flags) =>
-      isStairs(flags)
-        ? { width: 2.5, minPixels: 1, color: rgb(STAIRS_COLOR), dashed: true }
+      isPath(flags)
+        ? { width: pathWidth, minPixels: 1.2, color: rgb(PATH_COLOR), dashed: false }
         : undefined,
     ).segments,
     { profile: 'solid', widthScale: 1, opacity: 0.9, cap: 0 },
   );
-  return [glow, casing, surfaces, markings, stairs];
+  return [glow, casing, surfaces, markings, paths];
 }
 
 /**
@@ -1274,14 +1275,14 @@ function createAgents(): {
   };
 }
 
-/** Every street (not stairs) coloured by how full it is. */
+/** Every street (not paths) coloured by how full it is. */
 function createTraffic(streets: StreetGeometry): {
   mesh: Mesh<BufferGeometry, ShaderMaterial>;
   set: (edgeLoad: Float32Array) => void;
 } {
   const free = rgb(TRAFFIC_FREE);
   const { segments, edges } = streetLines(streets, (_e, kind, flags) =>
-    (flags & StreetFlag.stairs) !== 0
+    (flags & StreetFlag.path) !== 0
       ? undefined
       : {
           width: STREET_WIDTH[kind] * 0.5,

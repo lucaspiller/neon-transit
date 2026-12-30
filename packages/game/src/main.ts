@@ -16,8 +16,15 @@ import type { CityPoint } from './city/view.ts';
 import { CityView, ground } from './city/view.ts';
 import { DebugPanel } from './city/debug-panel.ts';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
-import type { Command, DepotView, TrackPick, VehicleMode } from '@neon-transit/sim';
-import { depotSite, SERVICE_PERIOD_NAMES, trackDirection, trackPickAt } from '@neon-transit/sim';
+import type { CitizenDetail, Command, DepotView, TrackPick, VehicleMode } from '@neon-transit/sim';
+import {
+  AgentKind,
+  depotSite,
+  Phase,
+  SERVICE_PERIOD_NAMES,
+  trackDirection,
+  trackPickAt,
+} from '@neon-transit/sim';
 import { DraftPlanner } from './draft-route.ts';
 import type { Rider } from './fleet.ts';
 import { fleetIndex, fleetOf, linesOf } from './fleet.ts';
@@ -28,6 +35,7 @@ import type { Panel } from './panel.ts';
 import { Desk } from './panel.ts';
 import type { PanelContext, PanelModel } from './panels.ts';
 import { busPanel, confirmFor, depotPanel, linePanel, withoutVisit } from './panels.ts';
+import { lotName, personPanel } from './person-panel.ts';
 import type { Point, Rect } from './place.ts';
 import { rectOf } from './place.ts';
 import { installTooltips } from './tooltip.ts';
@@ -132,6 +140,8 @@ interface NeonTransitApi {
     mode: number;
     condition: number;
   }[];
+  /** People out and about in the latest output (walking, driving, waiting): citizen number and where, city space. */
+  readonly people: { id: number; x: number; y: number }[];
   hash(): Promise<string>;
 }
 
@@ -422,6 +432,9 @@ window.neonTransit = {
       condition: o?.busCondition[i] ?? 1,
     }));
   },
+  get people() {
+    return lastOutput === undefined ? [] : peopleOf(lastOutput);
+  },
   hash: async () => call('hash', {}),
 };
 
@@ -451,6 +464,7 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
         })),
         new Set(message.fleetId),
       );
+      tools.setPeople(peopleOf(message));
       showTransit(message);
       clockText.textContent = formatClock(tick);
       periodText.textContent = SERVICE_PERIOD_NAMES[message.transit.period] ?? '--';
@@ -564,14 +578,28 @@ function depotLabel(depot: DepotView | undefined): string {
 const desk = new Desk(panelAct, showToolState, frontChanged, panelClosed);
 const confirmBox = new ConfirmBox();
 installTooltips();
-/** The bus the camera follows, by id; its panel owns the follow, and closing it lets go. */
-let following: number | undefined;
+/** The bus or person the camera follows; its panel owns the follow, and closing it lets go. */
+let following: PanelRef | undefined;
 /** CityControls' pan count when following began: a pan since lets go. */
 let followPans = 0;
 /** While following starts in 3D: the distance the camera is closing in to, once. */
 let followZoom: typeof FOLLOW_CLOSE | undefined;
 /** Who's on each open bus panel's bus, as last asked, and when. */
 const riders = new Map<number, { list: readonly Rider[]; asked: number }>();
+/** Each open person panel's citizen, as last asked, and when. */
+const people = new Map<number, { detail: CitizenDetail | undefined; asked: number }>();
+
+/** Everyone out and about in an output (walking, driving, waiting), for clicks; parked cars aren't people. */
+function peopleOf(output: OutputMessage): { id: number; x: number; y: number }[] {
+  const out: { id: number; x: number; y: number }[] = [];
+  for (let i = 0; i < output.agentCount; i++) {
+    const kind = output.agentKind[i];
+    if (kind !== AgentKind.parkedCar) {
+      out.push({ id: output.agentId[i] ?? -1, x: output.agentX[i] ?? 0, y: output.agentY[i] ?? 0 });
+    }
+  }
+  return out;
+}
 
 function panelContext(output: OutputMessage): PanelContext {
   return {
@@ -592,7 +620,22 @@ function panelModel(panel: Panel, ctx: PanelContext): PanelModel | undefined {
   const { kind, id } = panel.ref;
   switch (kind) {
     case 'bus':
-      return busPanel(ctx, id, panel.tab, following === id, riders.get(id)?.list ?? []);
+      return busPanel(
+        ctx,
+        id,
+        panel.tab,
+        sameRef(following, panel.ref),
+        riders.get(id)?.list ?? [],
+      );
+    case 'person':
+      return personPanel(
+        ctx,
+        id,
+        people.get(id)?.detail,
+        panel.tab,
+        sameRef(following, panel.ref),
+        (lot) => lotName(currentCity, lot),
+      );
     case 'line': {
       const l = ctx.lines.find((x) => x.id === id);
       return l === undefined ? undefined : linePanel(ctx, l, panel.tab, panel.menu);
@@ -612,6 +655,18 @@ function showPanels(): void {
   const ctx = panelContext(output);
   desk.render((panel) => panelModel(panel, ctx));
   for (const panel of desk.all) {
+    const id = panel.ref.id;
+    const asked = people.get(id);
+    if (panel.ref.kind === 'person' && performance.now() - (asked?.asked ?? 0) > RIDERS_POLL) {
+      people.set(id, { detail: asked?.detail, asked: performance.now() });
+      call('citizen', { citizen: id }).then((detail) => {
+        const now = people.get(id);
+        if (now !== undefined) {
+          people.set(id, { ...now, detail: detail ?? undefined });
+          showPanels();
+        }
+      }, reportError);
+    }
     const bus = panel.ref.id;
     const known = riders.get(bus);
     if (
@@ -653,9 +708,12 @@ function frontChanged(panel: Panel | undefined): void {
 function panelClosed(ref: PanelRef): void {
   if (ref.kind === 'bus') {
     riders.delete(ref.id);
-    if (following === ref.id) {
-      stopFollowing();
-    }
+  }
+  if (ref.kind === 'person') {
+    people.delete(ref.id);
+  }
+  if (sameRef(following, ref)) {
+    stopFollowing();
   }
 }
 
@@ -700,8 +758,13 @@ function panelAct(panel: Panel, act: string, arg: number | undefined, from: HTML
     case 'openBus':
       desk.open({ kind: 'bus', id: n }, 'panel', beside);
       break;
+    case 'openPerson':
+      desk.open({ kind: 'person', id: n }, 'panel', beside);
+      break;
     case 'showStop': {
-      tools.selection = { line: id, stop: n };
+      // From a line's panel the line stays picked; from elsewhere, the first line calling there.
+      const on = output.transit.lines.find((l) => l.stops.includes(n))?.id;
+      tools.selection = { line: kind === 'line' ? id : on, stop: n };
       const stop = output.transit.stops.find((s) => s.id === n);
       if (stop !== undefined) {
         centreOn(stop);
@@ -716,10 +779,10 @@ function panelAct(panel: Panel, act: string, arg: number | undefined, from: HTML
       break;
     }
     case 'follow':
-      if (following === id) {
+      if (sameRef(following, panel.ref)) {
         stopFollowing();
       } else {
-        following = id;
+        following = panel.ref;
         followPans = city3d?.controls.pans ?? 0;
         followZoom = FOLLOW_CLOSE;
       }
@@ -826,6 +889,9 @@ function centreOf(ref: PanelRef): { x: number; y: number; z: number } | undefine
     return undefined;
   }
   const { kind, id } = ref;
+  if (kind === 'person') {
+    return personPosition(id);
+  }
   if (kind === 'bus') {
     const at = busPosition(id);
     if (at !== undefined) {
@@ -858,20 +924,60 @@ function centreOn(at: { x: number; y: number; z: number }): void {
   }
 }
 
-/** Each frame while following: keeps the bus in the middle, until a pan, Esc or the bus is gone. */
+/**
+ * Where a person is now, city space: on their bus, as their agent in the
+ * last output, or at the lot they're at.
+ */
+function personPosition(id: number): { x: number; y: number; z: number } | undefined {
+  const detail = people.get(id)?.detail;
+  if (detail?.phase === Phase.ride) {
+    return busPosition(detail.bus);
+  }
+  const o = lastOutput;
+  if (o !== undefined && detail?.phase !== Phase.at) {
+    for (let i = 0; i < o.agentCount; i++) {
+      if (o.agentId[i] === id && o.agentKind[i] !== AgentKind.parkedCar) {
+        return { x: o.agentX[i] ?? 0, y: o.agentY[i] ?? 0, z: o.agentZ[i] ?? 0 };
+      }
+    }
+  }
+  return detail === undefined ? undefined : lotCentre(detail.lot);
+}
+
+/** The middle of a lot, on the ground. */
+function lotCentre(lot: number): { x: number; y: number; z: number } | undefined {
+  const city = currentCity;
+  const polygons = city?.lots.polygons;
+  if (city === undefined || polygons === undefined || lot < 0) {
+    return undefined;
+  }
+  const from = polygons.start[lot] ?? 0;
+  const to = polygons.start[lot + 1] ?? from;
+  if (to <= from) {
+    return undefined;
+  }
+  let x = 0;
+  let y = 0;
+  for (let k = from; k < to; k++) {
+    x += polygons.x[k] ?? 0;
+    y += polygons.y[k] ?? 0;
+  }
+  x /= to - from;
+  y /= to - from;
+  return { x, y, z: ground(city, x, y) };
+}
+
+/** Each frame while following: keeps the bus or person in the middle, until a pan, Esc or they're gone. */
 function follow(dt: number): void {
   if (following === undefined) {
     return;
   }
-  if (
-    desk.find({ kind: 'bus', id: following }) === undefined ||
-    (city3d?.controls.pans ?? 0) !== followPans
-  ) {
+  if (desk.find(following) === undefined || (city3d?.controls.pans ?? 0) !== followPans) {
     stopFollowing();
     showToolState();
     return;
   }
-  const at = busPosition(following);
+  const at = following.kind === 'person' ? personPosition(following.id) : busPosition(following.id);
   if (at === undefined) {
     return;
   }

@@ -13,7 +13,7 @@ import { insertAt } from './panels.ts';
  * The player's tools. Pure: clicks and keys in, sim commands and what to
  * draw out. The page wires it to the canvases and the HUD.
  *
- * - select: click a bus, a line, a stop or a depot to look at it. While
+ * - select: click a bus, a person, a line, a stop or a depot to look at it. While
  *   adding stops to a line (addStops), a click on a stop or a street puts
  *   that stop into the line where it makes the smallest detour.
  * - stop: click a street to put a stop there; shift-click a stop to remove it.
@@ -84,6 +84,15 @@ export interface Selection {
   readonly depot?: number | undefined;
   /** A bus, by id; the line or depot it was opened from stays selected under it. */
   readonly bus?: number | undefined;
+  /** A citizen, by number: someone walking, driving or waiting at a stop. */
+  readonly person?: number | undefined;
+}
+
+/** Someone out and about (walking, driving, waiting), for picking: their citizen number and where. */
+export interface PersonSpot {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
 }
 
 /** A bus on the road, for picking. */
@@ -103,6 +112,8 @@ const PENDING_OUTPUTS = 3;
 const DEPOT_RADIUS = 25;
 /** A click this near a bus, metres, is on it (a bus is 12 m long). */
 const BUS_RADIUS = 9;
+/** A click this near a person or their car, metres; tighter than a stop, so a stop's own spot still picks it. */
+const PERSON_RADIUS = 3;
 
 export class Tools {
   tool: ToolName = 'select';
@@ -127,6 +138,7 @@ export class Tools {
   private pendingInsert: { x: number; y: number; side: 1 | -1; age: number } | undefined;
   private queued: Command[] = [];
   private buses: readonly BusSpot[] = [];
+  private people: readonly PersonSpot[] = [];
   private view: TransitView = {
     version: -1,
     stops: [],
@@ -184,6 +196,11 @@ export class Tools {
     }
   }
 
+  /** People out and about now, for clicks. */
+  setPeople(people: readonly PersonSpot[]): void {
+    this.people = people;
+  }
+
   /** Commands worked out between clicks (a stop added once the sim made it); taken once. */
   drain(): Command[] {
     const out = this.queued;
@@ -202,9 +219,12 @@ export class Tools {
         }
         const depot = this.depotNear(hit, radius);
         const bus = this.busNear(hit, radius);
+        const person = bus === undefined ? this.personNear(hit, radius) : undefined;
         if (bus !== undefined) {
           const line = this.view.lines.find((l) => l.id === bus.line)?.id;
           this.selection = { bus: bus.id, line };
+        } else if (person !== undefined) {
+          this.selection = { person };
         } else if (near !== undefined) {
           const lines = this.view.lines.filter((l) => l.stops.includes(near));
           this.selection = { stop: near, line: lines[0]?.id };
@@ -374,6 +394,7 @@ export class Tools {
       stop: stop !== undefined && ids.has(stop) ? stop : undefined,
       depot: view.depots.some((d) => d.id === depot) ? depot : undefined,
       bus,
+      person: this.selection.person,
     };
   }
 
@@ -478,6 +499,20 @@ export class Tools {
     return best === undefined
       ? undefined
       : { id: best.id, line: best.line >= 0 ? best.line : undefined };
+  }
+
+  /** The person nearest a click, by where they were last drawn; undefined with nobody near. */
+  personNear(p: { x: number; y: number }, radius: number): number | undefined {
+    let best: number | undefined;
+    let bestD = Math.min(Math.max(radius * 0.2, PERSON_RADIUS), 6);
+    for (const q of this.people) {
+      const d = Math.hypot(q.x - p.x, q.y - p.y);
+      if (d <= bestD) {
+        best = q.id;
+        bestD = d;
+      }
+    }
+    return best;
   }
 
   /** While adding stops: an existing stop goes in now, a new one once the sim has made it. */

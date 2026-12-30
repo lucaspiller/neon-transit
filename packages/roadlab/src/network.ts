@@ -14,10 +14,19 @@ export const types = {
   oneWay: { label: 'One way', lanes: 2, half: 3.5, lane: 3.5, parking: 0, oneWay: true },
   slip: { label: 'Slip road', lanes: 1, half: 1.75, lane: 3.5, parking: 0, oneWay: true },
   rail: { label: 'Railway', lanes: 0, half: 1.4, lane: 3.5, parking: 0, oneWay: false },
+  // Walking only: no carriageway, the whole width is pavement (see verge).
+  path: { label: 'Path', lanes: 0, half: 0, lane: 3.5, parking: 0, oneWay: false },
 } as const;
 export type RoadType = keyof typeof types;
-export const verge = (type: RoadType): number => (type === 'rail' ? 0.35 : 1.8);
-export const sameNetwork = (a: RoadType, b: RoadType): boolean => (a === 'rail') === (b === 'rail');
+// A path's full width, all of it pavement.
+export const pathWidth = 4;
+export const verge = (type: RoadType): number =>
+  type === 'rail' ? 0.35 : type === 'path' ? pathWidth / 2 : 1.8;
+// Roads, railways and paths are three networks: a node joins roads of one of them only.
+const network = (type: RoadType): number => (type === 'rail' ? 1 : type === 'path' ? 2 : 0);
+export const sameNetwork = (a: RoadType, b: RoadType): boolean => network(a) === network(b);
+// Whether vehicles drive on it: lanes, junction rules and spacing are for these.
+export const carries = (type: RoadType): boolean => network(type) === 0;
 // The width of a tram slot and of most traffic lanes.
 export const laneWidth = 3.5;
 // From the centreline to the edge of the traffic lanes, inside any parking.

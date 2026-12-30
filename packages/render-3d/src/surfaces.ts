@@ -149,7 +149,7 @@ const COATS: Readonly<Record<string, { night: number; day: number }>> = {
 /** Coats that hold water: asphalt and paint fully, pavement a little. */
 const WET_COATS: Readonly<Record<string, number>> = { asphalt: 1, markings: 1, pavement: 0.2 };
 /** How much of the lamp pools a soaked road loses to its reflections. */
-const WET_POOL_LOSS = 0.45;
+const WET_POOL_LOSS = 0.65;
 
 /**
  * One of Road Lab's road coats (see roads.ts): its colour, darkened on walls
@@ -168,8 +168,15 @@ export function roadMaterial(
   const holds = WET_COATS[coat] ?? 0;
   const grain = groundNoise(1.3, 5.5).mul(0.12).add(1);
   const color = mix(vec3(...srgb(colors.night)), vec3(...srgb(colors.day)), lit.day).mul(grain);
+  const { wet } = lit;
+  // Water sends light on rather than scattering it: a wet road shows less of its pools and more
+  // of the lights themselves, as the highlights below. Every coat alike, so a verge or median
+  // beside a soaked road doesn't read as a lit slab.
+  const pooled = lit.lamps
+    .mul(float(1).sub(wet.wetness.mul(wet.reflect).mul(WET_POOL_LOSS)))
+    .add(lit.cars);
   if (holds === 0) {
-    const plain = color.mul(shade).mul(GROUND_GAIN).add(GROUND_FLOOR).mul(lit.light);
+    const plain = color.mul(shade).mul(GROUND_GAIN).add(GROUND_FLOOR).mul(pooled);
     material.colorNode = color.mul(shade);
     material.emissiveNode = plain;
     material.roughnessNode = float(0.85);
@@ -184,7 +191,6 @@ export function roadMaterial(
     material.side = DoubleSide;
     return material;
   }
-  const { wet } = lit;
   const surface = wet.surface();
   const film = wet.wetness.mul(holds);
   const puddles = surface.puddles.mul(holds);
@@ -195,13 +201,7 @@ export function roadMaterial(
     .mul(float(1).sub(film.mul(0.15)));
   // Puddles throw a little more of the lamp back, as a sheen: less where the reflections show the lamp itself.
   const sheen = puddles.mul(float(0.15).sub(wet.reflect.mul(0.1)));
-  // Water sends light on rather than scattering it: a wet road shows less of its pools
-  // and more of the lights themselves, as the highlights below.
-  const scatter = float(1).sub(film.mul(wet.reflect).mul(WET_POOL_LOSS));
-  const emissive = albedo
-    .mul(GROUND_GAIN)
-    .add(sheen.add(GROUND_FLOOR))
-    .mul(lit.lamps.mul(scatter).add(lit.cars));
+  const emissive = albedo.mul(GROUND_GAIN).add(sheen.add(GROUND_FLOOR)).mul(pooled);
   // Dry, rough as the ground: a glossier road catches the sun so tightly that a street sloping
   // a degree or two more than the junction it meets reads as a lighter patch, edged at the seam.
   // Paint stays a little rougher than the water on asphalt, so streaks break at it.

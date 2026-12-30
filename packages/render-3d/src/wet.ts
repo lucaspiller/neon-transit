@@ -27,6 +27,7 @@ import {
   textureLoad,
   uniform,
   uniformArray,
+  vec2,
   vec3,
   cameraPosition,
 } from 'three/tsl';
@@ -37,7 +38,7 @@ import {
  * the camera moves while the light pools (the light map) stay put.
  *
  * No extra render: each wet road fragment reflects the eye ray about a
- * rippled normal and evaluates a stretched glossy lobe (anisotropic GGX,
+ * normal and evaluates a stretched glossy lobe (anisotropic GGX,
  * widened along the view) towards the nearest point of each source's
  * rectangle. Static sources are binned by world cell, the strongest
  * CELL_SLOTS per cell; moving ones come in a small uniform list picked
@@ -78,21 +79,19 @@ const F0 = 0.02;
 const GAIN = 4;
 /** Linear light where highlights start to roll off. */
 const ROLL_OFF = 6;
+/** The glossy lobe's least width across the view. */
+const ACROSS_MIN = 0.07;
 /** How much longer the glossy lobe runs along the view than across it. */
 const STRETCH = 8;
-/** Ripples: fine normal noise per metre and its slope. */
-const RIPPLE_SCALE = 2.6;
-const RIPPLE_SLOPE = 0.05;
-const SWELL_SCALE = 0.35;
-const SWELL_SLOPE = 0.03;
 /**
  * Metres a pixel covers past which reflections fade out and stop being
  * computed at all (district and overview heights).
  */
 const FAR_FROM = 0.5;
 const FAR_TO = 1.1;
-/** Streaks: per metre across the view and along it; what a gap still reflects; their mean. */
+/** Streaks: per metre across the view (broad, and fine up close) and along it; what a gap still reflects; their mean. */
 const STREAK_ACROSS = 1.3;
+const STREAK_FINE = 4.5;
 const STREAK_ALONG = 0.11;
 const STREAK_GAP = 0.06;
 const STREAK_MEAN = 0.5;
@@ -125,7 +124,10 @@ export interface SourceCells {
  */
 export function binSources(sources: readonly ReflectSource[], size: number): SourceCells {
   const side = Math.max(1, Math.ceil(size / CELL_SIZE));
-  const ranked: { index: number; score: number }[][] = Array.from({ length: side * side }, () => []);
+  const ranked: { index: number; score: number }[][] = Array.from(
+    { length: side * side },
+    () => [],
+  );
   sources.forEach((s, index) => {
     const strength = luminance(s.color);
     if (strength <= 0) {
@@ -184,7 +186,15 @@ export class MovingHighlights {
   readonly count = uniform(0, 'int');
   /** 0 turns moving highlights off. */
   readonly on = uniform(1);
-  private picked: { d: number; x: number; y: number; z: number; h: number; brake: number; length: number }[] = [];
+  private picked: {
+    d: number;
+    x: number;
+    y: number;
+    z: number;
+    h: number;
+    brake: number;
+    length: number;
+  }[] = [];
   private eye: readonly [number, number, number] = [0, 0, 0];
   private gathering = false;
 
@@ -229,7 +239,9 @@ export class MovingHighlights {
       }
       const [x, y, z] = three(c.x, c.y, c.z);
       // The furthest picked fade to nothing as they near the next one out.
-      const weight = Number.isFinite(cut) ? Math.min(1, Math.max(0, (cut - c.d) / (0.15 * cut))) : 1;
+      const weight = Number.isFinite(cut)
+        ? Math.min(1, Math.max(0, (cut - c.d) / (0.15 * cut)))
+        : 1;
       values[k * 2]?.set(x, y, z, Math.cos(c.h));
       values[k * 2 + 1]?.set(Math.sin(c.h), c.brake, weight, c.length);
     }
@@ -285,41 +297,37 @@ export class WetRoads {
 
   /**
    * The wet surface at this fragment: puddles (1 standing water), the
-   * rippled normal (three space) and the pixel's footprint in metres.
+   * normal (three space) and the pixel's footprint in metres.
    */
   surface(): { puddles: Float; cover: Float; normal: Vec3Node; footprint: Float } {
     const w = this.wetness;
     const p = positionWorld;
-    const n = mx_noise_vec3(vec3(p.x.mul(0.09), p.z.mul(0.09), 2.2)).x;
+    const noise = mx_noise_vec3(vec3(p.x.mul(0.09), p.z.mul(0.09), 2.2));
     // At full wetness the same puddles as before; drier, only their deepest middles.
     const lo = float(0.15).add(float(1).sub(w).mul(0.6));
-    const puddles = smoothstep(lo, lo.add(0.4), n).mul(smoothstep(0, 0.1, w));
+    const puddles = smoothstep(lo, lo.add(0.4), noise.x).mul(smoothstep(0, 0.1, w));
     const footprint = length(fwidth(p));
+    // No ripple normals: any tilt fine enough to matter draws every highlight as contour
+    // lines (woodgrain). The streaks in highlights() break reflections up instead.
     const up = normalize(normalWorld);
-    const base = select(up.y.lessThan(0), up.negate(), up);
-    // Ripples fade before a pixel can no longer hold them, so they never swim.
-    const fine = float(1).sub(smoothstep(0.04, 0.16, footprint));
-    const broad = float(1).sub(smoothstep(0.4, 1.2, footprint));
-    const r = mx_noise_vec3(vec3(p.x.mul(RIPPLE_SCALE), p.z.mul(RIPPLE_SCALE), 7.7));
-    const s = mx_noise_vec3(vec3(p.x.mul(SWELL_SCALE), p.z.mul(SWELL_SCALE), 3.1));
-    // Standing water is flatter than the film over the asphalt's grain.
-    const still = float(1).sub(puddles.mul(0.6));
-    const tilt = vec3(r.x, 0, r.y)
-      .mul(fine.mul(RIPPLE_SLOPE))
-      .add(vec3(s.x, 0, s.y).mul(broad.mul(SWELL_SLOPE)))
-      .mul(still)
-      .mul(w);
-    // The film isn't even: drier patches a few metres across break a streak into pieces.
-    const cover = max(mix(float(PATCH_LOW), float(1), smoothstep(-0.25, 0.25, s.z)), puddles);
-    return { puddles, cover, normal: normalize(base.add(tilt)), footprint };
+    const normal = select(up.y.lessThan(0), up.negate(), up);
+    // The film isn't even: drier patches break a streak into pieces.
+    const cover = max(mix(float(PATCH_LOW), float(1), smoothstep(-0.25, 0.25, noise.y)), puddles);
+    return { puddles, cover, normal, footprint };
   }
 
   /**
    * Light reflected towards the eye at this fragment, linear HDR, for a
-   * surface of `roughness` with ripple `normal` and `wet` water on it (0 to 1).
+   * surface of `roughness` with `normal` and `wet` water on it (0 to 1).
    * `off` above 0 (the detail tint) skips it.
    */
-  highlights(normal: Vec3Node, roughness: Float, wet: Float, footprint: Float, off: Float): Vec3Node {
+  highlights(
+    normal: Vec3Node,
+    roughness: Float,
+    wet: Float,
+    footprint: Float,
+    off: Float,
+  ): Vec3Node {
     const cellTexture = this.cellTexture;
     const sourceA = this.sourceA;
     const sourceB = this.sourceB;
@@ -342,8 +350,12 @@ export class WetRoads {
         const T = normalize(along.add(vec3(1e-4, 0, 0)));
         const B = cross(N, T);
         const alpha = max(roughness.mul(roughness), 0.002);
-        const at = alpha.mul(STRETCH);
-        const ab = alpha;
+        // Not so tight across that the mesh's faceting shows.
+        const ab = max(alpha, ACROSS_MIN);
+        // Past what a pixel can hold the streaks fade to their mean, so they never shimmer.
+        const fineBlur = smoothstep(0.025, 0.08, footprint);
+        const coarseBlur = smoothstep(0.12, 0.45, footprint);
+        const at = ab.mul(STRETCH);
 
         /** One rectangular source: centre C, outward normal S, half sizes, colour per metre². */
         const shine = (
@@ -358,6 +370,24 @@ export class WetRoads {
           const toC = C.sub(X);
           // Fades over the outer half of its reach, measured on the ground.
           const fade = smoothstep(reach, reach.mul(0.5), length(toC.xz));
+          // Rain-pocked water breaks a reflection into streaks running from under the source
+          // towards the eye, black asphalt between them: in the source's own frame, so they
+          // stay put on the road and keep their width however far the source is from the origin.
+          const toEye = cameraPosition.xz.sub(C.xz);
+          const D = toEye.div(max(length(toEye), 1e-3));
+          const rel = X.xz.sub(C.xz);
+          const seed = C.x.mul(0.37).add(C.z.mul(0.71)).fract().mul(40);
+          const u = dot(rel, vec2(D.y.negate(), D.x)).add(seed);
+          const v = dot(rel, D);
+          const bar = (noise: Float): Float =>
+            mix(float(STREAK_GAP), float(1), smoothstep(-0.05, 0.35, noise));
+          const coarse = bar(mx_noise_float(vec2(u.mul(STREAK_ACROSS), v.mul(STREAK_ALONG))));
+          const fine = bar(
+            mx_noise_float(vec2(u.mul(STREAK_FINE), v.mul(STREAK_ALONG * 2)).add(17)),
+          );
+          const bars = mix(coarse, float(STREAK_MEAN), coarseBlur).mul(
+            mix(fine, float(STREAK_MEAN), fineBlur),
+          );
           // Where the reflected ray crosses the source's plane, clamped onto its rectangle.
           const facing = dot(R, S);
           const t = dot(toC, S).div(min(facing, -1e-3));
@@ -379,7 +409,7 @@ export class WetRoads {
           const hb = dot(H, B).div(ab);
           const hn = dot(H, N);
           const k = ht.mul(ht).add(hb.mul(hb)).add(hn.mul(hn));
-          const D = float(1).div(at.mul(ab).mul(Math.PI).mul(k.mul(k)));
+          const lobe = float(1).div(at.mul(ab).mul(Math.PI).mul(k.mul(k)));
           // The rectangle widens the lobe: keep its energy (Karis' representative point).
           const size = hw.add(hh).div(dist.mul(2));
           const norm = at.mul(ab).div(at.add(size).mul(ab.add(size)));
@@ -388,7 +418,7 @@ export class WetRoads {
           const LoH = max(dot(L, H), 0.1);
           const vis = float(0.25).div(LoH.mul(LoH));
           return color
-            .mul(D.mul(norm).mul(F).mul(vis).mul(NoL).mul(emit).mul(fade))
+            .mul(lobe.mul(norm).mul(F).mul(vis).mul(NoL).mul(emit).mul(fade).mul(bars))
             .div(dist.mul(dist));
         };
 
@@ -428,20 +458,20 @@ export class WetRoads {
             const head = centre.add(fwd.mul(half)).add(vec3(0, 0.7, 0));
             const red = vec3(...TAIL).mul(float(1).add(q.y.mul(BRAKE_GAIN - 1)));
             const white = vec3(...HEAD);
-            const lit = shine(tail, fwd.negate(), float(0.7), float(0.08), red, float(CAR_REACH), float(1)).add(
-              shine(head, fwd, float(0.65), float(0.08), white, float(CAR_REACH), float(6)),
-            );
+            const lit = shine(
+              tail,
+              fwd.negate(),
+              float(0.7),
+              float(0.08),
+              red,
+              float(CAR_REACH),
+              float(1),
+            ).add(shine(head, fwd, float(0.65), float(0.08), white, float(CAR_REACH), float(6)));
             total.addAssign(lit.mul(q.z).mul(moving.on));
           });
         });
-        // Rain-pocked water breaks a reflection into streaks running towards the eye, so a wide
-        // sign shows as a few broken bars, with black asphalt between, not one wash. Past what a
-        // pixel can hold the streaks fade to their mean, so they never shimmer.
-        const streak = mx_noise_float(vec3(dot(X, B).mul(STREAK_ACROSS), dot(X, T).mul(STREAK_ALONG), 9.3));
-        const bars = mix(float(STREAK_GAP), float(1), smoothstep(-0.1, 0.3, streak));
-        const breakup = mix(bars, float(STREAK_MEAN), smoothstep(0.12, 0.45, footprint));
         // Rolls off rather than clipping, so a lamp right below the eye doesn't flood the bloom.
-        const lit = total.mul(weight.mul(GAIN).mul(breakup));
+        const lit = total.mul(weight.mul(GAIN));
         const peak = max(max(lit.x, lit.y), lit.z);
         total.assign(lit.div(peak.div(ROLL_OFF).add(1)));
       });

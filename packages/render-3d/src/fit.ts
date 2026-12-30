@@ -2,7 +2,13 @@ import type { AssetBuild, BuildingInput, Detail, Polygon, Vec2 } from '@neon-tra
 import { atDetail } from '@neon-transit/assets';
 import { house, midrise, polygon, shed, tenement, tower } from '@neon-transit/assets';
 import type { City, LandUse } from '@neon-transit/core';
-import { dominantUse, LAND_USES, polygonRange } from '@neon-transit/core';
+import {
+  dominantUse,
+  frontSetback,
+  HOUSE_DENSITY,
+  LAND_USES,
+  polygonRange,
+} from '@neon-transit/core';
 
 /**
  * Fitting buildings to citygen's lots: which archetype a lot gets, and the
@@ -68,7 +74,7 @@ export function chooseArchetype(
   if (use === 'office') {
     return density > 0.85 && area > 500 && frontage > 18 ? 'tower' : 'midrise';
   }
-  if (density < 0.4) {
+  if (density < HOUSE_DENSITY) {
     return 'house';
   }
   // Narrow plots in dense areas are the old terraces; wide ones got rebuilt.
@@ -161,10 +167,24 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
   const density = city.lots.density[lot] ?? 0;
   const archetype = chooseArchetype(use, density, area, polygon.edgeLength(ring, front));
 
+  // Back from the street where the lot's kind of building stands back.
+  const [ax, ay] = ring[front] ?? [0, 0];
+  const [ox, oy] = polygon.edgeNormal(ring, front);
+  const depth = Math.max(...ring.map(([x, y]) => (ax - x) * ox + (ay - y) * oy));
+  const back = frontSetback(city.lots, lot, city.seed, depth);
+  if (back > 0) {
+    const [fx, fy] = polygon.alongEdge(ring, front, 0.5);
+    // Cut from the lot itself, not the simplified ring, whose corners can
+    // stand out past the lot's: the cut would leave them in a footprint.
+    const lot0 = polygon.ccw(lotRing(city, lot));
+    ring = polygon.simplify(behind(lot0, ax - ox * back, ay - oy * back, -ox, -oy), 1);
+    front = nearestEdge(ring, fx - ox * back, fy - oy * back);
+  }
   // Too big for the archetype: shrink toward the middle of the front edge.
   const cap = MAX_AREA[archetype];
-  if (area > cap) {
-    const k = Math.sqrt(cap / area);
+  const kept = polygon.signedArea(ring);
+  if (kept > cap) {
+    const k = Math.sqrt(cap / kept);
     const [fx, fy] = polygon.alongEdge(ring, front, 0.5);
     ring = ring.map(([x, y]): Vec2 => [fx + (x - fx) * k, fy + (y - fy) * k]);
   }
@@ -197,6 +217,26 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
       seed: lotSeed(city, lot),
     },
   };
+}
+
+/** The part of a ring on the side of the line through (x, y) that (nx, ny) points to. */
+function behind(ring: Polygon, x: number, y: number, nx: number, ny: number): Vec2[] {
+  const out: Vec2[] = [];
+  const side = ([px, py]: Vec2): number => (px - x) * nx + (py - y) * ny;
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i] ?? [0, 0];
+    const q = ring[(i + 1) % ring.length] ?? p;
+    const sp = side(p);
+    const sq = side(q);
+    if (sp >= 0) {
+      out.push(p);
+    }
+    if (sp >= 0 !== sq >= 0) {
+      const t = sp / (sp - sq);
+      out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+    }
+  }
+  return out;
 }
 
 /** The edge whose midpoint is nearest (x, y). */

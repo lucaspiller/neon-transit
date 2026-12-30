@@ -1,8 +1,8 @@
-import type { Detail, MaterialName } from '@neon-transit/assets';
+import type { Detail } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import type { BufferGeometry, Object3D } from 'three/webgpu';
 import { Mesh } from 'three/webgpu';
-import type { PackedMesh } from './pack.ts';
+import type { PackedMesh, TileMesh } from './pack.ts';
 import type { RoadPiece } from './roads.ts';
 import type { TerrainChunk } from './terrain.ts';
 
@@ -61,7 +61,7 @@ export type LodJob =
 
 /** A built job, as it comes back. */
 export type LodDone =
-  | { readonly kind: 'tile'; readonly meshes: ReadonlyMap<MaterialName, PackedMesh> }
+  | { readonly kind: 'tile'; readonly meshes: ReadonlyMap<TileMesh, PackedMesh> }
   | { readonly kind: 'road'; readonly pieces: readonly RoadPiece[] }
   | { readonly kind: 'terrain'; readonly chunk: TerrainChunk };
 

@@ -168,6 +168,40 @@ function roof(): AssetMaterial {
   });
 }
 
+/**
+ * Wet flagstones in courses 0.9 m long, flags 0.6 m wide, every other
+ * course offset by half a flag: each flag a shade apart, dark joints
+ * between, and the roof's puddles. uv is metres.
+ */
+function paving(): AssetMaterial {
+  const p = uv();
+  const course = floor(p.y.div(0.9));
+  const across = p.x.div(0.6).add(fract(course.mul(0.5)));
+  const cell = vec2(floor(across), course);
+  const shade = hash(cell.x.mul(17.3).add(cell.y.mul(131.7)))
+    .mul(0.22)
+    .add(0.88);
+  const ex = fract(across);
+  const ey = fract(p.y.div(0.9));
+  // Joints about 1.5 cm wide.
+  const edge = smoothstep(0, 0.03, ex.min(float(1).sub(ex))).mul(
+    smoothstep(0, 0.02, ey.min(float(1).sub(ey))),
+  );
+  const puddle = smoothstep(0.25, 0.5, mx_noise_float(vec3(p.x.mul(0.12), p.y.mul(0.12), 1.7)));
+  const color = vertexColor()
+    .mul(ROOF_ALBEDO)
+    .mul(shade)
+    .mul(mix(float(0.55), float(1), edge))
+    .mul(stains(0.3))
+    .mul(mix(float(1), float(0.6), puddle));
+  return standard({
+    color,
+    emissive: vec3(0, 0, 0),
+    roughness: mix(float(0.8), float(0.35), puddle.max(float(1).sub(edge).mul(0.5))),
+    metalness: float(0),
+  });
+}
+
 function surface(roughness: number, metalness: number, grime = 0, lift = 1): AssetMaterial {
   // Dirt toward the ground, in asset space (z up).
   const low = smoothstep(1.2, 0, positionLocal.z).mul(grime);
@@ -244,6 +278,7 @@ export function createMaterials(): Record<MaterialName, AssetMaterial> {
   return {
     facade: facade(),
     roof: roof(),
+    paving: paving(),
     stone: surface(0.85, 0, 1, WALL_ALBEDO),
     metal: surface(0.45, 0.7),
     paint: surface(0.35, 0.25, 1),

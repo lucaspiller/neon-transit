@@ -1,5 +1,5 @@
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
-import { MATERIALS } from '@neon-transit/assets';
+import { createMaterials, MATERIALS } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import type { Node } from 'three/webgpu';
 import { WATER_SURFACE } from '@neon-transit/core';
@@ -171,10 +171,14 @@ export async function createCityScene(
   // Buildings, one mesh per material per tile, a level of detail per tile.
   const pools: Pool[] = [];
   const { buildings } = parts;
+  // Paths and gardens in front of them: their own set, solid when the buildings are see-through.
+  const frontMaterials = createMaterials();
+  lightBuildings(frontMaterials, lit);
   const buildingLayer = new BuildingLayer(
     parts.tiles,
     Math.ceil(city.size / TILE_SIZE),
     materials,
+    frontMaterials,
     geometryOf,
     workers,
   );

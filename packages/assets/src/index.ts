@@ -11,6 +11,8 @@ export { tenement } from './generators/tenement.ts';
 export { tower } from './generators/tower.ts';
 export { house } from './generators/house.ts';
 export { shed } from './generators/shed.ts';
+export type { FrontageFlight, FrontageInput, FrontageStyle } from './generators/frontage.ts';
+export { frontage, frontageFlight, FRONTAGE_STEP, FRONTAGE_STYLES } from './generators/frontage.ts';
 export { bus, busHazards, busModel } from './generators/bus.ts';
 export type { Doorway, VehicleModel } from './generators/doors.ts';
 export { doorLeafMatrix, INTERIOR_RANGE } from './generators/doors.ts';

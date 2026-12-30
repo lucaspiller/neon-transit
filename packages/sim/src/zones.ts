@@ -1,5 +1,5 @@
 import type { City, LandUse } from '@neon-transit/core';
-import { LAND_USES, polygonRange } from '@neon-transit/core';
+import { frontSetback, LAND_USES, polygonRange } from '@neon-transit/core';
 import type { RoadNetwork } from './network.ts';
 import { DOOR_DETOUR, NEAREST_SHOPS, WALK_SPEED, ZONE_SIZE } from './tuning.ts';
 import { walkState } from './walk-routes.ts';
@@ -265,7 +265,7 @@ export class Zones {
   }
 }
 
-/** Metres in from the lot's front a door is: inside the building's wall, set back a little from the lot's. */
+/** Metres in from the building's front a door is (see frontSetback): just inside its wall. */
 const DOOR_INSET = 1.5;
 
 /**
@@ -310,8 +310,23 @@ function frontDoorOf(
   let to = side + 1;
   for (let k = 0; k < n - 2 && straight(from); k++) from--;
   for (let k = 0; k < n - 2 && straight(to) && to - from < n; k++) to++;
-  const mx = (px(from) + px(to)) / 2;
-  const my = (py(from) + py(to)) / 2;
+  // The building stands back from the side: its door is in from there.
+  const sx = px(to) - px(from);
+  const sy = py(to) - py(from);
+  const span = Math.hypot(sx, sy) || 1;
+  let nx = -sy / span;
+  let ny = sx / span;
+  if ((cx - px(from)) * nx + (cy - py(from)) * ny < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  let depth = 0;
+  for (let i = 0; i < n; i++) {
+    depth = Math.max(depth, (px(i) - px(from)) * nx + (py(i) - py(from)) * ny);
+  }
+  const back = frontSetback(city.lots, l, city.seed, depth);
+  const mx = (px(from) + px(to)) / 2 + nx * back;
+  const my = (py(from) + py(to)) / 2 + ny * back;
   const dx = cx - mx;
   const dy = cy - my;
   const d = Math.hypot(dx, dy);

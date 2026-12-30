@@ -537,6 +537,8 @@ interface DrawPath {
 
 /** Slack in metres when matching a walker's spot on their path to a kerb. */
 const KERB_EPSILON = 1e-6;
+/** Metres a car can be off its lane's line from tail to head in carsNear: across a wide road, or through a big junction. */
+const CARS_NEAR_SLACK = 60;
 
 export class Simulation {
   readonly city: City;
@@ -2096,8 +2098,25 @@ export class Simulation {
   private carsNear(ax: number, ay: number, bx: number, by: number, r: number): boolean {
     const ctz = this.citizens;
     const reach = r + CAR_BODY.front;
+    const net = this.network;
+    const lanes = net.lanes;
     for (let c = 0; c < ctz.count; c++) {
       if (ctz.phase[c] !== Phase.drive || (this.carSlot[c] ?? -1) < 0) {
+        continue;
+      }
+      // A car at `along` on lane e, or on its way in through the junction at e's tail, is no
+      // further than that along the lane from e's tail, nor than the rest of it from e's head,
+      // give or take a junction and its lane: placing it is dear, so skip the ones too far off.
+      const e = ctz.edge[c] ?? 0;
+      const along = ctz.along[c] ?? 0;
+      const slack = CARS_NEAR_SLACK + reach + (ctz.speed[c] ?? 0) * YARD_LOOK;
+      const tail = net.tail[e] ?? 0;
+      const head = net.head[e] ?? 0;
+      if (
+        segmentDistance(net.x(tail), net.y(tail), ax, ay, bx, by) > Math.abs(along) + slack ||
+        segmentDistance(net.x(head), net.y(head), ax, ay, bx, by) >
+          Math.abs(lanes.laneLength(e) - along) + slack
+      ) {
         continue;
       }
       const place = this.placeCar(c);

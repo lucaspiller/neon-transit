@@ -228,6 +228,8 @@ export class Traffic {
 
   /** Vehicles in no lane this tick (trams on their own track). */
   private readonly loose: number[] = [];
+  /** Every tram this tick, on its own track or in a lane: one on its own track follows whichever is ahead. */
+  private readonly trams: number[] = [];
   /** Per node this tick: the vehicles in its junction on a lane's connector, for their conflict points. */
   private readonly inJunction = new Map<number, number[]>();
 
@@ -251,6 +253,8 @@ export class Traffic {
   private readonly kept = new Map<number, number[]>();
   /** The same, of buses and trams crossing to or from their yard, which drivers brake hard for. */
   private readonly keptHard = new Map<number, number[]>();
+  /** Per directed edge: stretches of its own tram track kept clear, start and end pairs (see keepTrack). */
+  private readonly keptTrack = new Map<number, number[]>();
   /** Per lane key: where its entries start (CSR), front first. */
   private readonly laneStart: Int32Array;
   private laneFill: Int32Array;
@@ -303,6 +307,7 @@ export class Traffic {
     this.count = 0;
     this.kept.clear();
     this.keptHard.clear();
+    this.keptTrack.clear();
   }
 
   /**
@@ -322,6 +327,17 @@ export class Traffic {
     } else {
       list.push(...entry);
     }
+  }
+
+  /**
+   * Before run(): a stretch of d's own tram track, round `along`, kept clear
+   * while a bus or tram crosses to or from its yard there (as keepAt does
+   * for lanes). A tram coming up stops short of it; one already in it goes on.
+   */
+  keepTrack(d: number, along: number, body: Body): void {
+    const list = this.keptTrack.get(d) ?? [];
+    list.push(along - body.back - CAR_DRIVE.gap, along + body.front);
+    this.keptTrack.set(d, list);
   }
 
   /** The nearest place a car at the kerb is let out from (keepAt) ahead of a front `head` metres into lane key, Infinity for none. */
@@ -550,10 +566,14 @@ export class Traffic {
     this.slotEntry2.fill(-1, 0, n);
     // Off the lanes (trams on their own track): checked separately for giving way.
     this.loose.length = 0;
+    this.trams.length = 0;
     for (const list of this.inJunction.values()) {
       list.length = 0;
     }
     for (let s = 0; s < n; s++) {
+      if ((this.kind[s] ?? 0) === VehicleKind.tram) {
+        this.trams.push(s);
+      }
       if ((this.lane[s] ?? -1) === NO_LANE) {
         this.loose.push(s);
       } else if (this.pathOf(s) !== null) {
@@ -941,8 +961,9 @@ export class Traffic {
     }
 
     if (rank === NO_LANE) {
-      // On its own track: the tram ahead on the same track, this street or (its back still here) the next.
-      for (const t of this.loose) {
+      // On its own track: the tram ahead on the same track, this street or (its back still here) the next,
+      // whether that one is on its own track too or has turned into a lane.
+      for (const t of this.trams) {
         if (t === s) {
           continue;
         }
@@ -961,6 +982,18 @@ export class Traffic {
         if (tail - front - MIN_SPACING < limit) {
           limit = tail - front - MIN_SPACING;
           limitSpeed = vl;
+        }
+      }
+      // A stretch kept clear for a yard ahead on this street: stops short of it as of a tram standing there.
+      const kept = this.keptTrack.get(d) ?? [];
+      for (let k = 0; k + 1 < kept.length; k += 2) {
+        const start = kept[k] ?? 0;
+        if (start >= along + front) {
+          acc = Math.min(acc, idm(v, v0, start - along - front, v, style));
+          if (start - front < limit) {
+            limit = start - front;
+            limitSpeed = 0;
+          }
         }
       }
     }

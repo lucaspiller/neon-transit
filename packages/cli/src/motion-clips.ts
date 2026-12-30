@@ -56,7 +56,7 @@ const BUS: Command[] = [
   // Often at the morning peak, seldom after: spare buses go back to the depot at 10:00, out again at 16:00.
   { type: 'setLineHeadway', line: 0, headway: 90, periods: [90, 400, 400, 400] },
 ];
-/** A tram loop over the avenue, the boulevard and two streets, its depot by the boulevard. */
+/** Tram loops both ways over the avenue, the boulevard and two streets, their depot by the boulevard. */
 const TRAM: Command[] = [
   { type: 'linkTrack', from: { road: 5, lane: 2, t: 1 }, to: { road: 17, lane: 3, t: 0 } },
   { type: 'linkTrack', from: { road: 17, lane: 3, t: 1 }, to: { road: 9, lane: 0, t: 1 } },
@@ -68,7 +68,23 @@ const TRAM: Command[] = [
   { type: 'createLine', stops: [3, 4], mode: 'tram' },
   { type: 'buyBuses', depot: 1, count: 3 },
   { type: 'setLineHeadway', line: 1, headway: 45, periods: [45, 400, 400, 400] },
+  // The same loop the other way round, so trams turn right too: traffic keeps right, so that is the tight turn.
+  { type: 'linkTrack', from: { road: 5, lane: 1, t: 0 }, to: { road: 15, lane: 1, t: 0 } },
+  { type: 'linkTrack', from: { road: 15, lane: 1, t: 1 }, to: { road: 9, lane: 1, t: 0 } },
+  { type: 'linkTrack', from: { road: 9, lane: 1, t: 1 }, to: { road: 17, lane: 2, t: 1 } },
+  { type: 'linkTrack', from: { road: 17, lane: 2, t: 0 }, to: { road: 5, lane: 1, t: 1 } },
+  { type: 'placeStop', x: 475, y: 250, side: -1 },
+  { type: 'placeStop', x: 475, y: 400, side: 1 },
+  { type: 'createLine', stops: [5, 6], mode: 'tram' },
+  { type: 'buyBuses', depot: 1, count: 3 },
+  { type: 'setLineHeadway', line: 2, headway: 45, periods: [45, 400, 400, 400] },
 ];
+/** A bus or tram turning: its heading off by TURN radians from TURN_SECONDS before, at most once in TURN_AGAIN seconds. */
+const TURN = (55 * Math.PI) / 180;
+const TURN_SECONDS = 3;
+const TURN_AGAIN = 12;
+/** Seconds after crossing its yard a vehicle's turns don't count: that's swinging out of the depot, not a junction. */
+const AFTER_YARD = 20;
 /** Seconds after the save before anything counts, so every clip has its lead-in. */
 const SETTLE = 15;
 
@@ -88,6 +104,9 @@ const KINDS = {
   'tram-depot-out': { title: 'Tram pulls out of its depot', lead: 2, seconds: 24, frame: 10 },
   'tram-depot-in': { title: 'Tram pulls in to its depot', lead: 10, seconds: 24, frame: 10 },
   'tram-stop': { title: 'Tram calls at a stop', lead: 12, seconds: 30, frame: 2 },
+  'bus-turn-right': { title: 'Bus turns right at a junction', lead: 6, seconds: 16, frame: 1 },
+  'tram-turn-left': { title: 'Tram turns left at a junction', lead: 6, seconds: 20, frame: 1 },
+  'tram-turn-right': { title: 'Tram turns right at a junction', lead: 6, seconds: 20, frame: 1 },
 } as const;
 type Kind = keyof typeof KINDS;
 
@@ -175,6 +194,10 @@ runMain(async (args) => {
   const transit = inside.transit;
   const tram = (i: number): boolean =>
     transit.depots.find((d) => d.id === transit.buses.depot[i])?.mode === 'tram';
+  /** Per bus id: its heading every half second, newest last, and when it last counted as turning. */
+  const headings = new Map<number, number[]>();
+  const turnedAt = new Map<number, number>();
+  const yardAt = new Map<number, number>();
   const busAt = (id: number) => (): { x: number; y: number } | undefined => {
     const out = sim.output();
     for (let k = 0; k < out.busCount; k++) {
@@ -262,6 +285,37 @@ runMain(async (args) => {
         watch(`${who}-depot-in`, `${who} ${String(id)}`, busAt(id));
       } else if ((prevDwell[i] ?? 0) === 0 && (b.dwell[i] ?? 0) > 0 && yard === 0) {
         watch(`${who}-stop`, `${who} ${String(id)}`, busAt(id));
+      }
+    }
+    // Turning at a junction: watched once its heading has swung far enough, the lead showing the way in.
+    if (sim.tick % (TICKS_PER_SECOND / 2) === 0) {
+      const out = sim.output();
+      for (let k = 0; k < out.busCount; k++) {
+        const id = out.busId[k] ?? -1;
+        const i = b.id.indexOf(id);
+        const list = headings.get(id) ?? [];
+        list.push(out.busHeading[k] ?? 0);
+        if (list.length > TURN_SECONDS * 2 + 1) {
+          list.shift();
+        }
+        headings.set(id, list);
+        const first = list[0] ?? 0;
+        const last = list.at(-1) ?? 0;
+        const swing = Math.atan2(Math.sin(last - first), Math.cos(last - first));
+        const again = sim.tick - (turnedAt.get(id) ?? -Infinity) < TURN_AGAIN * TICKS_PER_SECOND;
+        if (i >= 0 && (b.yard[i] ?? 0) !== 0) {
+          yardAt.set(id, sim.tick);
+        }
+        const depot = sim.tick - (yardAt.get(id) ?? -Infinity) < AFTER_YARD * TICKS_PER_SECOND;
+        if (i >= 0 && (b.yard[i] ?? 0) === 0 && Math.abs(swing) > TURN && !again && !depot) {
+          turnedAt.set(id, sim.tick);
+          const who = tram(i) ? 'tram' : 'bus';
+          // Heading counter-clockwise from east: a left turn adds to it. Kinds not listed (a bus's left turn) aren't kept.
+          const kind = `${who}-turn-${swing > 0 ? 'left' : 'right'}`;
+          if (kind in KINDS) {
+            watch(kind as Kind, `${who} ${String(id)}`, busAt(id));
+          }
+        }
       }
     }
     prevPark = Float32Array.from(ctz.park);

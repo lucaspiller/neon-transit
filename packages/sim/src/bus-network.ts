@@ -1180,7 +1180,13 @@ export class BusNetwork {
     return [(net.x(a) + net.x(b)) / 2, (net.y(a) + net.y(b)) / 2];
   }
 
-  /** Cars in every lane of the street i's yard opens onto stop short of the yard's mouth while it crosses (see Traffic.keepAt). */
+  /**
+   * Cars in every lane of the street i's yard opens onto, and trams on their
+   * own track, stop short of the yard's mouth while it crosses (see
+   * Traffic.keepAt). While it only waits to set off, a car already in the
+   * mouth drives on out of it, and trams are held back only by its body on
+   * the street: else they would wait on each other.
+   */
   private keepYardClear(i: number, traffic: Traffic): void {
     const d = this.edgeOf(i);
     if (d < 0) {
@@ -1191,22 +1197,43 @@ export class BusNetwork {
     const body = this.body(i);
     const reach = Math.max(body.front, body.back) + YARD_MOUTH;
     const mouth = { front: reach, back: reach };
+    const firm = Math.abs(this.buses.yard[i] ?? 0) < seconds(YARD_SECONDS);
     for (const [arm, at] of [
       [d, along],
       [d ^ 1, lanes.laneLength(d) - along],
     ] as const) {
       for (let rank = 0; rank < lanes.lanes(arm); rank++) {
-        traffic.keepAt(arm, rank, at, mouth, true);
+        traffic.keepAt(arm, rank, at, mouth, firm);
       }
+      if (firm) {
+        traffic.keepTrack(arm, at, mouth);
+      }
+    }
+    // One waiting at the kerb to turn in stands on the street: trams behind it on its track stop short of it.
+    if (!firm && (this.buses.yard[i] ?? 0) < 0) {
+      traffic.keepTrack(d, along, { front: 0, back: body.back });
     }
   }
 
-  /** Whether a car stands or drives on what is left of vehicle i's way across its yard. */
+  /**
+   * Whether a car stands or drives on what is left of vehicle i's way across
+   * its yard, or another of its depot's vehicles is still crossing it: one at
+   * a time, so two trams setting off together don't sweep their back cars
+   * through each other as they turn opposite ways.
+   */
   private yardBlocked(i: number): boolean {
     const b = this.buses;
     const depot = this.depots.find((d) => d.id === b.depot[i]);
     if (depot === undefined) {
       return false;
+    }
+    for (let j = 0; j < b.count; j++) {
+      if (j !== i && b.depot[j] === depot.id && this.inYard(j)) {
+        return true;
+      }
+    }
+    if (this.tramAtMouth(i)) {
+      return true;
     }
     const shed = this.shed(depot);
     const place = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
@@ -1223,6 +1250,57 @@ export class BusNetwork {
         2.5,
       )
     );
+  }
+
+  /**
+   * Whether a tram out on the street is passing the mouth of vehicle i's
+   * yard, either way along it, its body within reach of where i comes out:
+   * on its own track it can't stop for one already part way past.
+   */
+  private tramAtMouth(i: number): boolean {
+    const b = this.buses;
+    const d = this.edgeOf(i);
+    if (d < 0) {
+      return false;
+    }
+    const length = this.host.network.lanes.laneLength(d);
+    const at = b.along[i] ?? 0;
+    const reach = Math.max(this.body(i).front, this.body(i).back) + YARD_MOUTH;
+    for (let j = 0; j < b.count; j++) {
+      if (j === i || (b.yard[j] ?? 0) !== 0 || !this.isTram(j)) {
+        continue;
+      }
+      const e = this.edgeOf(j);
+      if (e !== d && e !== (d ^ 1)) {
+        continue;
+      }
+      const nose = e === d ? (b.along[j] ?? 0) : length - (b.along[j] ?? 0);
+      const tail = e === d ? nose - TRAM_BODY.back : nose + TRAM_BODY.back;
+      if (Math.max(nose, tail) > at - reach && Math.min(nose, tail) < at + reach) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether vehicle j is part way across its yard, or out of it with its back
+   * still trailing across (as placeCars draws it). Not one waiting in the shed
+   * or at the kerb to set off.
+   */
+  private inYard(j: number): boolean {
+    const b = this.buses;
+    const yard = b.yard[j] ?? 0;
+    if (yard !== 0) {
+      return Math.abs(yard) < seconds(YARD_SECONDS);
+    }
+    const trip = b.mode[j] === BusMode.out ? this.trips.get(b.id[j] ?? -1) : undefined;
+    if (trip === undefined) {
+      return false;
+    }
+    const join = this.host.network.lanes.alongOf(trip.edges[0] ?? 0, 0.5);
+    const { seg, along } = this.backFrom(j, this.body(j).back);
+    return seg === 0 && along < join;
   }
 
   /** Where buses park: the depot lot's centre, on the ground there. */

@@ -4,6 +4,7 @@ import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
 import { priorities } from '@neon-transit/roadlab/priority.ts';
 import { isReservationLane, laneOffset, types } from '@neon-transit/roadlab/network.ts';
 import { end as zebraEnd, zebraDepth, zebras } from '@neon-transit/roadlab/zebras.ts';
+import { TURN_LATERAL, TURN_MIN_SPEED } from './tuning.ts';
 
 /**
  * Where vehicles drive, from the city's Road Lab layout: each street's lanes
@@ -40,6 +41,8 @@ export interface Connector {
   readonly length: number;
   /** Radians it turns through, end to end (0 straight on). */
   readonly bend: number;
+  /** Fastest a vehicle takes it, m/s (see turnSpeed). */
+  readonly speed: number;
   /** Points in city space, and metres from the start to each. */
   readonly x: Float64Array;
   readonly y: Float64Array;
@@ -63,11 +66,20 @@ const PORT_INSET = 2.4;
 export const ZEBRA_STOP_GAP = 1;
 /** Where a street has no zebra at a node, walkers cross a strip this wide where it starts. */
 const PLAIN_CROSSING = 2;
+/** Fastest a vehicle takes a connector `length` metres long turning through `bend` radians. */
+export function turnSpeed(length: number, bend: number): number {
+  if (bend < 0.15 || length <= 0) {
+    return Infinity;
+  }
+  return Math.max(TURN_MIN_SPEED, Math.sqrt((TURN_LATERAL * length) / bend));
+}
+
 /** Points on a connector. */
 const CONNECTOR_STEPS = 12;
 const NO_CONNECTOR: Connector = {
   length: 0,
   bend: 0,
+  speed: Infinity,
   x: new Float64Array(0),
   y: new Float64Array(0),
   s: new Float64Array(0),
@@ -630,9 +642,12 @@ export class StreetLanes {
         s[i] = (s[i - 1] ?? 0) + Math.sqrt(dx * dx + dy * dy);
       }
     }
+    const length = snap(s[CONNECTOR_STEPS] ?? 0);
+    const bend = Math.acos(cos);
     const connector = {
-      length: snap(s[CONNECTOR_STEPS] ?? 0),
-      bend: Math.acos(cos),
+      length,
+      bend,
+      speed: turnSpeed(length, bend),
       x,
       y,
       s,

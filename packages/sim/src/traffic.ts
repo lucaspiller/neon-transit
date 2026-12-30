@@ -23,8 +23,6 @@ import {
   STOPPED_SPEED,
   STUCK_PUSH,
   TRAM_DRIVE,
-  TURN_LATERAL,
-  TURN_MIN_SPEED,
   WRONG_LANE_WAIT,
   ZEBRA_PATIENCE,
   JAM_DETOUR,
@@ -57,6 +55,8 @@ import {
  */
 
 export const VehicleKind = { car: 0, bus: 1, tram: 2 } as const;
+const NO_BODY: Body = { front: 0, back: 0 };
+
 /** What held a vehicle back (Traffic.outHeld). */
 export const Held = {
   free: 0,
@@ -192,6 +192,8 @@ export class Traffic {
   private nextMask = new Int32Array(0);
   private stop = new Float64Array(0);
   private waited = new Float64Array(0);
+  /** Each slot's body, as added (front and back are also in their own arrays). */
+  private bodyOf: Body[] = [];
   private flags = new Uint8Array(0);
   private dest = new Int32Array(0);
   /** VehicleSpec.after per slot, MAX_AHEAD each, and how many. */
@@ -289,6 +291,7 @@ export class Traffic {
     this.speed[s] = p.speed;
     this.from[s] = p.from;
     this.fromLane[s] = p.fromLane;
+    this.bodyOf[s] = p.body;
     this.front[s] = p.body.front;
     this.back[s] = p.body.back;
     this.top[s] = p.top;
@@ -615,7 +618,7 @@ export class Traffic {
     const v = this.speed[s] ?? 0;
     const front = this.front[s] ?? 0;
     const back = this.back[s] ?? 0;
-    const body = { front, back };
+    const body = this.bodyOf[s] ?? NO_BODY;
     const from = this.from[s] ?? -1;
     const flags = this.flags[s] ?? 0;
     const fixed = (flags & 4) !== 0;
@@ -636,7 +639,7 @@ export class Traffic {
         : Math.min(this.top[s] ?? Infinity, net.carSpeed[d] ?? 0);
     if (along < 0 && from >= 0 && !fixed && rank >= 0) {
       const connector = lanes.connectorByRank(from, this.fromLane[s] ?? 0, d, rank);
-      v0 = Math.min(v0, turnSpeed(connector.length, connector.bend));
+      v0 = Math.min(v0, connector.speed);
     }
     const leaveRank = to;
     let allowed = fixed || rank < 0 || (mask & (1 << leaveRank)) !== 0;
@@ -702,8 +705,7 @@ export class Traffic {
       enter = this.enterRank(s, d, leaveRank, next);
       conn = this.connNext(s, d, leaveRank, next, enter);
       if (!fixed && rank >= 0 && enter >= 0) {
-        const bend = lanes.connectorByRank(d, leaveRank, next, enter).bend;
-        const vt = turnSpeed(conn, bend);
+        const vt = lanes.connectorByRank(d, leaveRank, next, enter).speed;
         if (vt < v0) {
           // Slow for the corner in time, braking gently.
           v0 = Math.min(v0, Math.sqrt(vt * vt + 1.2 * style.brake * Math.max(0, dist)));
@@ -716,29 +718,27 @@ export class Traffic {
     let limit = Infinity;
     let limitSpeed = Infinity;
     let firstOnEdge = true;
-    const follow = (e: number, start: number): void => {
-      if (e <= start) {
-        return;
-      }
-      const l = this.entrySlot[e - 1] ?? 0;
-      const pos = this.entryPos[e - 1] ?? 0;
-      const tail = pos - (this.back[l] ?? 0);
-      const vl = this.speed[l] ?? 0;
-      acc = Math.min(acc, idm(v, v0, tail - along - front, v - vl, style));
-      if (tail - front - MIN_SPACING < limit) {
-        limit = tail - front - MIN_SPACING;
-        limitSpeed = vl;
-      }
-      if (this.entryGhost[e - 1] === 0) {
-        firstOnEdge = false;
-      }
-    };
     if (rank >= 0) {
-      const key = lanes.key(d, rank);
-      follow(this.slotEntry[s] ?? 0, this.laneStart[key] ?? 0);
-      if (to !== rank) {
-        const key2 = lanes.key(d, to);
-        follow(this.slotEntry2[s] ?? 0, this.laneStart[key2] ?? 0);
+      for (let pass = 0; pass < 2; pass++) {
+        if (pass === 1 && to === rank) {
+          break;
+        }
+        const e = (pass === 0 ? this.slotEntry[s] : this.slotEntry2[s]) ?? 0;
+        if (e <= (this.laneStart[lanes.key(d, pass === 0 ? rank : to)] ?? 0)) {
+          continue;
+        }
+        const l = this.entrySlot[e - 1] ?? 0;
+        const pos = this.entryPos[e - 1] ?? 0;
+        const tail = pos - (this.back[l] ?? 0);
+        const vl = this.speed[l] ?? 0;
+        acc = Math.min(acc, idm(v, v0, tail - along - front, v - vl, style));
+        if (tail - front - MIN_SPACING < limit) {
+          limit = tail - front - MIN_SPACING;
+          limitSpeed = vl;
+        }
+        if (this.entryGhost[e - 1] === 0) {
+          firstOnEdge = false;
+        }
       }
     }
 
@@ -786,7 +786,6 @@ export class Traffic {
     let why: number = Held.free;
     let hard = false;
     let go = false;
-    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- follow() clears it
     if (next >= 0 && firstOnEdge) {
       if (!allowed) {
         // Wait where there's still room to move over.
@@ -1673,10 +1672,3 @@ function idm(v: number, v0: number, gap: number, dv: number, style: DriveStyle):
   return style.accel * (free - q * q);
 }
 
-/** Fastest a vehicle takes a connector `length` metres long turning through `bend` radians. */
-function turnSpeed(length: number, bend: number): number {
-  if (bend < 0.15 || length <= 0) {
-    return Infinity;
-  }
-  return Math.max(TURN_MIN_SPEED, Math.sqrt((TURN_LATERAL * length) / bend));
-}

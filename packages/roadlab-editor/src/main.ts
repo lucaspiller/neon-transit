@@ -253,6 +253,7 @@ function movedSurfaces(g: Network, id: number): Set<string> {
   }
   return keys;
 }
+// The roads and ground; the graph and problem marks on them are left to the caller.
 function paintRoads(): void {
   const draft = moving?.draft;
   const visibleGraph = draft?.graph ?? graph;
@@ -293,8 +294,6 @@ function paintRoads(): void {
   }
   ink.height = topology.height = overlay.height = alerts.height = lift.raised ? lift.at : undefined;
   ink.marks = layer === 'graph' ? drawTrams(visibleGraph, visible) : [];
-  paintGraph();
-  paintProblems();
   listProblems();
   counts.textContent = [
     count(graph.roads.length, 'segment'),
@@ -986,6 +985,8 @@ function cancel(): void {
     moving = undefined;
     map.classList.remove('moving-node');
     paintRoads();
+    paintGraph();
+    paintProblems();
   }
   origin = handle = tramStart = selectedNode = undefined;
   showHeight();
@@ -1158,6 +1159,8 @@ function flushMove(move: Move): void {
     delete move.rejected;
     message = undefined;
     paintRoads();
+    paintGraph();
+    paintProblems();
   } catch (error) {
     move.rejected = position;
     message = {
@@ -1176,6 +1179,8 @@ function finishMove(): void {
   map.classList.remove('moving-node');
   if (move.rejected !== undefined || draft === undefined) {
     paintRoads();
+    paintGraph();
+    paintProblems();
     preview();
   } else {
     apply(draft.graph, draft.layout);

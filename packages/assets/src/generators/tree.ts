@@ -698,7 +698,7 @@ const ICO = (() => {
     [t, 0, 1],
     [-t, 0, -1],
     [-t, 0, 1],
-  ].map(([x, y, z]) => unit([x ?? 0, z ?? 0, y ?? 0]));
+  ].map(([x, y, z]) => unit([x ?? 0, -(z ?? 0), y ?? 0]));
   const f: readonly (readonly [number, number, number])[] = [
     [0, 11, 5],
     [0, 5, 1],

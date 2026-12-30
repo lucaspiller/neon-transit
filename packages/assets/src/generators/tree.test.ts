@@ -60,6 +60,25 @@ describe('tree', () => {
     expect(again.reverse()).toEqual(first);
   });
 
+  test('leaves face outward at every level: they enclose a positive volume', () => {
+    for (const spec of SPECS) {
+      for (const detail of DETAILS) {
+        const leaves = atDetail(detail, () => tree(spec)).parts.get('roof');
+        const p = leaves?.positions ?? [];
+        let volume = 0;
+        for (let i = 0; i < p.length; i += 9) {
+          const [ax, ay, az, bx, by, bz, cx, cy, cz] = p.slice(i, i + 9);
+          volume +=
+            ((ax ?? 0) * ((by ?? 0) * (cz ?? 0) - (bz ?? 0) * (cy ?? 0)) -
+              (ay ?? 0) * ((bx ?? 0) * (cz ?? 0) - (bz ?? 0) * (cx ?? 0)) +
+              (az ?? 0) * ((bx ?? 0) * (cy ?? 0) - (by ?? 0) * (cx ?? 0))) /
+            6;
+        }
+        expect(volume, `${spec.species} ${detail}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
   test('species look different from each other', () => {
     const hashes = TREE_SPECIES.map((species) => hashBuild(tree({ species, height: 10, seed: 5 })));
     expect(new Set(hashes).size).toBe(TREE_SPECIES.length);

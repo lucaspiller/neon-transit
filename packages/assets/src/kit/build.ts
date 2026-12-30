@@ -17,12 +17,15 @@ import { dropHidden } from './hidden.ts';
  * - `rubber`: tyres, seals, the black bits.
  * - `glass`: dark opaque glass.
  * - `clear`: see-through glass (shelters, shopfronts).
+ * - `paving`: wet flagstones, the flags and their joints drawn by the shader
+ *   on uv in metres (x across, y along): one quad paves a whole path.
  * - `glow`: plain light; the vertex colour is HDR light.
  * - `sign`: light with a glyph pattern, for signs and screens.
  */
 export const MATERIALS = [
   'facade',
   'roof',
+  'paving',
   'stone',
   'metal',
   'paint',

@@ -109,7 +109,7 @@ export function tileJobs(city: City): TileJobs {
         if (plinth !== undefined) {
           batch?.mesh('stone').add(plinth, fit.x, fit.y, low - 0.6, fit.lot);
         }
-        if (front !== undefined) {
+        if (front !== undefined && FRONTAGE_DETAILS.has(detail)) {
           const built = atDetail(detail, () => frontage(front.input));
           batch?.add(turned(built, front.rotation), front.x, front.y, front.z, fit.lot, true);
         }
@@ -142,6 +142,13 @@ export function tileJobs(city: City): TileJobs {
     batchesAt(t, [detail])[0]?.pack() ?? new Map<TileMesh, PackedMesh>();
   return { count: cols * cols, buildings: fitted.length, build, buildAt };
 }
+
+/**
+ * The levels that draw frontages: paths and gardens are low and small, so
+ * from the low level's distance (400 m) they're not worth their triangles
+ * or the draw calls of their own materials.
+ */
+const FRONTAGE_DETAILS: ReadonlySet<Detail> = new Set(['full', 'medium']);
 
 /** A build turned `rotation` radians about z. */
 function turned(build: AssetBuild, rotation: number): AssetBuild {

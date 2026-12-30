@@ -191,6 +191,7 @@ const WALLS: readonly MaterialName[] = [
   'facade',
   'stone',
   'roof',
+  'paving',
   'metal',
   'paint',
   'rubber',

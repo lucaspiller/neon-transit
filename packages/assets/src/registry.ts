@@ -1,7 +1,10 @@
-import type { AssetBuild } from './kit/build.ts';
+import type { AssetBuild, MaterialName } from './kit/build.ts';
+import { place } from './kit/build.ts';
+import { MeshData } from './kit/mesh.ts';
 import { atDetail, DETAIL_FROM, DETAILS } from './kit/detail.ts';
 import { fittedGenerator } from './generators/building.ts';
 import { bus } from './generators/bus.ts';
+import { frontage, FRONTAGE_STYLES, sampleFrontage } from './generators/frontage.ts';
 import { car, CAR_DETAILS, CAR_TYPES } from './generators/car.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
@@ -110,6 +113,28 @@ export const GENERATORS: readonly AssetGenerator[] = [
     generate: fittedGenerator(sampleShed, shed),
   },
   {
+    name: 'frontage',
+    kind: 'fitted',
+    summary: 'Path from a front door to the pavement, and the garden or forecourt round it',
+    front: 200,
+    variants: FRONTAGE_STYLES,
+    // The city draws frontages only on its nearer two levels.
+    details: ['full', 'medium'],
+    detail: 'medium',
+    detailFrom: DETAIL_FROM.slice(0, 2),
+    generate: (seed: number, options?: GenerateOptions): AssetBuild => {
+      const input = sampleFrontage(
+        seed,
+        FRONTAGE_STYLES.find((style) => style === options?.variant),
+      );
+      // Up onto the viewer's floor where the door is up steps.
+      return lifted(
+        atDetail(options?.detail, () => frontage(input)),
+        -Math.min(0, ...input.ground),
+      );
+    },
+  },
+  {
     name: 'bus',
     kind: 'kit',
     summary: 'Standard 12 m city bus',
@@ -164,6 +189,20 @@ export const GENERATORS: readonly AssetGenerator[] = [
       ),
   },
 ];
+
+/** A build moved up by z metres. */
+function lifted(build: AssetBuild, z: number): AssetBuild {
+  if (z === 0) {
+    return build;
+  }
+  const parts = new Map<MaterialName, MeshData>();
+  for (const [material, mesh] of build.parts) {
+    const copy = new MeshData();
+    copy.append(mesh, place(0, 0, z));
+    parts.set(material, copy);
+  }
+  return { ...build, parts };
+}
 
 export function findGenerator(name: string): AssetGenerator | undefined {
   return GENERATORS.find((g) => g.name === name);

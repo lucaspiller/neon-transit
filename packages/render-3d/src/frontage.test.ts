@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { frontage, triangleCount } from '@neon-transit/assets';
 import { polygonCount } from '@neon-transit/core';
 import { Simulation, TEST_MAPS } from '@neon-transit/sim';
+import { tileJobs } from './buildings.ts';
 import { fitLot } from './fit.ts';
 import { fitFrontage } from './frontage.ts';
 
@@ -45,5 +46,15 @@ describe('frontages', () => {
         expect(triangleCount(frontage(front.input))).toBeGreaterThan(0);
       }
     }
+  });
+
+  test('only the nearer tile levels draw them', () => {
+    const jobs = tileJobs(city);
+    const keys = (detail: 'full' | 'medium' | 'low' | 'lowest'): string[] =>
+      Array.from({ length: jobs.count }, (_, t) => [...jobs.buildAt(t, detail).keys()]).flat();
+    expect(keys('full').some((key) => key.startsWith('front:'))).toBe(true);
+    expect(keys('medium').some((key) => key.startsWith('front:'))).toBe(true);
+    expect(keys('low').some((key) => key.startsWith('front:'))).toBe(false);
+    expect(keys('lowest').some((key) => key.startsWith('front:'))).toBe(false);
   });
 });

@@ -14,7 +14,8 @@ import { Random } from '../random.ts';
  * building. Modelled in a frame at the door: origin on the wall at floor
  * level, +y out along the path to the pavement, +x along the front, z up.
  */
-export type FrontageStyle = 'house' | 'tenement' | 'midrise' | 'tower' | 'shed';
+export const FRONTAGE_STYLES = ['house', 'tenement', 'midrise', 'tower', 'shed'] as const;
+export type FrontageStyle = (typeof FRONTAGE_STYLES)[number];
 
 export interface FrontageInput {
   readonly style: FrontageStyle;
@@ -90,12 +91,9 @@ export function frontage(input: FrontageInput): AssetBuild {
   }
 
   if (forecourt) {
-    b.add('roof', pave(ground, -left, right, start, length, { color: paving }, random, 1.2));
+    b.add('paving', pave(ground, -left, right, start, length, { color: paving }));
   } else if (start < length) {
-    b.add(
-      'roof',
-      pave(ground, -pathWidth / 2, pathWidth / 2, start, length, { color: paving }, random, 0.7),
-    );
+    b.add('paving', pave(ground, -pathWidth / 2, pathWidth / 2, start, length, { color: paving }));
     // A darker edging either side of the path.
     if (shows(0.12)) {
       const edging: Paint = { color: scale(paving, 0.6) };
@@ -155,15 +153,24 @@ function groundOf(input: FrontageInput): (y: number) => number {
   };
 }
 
-/** The y values from y0 to y1 where the ground's slope changes, ends included. */
-function breaks(y0: number, y1: number): number[] {
+/**
+ * The y values from y0 to y1 where the ground's slope changes, ends
+ * included. Samples on a straight run are left out, so flat ground is one
+ * piece however long.
+ */
+function breaks(ground: (y: number) => number, y0: number, y1: number): number[] {
   const out = [y0];
   for (
     let y = (Math.floor(y0 / FRONTAGE_STEP) + 1) * FRONTAGE_STEP;
     y < y1 - 1e-6;
     y += FRONTAGE_STEP
   ) {
-    out.push(y);
+    const last = out[out.length - 1] ?? y0;
+    const next = Math.min(y + FRONTAGE_STEP, y1);
+    const between = ground(last) + ((ground(next) - ground(last)) * (y - last)) / (next - last);
+    if (Math.abs(ground(y) - between) > 0.02) {
+      out.push(y);
+    }
   }
   out.push(y1);
   return out;
@@ -186,7 +193,7 @@ function slab(
   if (y1 - y0 < 1e-3 || x1 - x0 < 1e-3) {
     return mesh;
   }
-  const ys = breaks(y0, y1);
+  const ys = breaks(ground, y0, y1);
   const low = (y: number): number => Math.min(top(y), ground(y)) - SKIRT;
   for (let k = 0; k + 1 < ys.length; k++) {
     const a = ys[k] ?? 0;
@@ -209,10 +216,7 @@ function slab(
   return mesh;
 }
 
-/**
- * Paving over the ground from x0 to x1, y0 to y1: in flags `flag` metres
- * long, a shade apart, where they show; one slab where they don't.
- */
+/** Paving over the ground from x0 to x1, y0 to y1: one slab, its flags drawn by the paving shader. */
 function pave(
   ground: (y: number) => number,
   x0: number,
@@ -220,21 +224,8 @@ function pave(
   y0: number,
   y1: number,
   paint: Paint,
-  random: Random,
-  flag: number,
 ): MeshData {
-  const top = (y: number): number => ground(y) + LIFT;
-  const mesh = new MeshData();
-  if (!shows(0.1) || y1 - y0 < flag * 1.5) {
-    return slab(ground, x0, x1, y0, y1, top, paint, mesh);
-  }
-  const count = Math.max(1, Math.round((y1 - y0) / flag));
-  for (let i = 0; i < count; i++) {
-    const a = y0 + ((y1 - y0) * i) / count;
-    const c = y0 + ((y1 - y0) * (i + 1)) / count;
-    slab(ground, x0, x1, a, c, top, { color: scale(paint.color, random.range(0.88, 1.1)) }, mesh);
-  }
-  return mesh;
+  return slab(ground, x0, x1, y0, y1, (y) => ground(y) + LIFT, paint);
 }
 
 /** Places things on the ground in the door's frame. */
@@ -266,13 +257,22 @@ class Dresser {
     this.b.add(material, box(w, d, h + sink, paint), place(x, y, this.ground(y) - sink));
   }
 
-  /** A run of box from y0 to y1 at x, w wide, in pieces short enough to follow the ground. */
-  runY(x: number, y0: number, y1: number, w: number, h: number, paint: () => Paint): void {
-    const pieces = Math.max(1, Math.ceil((y1 - y0) / FRONTAGE_STEP));
-    for (let i = 0; i < pieces; i++) {
-      const a = y0 + ((y1 - y0) * i) / pieces;
-      const c = y0 + ((y1 - y0) * (i + 1)) / pieces;
-      this.box('stone', x, (a + c) / 2, w, c - a, h, paint());
+  /**
+   * A run of box from y0 to y1 at x, w wide: one piece per straight run of
+   * ground, split again where its flat top would leave the ground by much.
+   */
+  runY(x: number, y0: number, y1: number, w: number, h: number, paint: Paint): void {
+    const ys = breaks(this.ground, y0, y1);
+    for (let i = 0; i + 1 < ys.length; i++) {
+      const from = ys[i] ?? y0;
+      const to = ys[i + 1] ?? y1;
+      const fall = Math.abs(this.ground(to) - this.ground(from));
+      const pieces = Math.max(1, Math.ceil(fall / 0.15));
+      for (let k = 0; k < pieces; k++) {
+        const a = from + ((to - from) * k) / pieces;
+        const c = from + ((to - from) * (k + 1)) / pieces;
+        this.box('stone', x, (a + c) / 2, w, c - a, h, paint);
+      }
     }
   }
 
@@ -322,7 +322,7 @@ class Dresser {
           [0, r * 1.9],
         ],
         paint,
-        8,
+        6,
       );
       this.b.add('stone', crown, place(x, y, z + height * 0.4, this.random.range(0, Math.PI)));
     }
@@ -333,16 +333,16 @@ class Dresser {
     if (!shows(w)) {
       return;
     }
-    this.runY(x, y0, y1, w, 0.1, () => ({ color: srgb(0x1e1812) }));
+    this.runY(x, y0, y1, w, 0.1, { color: srgb(0x1e1812) });
     if (!shows(0.15)) {
       return;
     }
     // Clumps of leaves, some in flower, in two colours.
     const colors = [srgb(this.random.pick(FLOWERS)), srgb(this.random.pick(FLOWERS))];
-    for (let y = y0 + 0.2; y < y1 - 0.15; y += this.random.range(0.25, 0.5)) {
+    for (let y = y0 + 0.25; y < y1 - 0.2; y += this.random.range(0.45, 0.8)) {
       const dx = this.random.range(-w / 3, w / 3);
       const h = this.random.range(0.15, 0.4);
-      const s = this.random.range(0.12, 0.22);
+      const s = this.random.range(0.18, 0.3);
       const bloom = this.random.chance(0.55);
       const leaf = srgb(this.random.pick(LEAVES));
       const color = bloom ? scale(this.random.pick(colors), this.random.range(0.7, 1.15)) : leaf;
@@ -538,9 +538,7 @@ function dressGarden(d: Dresser, input: FrontageInput, path: number, start: numb
     if (hedge && length - start > 2) {
       const h = random.range(0.6, 0.9);
       const color = srgb(random.pick(LEAVES));
-      d.runY(side * (edge + 0.35), start + 0.6, length - 0.3, 0.6, h, () => ({
-        color: scale(color, random.range(0.9, 1.1)),
-      }));
+      d.runY(side * (edge + 0.35), start + 0.6, length - 0.3, 0.6, h, { color });
     }
     for (let y = start + 2; y < length - 1; y += 5) {
       d.bollard(side * (edge + 0.05), y, sodium);
@@ -654,4 +652,34 @@ function entrance(b: AssetBuilder, skew: number, random: Random): void {
       frame.clone().multiply(place(0, 1.4, 3.07)),
     );
   }
+}
+
+/**
+ * A made-up frontage for the asset viewer: the style asked for (else the
+ * seed's), a front set back 4 to 14 m on flat ground, and some houses with
+ * the door up steps (so the floor, z = 0, is above the ground).
+ */
+export function sampleFrontage(seed: number, style?: FrontageStyle): FrontageInput {
+  const random = new Random(seed + 7919);
+  const chosen = style ?? random.pick(FRONTAGE_STYLES);
+  const length = random.range(4, 14);
+  const width = { house: 11, tenement: 14, midrise: 22, tower: 30, shed: 26 }[chosen];
+  const drop = chosen === 'house' && random.chance(0.5) ? random.range(0.3, 0.7) : 0;
+  const ground: number[] = [];
+  for (let y = 0; ; y += FRONTAGE_STEP) {
+    const s = Math.min(y, length);
+    ground.push(-drop);
+    if (s >= length) {
+      break;
+    }
+  }
+  return {
+    style: chosen,
+    seed,
+    length,
+    ground,
+    room: [width / 2 - 0.25, width / 2 - 0.25],
+    skew: 0,
+    retail: chosen !== 'house' && random.chance(0.5),
+  };
 }

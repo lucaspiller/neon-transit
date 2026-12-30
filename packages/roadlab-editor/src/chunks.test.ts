@@ -10,7 +10,10 @@ import { moveNode } from '@neon-transit/roadlab/network.ts';
 import type { Network } from '@neon-transit/roadlab/network.ts';
 import { hills } from '@neon-transit/roadlab/terrain.ts';
 import { GroundMesh } from '@neon-transit/roadlab/terrain3d.ts';
-import { changedAreas, ChunkedRoads } from './chunks.ts';
+import { changedAreas, chunkPieces, ChunkedRoads } from './chunks.ts';
+import type { ChunkSource } from './chunks.ts';
+
+const isMesh = (object: THREE.Object3D): object is THREE.Mesh => object instanceof THREE.Mesh;
 
 // The ground as the editor builds it, round the chunks `changed` names or all of it.
 function earthwork(
@@ -68,5 +71,49 @@ describe('chunks', () => {
     expect(same).toBeGreaterThan(0);
     expect(same).toBeLessThan(ground.group.children.length);
     expect(tiles(ground)).toEqual(tiles(whole));
+  });
+
+  it('puts in only the chunks of the network shown, whatever order they come in', () => {
+    const before = { ...example(), terrain: hills() };
+    const after = moveNode(before, 0, add(required(before.nodes[0]), point(4, 3)));
+    const [first, next] = [layout(before), layout(after)];
+    const asked: { cells: string[]; done: Parameters<ChunkSource['request']>[2] }[] = [];
+    const base = new ChunkedRoads({
+      request: (_, cells, done) => asked.push({ cells: [...cells], done }),
+    });
+    base.build(before, first);
+    const load = required(asked[0]);
+    expect(load.cells.length).toBeGreaterThan(2);
+    expect(base.waiting).toBe(load.cells.length);
+
+    // Half the city comes in, then the node is moved while the rest is still on its way.
+    for (const cell of load.cells.slice(0, load.cells.length / 2)) {
+      load.done(cell, chunkPieces(before, first, cell));
+    }
+    base.build(after, next);
+    const edit = required(asked[1]);
+    expect(edit.cells.length).toBeGreaterThan(1);
+    // The move's own chunks come in, but one fails and one comes from a layout other than the
+    // page's: both are built on the page.
+    const [failed, wrong, ...rest] = edit.cells;
+    for (const cell of rest) edit.done(cell, chunkPieces(after, next, cell));
+    edit.done(required(failed));
+    edit.done(required(wrong), chunkPieces(before, first, required(wrong)));
+    // Then the rest of the first ask arrives, built for the network before the move: only the
+    // chunks the move didn't change may go in, and none of those it did may come back.
+    for (const cell of load.cells) load.done(cell, chunkPieces(before, first, cell));
+    load.done(required(failed));
+    expect(base.waiting).toBe(0);
+
+    // The same meshes as building the moved network in one go.
+    const whole = new ChunkedRoads();
+    whole.build(after, next);
+    const sizes = (roads: ChunkedRoads): number[] =>
+      roads.group.children
+        .flatMap((chunk) => chunk.children)
+        .filter(isMesh)
+        .map((mesh) => required(mesh.geometry.getAttribute('position')).count)
+        .sort((a, b) => a - b);
+    expect(sizes(base)).toEqual(sizes(whole));
   });
 });

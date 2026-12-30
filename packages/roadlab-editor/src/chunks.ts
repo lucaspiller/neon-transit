@@ -12,7 +12,8 @@ import type { Elevation, Surface } from '@neon-transit/roadlab/elevation.ts';
 import type { Layout, Surface as Paved } from '@neon-transit/roadlab/geometry.ts';
 import type { Point, Station } from '@neon-transit/roadlab/math.ts';
 import type { Network } from '@neon-transit/roadlab/network.ts';
-import { RoadMeshes } from '@neon-transit/roadlab/roads3d.ts';
+import { RoadMeshes, roadPieces } from '@neon-transit/roadlab/roads3d.ts';
+import type { RoadPiece } from '@neon-transit/roadlab/roads3d.ts';
 
 // A city's roads are built in square chunks. A mesh checks every sloped stretch of its height
 // field for every triangle, so each chunk is handed only the stretches that touch it, and an edit
@@ -96,13 +97,8 @@ function chunksFor(l: Layout): Map<string, Chunk> {
 }
 
 // A chunk's coats on each layer, with the sloped stretches of that layer's heights near it.
-function chunkCoats(
-  g: Network,
-  l: Layout,
-  chunk: Chunk,
-  only: (key: string) => boolean,
-): { coats: Coat[]; height: Elevation }[] {
-  const keys: ReadonlySet<string> = new Set(chunk.keys.filter(only));
+function chunkCoats(g: Network, l: Layout, chunk: Chunk): { coats: Coat[]; height: Elevation }[] {
+  const keys: ReadonlySet<string> = new Set(chunk.keys);
   if (keys.size === 0) return [];
   // A tram link drawn with its road can reach a little past the chunk's surfaces.
   const near = grow(chunk.bounds, 20);
@@ -217,7 +213,7 @@ function ownHeights(g: Network, l: Layout): Map<string, Surface> {
 
 // Everything that shapes a chunk's meshes: its surfaces' outlines, lanes and paint, their heights,
 // layers and track, but not road or node numbers, which an edit elsewhere can change.
-function signature(g: Network, l: Layout, chunk: Chunk, only: (key: string) => boolean): string {
+function signature(g: Network, l: Layout, chunk: Chunk): string {
   const hash = new Hash();
   const raised = g.terrain !== undefined || g.nodes.some((node) => (node.h ?? 0) !== 0);
   const heights = ownHeights(g, l);
@@ -240,7 +236,6 @@ function signature(g: Network, l: Layout, chunk: Chunk, only: (key: string) => b
     }
   };
   for (const key of chunk.keys) {
-    if (!only(key)) continue;
     const layer = l.layers.get(key) ?? 0;
     hash.add(layer);
     const road = key.startsWith('road:') ? Number(key.slice(5)) : undefined;
@@ -305,47 +300,131 @@ export function changedAreas(was: ReadonlyMap<string, Box>, now: ReadonlyMap<str
   return [...cells.values()];
 }
 
-// The road meshes of a network, chunk by chunk. A rebuild keeps every chunk whose signature is
-// the same as before, so an edit costs the chunks it touches, not the whole map.
+// A chunk's name: its cell, then everything that shapes its meshes. Two chunks with one key have
+// the same meshes.
+const keyOf = (g: Network, l: Layout, cell: string, chunk: Chunk): string =>
+  `${cell}|${g.terrain === undefined ? 'flat' : 'hills'}|${signature(g, l, chunk)}`;
+
+// The middle of a cell, in map metres.
+export function cellCentre(cell: string): Point {
+  const [x = 0, y = 0] = cell.split(',').map(Number);
+  return { x: (x + 0.5) * chunkSize, y: (y + 0.5) * chunkSize };
+}
+
+// The key and meshes of one cell's chunk, or undefined when the layout has nothing there.
+export function chunkPieces(
+  g: Network,
+  l: Layout,
+  cell: string,
+): { key: string; pieces: RoadPiece[] } | undefined {
+  const chunk = chunksFor(l).get(cell);
+  if (chunk === undefined) return undefined;
+  return { key: keyOf(g, l, cell, chunk), pieces: roadPieces(chunkCoats(g, l, chunk)) };
+}
+
+// Builds chunks somewhere else (see pool.ts): asked for a network's cells, nearest first, it hands
+// back each one's key and meshes as they come, or nothing for a cell it failed to build. A new ask
+// replaces the cells still waiting.
+export interface ChunkSource {
+  request(
+    g: Network,
+    cells: readonly string[],
+    done: (cell: string, built?: { key: string; pieces: RoadPiece[] }) => void,
+  ): void;
+}
+
+// The road meshes of a network, chunk by chunk. A rebuild keeps every chunk whose key is the same
+// as before, so an edit costs the chunks it touches, not the whole map. With a source, the others
+// are built there and put in as they come: a cell keeps its old meshes until its new ones arrive,
+// and meshes that arrive for a key no longer wanted, from a network since edited, are dropped.
 export class ChunkedRoads {
   readonly group = new THREE.Group();
-  private built = new Map<string, RoadMeshes>();
+  // The meshes in each cell, and the key they were built for.
+  private readonly shown = new Map<string, { key: string; meshes: RoadMeshes }>();
+  // The key each cell should have now, and its chunk's box by key.
+  private wanted = new Map<string, string>();
   private bounds = new Map<string, Box>();
   private dim = 0;
-  private last: { g: Network; l: Layout; only: unknown } | undefined;
+  private last: { g: Network; l: Layout } | undefined;
+  private readonly source: ChunkSource | undefined;
+  private readonly changed: () => void;
 
-  // The box of each chunk built, by its signature: two builds' differ where they differ.
+  // `changed` is called when chunks from the source are put in.
+  constructor(source?: ChunkSource, changed: () => void = () => undefined) {
+    this.source = source;
+    this.changed = changed;
+  }
+
+  // The box of each chunk wanted, by its key: two builds' differ where they differ.
   get areas(): ReadonlyMap<string, Box> {
     return this.bounds;
   }
 
-  set fade(amount: number) {
-    this.dim = amount;
-    for (const meshes of this.built.values()) meshes.fade = amount;
+  // How many cells still show meshes other than the ones wanted, or none.
+  get waiting(): number {
+    let count = 0;
+    for (const [cell, key] of this.wanted) if (this.shown.get(cell)?.key !== key) count++;
+    return count;
   }
 
-  // `token` names the filter, so building the same network with the same filter again is free.
-  build(g: Network, l: Layout, only: (key: string) => boolean = () => true, token?: unknown): void {
-    if (this.last?.g === g && this.last.l === l && this.last.only === token) return;
-    this.last = { g, l, only: token };
-    const next = new Map<string, RoadMeshes>();
+  set fade(amount: number) {
+    this.dim = amount;
+    for (const { meshes } of this.shown.values()) meshes.fade = amount;
+  }
+
+  build(g: Network, l: Layout): void {
+    if (this.last?.g === g && this.last.l === l) return;
+    this.last = { g, l };
+    this.wanted = new Map();
     this.bounds = new Map();
+    const missing: string[] = [];
     for (const [cell, chunk] of chunksFor(l)) {
-      const key = `${cell}|${g.terrain === undefined ? 'flat' : 'hills'}|${signature(g, l, chunk, only)}`;
-      let meshes = this.built.get(key);
-      if (meshes === undefined) {
-        meshes = new RoadMeshes();
-        meshes.build(chunkCoats(g, l, chunk, only));
-        meshes.fade = this.dim;
-      }
-      next.set(key, meshes);
+      const key = keyOf(g, l, cell, chunk);
+      this.wanted.set(cell, key);
       this.bounds.set(key, chunk.bounds);
+      if (this.shown.get(cell)?.key !== key) missing.push(cell);
     }
-    for (const [key, meshes] of this.built) {
-      if (!next.has(key)) meshes.build([]);
+    for (const [cell, { meshes }] of this.shown) {
+      if (!this.wanted.has(cell)) {
+        meshes.build([]);
+        this.group.remove(meshes.group);
+        this.shown.delete(cell);
+      }
     }
-    this.built = next;
-    this.group.clear();
-    for (const meshes of next.values()) this.group.add(meshes.group);
+    if (this.source === undefined) {
+      for (const cell of missing) {
+        const chunk = chunkPieces(g, l, cell);
+        if (chunk !== undefined) this.put(cell, chunk.key, chunk.pieces);
+      }
+    } else {
+      this.source.request(g, missing, (cell, built) => {
+        // A cell the source failed at, or built from a layout other than the page's, is built
+        // here, if the network is still the one shown. Anything else is stale and dropped.
+        const current = this.last?.g === g ? this.last.l : undefined;
+        const chunk =
+          built !== undefined && (current === undefined || this.wanted.get(cell) === built.key)
+            ? built
+            : current === undefined
+              ? undefined
+              : chunkPieces(g, current, cell);
+        if (chunk === undefined) return;
+        const { key, pieces } = chunk;
+        if (this.wanted.get(cell) !== key || this.shown.get(cell)?.key === key) return;
+        this.put(cell, key, pieces);
+        this.changed();
+      });
+    }
+  }
+
+  private put(cell: string, key: string, pieces: RoadPiece[]): void {
+    let shown = this.shown.get(cell);
+    if (shown === undefined) {
+      shown = { key, meshes: new RoadMeshes() };
+      this.shown.set(cell, shown);
+      this.group.add(shown.meshes.group);
+    }
+    shown.key = key;
+    shown.meshes.show(pieces);
+    shown.meshes.fade = this.dim;
   }
 }

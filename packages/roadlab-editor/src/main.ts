@@ -52,6 +52,7 @@ import { GroundMesh } from '@neon-transit/roadlab/terrain3d.ts';
 import { Ghost, Scene3D } from './scene3d.ts';
 import { boxOf, changedAreas, ChunkedRoads, meets, surfacesOf } from './chunks.ts';
 import type { Box } from './chunks.ts';
+import { ChunkPool } from './pool.ts';
 import { cityRequest, loadCity } from './city.ts';
 import { groundAt, hills } from '@neon-transit/roadlab/terrain.ts';
 import { trackLinks } from '@neon-transit/roadlab/tracks.ts';
@@ -68,8 +69,18 @@ import {
 const byId = (id: string): HTMLElement => required(document.getElementById(id));
 const map = byId('map');
 const scene = new Scene3D(map);
-// Roads are meshes from the geometry, built chunk by chunk; the editing overlays are drawn on top.
-const base = new ChunkedRoads();
+// Roads are meshes from the geometry, built chunk by chunk by a few workers, nearest the camera
+// first; the editing overlays are drawn on top. `?workers=0` builds them all on the page.
+const workers = Number(
+  new URLSearchParams(location.search).get('workers') ??
+    Math.max(1, Math.min(6, navigator.hardwareConcurrency - 1)),
+);
+const pool = workers > 0 ? new ChunkPool(workers, () => scene.view.center) : undefined;
+// The map says how many chunks are still to come, for tests and the smoke run.
+const base = new ChunkedRoads(pool, () => {
+  map.dataset['waiting'] = String(base.waiting);
+  scene.render();
+});
 scene.scene.add(base.group);
 // During a node drag, the surfaces the node reshapes as the drag would leave them, drawn flat
 // over the roads as they were: the real meshes are built when the node is let go.
@@ -118,6 +129,7 @@ let selectedNode: number | undefined;
 const request = cityRequest(location.search);
 const city = request === undefined ? undefined : loadCity(request);
 let graph = city?.graph ?? example();
+pool?.prepare(graph);
 // Rules the network already breaks: a generated city can arrive with a few. Edits are refused
 // when they add a new one, but the ones there are don't block editing elsewhere.
 // Every layout of the session shares one memo, so a drag, an edit, a hover preview or an undo
@@ -244,6 +256,7 @@ function paintRoads(): void {
   // changes no road, keeps the ones there are, and an edit rebuilds only the chunks it changed.
   base.group.visible = layer !== 'graph';
   base.build(graph, result);
+  map.dataset['waiting'] = String(base.waiting);
   if (built !== result) {
     built = result;
     // The ground is earthworked to the roads: slow on a big map, so only round the road chunks
@@ -1193,6 +1206,8 @@ function finishMove(): void {
     paintProblems();
     preview();
   } else {
+    // The workers lay the new network out while the page redraws.
+    pool?.prepare(draft.graph);
     apply(draft.graph, draft.layout);
     selectedNode = move.id;
     showHeight();

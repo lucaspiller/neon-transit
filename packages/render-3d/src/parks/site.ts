@@ -18,6 +18,22 @@ export interface ParkSite {
   readonly heightAt: (x: number, y: number) => number;
   /** Points on the ring facing a street, where paths come in. */
   readonly entrances?: readonly Vec2[];
+  /**
+   * The terrain mesh's grid, if `heightAt` samples it: where its vertex
+   * (0, 0) is and how far apart its finest vertices are, metres. With it the
+   * park's ground is laid on the mesh's own triangles, so the terrain can't
+   * show through between them.
+   */
+  readonly terrain?: TerrainGrid;
+}
+
+/** A terrain mesh's grid: vertices at (x0 + i * spacing, y0 + j * spacing), each quad split south-west to north-east. */
+export interface TerrainGrid {
+  readonly x0: number;
+  readonly y0: number;
+  readonly spacing: number;
+  /** Vertices each level of detail keeps, every nth: finest first. */
+  readonly steps: readonly number[];
 }
 
 /**

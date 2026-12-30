@@ -60,7 +60,7 @@ export function kiosk(seed: number): AssetBuild {
   const awning: Paint = { color: scale(srgb(random.pick(AWNINGS)), 0.9) };
   parts.add('paint', shapes.box(2.4, 3, 2.5, body), place(0, 0, 0));
   parts.add('metal', shapes.box(2.7, 3.3, 0.16, STEEL), place(0, 0, 2.5));
-  parts.add('glow', shapes.box(0.04, 2.4, 1, { color: light(WARM, 1.3) }), place(1.21, 0, 1));
+  parts.add('glow', shapes.box(0.04, 2.4, 1, { color: light(WARM, 0.7) }), place(1.21, 0, 1));
   if (detailNow() <= 1) {
     parts.add('paint', shapes.box(0.5, 2.6, 0.08, body), place(1.3, 0, 0.92));
     parts.add('paint', shapes.box(0.9, 3.1, 0.06, awning), place(1.6, 0, 2.15));

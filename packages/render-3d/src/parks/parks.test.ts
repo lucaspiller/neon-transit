@@ -4,7 +4,7 @@ import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { parkSites } from '../park-sites.ts';
 import { buildPark } from './build.ts';
-import { edgeDistance } from './ground.ts';
+import { edgeDistance, terrainSurface } from './ground.ts';
 import type { ParkPlan } from './plan.ts';
 import { planPark } from './plan.ts';
 import type { ParkSite, ParkStyle } from './site.ts';
@@ -15,11 +15,12 @@ const DETAILS: readonly Detail[] = ['full', 'medium', 'low', 'lowest'];
  * Triangles per hectare each level may use. Far levels (where most of the
  * city is) are tight; near ones only ever cover a tile or two. Squares are
  * small and furnished edge to edge, so they get more up close. A site under
- * a quarter hectare is counted as a quarter.
+ * a quarter hectare is counted as a quarter. Up close the ground follows the
+ * terrain mesh's 3 m grid (about 2200 per hectare), so medium has room for it.
  */
 const BUDGET: Readonly<Record<'square' | 'planted', Readonly<Record<Detail, number>>>> = {
   square: { full: 80_000, medium: 30_000, low: 5000, lowest: 1500 },
-  planted: { full: 50_000, medium: 15_000, low: 5000, lowest: 1500 },
+  planted: { full: 50_000, medium: 17_000, low: 5000, lowest: 1500 },
 };
 
 function triangles(build: AssetBuild): number {
@@ -139,6 +140,47 @@ describe('a generated park', () => {
         }
       }
       expect(checked).toBeGreaterThan(50);
+    }
+  });
+
+  it('lies over every triangle of a faceted terrain mesh, not just its corners', () => {
+    // A bumpy hill sampled bilinearly on a 3 m grid, as the earthworked ground is.
+    const grid = { x0: 998.5, y0: 0, spacing: 3, steps: [1, 2, 4, 8] };
+    const bumps = (x: number, y: number): number =>
+      20 + Math.sin(x / 7) * 1.4 + Math.cos(y / 5) * 1.1 + Math.sin((x + y) / 4) * 0.6;
+    const bilinear = (x: number, y: number): number => {
+      const gx = (x - grid.x0) / grid.spacing;
+      const gy = (y - grid.y0) / grid.spacing;
+      const i = Math.floor(gx);
+      const j = Math.floor(gy);
+      const fx = gx - i;
+      const fy = gy - j;
+      const at = (a: number, b: number): number =>
+        bumps(grid.x0 + a * grid.spacing, grid.y0 + b * grid.spacing);
+      const s = at(i, j) * (1 - fx) + at(i + 1, j) * fx;
+      const n = at(i, j + 1) * (1 - fx) + at(i + 1, j + 1) * fx;
+      return s * (1 - fy) + n * fy;
+    };
+    const plan = planPark({ ...lSite(12), heightAt: bilinear, terrain: grid });
+    const mesh = terrainSurface(bilinear, grid, [0]);
+    for (const detail of ['full', 'medium'] as const) {
+      const p = buildPark(plan, detail).parts.get(plan.style === 'square' ? 'paving' : 'stone');
+      const n = p?.normals ?? [];
+      const pos = p?.positions ?? [];
+      let worst = Infinity;
+      // Every lawn triangle's middle, against the mesh drawn there.
+      for (let i = 0; i < pos.length; i += 9) {
+        if ((n[i + 2] ?? 0) < 0.5) {
+          continue;
+        }
+        const x = ((pos[i] ?? 0) + (pos[i + 3] ?? 0) + (pos[i + 6] ?? 0)) / 3;
+        const y = ((pos[i + 1] ?? 0) + (pos[i + 4] ?? 0) + (pos[i + 7] ?? 0)) / 3;
+        const z = ((pos[i + 2] ?? 0) + (pos[i + 5] ?? 0) + (pos[i + 8] ?? 0)) / 3;
+        if (Math.abs(z - mesh(x, y)) < 1) {
+          worst = Math.min(worst, z - mesh(x, y));
+        }
+      }
+      expect(worst).toBeGreaterThan(0.03);
     }
   });
 

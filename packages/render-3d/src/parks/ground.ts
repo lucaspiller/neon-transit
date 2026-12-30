@@ -1,6 +1,7 @@
 import type { MeshData, Paint, Polygon, Vec2, Vec3 } from '@neon-transit/assets';
 import { polygon } from '@neon-transit/assets';
 import { ShapeUtils, Vector2 } from 'three/webgpu';
+import type { TerrainGrid } from './site.ts';
 
 /**
  * Ground for parks: rings, distances to them, and surfaces laid over the
@@ -85,52 +86,204 @@ export function clipToBox(ring: Polygon, x0: number, y0: number, x1: number, y1:
   return out;
 }
 
+/** A square grid laid on the city: cell corners at (x0 + i * step, y0 + j * step). */
+export interface Cells {
+  readonly x0: number;
+  readonly y0: number;
+  readonly step: number;
+}
+
 /**
- * Lays the ring over the ground `lift` metres up, cut into cells `step`
- * metres square so it bends with the terrain. Faces up, uvs in metres.
+ * Lays the ring over the ground `lift` metres up, cut into the grid's cells,
+ * each split south-west to north-east the way the terrain mesh splits its
+ * quads. Every piece lies inside one triangle of the grid, so when `height`
+ * is flat over each of them (see `terrainSurface`) the lawn follows the
+ * terrain exactly, not just at its corners. Faces up, uvs in metres.
  */
 export function drape(
   mesh: MeshData,
   ring: Polygon,
-  step: number,
+  cells: Cells | number,
   height: Height,
   lift: number,
   paint: Paint,
 ): void {
-  const box = polygon.bounds(ring);
-  // Cells on a grid fixed to the city, so neighbouring surfaces share lines.
-  const i0 = Math.floor(box.minX / step);
-  const i1 = Math.ceil(box.maxX / step);
-  const j0 = Math.floor(box.minY / step);
-  const j1 = Math.ceil(box.maxY / step);
+  const cell = typeof cells === 'number' ? { x0: 0, y0: 0, step: cells } : cells;
+  const { x0: ox, y0: oy, step } = cell;
+  // On a terrain mesh's grid, a cell is split along its diagonal as the mesh splits it.
+  const split = typeof cells !== 'number';
   const at = (x: number, y: number): Vec3 => [x, y, height(x, y) + lift];
+  const fill = (piece: readonly Vec2[]): void => {
+    const clean = unspike(piece);
+    if (clean.length < 3 || Math.abs(polygon.signedArea(clean)) < 1e-4) {
+      return;
+    }
+    if (convex(clean)) {
+      const a = at(clean[0]?.[0] ?? 0, clean[0]?.[1] ?? 0);
+      for (let k = 1; k + 1 < clean.length; k++) {
+        const [x1, y1] = clean[k] ?? [0, 0];
+        const [x2, y2] = clean[k + 1] ?? [0, 0];
+        triUp(mesh, a, at(x1, y1), at(x2, y2), paint);
+      }
+      return;
+    }
+    const contour = clean.map(([x, y]) => new Vector2(x, y));
+    for (const [ia, ib, ic] of ShapeUtils.triangulateShape(contour, [])) {
+      const pa = clean[ia ?? 0] ?? [0, 0];
+      const pb = clean[ib ?? 0] ?? [0, 0];
+      const pc = clean[ic ?? 0] ?? [0, 0];
+      triUp(mesh, at(pa[0], pa[1]), at(pb[0], pb[1]), at(pc[0], pc[1]), paint);
+    }
+  };
+  const inside = (x: number, y: number): boolean =>
+    polygon.contains(ring, x, y) || edgeDistance(ring, x, y) < 1e-6;
+  const box = polygon.bounds(ring);
+  const i0 = Math.floor((box.minX - ox) / step);
+  const i1 = Math.ceil((box.maxX - ox) / step);
+  const j0 = Math.floor((box.minY - oy) / step);
+  const j1 = Math.ceil((box.maxY - oy) / step);
   for (let j = j0; j < j1; j++) {
     for (let i = i0; i < i1; i++) {
-      const x0 = i * step;
-      const y0 = j * step;
+      const x0 = ox + i * step;
+      const y0 = oy + j * step;
       const x1 = x0 + step;
       const y1 = y0 + step;
       const piece = clipToBox(ring, x0, y0, x1, y1);
-      if (piece.length < 3) {
+      if (piece.length < 3 || Math.abs(polygon.signedArea(piece)) < 1e-4) {
         continue;
       }
-      const area = polygon.signedArea(piece);
-      if (area < 1e-3) {
-        continue;
-      }
-      if (piece.length === 4 && area > step * step * 0.999) {
+      // Nearly all its area and every corner: a corner a few centimetres out is barely any area.
+      if (
+        polygon.signedArea(piece) > step * step * 0.9999 &&
+        inside(x0, y0) &&
+        inside(x1, y0) &&
+        inside(x1, y1) &&
+        inside(x0, y1)
+      ) {
         quadUp(mesh, at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1), paint);
         continue;
       }
-      const contour = piece.map(([x, y]) => new Vector2(x, y));
-      for (const [a, b, c] of ShapeUtils.triangulateShape(contour, [])) {
-        const pa = piece[a ?? 0] ?? [0, 0];
-        const pb = piece[b ?? 0] ?? [0, 0];
-        const pc = piece[c ?? 0] ?? [0, 0];
-        triUp(mesh, at(pa[0], pa[1]), at(pb[0], pb[1]), at(pc[0], pc[1]), paint);
+      if (!split) {
+        fill(piece);
+        continue;
       }
+      // Either side of the cell's diagonal: (x - x0) - (y - y0) >= 0 is the south-east half.
+      const d = x0 - y0;
+      fill(clipHalf(piece, 1, -1, d));
+      fill(clipHalf(piece, -1, 1, -d));
     }
   }
+}
+
+/**
+ * A clipped ring without the zero-width spikes clipping a concave ring
+ * leaves along the clip's edges (out along a side and straight back), nor
+ * repeated points, either of which can make a triangulation reach outside.
+ */
+function unspike(ring: readonly Vec2[]): Vec2[] {
+  let out = [...ring];
+  for (let changed = true; changed && out.length >= 3;) {
+    changed = false;
+    const next: Vec2[] = [];
+    for (let i = 0; i < out.length; i++) {
+      const p = next[next.length - 1] ?? out[out.length - 1] ?? [0, 0];
+      const c = out[i] ?? [0, 0];
+      const n = out[(i + 1) % out.length] ?? c;
+      const ux = c[0] - p[0];
+      const uy = c[1] - p[1];
+      const vx = n[0] - c[0];
+      const vy = n[1] - c[1];
+      const same = Math.hypot(ux, uy) < 1e-7;
+      // Straight on or straight back: c adds nothing but a fold.
+      const fold =
+        Math.abs(ux * vy - uy * vx) < 1e-9 * (1 + Math.hypot(ux, uy) * Math.hypot(vx, vy));
+      if (same || fold) {
+        changed = true;
+        continue;
+      }
+      next.push(c);
+    }
+    out = next;
+  }
+  return out;
+}
+
+/** Whether a counter-clockwise ring turns left at every corner. */
+function convex(ring: readonly Vec2[]): boolean {
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i] ?? [0, 0];
+    const b = ring[(i + 1) % ring.length] ?? a;
+    const c = ring[(i + 2) % ring.length] ?? b;
+    if ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) < -1e-9) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The part of a polygon where nx * x + ny * y >= d. */
+function clipHalf(ring: readonly Vec2[], nx: number, ny: number, d: number): Vec2[] {
+  const out: Vec2[] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i] ?? [0, 0];
+    const q = ring[(i + 1) % ring.length] ?? p;
+    const sp = nx * p[0] + ny * p[1] - d;
+    const sq = nx * q[0] + ny * q[1] - d;
+    if (sp >= 0) {
+      out.push(p);
+    }
+    if (sp >= 0 !== sq >= 0) {
+      const t = sp / (sp - sq);
+      out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+    }
+  }
+  return out;
+}
+
+/**
+ * The terrain mesh's surface at a set of its levels of detail, the highest of
+ * them at each point: flat over each triangle of the finest level asked for,
+ * with `height` (exact at the mesh's vertices) at its corners. A lawn on the
+ * finest of these levels' grid is then over the terrain whichever of them is
+ * drawn. `levels` index `grid.steps`.
+ */
+export function terrainSurface(
+  height: Height,
+  grid: TerrainGrid,
+  levels: readonly number[],
+): Height {
+  const surfaces = levels.map((level) => {
+    const step = grid.spacing * (grid.steps[level] ?? 1);
+    return (x: number, y: number): number => {
+      const gx = (x - grid.x0) / step;
+      const gy = (y - grid.y0) / step;
+      const i = Math.floor(gx);
+      const j = Math.floor(gy);
+      const fx = gx - i;
+      const fy = gy - j;
+      const cx = grid.x0 + i * step;
+      const cy = grid.y0 + j * step;
+      const sw = height(cx, cy);
+      const ne = height(cx + step, cy + step);
+      // South-east triangle (sw, se, ne) or north-west (sw, ne, nw).
+      if (fx >= fy) {
+        const se = height(cx + step, cy);
+        return sw + (se - sw) * fx + (ne - se) * fy;
+      }
+      const nw = height(cx, cy + step);
+      return sw + (nw - sw) * fy + (ne - nw) * fx;
+    };
+  });
+  if (surfaces.length === 1) {
+    return surfaces[0] ?? height;
+  }
+  return (x, y) => {
+    let top = -Infinity;
+    for (const s of surfaces) {
+      top = Math.max(top, s(x, y));
+    }
+    return top;
+  };
 }
 
 /** A triangle wound to face up, uvs the city metres. */

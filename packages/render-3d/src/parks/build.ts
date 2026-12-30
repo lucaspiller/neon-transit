@@ -12,7 +12,9 @@ import {
 import { figure } from '../person.ts';
 import { detailNow } from './detail.ts';
 import { bench, bikeRack, fountain, kiosk, Parts } from './furniture.ts';
-import { drape, resample, strip } from './ground.ts';
+import type { Cells, Height } from './ground.ts';
+import { drape, resample, strip, terrainSurface } from './ground.ts';
+import { simplifyLine } from './routes.ts';
 import type { ParkPlan } from './plan.ts';
 import { parkTree } from './trees.ts';
 
@@ -22,7 +24,7 @@ import { parkTree } from './trees.ts';
  * trees in the same places and the same lights; nearer levels add sides,
  * then furniture, then people:
  *
- * - `lowest`: the ground, main paths, and a three-sided crown per tree.
+ * - `lowest`: the ground, main paths (none in a wood), and a three-sided crown per tree.
  * - `low`: finer ground, every path, crowns with more sides, kiosks and lamps as far lamps.
  * - `medium`: trunks, benches, fountains, people.
  * - `full`: all of it as modelled, bike racks, path kerbs.
@@ -31,32 +33,55 @@ export function buildPark(plan: ParkPlan, detail: Detail): AssetBuild {
   return atDetail(detail, () => build(plan));
 }
 
-/** Ground cells, metres, per level: a vertex every few metres so the lawn follows the hills. */
+/** Ground cells, metres, per level, when the site has no terrain grid to follow. */
 const GROUND_STEP = [4, 6, 10, 20] as const;
+/**
+ * Per level of a park, the terrain levels that can be drawn under it (the
+ * terrain picks its own by distance to each chunk: see TERRAIN_DETAIL_FROM):
+ * the lawn is cut on the finest one's grid and kept over all of them. The
+ * lowest level is cut on the coarsest grid alone, to stay in budget: so far
+ * off, the terrain's mostly that level too, and the lawn floats highest.
+ */
+const UNDER: readonly (readonly number[])[] = [[0], [0], [1, 2], [3]];
 /** Lawn over the terrain, metres per level: further off, the terrain's coarser and the lawn floats more. */
 const GROUND_LIFT = [0.06, 0.08, 0.16, 0.35] as const;
 /** Path points apart, metres per level. */
 const PATH_STEP = [2.5, 3, 6, 12] as const;
+/** How far a path's line may be straightened per level, metres: its smoothed curves cost a row of vertices per point. */
+const PATH_SIMPLIFY = [0, 0.05, 0.15, 0.4] as const;
 
 const LAWN = [0x1c3118, 0x213719, 0x1a2e1c, 0x22341a] as const;
 const FOREST_FLOOR = 0x1e2516;
-const SLAB: Paint = { color: scale(srgb(0x24252a), 0.7) };
-const EDGE: Paint = { color: scale(srgb(0x3c3d42), 0.7) };
-const PATH: Paint = { color: scale(srgb(0x34302b), 0.75) };
-const ROUND: Paint = { color: scale(srgb(0x2c2b2c), 0.75) };
+const SLAB: Paint = { color: scale(srgb(0x67625a), 0.8) };
+const EDGE: Paint = { color: scale(srgb(0x8a857c), 0.8) };
+const PATH: Paint = { color: scale(srgb(0x80735f), 0.8) };
+const ROUND: Paint = { color: scale(srgb(0x6e675d), 0.8) };
+
+/** The grid the ground is cut on at a level, and the height it's laid at. */
+function groundFor(plan: ParkPlan, level: number): { cells: Cells | number; height: Height } {
+  const grid = plan.terrain;
+  if (grid === undefined) {
+    return { cells: GROUND_STEP[level] ?? 20, height: plan.heightAt };
+  }
+  const under = (UNDER[level] ?? [0]).filter((l) => l < grid.steps.length);
+  const finest = under[0] ?? 0;
+  return {
+    cells: { x0: grid.x0, y0: grid.y0, step: grid.spacing * (grid.steps[finest] ?? 1) },
+    height: terrainSurface(plan.heightAt, grid, under),
+  };
+}
 
 function build(plan: ParkPlan): AssetBuild {
   const level = detailNow();
   const parts = new Parts();
-  const height = plan.heightAt;
-  const step = GROUND_STEP[level] ?? 20;
+  const { cells, height } = groundFor(plan, level);
   const lift = GROUND_LIFT[level] ?? 0.35;
   const random = new Random(plan.seed);
 
   // The ground: paved for a square, grass (or leaf litter in a wood) otherwise.
   const ground = new MeshData();
   if (plan.style === 'square') {
-    drape(ground, plan.ring, step, height, lift + 0.04, SLAB);
+    drape(ground, plan.ring, cells, height, lift + 0.04, SLAB);
     parts.add('paving', ground);
     if (level <= 1) {
       // A lighter kerb just inside the outline.
@@ -67,7 +92,7 @@ function build(plan: ParkPlan): AssetBuild {
     }
   } else {
     const tone = plan.style === 'wooded' ? FOREST_FLOOR : random.pick(LAWN);
-    drape(ground, plan.ring, step, height, lift, { color: scale(srgb(tone), 0.9) });
+    drape(ground, plan.ring, cells, height, lift, { color: scale(srgb(tone), 0.9) });
     parts.add('stone', ground);
   }
 
@@ -75,15 +100,18 @@ function build(plan: ParkPlan): AssetBuild {
   const paving = new MeshData();
   const pathLift = lift + 0.05;
   for (const path of plan.paths) {
-    if (level >= 3 && !path.main) {
+    // From the lowest level's distance, only main paths show, and not even those under a wood's canopy.
+    if (level >= 3 && (!path.main || plan.style === 'wooded')) {
       continue;
     }
-    strip(paving, resample(path.line, PATH_STEP[level] ?? 12), path.width, height, pathLift, PATH);
+    const tolerance = PATH_SIMPLIFY[level] ?? 0.6;
+    const line = tolerance > 0 ? simplifyLine(path.line, tolerance) : path.line;
+    strip(paving, resample(line, PATH_STEP[level] ?? 12), path.width, height, pathLift, PATH);
   }
   for (const round of plan.rounds) {
     const n = level === 0 ? 24 : level === 1 ? 16 : 10;
     const disc: Vec2[] = polygon.circle(round.r, n).map(([x, y]) => [x + round.x, y + round.y]);
-    drape(paving, disc, Math.min(step, 4), height, pathLift + 0.02, ROUND);
+    drape(paving, disc, cells, height, pathLift + 0.02, ROUND);
   }
   if (paving.vertexCount > 0) {
     parts.add('paving', paving);

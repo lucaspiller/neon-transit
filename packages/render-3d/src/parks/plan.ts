@@ -1,7 +1,7 @@
 import type { LightSpec, Polygon, Vec2 } from '@neon-transit/assets';
 import { polygon, Random, srgb } from '@neon-transit/assets';
 import { lineDistance, lineLength, pointAlong, resample, within } from './ground.ts';
-import type { ParkSite, ParkStyle } from './site.ts';
+import type { ParkSite, ParkStyle, TerrainGrid } from './site.ts';
 import type { ParkTreeSetting, ParkTreeSpec } from './trees.ts';
 import { parkTreeSize, pickParkTree } from './trees.ts';
 import { PathGrid, shapePath } from './routes.ts';
@@ -54,6 +54,8 @@ export interface ParkPlan {
   /** Counter-clockwise. */
   readonly ring: Polygon;
   readonly heightAt: (x: number, y: number) => number;
+  /** The terrain mesh's grid, when the site gave it: the ground is laid on its triangles. */
+  readonly terrain?: TerrainGrid;
   /** m². */
   readonly area: number;
   /** Mean ground slope, rise over run. */
@@ -352,6 +354,7 @@ export function planPark(site: ParkSite): ParkPlan {
     seed: site.seed,
     ring,
     heightAt: height,
+    ...(site.terrain === undefined ? {} : { terrain: site.terrain }),
     area,
     slope,
     paths: layout.paths,

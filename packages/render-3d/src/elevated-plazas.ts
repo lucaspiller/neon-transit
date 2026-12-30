@@ -1,7 +1,8 @@
 import type { AssetBuild, Paint, Vec3, Random } from '@neon-transit/assets';
 import { light, place, scale, shapes, srgb, streetLamp } from '@neon-transit/assets';
 import type { Centreline, XY } from './elevated-path.ts';
-import { figure, Parts, STEEL, tree, WARM } from './elevated-models.ts';
+import { Parts, STEEL, tree, WARM } from './elevated-models.ts';
+import { figure } from './person.ts';
 
 /**
  * Street life round the elevated line: the open squares the map keeps free

@@ -2,6 +2,7 @@ import type { AssetBuild, MaterialName, Paint, Vec2, Vec3 } from '@neon-transit/
 import { light, MeshData, place, Random, scale, shapes, srgb } from '@neon-transit/assets';
 import { Matrix4, ShapeUtils, Vector2 } from 'three/webgpu';
 import type { Centreline } from './elevated-path.ts';
+import { figure } from './person.ts';
 
 /**
  * The parts of the elevated line, modelled straight into city space (z up,
@@ -736,56 +737,6 @@ export function escalator(
 }
 
 // ---- Street life --------------------------------------------------------
-
-const COATS = [0x1c1e24, 0x2a2c33, 0x3a3226, 0x23293a, 0x5a1e22, 0x6a6a70, 0x2e3a2c, 0x8a7a64];
-const UMBRELLAS = [0xc8202a, 0xe8e8e8, 0x1a1a20, 0x1a1a20, 0x2a5ad0, 0xf0c020];
-
-/** A person 1.6 to 1.85 m tall, facing +x, feet at the origin: coat, head, sometimes an umbrella. */
-export function figure(random: Random, umbrella: boolean): AssetBuild {
-  const parts = new Parts();
-  const h = random.range(1.6, 1.85);
-  const coat: Paint = { color: scale(srgb(random.pick(COATS)), random.range(0.8, 1.3)) };
-  const body = shapes.lathe(
-    [
-      [0, 0],
-      [0.15, 0],
-      [0.19, h * 0.5],
-      [0.21, h * 0.78],
-      [0.12, h * 0.86],
-      [0, h * 0.86],
-    ],
-    coat,
-    7,
-  );
-  parts.add('paint', body, new Matrix4().makeScale(1, 1.25, 1));
-  const head = shapes.lathe(
-    [
-      [0, 0],
-      [0.09, 0.02],
-      [0.1, 0.12],
-      [0.07, 0.2],
-      [0, 0.22],
-    ],
-    { color: scale(srgb(0xb08a6a), 0.7) },
-    6,
-  );
-  parts.add('paint', head, place(0, 0, h * 0.86));
-  if (umbrella) {
-    const canopy = shapes.lathe(
-      [
-        [0, 0],
-        [0.55, 0],
-        [0.45, 0.12],
-        [0, 0.3],
-      ],
-      { color: scale(srgb(random.pick(UMBRELLAS)), 0.8) },
-      8,
-    );
-    parts.add('paint', canopy, place(0.1, 0, h + 0.25));
-    parts.add('metal', shapes.cylinder(0.012, 0.7, STEEL, 4), place(0.1, 0, h - 0.4));
-  }
-  return { parts: parts.meshes, lights: [] };
-}
 
 const LEAVES = [0x1d3519, 0x22401c, 0x29461f, 0x1f3a24];
 

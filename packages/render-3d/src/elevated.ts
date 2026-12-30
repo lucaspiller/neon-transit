@@ -33,7 +33,6 @@ import { arrivalTime, Centreline, trainAt } from './elevated-path.ts';
 import {
   DECK_HALF,
   escalator,
-  figure,
   LINE_CYAN,
   Parts,
   pier,
@@ -45,6 +44,7 @@ import {
   viaductSpan,
   WARM,
 } from './elevated-models.ts';
+import { figure } from './person.ts';
 import { blob } from './shadows.ts';
 import { halfWidth } from './streets.ts';
 

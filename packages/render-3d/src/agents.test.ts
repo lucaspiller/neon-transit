@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'vitest';
-import { createMaterials } from '@neon-transit/assets';
+import { createMaterials, Random } from '@neon-transit/assets';
 import { TEST_MAPS } from '@neon-transit/sim';
 import { Matrix4, Quaternion, Vector3 } from 'three';
+import type { BufferGeometry } from 'three/webgpu';
+import { InstancedMesh } from 'three/webgpu';
 import { AgentKind, AgentLayer } from './agents.ts';
+import { MODEL_HEIGHT, personLooks } from './person.ts';
 
 const city = TEST_MAPS.grid();
 
@@ -22,12 +25,12 @@ function drawn(layer: AgentLayer): { x: number; y: number; h: number } {
   return { x: p.x, y: p.y, h: Math.atan2(forward.y, forward.x) };
 }
 
-function frame(x: number, y: number, heading: number) {
+function frame(x: number, y: number, heading: number, kind: number = AgentKind.car) {
   return {
     count: 1,
     x: Float32Array.of(x),
     y: Float32Array.of(y),
-    kind: Uint8Array.of(AgentKind.car),
+    kind: Uint8Array.of(kind),
     id: Int32Array.of(0),
     z: Float32Array.of(0),
     heading: Float32Array.of(heading),
@@ -69,6 +72,35 @@ describe('AgentLayer', () => {
     // Without a camera, the standard level.
     layer.update(0);
     expect(layer.stats.carsByDetail).toEqual([0, 1, 0, 0]);
+    layer.dispose();
+  });
+
+  test("walkers are the station's people: facing their way, dressed by their look, simpler far off", () => {
+    const layer = new AgentLayer(city, createMaterials(), 64);
+    layer.setFrame(frame(0, 0, Math.PI / 2, AgentKind.walker), 0);
+    layer.setFrame(frame(0, 1.4, Math.PI / 2, AgentKind.walker), 100);
+    const visible = (): string[] =>
+      layer.root.children.filter((child) => child.visible).map((child) => child.name);
+    layer.update(200, [0, 10, 2]);
+    expect(visible()).toEqual(['walkers-near']);
+    expect(layer.stats.walkers).toBe(1);
+    expect(drawn(layer).h).toBeCloseTo(Math.PI / 2, 3);
+    const near = layer.root.getObjectByName('walkers-near');
+    if (!(near instanceof InstancedMesh)) {
+      throw new Error('no near walkers');
+    }
+    const geometry = near.geometry as BufferGeometry;
+    const looks = geometry.getAttribute('personLooks').array;
+    const person = personLooks(new Random(0));
+    expect(Array.from(looks).slice(0, 4)).toEqual(
+      [...person.coat, person.height / MODEL_HEIGHT].map((v) => Math.fround(v)),
+    );
+    layer.update(200, [0, 400, 2]);
+    expect(visible()).toEqual(['walkers-far']);
+    // Blob shadows by day, one per walker whatever its level.
+    layer.day = true;
+    layer.update(200, [0, 400, 2]);
+    expect(visible()).toEqual(['walkers-far', 'walker-shadows']);
     layer.dispose();
   });
 });

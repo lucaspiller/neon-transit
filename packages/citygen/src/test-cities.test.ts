@@ -5,7 +5,7 @@ import { PINNED } from './pinned-cities.ts';
 import { testCity } from './test-cities.ts';
 
 test('a shared test city is the one the generator gives, pinned', () => {
-  expect(hashCity(testCity(7))).toBe(PINNED[7]);
+  expect(hashCity(testCity(42))).toBe(PINNED[42]);
 });
 
 test('a city survives encoding exactly, typed arrays and all', () => {

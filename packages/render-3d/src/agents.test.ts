@@ -1,14 +1,10 @@
-import { beforeAll, describe, expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { createMaterials } from '@neon-transit/assets';
-import { testCity } from '@neon-transit/citygen/test-cities.ts';
-import type { City } from '@neon-transit/core';
+import { TEST_MAPS } from '@neon-transit/sim';
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import { AgentKind, AgentLayer } from './agents.ts';
 
-let city: City;
-beforeAll(() => {
-  city = testCity(1);
-});
+const city = TEST_MAPS.grid();
 
 /** Where the one car is drawn, city space, and the way it faces (radians). */
 function drawn(layer: AgentLayer): { x: number; y: number; h: number } {

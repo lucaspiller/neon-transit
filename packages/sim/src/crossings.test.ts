@@ -1,4 +1,3 @@
-import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import type { Citizens } from './citizens.ts';
@@ -7,6 +6,7 @@ import { Crossings, Half } from './crossings.ts';
 import { streetLanes } from './lanes.ts';
 import { Simulation } from './simulation.ts';
 import { tinyCity } from './test-city.ts';
+import { TEST_MAP_POPULATION, TEST_MAPS } from './test-maps.ts';
 import { CAR_BODY } from './tuning.ts';
 
 // A crossroads: node 0 in the middle, edge i from it out to node i + 1, so
@@ -64,7 +64,9 @@ describe('crossings', () => {
   });
 
   test('in a run, walkers cross only on zebras, no vehicle drives over a half a walker is on', () => {
-    const sim = new Simulation(testCity(7), undefined, { population: 2000 });
+    const sim = new Simulation(TEST_MAPS.grid(), undefined, {
+      population: TEST_MAP_POPULATION,
+    });
     const inside = sim as unknown as {
       citizens: Citizens;
       crossings: Crossings;
@@ -111,5 +113,5 @@ describe('crossings', () => {
     expect(onCrossing).toBeGreaterThan(0);
     expect(offZebra).toBe(0);
     expect(conflicts).toBe(0);
-  }, 120_000);
+  });
 });

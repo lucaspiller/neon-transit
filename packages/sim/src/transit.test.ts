@@ -1,4 +1,3 @@
-import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import type { City } from '@neon-transit/core';
 import { StreetKind, stopDirected, TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
@@ -9,6 +8,7 @@ import { decodeSave, encodeSave } from './save.ts';
 import { Simulation } from './simulation.ts';
 import type { TinyNode } from './test-city.ts';
 import { tinyCity } from './test-city.ts';
+import { TEST_MAP_POPULATION, TEST_MAPS } from './test-maps.ts';
 import {
   busLanes,
   busTime,
@@ -576,20 +576,21 @@ describe('mode choice', () => {
 });
 
 describe('a line in a city', () => {
-  const city = testCity(7);
-  const population = 3000;
+  const city = TEST_MAPS.grid();
+  const population = TEST_MAP_POPULATION;
 
   /**
-   * Stops every 250 m on a diagonal, each on the middle of the nearest
-   * street, on the kerb heading to the next one; then back through the
-   * middle ones from the other kerb.
+   * Stops up a staircase from the grid's north-west corner to its east
+   * side, each on the middle of a street, on the kerb heading to the next
+   * one; then back through the middle ones from the other kerb.
    */
   function lineCommands(sim: Simulation): Command[] {
     const net = sim.network;
     const spots: { x: number; y: number; e: number }[] = [];
-    for (let i = 0; i < 8; i++) {
-      const x = 600 + i * 250;
-      const y = 600 + i * 250;
+    for (let i = 0; i < 5; i++) {
+      // Along a street, then up the next one: (175, 100), (250, 175), (325, 250), ...
+      const x = 175 + Math.ceil(i / 2) * 150 - (i % 2) * 75;
+      const y = 100 + Math.floor(i / 2) * 150 + (i % 2) * 75;
       let best = { d: Infinity, x, y, e: 0 };
       for (let e = 0; e < net.edgeCount; e++) {
         if ((net.carSpeed[2 * e] ?? 0) === 0) {
@@ -623,8 +624,8 @@ describe('a line in a city', () => {
     }
     commands.push(
       { type: 'placeDepot', x: spots[0]?.x ?? 0, y: spots[0]?.y ?? 0 },
-      { type: 'buyBuses', depot: 0, count: 8 },
-      { type: 'createLine', stops: Array.from({ length: 14 }, (_, i) => i) },
+      { type: 'buyBuses', depot: 0, count: 4 },
+      { type: 'createLine', stops: Array.from({ length: 8 }, (_, i) => i) },
       { type: 'setLineHeadway', line: 0, headway: 150 },
     );
     return commands;

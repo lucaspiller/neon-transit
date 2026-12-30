@@ -459,6 +459,19 @@ export class WetRoads {
         const paint = clamp(float(0.32).sub(roughness).div(0.15), 0, 1);
         const streakWidth = float(STREAK_WIDTH).add(footprint.mul(0.35));
         const dashBlur = smoothstep(0.35, 0.8, footprint);
+        // Every car near this fragment sees the eye the same way, near enough: once, outside the loop.
+        const toEye = normalize(cameraPosition.xz.sub(X.xz).add(vec2(1e-4, 0)));
+        const across = vec2(toEye.y.negate(), toEye.x);
+        // Breaks on the road: dashes along the streaks, a few per streak.
+        const dash = mx_noise_float(
+          vec2(dot(X.xz, across).mul(0.35), dot(X.xz, toEye).mul(DASH_FREQ)),
+        );
+        const breaks = mix(
+          mix(float(STREAK_GAP), float(1), smoothstep(-0.15, 0.05, dash)),
+          float(0.55),
+          dashBlur,
+        );
+        const cars = vec3(0, 0, 0).toVar();
         Loop(moving.count, ({ i }) => {
           const p = moving.cars.element(i.mul(2)) as unknown as Node<'vec4'>;
           const q = moving.cars.element(i.mul(2).add(1)) as unknown as Node<'vec4'>;
@@ -466,18 +479,7 @@ export class WetRoads {
           If(length(X.xz.sub(centre)).lessThan(CAR_REACH), () => {
             const fwd = vec2(p.w, q.x.negate());
             const side = vec2(fwd.y.negate(), fwd.x).mul(LAMP_APART / 2);
-            const toEye = normalize(cameraPosition.xz.sub(centre).add(vec2(1e-4, 0)));
-            const across = vec2(toEye.y.negate(), toEye.x);
             const half = fwd.mul(q.w.mul(0.5));
-            // Breaks on the road: dashes along the streak, a few per streak.
-            const dash = mx_noise_float(
-              vec2(dot(X.xz, across).mul(0.35), dot(X.xz, toEye).mul(DASH_FREQ)),
-            );
-            const breaks = mix(
-              mix(float(STREAK_GAP), float(1), smoothstep(-0.15, 0.05, dash)),
-              float(0.55),
-              dashBlur,
-            );
             const lamp = (at: Node<'vec2'>, length: number): Float => {
               const r = X.xz.sub(at);
               const v = dot(r, toEye);
@@ -501,9 +503,10 @@ export class WetRoads {
             );
             const red = vec3(...TAIL).mul(float(1).add(q.y.mul(BRAKE_GAIN - 1)));
             const lit = red.mul(tails.mul(tailSeen)).add(vec3(...HEAD).mul(heads.mul(headSeen)));
-            total.addAssign(lit.mul(breaks).mul(paint).mul(q.z).mul(moving.on));
+            cars.addAssign(lit.mul(q.z));
           });
         });
+        total.addAssign(cars.mul(breaks.mul(paint).mul(moving.on)));
         // Rolls off rather than clipping, so a lamp right below the eye doesn't flood the bloom.
         const lit = total.mul(weight.mul(GAIN));
         const peak = max(max(lit.x, lit.y), lit.z);
@@ -523,7 +526,7 @@ export class WetRoads {
 }
 
 /** How far from a car its streaks can reach, metres. */
-const CAR_REACH = 24;
+const CAR_REACH = 21;
 /** Streak lengths from tail and head lamps, metres; half-width at the lamp; lamps apart. */
 const TAIL_LENGTH = 16;
 const HEAD_LENGTH = 15;

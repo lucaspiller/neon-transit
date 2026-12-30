@@ -1,4 +1,5 @@
 export * from './choice.ts';
+export * from './building-detail.ts';
 export * from './citizens.ts';
 export * from './citizen-detail.ts';
 export * from './bus-network.ts';

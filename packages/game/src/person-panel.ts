@@ -81,7 +81,12 @@ function atActivity(activity: number, job: number): string {
 }
 
 /** What someone's doing, in a line: "Driving to work", "Waiting at Stop 12 for Line 3". */
-export function personStatus(d: CitizenDetail): string {
+export function personStatus(
+  d: Pick<
+    CitizenDetail,
+    'phase' | 'mode' | 'activity' | 'purpose' | 'job' | 'stop' | 'line' | 'alight' | 'toStop'
+  >,
+): string {
   const to = where(d.purpose, d.job);
   switch (d.phase) {
     case Phase.at:

@@ -25,6 +25,8 @@ import { BusNetwork } from './bus-network.ts';
 import { type Drawn, Doorways } from './boarding.ts';
 import { directWalkSeconds, journeyCosts, modeShares, parkingPenalty } from './choice.ts';
 import type { CitizenDetail } from './citizen-detail.ts';
+import type { BuildingDetail } from './building-detail.ts';
+import { buildingDetail } from './building-detail.ts';
 import { citizenDetail } from './citizen-detail.ts';
 import type { Citizens } from './citizens.ts';
 import {
@@ -865,6 +867,14 @@ export class Simulation {
       return undefined;
     }
     return citizenDetail(this.citizens, this.zones, this.routes, this.walkCost, c, this.tickNow);
+  }
+
+  /** Lot `lot` for the building panel; undefined for no such lot. */
+  buildingDetail(lot: number): BuildingDetail | undefined {
+    if (!Number.isInteger(lot) || lot < 0 || lot >= this.city.lots.block.length) {
+      return undefined;
+    }
+    return buildingDetail(this.city, this.citizens, this.zones, this.routes, this.walkCost, lot);
   }
 
   hash(): string {

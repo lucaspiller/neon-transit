@@ -203,6 +203,22 @@ describe('the depot tool', () => {
 });
 
 describe('the panels’ modes', () => {
+  test('a click on a building selects it, unless a line is right by the click', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0), stop(1, 500)], [line(2, [0, 1])]));
+    // 15 m off the line: on the street that's the line, on a building it's the building.
+    tools.click(at(250, -15), false, 20);
+    expect(tools.selection).toMatchObject({ line: 2 });
+    tools.click({ ...at(250, -15), lot: 4 }, false, 20);
+    expect(tools.selection).toEqual({ building: 4 });
+    // Right on the street, the line wins.
+    tools.click({ ...at(250, -3), lot: 4 }, false, 20);
+    expect(tools.selection).toMatchObject({ line: 2 });
+    // Nothing there: nothing selected.
+    tools.click(at(250, -300), false, 20);
+    expect(tools.selection).toEqual({ line: undefined });
+  });
+
   test('a click on a bus selects it over the line it runs on; Escape steps back to the line', () => {
     const tools = new Tools();
     tools.update(network([stop(0, 0), stop(1, 200)], [line(2, [0, 1])]));

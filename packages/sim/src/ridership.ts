@@ -282,7 +282,10 @@ export function corridorTram(sim: Simulation, options: CorridorTramOptions = {})
     throw new Error(`no node at ${String(x)}, ${String(y)}`);
   };
   // One leg of the loop: the street from a to b, and which way along it that is.
-  type Leg = { road: number; forward: boolean };
+  interface Leg {
+    road: number;
+    forward: boolean;
+  }
   const leg = (ax: number, ay: number, bx: number, by: number): Leg => {
     const a = node(ax, ay);
     const b = node(bx, by);
@@ -307,11 +310,19 @@ export function corridorTram(sim: Simulation, options: CorridorTramOptions = {})
   for (let c = 1; c < 16; c++) {
     legs.push(leg(cols[c] ?? 0, boulevard, cols[c + 1] ?? 0, boulevard));
   }
-  legs.push(leg(east, boulevard, east, south), leg(east, south, east2, south), leg(east2, south, east2, boulevard));
+  legs.push(
+    leg(east, boulevard, east, south),
+    leg(east, south, east2, south),
+    leg(east2, south, east2, boulevard),
+  );
   for (let c = 15; c > 0; c--) {
     legs.push(leg(cols[c] ?? 0, boulevard, cols[c - 1] ?? 0, boulevard));
   }
-  legs.push(leg(west, boulevard, west, south), leg(west, south, west2, south), leg(west2, south, west2, boulevard));
+  legs.push(
+    leg(west, boulevard, west, south),
+    leg(west, south, west2, south),
+    leg(west2, south, west2, boulevard),
+  );
   // Road Lab's lanes from the right-hand kerb: forward ones in the right half. On a boulevard the
   // tram slots are the middle two; on a street, the one lane each way.
   const lane = ({ road, forward }: Leg): number => {
@@ -319,9 +330,8 @@ export function corridorTram(sim: Simulation, options: CorridorTramOptions = {})
     return blvd ? (forward ? 3 : 2) : forward ? 1 : 0;
   };
   const commands: Command[] = [];
-  for (let i = 0; i < legs.length; i++) {
-    const a = legs[i] as Leg;
-    const b = legs[(i + 1) % legs.length] as Leg;
+  for (const [i, a] of legs.entries()) {
+    const b = legs[(i + 1) % legs.length] ?? a;
     commands.push({
       type: 'linkTrack',
       from: { road: a.road, lane: lane(a), t: a.forward ? 1 : 0 },

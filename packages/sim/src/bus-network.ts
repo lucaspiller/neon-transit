@@ -1333,7 +1333,7 @@ export class BusNetwork {
     if (depot === undefined) {
       return false;
     }
-    if (this.yardTaken(i, true)) {
+    if (this.yardTaken(i, true) || this.readyInMouth(i)) {
       return true;
     }
     const shed = this.shed(depot);
@@ -1413,6 +1413,44 @@ export class BusNetwork {
       const mouth = e === d ? at : length - at;
       const nose = b.along[j] ?? 0;
       if (nose > mouth - 2 * reach - CAR_DRIVE.gap && nose - TRAM_BODY.back < mouth + reach) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether another bus or tram stands in the mouth of vehicle i's yard, done
+   * at its stop and free to go: once i set off it would have to stop dead
+   * there (see Traffic.keptInside), and with a line's buses coming out one
+   * after another it could stand there for minutes. It drives out first.
+   */
+  private readyInMouth(i: number): boolean {
+    const b = this.buses;
+    const d = this.edgeOf(i);
+    if (d < 0) {
+      return false;
+    }
+    const length = this.host.network.lanes.laneLength(d);
+    const at = b.along[i] ?? 0;
+    const reach = Math.max(this.body(i).front, this.body(i).back) + YARD_MOUTH;
+    for (let j = 0; j < b.count; j++) {
+      if (
+        j === i ||
+        (b.yard[j] ?? 0) !== 0 ||
+        (b.dwell[j] ?? 0) > 0 ||
+        (b.hold[j] ?? 0) > 0 ||
+        b.mode[j] === BusMode.depot
+      ) {
+        continue;
+      }
+      const e = this.edgeOf(j);
+      if (e !== d && e !== (d ^ 1)) {
+        continue;
+      }
+      const mouth = e === d ? at : length - at;
+      const nose = (b.along[j] ?? 0) + this.body(j).front;
+      if (nose > mouth - reach - CAR_DRIVE.gap && nose <= mouth + reach) {
         return true;
       }
     }

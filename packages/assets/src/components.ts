@@ -3,7 +3,7 @@
  * build in its own frame: x along the wall (or the object's width), y out of
  * the wall toward the street, z up, origin at the middle of its base.
  */
-import type { AssetBuild } from './kit/build.ts';
+import type { AssetBuild, LightSpec } from './kit/build.ts';
 import { AssetBuilder, place } from './kit/build.ts';
 import type { Paint, Vec3 } from './kit/mesh.ts';
 import { box, cylinder, extrude, lathe, tube } from './kit/shapes.ts';
@@ -22,6 +22,40 @@ const RUBBER: Paint = { color: srgb(HEX.rubber) };
  */
 export function signPaint(color: Vec3, glyph: number, seed: number): Paint {
   return { color, facade: [shows(glyph / 2) ? glyph : -1, 0, 0, seed] };
+}
+
+/**
+ * The share of a sign's face that is lit, on average: the sign material
+ * lights 0.12 of the face plus 0.85 of its strokes, about 0.36 in all, and
+ * its plain far-off glow is about as bright.
+ */
+export const SIGN_LIT_SHARE = 0.36;
+/** Light intensity per square metre of face at emissive strength 1, all lit. */
+export const SIGN_INTENSITY = 40;
+
+/**
+ * The light a lit face casts: centred at `centre`, facing `normal`, in the
+ * component's frame. `color` is the unit colour, `strength` the emissive
+ * scale its paint uses and `lit` the lit share of its face. Strength goes
+ * with the lit area, and reach with strength.
+ */
+export function faceLight(
+  centre: Vec3,
+  normal: Vec3,
+  width: number,
+  height: number,
+  color: Vec3,
+  strength: number,
+  lit = SIGN_LIT_SHARE,
+): LightSpec {
+  const intensity = SIGN_INTENSITY * strength * lit * width * height;
+  return {
+    position: centre,
+    color,
+    intensity,
+    range: Math.min(30, 4 + 2.5 * Math.sqrt(intensity / 25)),
+    area: { normal, width, height },
+  };
 }
 
 /**
@@ -103,10 +137,19 @@ export function shopfront(
     b.add('stone', box(width, 0.3, fasciaH, METAL), place(0, 0.15, fasciaZ));
   }
   const signW = width * random.range(0.55, 0.9);
-  const signPaintFace = signPaint(
-    scale(signColor, random.range(3.5, 6)),
-    fasciaH * 0.55,
-    random.seed(),
+  const signStrength = random.range(3.5, 6);
+  const signPaintFace = signPaint(scale(signColor, signStrength), fasciaH * 0.55, random.seed());
+  // The sign lights the street at every level, drawn or not, so the light
+  // stays put as finer tiles arrive.
+  b.light(
+    faceLight(
+      [0, 0.34, fasciaZ + fasciaH * 0.5],
+      [0, 1, 0],
+      signW,
+      fasciaH * 0.7,
+      signColor,
+      signStrength,
+    ),
   );
   if (showsGlow(signW, fasciaH * 0.7)) {
     b.add(
@@ -137,7 +180,21 @@ export function bladeSign(random: Random, height: number, color: Vec3): AssetBui
     b.add('metal', box(0.08, out, 0.08, METAL), place(0, out / 2, height * 0.1));
   }
   // The sign's face is in the x = 0 plane, so the glyph faces point along the wall.
-  const face = signPaint(scale(color, random.range(4, 7)), width * 0.55, random.seed());
+  const strength = random.range(4, 7);
+  const face = signPaint(scale(color, strength), width * 0.55, random.seed());
+  // Each face lights the pavement up and down the street, at every level.
+  for (const side of [1, -1]) {
+    b.light(
+      faceLight(
+        [side * 0.08, out + width / 2, height / 2],
+        [side, 0, 0],
+        width,
+        height,
+        color,
+        strength,
+      ),
+    );
+  }
   if (!showsGlow(width, height)) {
     return b.build();
   }
@@ -326,16 +383,13 @@ export function billboard(random: Random, width: number, height: number, color: 
     );
   }
   b.add('metal', box(width + 0.3, 0.3, height + 0.3, METAL), place(0, -0.1, legs - 0.15));
+  const strength = random.range(3, 5);
   b.add(
     'sign',
-    box(
-      width,
-      0.05,
-      height,
-      signPaint(scale(color, random.range(3, 5)), height * 0.3, random.seed()),
-    ),
+    box(width, 0.05, height, signPaint(scale(color, strength), height * 0.3, random.seed())),
     place(0, 0.08, legs),
   );
+  b.light(faceLight([0, 0.105, legs + height / 2], [0, 1, 0], width, height, color, strength));
   return b.build();
 }
 

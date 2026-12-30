@@ -1,4 +1,4 @@
-export type { AssetBuild, LightSpec, MaterialName } from './kit/build.ts';
+export type { AssetBuild, LightArea, LightSpec, MaterialName } from './kit/build.ts';
 export { AssetBuilder, edgeFrame, MATERIALS, place, triangleCount } from './kit/build.ts';
 export type { Paint, Vec3, Vec4 } from './kit/mesh.ts';
 export { MeshData } from './kit/mesh.ts';
@@ -28,6 +28,7 @@ export type { AssetGenerator, GenerateOptions } from './registry.ts';
 export { detailsOf, findGenerator, GENERATORS } from './registry.ts';
 export type { AssetMaterial, MaterialNodes } from './materials.ts';
 export { createMaterials } from './materials.ts';
+export { faceLight, SIGN_INTENSITY, SIGN_LIT_SHARE } from './components.ts';
 export { toGeometry, toObject3D } from './object.ts';
 export { Random } from './random.ts';
 export { boundsOf, hashBuild, sizeOf, summariseBuild } from './summary.ts';

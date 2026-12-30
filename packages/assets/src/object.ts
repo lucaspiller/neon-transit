@@ -1,4 +1,11 @@
-import { BufferGeometry, Float32BufferAttribute, Group, Mesh, PointLight } from 'three/webgpu';
+import {
+  BufferGeometry,
+  Float32BufferAttribute,
+  Group,
+  Mesh,
+  PointLight,
+  SpotLight,
+} from 'three/webgpu';
 import type { AssetBuild, MaterialName } from './kit/build.ts';
 import type { MeshData } from './kit/mesh.ts';
 import type { AssetMaterial } from './materials.ts';
@@ -37,10 +44,21 @@ export function toObject3D(
   }
   if (options.lights === true) {
     for (const spec of build.lights) {
-      const light = new PointLight(0xffffff, spec.intensity, spec.range, 2);
+      const [x, y, z] = spec.position;
+      if (spec.area === undefined) {
+        const light = new PointLight(0xffffff, spec.intensity, spec.range, 2);
+        light.color.setRGB(spec.color[0], spec.color[1], spec.color[2]);
+        light.position.set(x, y, z);
+        group.add(light);
+        continue;
+      }
+      // A lit face: a wide spot from its centre, so nothing behind it is lit.
+      const [nx, ny, nz] = spec.area.normal;
+      const light = new SpotLight(0xffffff, spec.intensity, spec.range, Math.PI * 0.45, 0.6, 2);
       light.color.setRGB(spec.color[0], spec.color[1], spec.color[2]);
-      light.position.set(spec.position[0], spec.position[1], spec.position[2]);
-      group.add(light);
+      light.position.set(x + nx * 0.05, y + ny * 0.05, z + nz * 0.05);
+      light.target.position.set(x + nx, y + ny, z + nz);
+      group.add(light, light.target);
     }
   }
   return group;

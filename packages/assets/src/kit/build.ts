@@ -37,7 +37,23 @@ export const MATERIALS = [
 ] as const;
 export type MaterialName = (typeof MATERIALS)[number];
 
-/** A light the asset casts. The 3D view draws these as instanced unshadowed point lights. */
+/**
+ * A flat, lit face that casts light, such as a sign: it lights only what is
+ * in front of it, and wet ground reflects it as a shape, not a point.
+ */
+export interface LightArea {
+  /** Unit, pointing out of the lit face, in the asset's z-up space. */
+  readonly normal: Vec3;
+  /** Metres across the face (horizontal for a wall sign). */
+  readonly width: number;
+  /** Metres up the face. */
+  readonly height: number;
+}
+
+/**
+ * A light the asset casts. The view bakes it into the ground's light map;
+ * with `area` it is a lit face (a sign) and `position` is the face's centre.
+ */
 export interface LightSpec {
   readonly position: Vec3;
   /** Linear RGB. */
@@ -46,6 +62,12 @@ export interface LightSpec {
   readonly intensity: number;
   /** Metres to zero. */
   readonly range: number;
+  /**
+   * A rectangular source facing one way. Its intensity is the face's mean
+   * lit strength times its area (dark gaps between glyph strokes count as
+   * dark), so a thin stroke on a black board lights little.
+   */
+  readonly area?: LightArea;
 }
 
 /** A generated asset: one mesh per material plus its lights, z-up, metres. */
@@ -75,14 +97,28 @@ export class AssetBuilder {
     } else {
       const m = matrix.elements;
       const [x, y, z] = spec.position;
-      this.lightList.push({
-        ...spec,
-        position: [
-          m[0] * x + m[4] * y + m[8] * z + m[12],
-          m[1] * x + m[5] * y + m[9] * z + m[13],
-          m[2] * x + m[6] * y + m[10] * z + m[14],
-        ],
-      });
+      const position: Vec3 = [
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+      ];
+      const area = spec.area;
+      if (area === undefined) {
+        this.lightList.push({ ...spec, position });
+      } else {
+        // The normal turns with the matrix but doesn't move. Lit faces are
+        // placed by rigid frames (place, edgeFrame), so the size stays put.
+        const [nx, ny, nz] = area.normal;
+        const tx = m[0] * nx + m[4] * ny + m[8] * nz;
+        const ty = m[1] * nx + m[5] * ny + m[9] * nz;
+        const tz = m[2] * nx + m[6] * ny + m[10] * nz;
+        const length = Math.hypot(tx, ty, tz) || 1;
+        this.lightList.push({
+          ...spec,
+          position,
+          area: { ...area, normal: [tx / length, ty / length, tz / length] },
+        });
+      }
     }
     return this;
   }

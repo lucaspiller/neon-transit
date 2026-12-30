@@ -1,11 +1,18 @@
 import { beforeAll, describe, expect, test } from 'vitest';
-import { atDetail, polygon, triangleCount, sizeOf, tenement } from '@neon-transit/assets';
+import {
+  atDetail,
+  faceLight,
+  polygon,
+  triangleCount,
+  sizeOf,
+  tenement,
+} from '@neon-transit/assets';
 import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import type { City } from '@neon-transit/core';
 import { polygonCount } from '@neon-transit/core';
 import { buildTiles, TILE_SIZE } from './buildings.ts';
 import { buildLot, chooseArchetype, fitLot, lotRing, lotSeed } from './fit.ts';
-import { lampPools, placeLamps } from './lamps.ts';
+import { lampPools, lightPools, placeLamps, signSources } from './lamps.ts';
 import { buildLightMap } from './lightmap.ts';
 import { ROAD_DETAIL, roadJobs } from './roads.ts';
 import { buildTerrain, TERRAIN_STEPS } from './terrain.ts';
@@ -166,6 +173,36 @@ describe('light map', () => {
     expect(at(55, 50, 0)).toBeLessThan(at(50, 50, 0));
     expect(at(61, 50, 0)).toBe(0);
     expect(at(10, 10, 3)).toBe(5);
+  });
+
+  test('a sign lights the ground in front of it, never behind, dimmer mounted higher', () => {
+    const flat: City = {
+      ...city,
+      size: 100,
+      terrain: { samples: 2, heights: new Float32Array([5, 5, 5, 5]) },
+    };
+    // A red sign at (50, 50), 4 m up, facing +x; another facing -x 20 m up.
+    const low = faceLight([50, 50, 9], [1, 0, 0], 2, 0.5, [1, 0, 0], 5);
+    const high = faceLight([50, 50, 25], [-1, 0, 0], 2, 0.5, [0, 0, 1], 5);
+    const map = buildLightMap(flat, lightPools([low, high]), 100);
+    const at = (x: number, y: number, c: number): number =>
+      map.data[(Math.floor(y) * map.size + Math.floor(x)) * 4 + c] ?? NaN;
+    // In front of the low one: red, peaking a couple of metres out.
+    expect(at(52, 50, 0)).toBeGreaterThan(at(57, 50, 0));
+    expect(at(52, 50, 0)).toBeGreaterThan(at(50, 50, 0));
+    // Behind it, none of its red.
+    expect(at(47, 50, 0)).toBe(0);
+    expect(at(44, 50, 0)).toBe(0);
+    // The high one faces the other way: blue only behind the low one, and dimmer.
+    expect(at(55, 50, 2)).toBe(0);
+    expect(at(45, 50, 2)).toBeGreaterThan(0);
+    const peak = (c: number): number => Math.max(...map.data.filter((_, i) => i % 4 === c));
+    expect(peak(2)).toBeLessThan(peak(0) / 5);
+    // Off, no sign light at all; still a source for reflections.
+    expect(lightPools([low, high], { signs: false })).toHaveLength(0);
+    const [source] = signSources([low]);
+    expect(source?.nx).toBe(1);
+    expect(source?.radiance[0]).toBeCloseTo(5 * 0.36, 5);
   });
 
   test('every lamp throws a pool', () => {

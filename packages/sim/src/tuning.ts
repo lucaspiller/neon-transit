@@ -445,10 +445,10 @@ export const PARK_NEAR = 60;
 export const PULL_SECONDS = 2.5;
 /** Metres a car rolls on pulling out from the kerb into the lane: it moves over only as it goes. */
 export const PULL_OUT_LENGTH = 9;
-/** Metres past its space a car parking stops to back in from: level with the car in front. */
-export const PARK_PAST = 6;
+/** Metres past its space a car parking stops to back in from: a little past the car in front, room to swing in. */
+export const PARK_PAST = 8;
 /** Seconds to back into a space. */
-export const REVERSE_SECONDS = 6;
+export const REVERSE_SECONDS = 7;
 /** Seconds a driver sits in the car, lights on, after getting in and before getting out. */
 export const SIT_SECONDS = 2;
 /** Seconds a car stopped by its space waits for the lane behind to clear to back in, before trying further on. */

@@ -152,13 +152,70 @@ function smooth(f: number): number {
   return f * f * (3 - 2 * f);
 }
 
+/** Share of the way into a space a car backing in is turned out most: past half, so the second turn, swinging its nose in, is the sharper. */
+const S_PEAK = 0.75;
+
+/** Metres from a car's middle back to its rear axle, which follows the way it turns. */
+const REAR_AXLE = 1.4;
+
+/**
+ * The way a car's back axle goes to get `span` metres on and `w` metres over,
+ * `u` (0 to 1) of the way along it, with the steering eased in and out: the
+ * heading goes 0 to its most and back (`bends` 2: an S, as backing into a
+ * space) or 0 to its most (`bends` 1: a turn off, as into a driveway).
+ * `along` and `over` are metres gone on and over, `turn` the heading off
+ * straight, radians (towards the side it goes over to; an S turns back).
+ */
+function easedCurve(
+  span: number,
+  w: number,
+  u: number,
+  bends: 1 | 2,
+): { along: number; over: number; turn: number } {
+  const STEPS = 32;
+  // An S turns its most at S_PEAK of the way, then in more sharply: the nose clears the car in front.
+  const shape = (t: number): number =>
+    bends === 1
+      ? (1 - Math.cos(Math.PI * t)) / 2
+      : t < S_PEAK
+        ? (1 - Math.cos((Math.PI * t) / S_PEAK)) / 2
+        : (1 + Math.cos((Math.PI * (t - S_PEAK)) / (1 - S_PEAK))) / 2;
+  const walk = (most: number, upTo: number): { x: number; y: number } => {
+    let x = 0;
+    let y = 0;
+    const n = Math.max(1, Math.round(STEPS * upTo));
+    for (let i = 0; i < n; i++) {
+      const h = most * shape(((i + 0.5) / n) * upTo);
+      x += Math.cos(h) / n;
+      y += Math.sin(h) / n;
+    }
+    return { x: x * upTo, y: y * upTo };
+  };
+  // The most it turns: whatever gets the right share over for the distance on.
+  let lo = 0;
+  let hi = bends === 2 ? Math.PI / 2 : Math.PI * 0.75;
+  for (let k = 0; k < 24; k++) {
+    const mid = (lo + hi) / 2;
+    const end = walk(mid, 1);
+    if (end.y / end.x < w / span) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const most = (lo + hi) / 2;
+  const length = span / walk(most, 1).x;
+  const at = walk(most, u);
+  return { along: at.x * length, over: at.y * length, turn: most * shape(u) };
+}
+
 /** Metres past its space, at least, a car stops to back in from. */
 const MIN_BACK_IN = 3;
 /** Seconds someone waits by the driveway for another car to come out of it first. */
 const DRIVEWAY_RETRY = 5;
 /** Metres before its space a car pulling in starts indicating. */
 const PULL_IN_SIGNAL = 30;
-/** Metres a car turning off into a driveway rolls on as it turns. */
+/** Metres a car turning off into a driveway rolls on as it turns: it stops that far short of it to turn in. */
 const DRIVEWAY_TURN = 5;
 /** m/s² a driver plans on braking at to pull in to a space ahead. */
 const PULL_IN_BRAKE = 2;
@@ -1007,36 +1064,44 @@ export class Simulation {
       const over = lanes.pulledIn(e) - lane;
       const goal = ctz.goal[c] ?? 0;
       const f = Math.min(park, 1);
-      let share: number;
-      let slope: number;
-      // Backing in, the back of the car follows the curve into the space and the nose swings out after it.
-      const backing = goal > 0 && (ctz.space[c] ?? 0) > 0;
-      const pivot = backing ? CAR_BODY.back : 0;
-      if (backing) {
-        // Backing in: the back swings in first, then it straightens up.
-        const u = smooth(f);
+      const side = Math.sign(over);
+      const w = Math.abs(over);
+      // The back axle follows the way it takes and the car faces along it, as a real one does,
+      // so it never slides sideways. `ahead`: metres of lane the axle has gone on; `out`: metres
+      // over towards the kerb; `turn`: radians off the lane's heading, towards the kerb if over > 0.
+      let ahead: number;
+      let out: number;
+      let turn: number;
+      if (goal > 0 && (ctz.space[c] ?? 0) > 0) {
+        // Backing in: an S from level with the car in front to in the space.
         const span = goal - (this.parking.along[(ctz.space[c] ?? 0) - 1] ?? 0);
-        share = smooth(u);
-        slope = span > 0 ? -(over * 6 * u * (1 - u)) / span : 0;
+        const arc = easedCurve(Math.max(span, 0.1), w, smooth(f), 2);
+        ahead = goal - (ctz.along[c] ?? 0) - arc.along;
+        out = arc.over;
+        turn = -arc.turn;
       } else if (goal > 0) {
-        // Turning off into a driveway.
-        share = smooth(f);
-        slope = (over * 6 * f * (1 - f)) / DRIVEWAY_TURN;
+        // Turning off into a driveway, rolling on DRIVEWAY_TURN metres as it goes over.
+        const arc = easedCurve(DRIVEWAY_TURN, w, smooth(f), 1);
+        ahead = arc.along;
+        out = arc.over;
+        turn = arc.turn;
       } else {
-        // Pulling out, `park` falling as it rolls on.
-        share = smooth(f);
-        slope = -(over * 6 * f * (1 - f)) / PULL_OUT_LENGTH;
+        // Pulling out, `park` falling as it rolls on PULL_OUT_LENGTH metres.
+        ahead = 0;
+        out = w * smooth(f);
+        turn = -Math.atan((w * 6 * f * (1 - f)) / PULL_OUT_LENGTH);
       }
-      const place = lanes.onLane(e, (ctz.along[c] ?? 0) - pivot, lane + over * share);
-      const turn = -Math.atan(slope);
-      const cos = Math.cos(turn);
-      const sin = Math.sin(turn);
-      const dx = place.dx * cos - place.dy * sin;
-      const dy = place.dx * sin + place.dy * cos;
+      const axle = lanes.onLane(e, (ctz.along[c] ?? 0) - REAR_AXLE + ahead, lane + side * out);
+      // Turning towards the kerb is turning right: clockwise for traffic on the right.
+      const angle = -side * turn;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const dx = axle.dx * cos - axle.dy * sin;
+      const dy = axle.dx * sin + axle.dy * cos;
       return {
-        ...place,
-        x: place.x + dx * pivot,
-        y: place.y + dy * pivot,
+        ...axle,
+        x: axle.x + dx * REAR_AXLE,
+        y: axle.y + dy * REAR_AXLE,
         dx,
         dy,
         heading: Math.atan2(dy, dx),
@@ -2611,11 +2676,12 @@ export class Simulation {
       return;
     }
     if (((ctz.flags[c] ?? 0) & CitizenFlag.anyKerb) !== 0) {
-      const at = this.parking.drivewayAhead(e, ahead);
+      // Stops DRIVEWAY_TURN short of it, and rolls on that far turning in.
+      const at = this.parking.drivewayAhead(e, ahead + DRIVEWAY_TURN);
       // Only one it can turn into short of the junction.
       if (at >= 0 && at <= reach) {
         ctz.space[c] = 0;
-        ctz.goal[c] = at;
+        ctz.goal[c] = at - DRIVEWAY_TURN;
       } else {
         this.aimForSpace(c, e);
       }
@@ -2695,7 +2761,7 @@ export class Simulation {
     const net = this.network;
     if ((this.zones.frontState[dest] ?? -1) >= 0 && (net.walkTime[e] ?? Infinity) !== Infinity) {
       // Out onto the pavement by the car, and along the pavements to the door.
-      const along = space >= 0 ? (p.along[space] ?? 0) : (ctz.along[c] ?? 0);
+      const along = space >= 0 ? (p.along[space] ?? 0) : (ctz.along[c] ?? 0) + DRIVEWAY_TURN;
       ctz.space[c] = 0;
       ctz.flags[c] = (ctz.flags[c] ?? 0) & ~(CitizenFlag.byCar | CitizenFlag.anyKerb);
       ctz.phase[c] = Phase.walk;

@@ -4,7 +4,8 @@
  * of people on foot (doors, pavements, crossings, stops, getting on and off),
  * each played in the real game, close up, on a loop. The clips come from
  * `yarn motion-clips`, which writes saves/motion.json, saves/motion-foot.json and
- * saves/motion-clips.json.
+ * saves/motion-clips.json; the dev server runs it when they are missing or
+ * were made with other sim code.
  */
 
 interface Clip {
@@ -144,6 +145,8 @@ function showSpeeds(): void {
 }
 
 async function start(): Promise<void> {
+  // The dev server makes the clips first when they are missing or out of date.
+  status.textContent = 'loading clips… (making them takes about 20 s)';
   const response = await fetch('/saves/motion-clips.json');
   if (!response.ok) {
     status.textContent = 'No clips yet: run yarn motion-clips';

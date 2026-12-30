@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -35,6 +37,59 @@ function serveSimFingerprint(): Plugin {
       server.middlewares.use(handle);
     },
     configurePreviewServer: (server) => {
+      server.middlewares.use(handle);
+    },
+  };
+}
+
+/** Clips being made by yarn motion-clips, while they are. */
+let makingClips: Promise<void> | undefined;
+
+/** Whether saves/motion-clips.json exists and was made with the sim code there is now. */
+async function clipsFresh(): Promise<boolean> {
+  try {
+    const clips = JSON.parse(await readFile(`${SAVES_DIR}motion-clips.json`, 'utf8')) as {
+      sim?: string;
+    };
+    return clips.sim === simFingerprint();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Before serving saves/motion-clips.json, runs yarn motion-clips (about 20 s) when the
+ * clips are missing or were made with other sim code. They are not committed, so
+ * every new checkout or worktree would otherwise open the movement viewer empty.
+ */
+function makeMotionClips(): Plugin {
+  const repo = fileURLToPath(new URL('../../', import.meta.url));
+  const handle: Connect.NextHandleFunction = (request, _response, next) => {
+    if (!(request.url ?? '').startsWith('/saves/motion-clips.json')) {
+      next();
+      return;
+    }
+    makingClips ??= clipsFresh()
+      .then(async (fresh) => {
+        if (fresh) {
+          return;
+        }
+        console.warn('Making the movement clips (yarn motion-clips)…');
+        await promisify(execFile)('node', ['packages/cli/src/motion-clips.ts'], { cwd: repo });
+      })
+      .catch((error: unknown) => {
+        console.error('yarn motion-clips failed:', error);
+      })
+      .finally(() => {
+        makingClips = undefined;
+      });
+    makingClips.then(() => {
+      next();
+    }, next);
+  };
+  return {
+    name: 'make-motion-clips',
+    configureServer: (server) => {
       server.middlewares.use(handle);
     },
   };
@@ -86,8 +141,39 @@ function serveSaves(): Plugin {
   };
 }
 
+/**
+ * Serves Road Lab (packages/roadlab-editor) at /roadlab/ in dev, so it opens from the
+ * game's page links without a second dev server. Its own `yarn roadlab` still works.
+ */
+function serveRoadLab(): Plugin {
+  const dir = fileURLToPath(new URL('../roadlab-editor/', import.meta.url));
+  return {
+    name: 'serve-road-lab',
+    configureServer: (server) => {
+      server.middlewares.use((request, response, next) => {
+        const url = request.url ?? '';
+        if (!/^\/roadlab\/?(?:[?#]|$)/.test(url)) {
+          next();
+          return;
+        }
+        readFile(`${dir}index.html`, 'utf8')
+          .then(async (html) =>
+            server.transformIndexHtml(
+              url,
+              html.replace('"/src/main.ts"', `"/@fs${dir}src/main.ts"`),
+            ),
+          )
+          .then((html) => {
+            response.setHeader('Content-Type', 'text/html');
+            response.end(html);
+          }, next);
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [serveSaves(), serveSimFingerprint()],
+  plugins: [serveRoadLab(), makeMotionClips(), serveSaves(), serveSimFingerprint()],
   build: {
     rolldownOptions: {
       input: {

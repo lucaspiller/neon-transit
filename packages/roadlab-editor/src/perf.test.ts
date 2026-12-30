@@ -4,9 +4,12 @@ import { example } from '@neon-transit/roadlab/demo.ts';
 import { draw, drawGraph, layers } from '@neon-transit/roadlab/draw.ts';
 import { elevation } from '@neon-transit/roadlab/elevation.ts';
 import { layout } from '@neon-transit/roadlab/geometry.ts';
-import { point } from '@neon-transit/roadlab/math.ts';
-import { addRoad } from '@neon-transit/roadlab/network.ts';
+import { add, point, required } from '@neon-transit/roadlab/math.ts';
+import { addRoad, moveNode } from '@neon-transit/roadlab/network.ts';
 import { coatLevel, coatRegion, elevated, slab } from '@neon-transit/roadlab/roads3d.ts';
+import { hills } from '@neon-transit/roadlab/terrain.ts';
+import { GroundMesh } from '@neon-transit/roadlab/terrain3d.ts';
+import { changedAreas, ChunkedRoads } from './chunks.ts';
 import { OverlayLayer, type Scene3D } from './scene3d.ts';
 
 // Budgets for the editor's hot paths, on the example with a steep slip off the bridge. Vertex
@@ -93,5 +96,30 @@ describe('performance', { retry: 2 }, () => {
       (mark) => mark.kind !== 'text',
     );
     expect(fastest(() => (overlay.marks = marks))).toBeLessThan(20);
+  });
+
+  it('earthworks the ground again only round an edit', () => {
+    // The example on hills, its first node moved a few metres.
+    const before = { ...graph, terrain: hills() };
+    const after = moveNode(before, 0, add(required(before.nodes[0]), point(4, 3)));
+    const [first, next] = [layout(before), layout(after)];
+    const base = new ChunkedRoads();
+    base.build(before, first);
+    const was = base.areas;
+    base.build(after, next);
+    const changed = changedAreas(was, base.areas);
+    const fields = layers(next).map((level) =>
+      elevation(after, next, next.layers.size > 0 ? level : -1),
+    );
+    const paved = [...next.streets, ...next.junctions, ...next.bends, ...next.transitions].map(
+      ({ pavement }) => pavement,
+    );
+    const ground = new GroundMesh();
+    ground.build(before.terrain, [elevation(before, first)], []);
+    expect(
+      fastest(() => {
+        ground.build(after.terrain, fields, paved, changed);
+      }),
+    ).toBeLessThan(8);
   });
 });

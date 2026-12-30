@@ -79,7 +79,7 @@ import {
 } from './tuning.ts';
 import type { NearTree } from './walk-routes.ts';
 import { nearDist, nearNext, walkState, WalkTrees } from './walk-routes.ts';
-import { kerbKey, stopKey, type WaitPlace, WaitSpots } from './waiting.ts';
+import { hash, kerbKey, stopKey, walkLine, type WaitPlace, WaitSpots } from './waiting.ts';
 import { Walkways } from './walkways.ts';
 import { Zones } from './zones.ts';
 
@@ -220,6 +220,8 @@ const PULL_IN_SIGNAL = 30;
 const DRIVEWAY_TURN = 5;
 /** m/s² a driver plans on braking at to pull in to a space ahead. */
 const PULL_IN_BRAKE = 2;
+/** How much faster or slower than WALK_SPEED someone walks, at most: each their own pace. */
+const PACE_SPREAD = 0.15;
 /** A car held up this long counts as stuck (drawn so, and in the counts). */
 const STUCK_TICKS = 5 * TICKS_PER_SECOND;
 
@@ -324,6 +326,72 @@ function alongLeg(leg: readonly number[], t: number): { x: number; y: number; he
   return { x: leg[0] ?? 0, y: leg[1] ?? 0, heading: 0 };
 }
 
+/** Radians a drawn path turns by, at most, and still counts as going straight on. */
+const STRAIGHT_TURN = 0.3;
+/** Metres before a corner, a crossing or the end of their path a walker is back on the drawn line. */
+const LINE_FADE = 4;
+
+/**
+ * Metres from `u` metres along drawn path `path` (on its segment k) to the
+ * nearest end of the straight bit of pavement it is on, up to LINE_FADE:
+ * where a walker can keep to a line of their own without cutting a corner
+ * or stepping off the kerb.
+ */
+function straightReach(path: DrawPath, k: number, u: number): number {
+  const last = path.at.length - 1;
+  if ((path.cross[k] ?? -1) >= 0) {
+    return 0;
+  }
+  const heading = (j: number): number =>
+    Math.atan2((path.y[j] ?? 0) - (path.y[j - 1] ?? 0), (path.x[j] ?? 0) - (path.x[j - 1] ?? 0));
+  const long = (j: number): boolean => (path.at[j] ?? 0) - (path.at[j - 1] ?? 0) > 0.05;
+  // Against their own segment, so the many small turns of a rounded corner add up.
+  const bends = (a: number, b: number): boolean => {
+    const d = Math.abs(heading(a) - heading(b));
+    return Math.min(d, 2 * Math.PI - d) > STRAIGHT_TURN;
+  };
+  // Back to where it stops being straight (or the start), then on ahead the same way.
+  let back = k;
+  for (let j = k - 1; j >= 1 && u - (path.at[j] ?? 0) < LINE_FADE; j--) {
+    if (!long(j)) {
+      continue;
+    }
+    if ((path.cross[j] ?? -1) >= 0 || bends(j, k)) {
+      break;
+    }
+    back = j;
+  }
+  let ahead = k;
+  for (let j = k + 1; j <= last && (path.at[j - 1] ?? 0) - u < LINE_FADE; j++) {
+    if (!long(j)) {
+      continue;
+    }
+    if ((path.cross[j] ?? -1) >= 0 || bends(j, k)) {
+      break;
+    }
+    ahead = j;
+  }
+  const from = path.at[back - 1] ?? 0;
+  const to = path.at[ahead] ?? 0;
+  return Math.min(u - from, to - u, LINE_FADE);
+}
+
+/** Where the road is by segment k of drawn path `path`: as for roadFirst, 0 between crossings. */
+function roadSide(path: DrawPath, k: number): number {
+  let before = false;
+  let after = false;
+  for (let j = 1; j < path.cross.length; j++) {
+    if ((path.cross[j] ?? -1) >= 0) {
+      if (j <= k) {
+        before = true;
+      } else {
+        after = true;
+      }
+    }
+  }
+  return !before ? path.roadFirst : !after ? path.roadLast : 0;
+}
+
 /** The point a share `t` of the way along drawn path `path`. */
 function pathPoint(path: DrawPath, t: number): { x: number; y: number } {
   const last = path.at.length - 1;
@@ -420,6 +488,12 @@ interface DrawPath {
   readonly at: Float64Array;
   /** Per point: the arm crossed on the way to it, -1 for none (see Walkways). */
   readonly cross: Int32Array;
+  /**
+   * Where the road is, before its first crossing and after its last: +1 on
+   * the left of the way along, -1 on the right, 0 not known (no street after).
+   */
+  readonly roadFirst: number;
+  readonly roadLast: number;
 }
 
 /** Slack in metres when matching a walker's spot on their path to a kerb. */
@@ -959,8 +1033,14 @@ export class Simulation {
       const a0 = path.at[k - 1] ?? 0;
       const span = (path.at[k] ?? a0) - a0;
       const f = span > 0 ? Math.min(Math.max((u - a0) / span, 0), 1) : 0;
-      const x = x0 + (x1 - x0) * f;
-      const y = y0 + (y1 - y0) * f;
+      // Off the drawn line by their own line, away from the road.
+      const road = roadSide(path, k);
+      const line =
+        span > 0 && road !== 0
+          ? (-road * walkLine(agentId[i] ?? 0, now) * straightReach(path, k, u)) / LINE_FADE / span
+          : 0;
+      const x = x0 + (x1 - x0) * f - (y1 - y0) * line;
+      const y = y0 + (y1 - y0) * f + (x1 - x0) * line;
       const z0 = path.z[k - 1] ?? Number.NaN;
       const z1 = path.z[k] ?? Number.NaN;
       const c = agentId[i] ?? 0;
@@ -1343,6 +1423,9 @@ export class Simulation {
         z: Float64Array.from(walk.z),
         at,
         cross: Int32Array.from(walk.cross),
+        // Side +1 is the pavement right of the segment, so the road is on its left.
+        roadFirst: side,
+        roadLast: nextSide,
       };
       // Door-leg paths depend on the lot too: keep only the street ones.
       if (next >= 0) {
@@ -2560,7 +2643,9 @@ export class Simulation {
     let along = ctz.along[c] ?? 0;
     let side = ctz.side[c] ?? 1;
     if (e >= 0) {
-      const to = along + (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * SECONDS_PER_TICK;
+      // Their own pace, from who they are (so nothing to save): most near the middle.
+      const pace = 1 + PACE_SPREAD * (hash(c, 20) + hash(c, 21) - 1);
+      const to = along + (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * pace * SECONDS_PER_TICK;
       along = this.crossStep(c, e, along, to);
       if (along >= this.doorAlong(c, e, side)) {
         this.reachDoor(c);

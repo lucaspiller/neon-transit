@@ -73,13 +73,32 @@ export const kerbKey = (over: number): number => 2 * over;
 export const stopKey = (stop: number): number => 2 * stop + 1;
 
 /** A number in [0, 1) from a and b. */
-function hash(a: number, b: number): number {
+export function hash(a: number, b: number): number {
   let h = Math.imul(a ^ 0x2c1b3c6d, 0x297a2d39) ^ Math.imul(b + 0x6b43a9b5, 0x85ebca6b);
   h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
   h ^= h >>> 12;
   h = Math.imul(h, 0x297a2d39);
   h ^= h >>> 15;
   return (h >>> 0) / 0x100000000;
+}
+
+/** Metres a walker's own line is from the drawn one, away from the road: from MIN up to MIN + SPREAD. */
+const LINE_MIN = -0.05;
+const LINE_SPREAD = 0.55;
+/** Metres a walker drifts off their line and back; seconds it takes, from MIN up to MIN + SPREAD. */
+const DRIFT = 0.12;
+const DRIFT_MIN = 20;
+const DRIFT_SPREAD = 25;
+
+/**
+ * Metres away from the road walker c walks, off the line their path is
+ * drawn on, `now` seconds: a line of their own that drifts slowly from side
+ * to side. Drawing only, like the rest of this file.
+ */
+export function walkLine(c: number, now: number): number {
+  const period = DRIFT_MIN + hash(c, 11) * DRIFT_SPREAD;
+  const drift = Math.sin(2 * Math.PI * (now / period + hash(c, 12)));
+  return LINE_MIN + hash(c, 10) * LINE_SPREAD + drift * DRIFT;
 }
 
 export class WaitSpots {

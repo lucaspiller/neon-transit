@@ -231,7 +231,7 @@ export class AgentLayer {
   private lookOf = new Int32Array(0);
   /** Index into CAR_DETAILS a car was last drawn at, or WALKER_DETAILS a walker. */
   private detailOf = new Uint8Array(0);
-  /** Per id: a walker's coat colour and stretch, 4 floats, from personLooks by its look. */
+  /** Per id: a walker's coat colour and stretch, 4 floats, from personLooks by its id. */
   private personOf = new Float32Array(0);
   private seenAt = new Uint32Array(0);
   private surfaceX = new Float32Array(0);
@@ -480,13 +480,12 @@ export class AgentLayer {
         this.turnOf[id] = (signal & 2) !== 0 ? 1 : (signal & 4) !== 0 ? -1 : 0;
       }
       this.kindOf[id] = kind;
-      const look = frame.look?.[i] ?? id;
-      // A stretch of 0 is a walker never dressed.
-      const dressed = continuing && this.lookOf[id] === look && this.personOf[id * 4 + 3] !== 0;
-      if (!isCar(kind) && !dressed) {
-        this.dressWalker(id, look);
+      // A walker's look is its car's, shared by everyone without one, so
+      // people are dressed by who they are. A stretch of 0: never dressed.
+      if (!isCar(kind) && (!continuing || this.personOf[id * 4 + 3] === 0)) {
+        this.dressWalker(id);
       }
-      this.lookOf[id] = look;
+      this.lookOf[id] = frame.look?.[i] ?? id;
       this.seenAt[id] = stamp;
       if (kind === AgentKind.parkedCar) {
         this.active[frame.count - 1 - parked++] = id;
@@ -636,9 +635,9 @@ export class AgentLayer {
     return level;
   }
 
-  /** A walker's coat and height, from its look, as the station's people get theirs. */
-  private dressWalker(id: number, look: number): void {
-    const { height, coat } = personLooks(new Random(look));
+  /** A walker's coat and height, from its id, as the station's people get theirs from a seed. */
+  private dressWalker(id: number): void {
+    const { height, coat } = personLooks(new Random(id));
     this.personOf.set([coat[0], coat[1], coat[2], height / MODEL_HEIGHT], id * 4);
   }
 

@@ -103,4 +103,36 @@ describe('AgentLayer', () => {
     expect(visible()).toEqual(['walkers-far', 'walker-shadows']);
     layer.dispose();
   });
+
+  test('walkers sharing a look (no car of their own) are still dressed apart', () => {
+    const layer = new AgentLayer(city, createMaterials(), 64);
+    const count = 12;
+    layer.setFrame(
+      {
+        count,
+        x: Float32Array.from({ length: count }, (_, i) => i * 3),
+        y: new Float32Array(count),
+        kind: new Uint8Array(count).fill(AgentKind.walker),
+        id: Int32Array.from({ length: count }, (_, i) => 100 + i),
+        z: new Float32Array(count),
+        look: new Int32Array(count).fill(7),
+      },
+      0,
+    );
+    layer.update(0, [0, 10, 2]);
+    const near = layer.root.getObjectByName('walkers-near');
+    if (!(near instanceof InstancedMesh)) {
+      throw new Error('no near walkers');
+    }
+    const looks = Array.from((near.geometry as BufferGeometry).getAttribute('personLooks').array);
+    const coats = new Set<string>();
+    const heights = new Set<number>();
+    for (let n = 0; n < count; n++) {
+      coats.add(looks.slice(n * 4, n * 4 + 3).join());
+      heights.add(looks[n * 4 + 3] ?? 0);
+    }
+    expect(coats.size).toBeGreaterThan(6);
+    expect(heights.size).toBe(count);
+    layer.dispose();
+  });
 });

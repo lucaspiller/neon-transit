@@ -149,7 +149,9 @@ const COATS: Readonly<Record<string, { night: number; day: number }>> = {
 /** Coats that hold water: asphalt and paint fully, pavement a little. */
 const WET_COATS: Readonly<Record<string, number>> = { asphalt: 1, markings: 1, pavement: 0.2 };
 /** How much of the lamp pools a soaked road loses to its reflections. */
-const WET_POOL_LOSS = 0.65;
+const WET_POOL_LOSS = 0.7;
+/** And of the headlight cones. */
+const WET_CONE_LOSS = 0.6;
 
 /**
  * One of Road Lab's road coats (see roads.ts): its colour, darkened on walls
@@ -169,12 +171,13 @@ export function roadMaterial(
   const grain = groundNoise(1.3, 5.5).mul(0.12).add(1);
   const color = mix(vec3(...srgb(colors.night)), vec3(...srgb(colors.day)), lit.day).mul(grain);
   const { wet } = lit;
-  // Water sends light on rather than scattering it: a wet road shows less of its pools and more
-  // of the lights themselves, as the highlights below. Every coat alike, so a verge or median
-  // beside a soaked road doesn't read as a lit slab.
+  // Water sends light on rather than scattering it: a wet road shows less of its lamp pools and
+  // headlight cones and more of the lights themselves, as the highlights below. Only as much as
+  // the coat holds water: pavements a little, verges and medians not at all.
+  const soak = wet.wetness.mul(wet.reflect).mul(holds);
   const pooled = lit.lamps
-    .mul(float(1).sub(wet.wetness.mul(wet.reflect).mul(WET_POOL_LOSS)))
-    .add(lit.cars);
+    .mul(float(1).sub(soak.mul(WET_POOL_LOSS)))
+    .add(lit.cars.mul(float(1).sub(soak.mul(WET_CONE_LOSS))));
   if (holds === 0) {
     const plain = color.mul(shade).mul(GROUND_GAIN).add(GROUND_FLOOR).mul(pooled);
     material.colorNode = color.mul(shade);

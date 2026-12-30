@@ -71,8 +71,8 @@ export const CELL_SIZE = 16;
 export const CELL_SLOTS = 8;
 /** Sources texture width. */
 const SOURCE_ROW = 1024;
-/** Cars whose lights the road reflects, nearest the camera; each has a head and a tail source. */
-export const MOVING_CARS = 12;
+/** Cars whose lights the road reflects, nearest where the camera looks; each has a head and a tail source. */
+export const MOVING_CARS = 32;
 
 /** The water film: Fresnel at normal incidence, and an artistic gain over physics. */
 const F0 = 0.02;
@@ -198,9 +198,15 @@ export class MovingHighlights {
   private eye: readonly [number, number, number] = [0, 0, 0];
   private gathering = false;
 
-  /** Starts a frame's list; `eye` city space. */
+  /**
+   * Where the camera looks on the ground, city space, set by CarLights each render: cars are
+   * picked nearest it, so the list holds what's on screen rather than what's under the camera.
+   */
+  focus: readonly [number, number, number] | undefined;
+
+  /** Starts a frame's list; `eye` city space, used when there's no focus yet. */
   begin(eye: readonly [number, number, number]): void {
-    this.eye = eye;
+    this.eye = this.focus ?? eye;
     this.picked = [];
     this.gathering = this.on.value > 0;
   }
@@ -446,28 +452,56 @@ export class WetRoads {
           slot(slots.w);
         }
 
-        // Moving: each car's tail lights behind it and headlamps ahead.
+        // Moving: each car's tail and head lamps as long streaks on the road, running from under
+        // the lamp towards the eye, as photographs of wet streets show them. Exaggerated past
+        // physics, which from a raised camera would put a car's reflection right under it.
+        // The breaks are fixed to the road, so a streak slides over them as its car drives on.
+        const paint = clamp(float(0.32).sub(roughness).div(0.15), 0, 1);
+        const streakWidth = float(STREAK_WIDTH).add(footprint.mul(0.35));
+        const dashBlur = smoothstep(0.35, 0.8, footprint);
         Loop(moving.count, ({ i }) => {
           const p = moving.cars.element(i.mul(2)) as unknown as Node<'vec4'>;
           const q = moving.cars.element(i.mul(2).add(1)) as unknown as Node<'vec4'>;
-          const fwd = vec3(p.w, 0, q.x.negate());
-          const centre = p.xyz;
-          If(length(centre.xz.sub(X.xz)).lessThan(CAR_REACH), () => {
-            const half = q.w.mul(0.5);
-            const tail = centre.sub(fwd.mul(half)).add(vec3(0, 0.8, 0));
-            const head = centre.add(fwd.mul(half)).add(vec3(0, 0.7, 0));
+          const centre = p.xz;
+          If(length(X.xz.sub(centre)).lessThan(CAR_REACH), () => {
+            const fwd = vec2(p.w, q.x.negate());
+            const side = vec2(fwd.y.negate(), fwd.x).mul(LAMP_APART / 2);
+            const toEye = normalize(cameraPosition.xz.sub(centre).add(vec2(1e-4, 0)));
+            const across = vec2(toEye.y.negate(), toEye.x);
+            const half = fwd.mul(q.w.mul(0.5));
+            // Breaks on the road: dashes along the streak, a few per streak.
+            const dash = mx_noise_float(
+              vec2(dot(X.xz, across).mul(0.35), dot(X.xz, toEye).mul(DASH_FREQ)),
+            );
+            const breaks = mix(
+              mix(float(STREAK_GAP), float(1), smoothstep(-0.15, 0.05, dash)),
+              float(0.55),
+              dashBlur,
+            );
+            const lamp = (at: Node<'vec2'>, length: number): Float => {
+              const r = X.xz.sub(at);
+              const v = dot(r, toEye);
+              const u = dot(r, across).div(streakWidth.mul(float(1).add(max(v, 0).mul(0.04))));
+              const run = smoothstep(-0.5, 0.3, v).mul(
+                float(1)
+                  .sub(smoothstep(0, length, v))
+                  .pow(1.5),
+              );
+              return run.mul(u.mul(u).negate().exp());
+            };
+            // Tails show most to an eye behind the car, heads to one ahead.
+            const ahead = dot(fwd, toEye);
+            const tailSeen = mix(float(0.35), float(1), smoothstep(0.2, -0.7, ahead));
+            const headSeen = mix(float(0.12), float(1), smoothstep(-0.2, 0.7, ahead));
+            const back = centre.sub(half);
+            const front = centre.add(half);
+            const tails = lamp(back.add(side), TAIL_LENGTH).add(lamp(back.sub(side), TAIL_LENGTH));
+            const heads = lamp(front.add(side), HEAD_LENGTH).add(
+              lamp(front.sub(side), HEAD_LENGTH),
+            );
             const red = vec3(...TAIL).mul(float(1).add(q.y.mul(BRAKE_GAIN - 1)));
-            const white = vec3(...HEAD);
-            const lit = shine(
-              tail,
-              fwd.negate(),
-              float(0.7),
-              float(0.08),
-              red,
-              float(CAR_REACH),
-              float(1),
-            ).add(shine(head, fwd, float(0.65), float(0.08), white, float(CAR_REACH), float(6)));
-            total.addAssign(lit.mul(q.z).mul(moving.on));
+            const lit = red.mul(tails.mul(tailSeen)).add(vec3(...HEAD).mul(heads.mul(headSeen)));
+            total.addAssign(lit.mul(breaks).mul(paint).mul(q.z).mul(moving.on));
           });
         });
         // Rolls off rather than clipping, so a lamp right below the eye doesn't flood the bloom.
@@ -488,12 +522,19 @@ export class WetRoads {
   }
 }
 
-/** How far a car's lights reflect, metres. */
-const CAR_REACH = 30;
-/** Tail and head light as reflected sources, candela-ish. */
-const TAIL: readonly [number, number, number] = [60, 3, 1.5];
-const HEAD: readonly [number, number, number] = [60, 62, 70];
-const BRAKE_GAIN = 2.2;
+/** How far from a car its streaks can reach, metres. */
+const CAR_REACH = 24;
+/** Streak lengths from tail and head lamps, metres; half-width at the lamp; lamps apart. */
+const TAIL_LENGTH = 16;
+const HEAD_LENGTH = 15;
+const STREAK_WIDTH = 0.09;
+const LAMP_APART = 1.3;
+/** Dashes per metre along a car's streak. */
+const DASH_FREQ = 0.55;
+/** Tail and head streaks, linear HDR before GAIN and wetness. */
+const TAIL: readonly [number, number, number] = [0.8, 0.03, 0.015];
+const HEAD: readonly [number, number, number] = [0.3, 0.3, 0.34];
+const BRAKE_GAIN = 1.8;
 
 function replace(texture: DataTexture, data: Float32Array, width: number, height: number): void {
   texture.image = { data, width, height };

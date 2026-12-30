@@ -2,7 +2,14 @@ import { describe, expect, test } from 'vitest';
 import type { Vector4 } from 'three/webgpu';
 import { lampSources, signReflections } from './reflect-sources.ts';
 import type { ReflectSource } from './wet.ts';
-import { binSources, CELL_SIZE, CELL_SLOTS, MOVING_CARS, MovingHighlights, reachFade } from './wet.ts';
+import {
+  binSources,
+  CELL_SIZE,
+  CELL_SLOTS,
+  MOVING_CARS,
+  MovingHighlights,
+  reachFade,
+} from './wet.ts';
 
 const source = (x: number, y: number, strength: number, reach = 20): ReflectSource => ({
   x,
@@ -80,7 +87,14 @@ describe('reflected sources', () => {
     };
     const [low] = signReflections([sign]);
     const [high] = signReflections([{ ...sign, z: 30 }]);
-    expect(low).toMatchObject({ x: 10, y: 20, z: 12, normal: [0, -1, 0], halfWidth: 3, halfHeight: 0.25 });
+    expect(low).toMatchObject({
+      x: 10,
+      y: 20,
+      z: 12,
+      normal: [0, -1, 0],
+      halfWidth: 3,
+      halfHeight: 0.25,
+    });
     expect(high?.reach ?? 0).toBeGreaterThan(low?.reach ?? 0);
     // On a hill the height that counts is above the ground under it.
     const [hill] = signReflections([{ ...sign, z: 30 }], () => 18);
@@ -88,7 +102,9 @@ describe('reflected sources', () => {
   });
 
   test('a double lamp has two heads, either side of its post, shining down', () => {
-    const heads = lampSources([{ x: 0, y: 0, z: 0, rotation: 0, style: 'double', sodium: true, deck: false }]);
+    const heads = lampSources([
+      { x: 0, y: 0, z: 0, rotation: 0, style: 'double', sodium: true, deck: false },
+    ]);
     expect(heads).toHaveLength(2);
     expect(heads.map((h) => h.normal)).toEqual([
       [0, 0, -1],
@@ -113,6 +129,22 @@ describe('moving highlights', () => {
     expect(cars[1]?.z).toBe(1);
     expect(cars[(MOVING_CARS - 1) * 2]?.x).toBe(MOVING_CARS * 10);
     expect(cars[(MOVING_CARS - 1) * 2 + 1]?.z ?? 1).toBeLessThan(1);
+  });
+
+  test('picks round where the camera looks once it has a focus', () => {
+    const moving = new MovingHighlights();
+    moving.focus = [500, 0, 0];
+    moving.begin([0, 0, 0]);
+    for (let k = 0; k < 100; k++) {
+      moving.offer(k * 10, 0, 0, 0, false);
+    }
+    moving.end();
+    const xs = (moving.cars.array as Vector4[])
+      .slice(0, MOVING_CARS * 2)
+      .filter((_, k) => k % 2 === 0)
+      .map((v) => v.x);
+    expect(Math.min(...xs)).toBeGreaterThan(300);
+    expect(xs).toContain(500);
   });
 
   test('off lists none', () => {

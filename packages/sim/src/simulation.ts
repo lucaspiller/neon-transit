@@ -23,6 +23,8 @@ import type {
 } from './bus-network.ts';
 import { BusNetwork } from './bus-network.ts';
 import { directWalkSeconds, journeyCosts, modeShares, parkingPenalty } from './choice.ts';
+import type { CitizenDetail } from './citizen-detail.ts';
+import { citizenDetail } from './citizen-detail.ts';
 import type { Citizens } from './citizens.ts';
 import {
   Activity,
@@ -666,6 +668,14 @@ export class Simulation {
   /** Who is on a bus (by id): the stop each gets off at and the tick they got on. */
   ridersOn(busId: number): { citizen: number; alight: number; boardedTick: number }[] {
     return this.transit.ridersOn(busId);
+  }
+
+  /** What the person panel shows about citizen `c`; undefined for no such citizen. */
+  citizenDetail(c: number): CitizenDetail | undefined {
+    if (!Number.isInteger(c) || c < 0 || c >= this.citizens.count) {
+      return undefined;
+    }
+    return citizenDetail(this.citizens, this.zones, this.routes, this.walkCost, c, this.tickNow);
   }
 
   hash(): string {

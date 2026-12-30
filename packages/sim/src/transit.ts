@@ -736,6 +736,8 @@ export interface TransitTable {
   readonly changeCost: Float32Array;
   /** Per stop, the walking tree toward its node (see walk-routes.ts). */
   readonly nextToStop: readonly Int32Array[];
+  /** The lines it was built from, for splitting a journey's cost into its parts (see journeyBreakdown). */
+  readonly lines: readonly TransitLineInput[];
 }
 
 /** Weighted seconds to board a line: the expected wait, the fare and the hassle. */
@@ -777,6 +779,7 @@ export function buildTransitTable(
     changeStop,
     changeCost,
     nextToStop,
+    lines: inputs.lines,
   };
   for (let i = 0; i < Z * S; i++) {
     const seconds = egress[i] ?? Infinity;

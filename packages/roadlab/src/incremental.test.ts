@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { example } from './demo.ts';
-import { checkEdits, random, randomEdit } from './edits.testing.ts';
+import { checkEdits, checkQuiet, random, randomEdit } from './edits.testing.ts';
 import { layout } from './geometry.ts';
 import { KEEP, layoutMemo, memoSize } from './memo.ts';
 import type { Network } from './network.ts';
@@ -39,6 +39,14 @@ describe('a layout kept in a memo', () => {
       expect(size.nodes).toBeLessThanOrEqual(nodes);
       expect(size.surfaces).toBeLessThanOrEqual(graph.roads.length + graph.nodes.length);
       expect(size.spacing).toBeLessThanOrEqual(9 * roads + 64);
+    }
+  });
+});
+
+describe('a quiet layout', () => {
+  it('matches one that finds its problems, after each random edit of the example', () => {
+    for (const seed of [1, 2, 3, 4]) {
+      expect(checkQuiet(example(), 40, seed)).toBe(40);
     }
   });
 });

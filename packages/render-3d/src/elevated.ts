@@ -27,6 +27,8 @@ import {
 } from 'three/webgpu';
 import { attribute, smoothstep, uniform, uv, vec3 } from 'three/tsl';
 import type { TrainState, Timetable, XY } from './elevated-path.ts';
+import type { Plaza } from './elevated-plazas.ts';
+import { furnish, Taken } from './elevated-plazas.ts';
 import { arrivalTime, Centreline, trainAt } from './elevated-path.ts';
 import {
   DECK_HALF,
@@ -76,6 +78,11 @@ export interface ElevatedOptions {
   readonly cars?: number;
   /** Units coupled into each train. 2 by default. */
   readonly units?: number;
+  /**
+   * Squares kept free of buildings ([x0, y0, x1, y1], city metres) to pave
+   * and furnish: trees, benches, kiosks, bike racks, lanterns and people.
+   */
+  readonly plazas?: readonly Plaza[];
 }
 
 export interface ElevatedStats {
@@ -200,12 +207,14 @@ export function createElevatedLine(city: City, options: ElevatedOptions): Elevat
     }
   }
   const pools: Pool[] = [];
+  const taken = new Taken();
   const blobs: { x: number; y: number; z: number; turn: number }[] = [];
   for (const s of piers) {
     const p = line.at(s);
     const ground = groundAt(p.x, p.y);
     const half = s > st0 && s < st1 ? STATION_HALF : DECK_HALF;
     pier(outside, line, s, ground, top, half);
+    taken.add(p.x, p.y, 2.6);
     blobs.push({ x: p.x, y: p.y, z: ground, turn: Math.atan2(p.dy, p.dx) });
     for (const side of [1, -1]) {
       const [x, y] = line.side(s, side * half * 0.4);
@@ -238,6 +247,12 @@ export function createElevatedLine(city: City, options: ElevatedOptions): Elevat
     groundAt(...line.side(stationAt, -14)),
     escalatorSide,
   );
+  const escalatorTop = line.side(
+    stationAt - platform / 2 + 18,
+    escalatorSide * (STATION_HALF + 2.2),
+  );
+  taken.segment(escalatorTop, foot, 2.4);
+  taken.add(foot[0], foot[1], 4);
   pools.push({
     x: foot[0],
     y: foot[1],
@@ -264,6 +279,7 @@ export function createElevatedLine(city: City, options: ElevatedOptions): Elevat
   if (kerb !== undefined) {
     const shelterAt = place(kerb.x, kerb.y, groundAt(kerb.x, kerb.y), kerb.turn);
     furniture.include(busStop(random.seed()), shelterAt);
+    taken.add(kerb.x - kerb.nx * 0.8, kerb.y - kerb.ny * 0.8, 3.4);
     for (let i = 0; i < 4; i++) {
       const local = new Matrix4().makeTranslation(
         random.range(-2.5, 2.5),
@@ -292,6 +308,7 @@ export function createElevatedLine(city: City, options: ElevatedOptions): Elevat
         place(x, y, groundAt(x, y), random.range(0, 6)),
       );
       pools.push({ x, y, z: groundAt(x, y), r: 4, color: light(WARM, 0.12) });
+      taken.add(x, y, 1.3);
       if (random.chance(0.5)) {
         const px = x - kerb.nx * random.range(1, 2.5) + kerb.ax * random.range(-2, 2);
         const py = y - kerb.ny * random.range(1, 2.5) + kerb.ay * random.range(-2, 2);
@@ -302,6 +319,23 @@ export function createElevatedLine(city: City, options: ElevatedOptions): Elevat
       }
     }
   }
+
+  // The open squares round the line, and a planted strip along its footprint.
+  furnish(
+    furniture,
+    {
+      line,
+      random,
+      taken,
+      heightAt: groundAt,
+      clear: (x, y, margin) => clearOfStreets(city, x, y, margin, true),
+      deckHalf: (s) => (s > st0 && s < st1 ? STATION_HALF : DECK_HALF),
+      pool: (x, y, z, r, color) => {
+        pools.push({ x, y, z, r, color });
+      },
+    },
+    options.plazas ?? [],
+  );
 
   addParts(outside, outsideMaterials, 'shell');
   addParts(inside, insideMaterials, 'station');

@@ -1,4 +1,4 @@
-import { NIGHT_AVENUE_VIADUCT, TEST_MAPS } from '@neon-transit/sim';
+import { NIGHT_AVENUE_PLAZAS, NIGHT_AVENUE_VIADUCT, TEST_MAPS } from '@neon-transit/sim';
 import { describe, expect, it } from 'vitest';
 import { clearOfStreets, createElevatedLine } from './elevated.ts';
 import { deckProfile, sweep } from './elevated-models.ts';
@@ -108,5 +108,20 @@ describe('the night avenue fixture', () => {
 
   it('is clear of the junction itself', () => {
     expect(clearOfStreets(city, 400, 400, 0)).toBe(false);
+  });
+
+  it('furnishes the plazas without adding draws, the same way twice', () => {
+    const options = {
+      path: NIGHT_AVENUE_VIADUCT,
+      station: { near: [520, 450] as const, length: 70 },
+      plazas: NIGHT_AVENUE_PLAZAS,
+    };
+    const a = createElevatedLine(city, options);
+    const b = createElevatedLine(city, options);
+    expect(a.stats).toEqual(b.stats);
+    expect(a.stats.triangles).toBeGreaterThan(line.stats.triangles);
+    expect(a.stats.draws).toBe(line.stats.draws);
+    a.dispose();
+    b.dispose();
   });
 });

@@ -795,7 +795,7 @@ const LEAVES = [0x1d3519, 0x22401c, 0x29461f, 0x1f3a24];
  */
 export function tree(random: Random, height: number): AssetBuild {
   const parts = new Parts();
-  parts.add('stone', shapes.cylinder(0.9, 0.45, CONCRETE_LIGHT, 10));
+  parts.add('stone', shapes.cylinder(0.9, 0.45, CONCRETE, 10));
   parts.add('paving', shapes.cylinder(0.8, 0.5, { color: scale(srgb(0x2a2016), 0.6) }, 10));
   parts.add('stone', shapes.cylinder(0.12, height * 0.55, { color: srgb(0x2a2018) }, 6));
   const r = height * 0.3;

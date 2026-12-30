@@ -1870,7 +1870,10 @@ export class BusNetwork {
       const path = line?.path;
       const v = b.visit[i] ?? 0;
       const due =
-        onLine && path !== undefined && ((b.flags[i] ?? 0) & BusFlag.served) === 0 && (path.visitSeg[v] ?? -1) === seg;
+        onLine &&
+        path !== undefined &&
+        ((b.flags[i] ?? 0) & BusFlag.served) === 0 &&
+        (path.visitSeg[v] ?? -1) === seg;
       // As stepBus has them: no further than the junction's stop line.
       const gate = this.host.crossings.gate(d, body);
       let stop = due ? Math.min(path.visitAlong[v] ?? Infinity, gate) : Infinity;
@@ -1927,8 +1930,10 @@ export class BusNetwork {
         spec.shift = 0;
         spec.fromLane = prev >= 0 ? this.trackRank(prev, right(prevSeg, 1)) : NO_LANE;
         spec.nextLane = next >= 0 ? this.trackRank(next, right(nextSeg, 0)) : NO_LANE;
-        spec.connector = next >= 0 ? lanes.connector(d, right(seg, 1), next, right(nextSeg, 0)).length : 0;
-        spec.fromConnector = prev >= 0 ? lanes.connector(prev, right(prevSeg, 1), d, right(seg, 0)).length : 0;
+        spec.connector =
+          next >= 0 ? lanes.connector(d, right(seg, 1), next, right(nextSeg, 0)).length : 0;
+        spec.fromConnector =
+          prev >= 0 ? lanes.connector(prev, right(prevSeg, 1), d, right(seg, 0)).length : 0;
         spec.mask = 0;
         spec.keepRight = false;
         spec.fixed = true;
@@ -1961,7 +1966,9 @@ export class BusNetwork {
   }
 
   /** What bus i drives along: its line's path or its trip's edges; undefined when it has neither. */
-  private wayOf(i: number): { edges: Int32Array; trip: BusTrip | undefined; line: LineState | undefined } | undefined {
+  private wayOf(
+    i: number,
+  ): { edges: Int32Array; trip: BusTrip | undefined; line: LineState | undefined } | undefined {
     const b = this.buses;
     const line = this.lineById(b.line[i] ?? -1);
     if (b.mode[i] === BusMode.line) {
@@ -2159,7 +2166,9 @@ export class BusNetwork {
     const gate = host.crossings.gate(d, body);
     const stopAt = due ? Math.min(path?.visitAlong[v] ?? 0, gate) : Infinity;
     const end =
-      trip !== undefined && mode === BusMode.back && seg === P - 1 ? Math.min(trip.endAlong, gate) : Infinity;
+      trip !== undefined && mode === BusMode.back && seg === P - 1
+        ? Math.min(trip.endAlong, gate)
+        : Infinity;
     if (line !== undefined && along >= stopAt) {
       this.atStop(i, line);
       return;
@@ -2946,7 +2955,11 @@ export class BusNetwork {
   /** Where vehicle i is drawn `along` metres into segment `seg` of its line or trip. */
   private placeOn(i: number, seg: number, along: number): VehiclePlace {
     const b = this.buses;
-    if (!this.isTram(i) && seg === b.seg[i] && b.laneOn[i] === (this.wayOf(i)?.edges[seg] ?? -2) + 1) {
+    if (
+      !this.isTram(i) &&
+      seg === b.seg[i] &&
+      b.laneOn[i] === (this.wayOf(i)?.edges[seg] ?? -2) + 1
+    ) {
       // A bus in traffic: the lane it's in, as cars are drawn.
       const way = this.wayOf(i);
       const edges = way?.edges ?? new Int32Array(1);

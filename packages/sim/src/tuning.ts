@@ -80,7 +80,7 @@ export const BUS_DRIVE: DriveStyle = {
   headway: 1.5 / MOVEMENT_SPEED,
 };
 export const TRAM_DRIVE: DriveStyle = {
-  accel: 1 * SPED,
+  accel: SPED,
   brake: 1.3 * SPED,
   hardBrake: 3 * SPED,
   gap: 3,

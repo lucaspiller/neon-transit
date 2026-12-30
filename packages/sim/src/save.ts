@@ -10,7 +10,7 @@ import { DEFAULT_PROFILE, START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 9;
+export const SAVE_VERSION = 10;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -91,6 +91,9 @@ export function decodeSave(text: string): Save {
   }
   if (version <= 8) {
     upgraded = withSide(upgraded);
+  }
+  if (version <= 9) {
+    upgraded = withLanes(upgraded);
   }
   return { city: record['city'] as City, sim: upgraded };
 }
@@ -194,6 +197,26 @@ function withSide(sim: SimSnapshot): SimSnapshot {
   return {
     ...sim,
     citizens: { ...sim.citizens, side: new Int8Array(sim.citizens.count).fill(1) },
+  };
+}
+
+/**
+ * Version 10 drives in lane queues: older saves have cars standing still with
+ * no lane picked yet, so traffic picks one on the first tick. Buses' lane
+ * fields start at 0, which traffic reads as not placed yet.
+ */
+function withLanes(sim: SimSnapshot): SimSnapshot {
+  const count = sim.citizens.count;
+  return {
+    ...sim,
+    citizens: {
+      ...sim.citizens,
+      speed: new Float32Array(count),
+      lane: new Int8Array(count).fill(-1),
+      laneTo: new Int8Array(count).fill(-1),
+      laneShift: new Float32Array(count),
+      fromLane: new Int8Array(count),
+    },
   };
 }
 

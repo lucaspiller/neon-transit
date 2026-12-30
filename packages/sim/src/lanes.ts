@@ -388,7 +388,9 @@ export class StreetLanes {
     const key = leave * 16 + enter;
     const list = t >= 0 ? this.turnRank[t] : undefined;
     let connector =
-      list !== undefined ? list[key] : this.looseConnectors.get((this.turnKey(from, d) * 16 + leave) * 16 + enter);
+      list !== undefined
+        ? list[key]
+        : this.looseConnectors.get((this.turnKey(from, d) * 16 + leave) * 16 + enter);
     if (connector === undefined) {
       connector = this.connector(from, this.right(from, leave), d, this.right(d, enter));
       if (list !== undefined) {

@@ -184,7 +184,6 @@ export interface SimOptions {
 const DEMAND_DECAY_EVERY = 25;
 const DEMAND_DECAY = 0.5 ** (DEMAND_DECAY_EVERY / (DEMAND_HALF_LIFE_HOURS * TICKS_PER_HOUR));
 
-
 /** The ground or the sea surface, the same as the 3D view's streets and doors. */
 function groundAt(city: City, x: number, y: number): number {
   return Math.max(heightAt(city, x, y), SEA_LEVEL);
@@ -383,7 +382,7 @@ export class Simulation {
     if (this.rebuildNow || this.tickNow >= this.nextRouteTick) {
       this.routeInputs = this.captureRouteInputs();
       this.routes = this.build(this.routeInputs);
-    this.routesBuilt++;
+      this.routesBuilt++;
       this.kerbEdge.fill(-1);
       this.stats.routeBuilds++;
       if (this.tickNow >= this.nextRouteTick) {
@@ -637,7 +636,8 @@ export class Simulation {
       const slot = this.carSlot[c] ?? -1;
       if (slot >= 0 && this.traffic.owner[slot] === c) {
         const t = this.traffic;
-        const brake = (t.outAccel[slot] ?? 0) < -BRAKE_ACCEL || (t.outSpeed[slot] ?? 0) < STOPPED_SPEED;
+        const brake =
+          (t.outAccel[slot] ?? 0) < -BRAKE_ACCEL || (t.outSpeed[slot] ?? 0) < STOPPED_SPEED;
         agentSignal[i] = signalBits(brake, t.outIndicator[slot] ?? 0);
       } else {
         agentSignal[i] = signalBits((ctz.speed[c] ?? 0) < STOPPED_SPEED, 0);
@@ -1444,7 +1444,11 @@ export class Simulation {
     const ctz = this.citizens;
     const e = ctz.edge[c] ?? 0;
     const spec = this.traffic.spec;
-    if (this.wayEdge[c] !== e || this.wayRoutes[c] !== this.routesBuilt || this.wayDest[c] !== ctz.dest[c]) {
+    if (
+      this.wayEdge[c] !== e ||
+      this.wayRoutes[c] !== this.routesBuilt ||
+      this.wayDest[c] !== ctz.dest[c]
+    ) {
       this.findWay(c, e);
     }
     const next = this.wayNext[c] ?? -1;

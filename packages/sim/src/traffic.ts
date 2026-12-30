@@ -58,7 +58,15 @@ import {
 
 export const VehicleKind = { car: 0, bus: 1, tram: 2 } as const;
 /** What held a vehicle back (Traffic.outHeld). */
-export const Held = { free: 0, following: 1, wrongLane: 2, walkers: 3, noRoom: 4, stop: 5, giveWay: 6 } as const;
+export const Held = {
+  free: 0,
+  following: 1,
+  wrongLane: 2,
+  walkers: 3,
+  noRoom: 4,
+  stop: 5,
+  giveWay: 6,
+} as const;
 const STYLES: readonly DriveStyle[] = [CAR_DRIVE, BUS_DRIVE, TRAM_DRIVE];
 /** Every lane, as a mask of ranks. */
 const ALL = -1;
@@ -214,7 +222,7 @@ export class Traffic {
   outHeld = new Uint8Array(0);
 
   /** Per lane key: where its entries start (CSR), front first. */
-  private laneStart: Int32Array;
+  private readonly laneStart: Int32Array;
   private laneFill: Int32Array;
   /** Lanes with anyone in them this tick. */
   private touched: Int32Array;
@@ -305,7 +313,13 @@ export class Traffic {
       // No lane links onto next (a bus line's turn Road Lab has none for): any lane goes.
       mask = ALL;
     }
-    if (!p.fixed && p.mask === 0 && p.next >= 0 && want !== ALL && lanes.laneLength(p.next) < SHORT_STREET) {
+    if (
+      !p.fixed &&
+      p.mask === 0 &&
+      p.next >= 0 &&
+      want !== ALL &&
+      lanes.laneLength(p.next) < SHORT_STREET
+    ) {
       // Too short a street next to move over on: be in a lane for what comes after it already.
       const through = this.throughMask(d, p.next, mask, want);
       if (through !== 0) {
@@ -595,7 +609,10 @@ export class Traffic {
 
     // How fast it would go with the road to itself: the street, its own top, round corners.
     // On its own track (rank NO_LANE) a tram keeps its own speed.
-    let v0 = rank === NO_LANE ? (this.top[s] ?? 0) : Math.min(this.top[s] ?? Infinity, net.carSpeed[d] ?? 0);
+    let v0 =
+      rank === NO_LANE
+        ? (this.top[s] ?? 0)
+        : Math.min(this.top[s] ?? Infinity, net.carSpeed[d] ?? 0);
     if (along < 0 && from >= 0 && !fixed && rank >= 0) {
       const connector = lanes.connectorByRank(from, this.fromLane[s] ?? 0, d, rank);
       v0 = Math.min(v0, turnSpeed(connector.length, connector.bend));
@@ -610,7 +627,9 @@ export class Traffic {
       next >= 0 &&
       (flags & 1) !== 0 &&
       (tooLate ||
-        ((this.waited[s] ?? 0) >= WRONG_LANE_WAIT && v < STOPPED_SPEED && along >= gate - LANE_CHANGE_MIN - 1))
+        ((this.waited[s] ?? 0) >= WRONG_LANE_WAIT &&
+          v < STOPPED_SPEED &&
+          along >= gate - LANE_CHANGE_MIN - 1))
     ) {
       const other = this.otherTurn(d, leaveRank);
       if (other >= 0) {
@@ -746,6 +765,7 @@ export class Traffic {
     let why: number = Held.free;
     let hard = false;
     let go = false;
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- follow() clears it
     if (next >= 0 && firstOnEdge) {
       if (!allowed) {
         // Wait where there's still room to move over.
@@ -839,7 +859,13 @@ export class Traffic {
           const ws = this.entrySlot[w] ?? 0;
           const tail = (this.entryPos[w] ?? 0) - (this.back[ws] ?? 0);
           // Far enough back that it fits in front.
-          const yielding = idm(v, v0, tail - along - front - LANE_CHANGE_GAP, v - (this.speed[ws] ?? 0), style);
+          const yielding = idm(
+            v,
+            v0,
+            tail - along - front - LANE_CHANGE_GAP,
+            v - (this.speed[ws] ?? 0),
+            style,
+          );
           if (yielding >= -COURTESY_BRAKE) {
             acc = Math.min(acc, yielding);
           }
@@ -929,7 +955,12 @@ export class Traffic {
       indicator = lanes.turnKind(d, next);
     }
     this.outIndicator[s] = indicator;
-    this.outHeld[s] = stopAt < Infinity && stopAt <= limit + MIN_SPACING ? why : limit < Infinity ? Held.following : Held.free;
+    this.outHeld[s] =
+      stopAt < Infinity && stopAt <= limit + MIN_SPACING
+        ? why
+        : limit < Infinity
+          ? Held.following
+          : Held.free;
   }
 
   /**
@@ -954,7 +985,10 @@ export class Traffic {
     const style = STYLES[this.kind[s] ?? 0] ?? CAR_DRIVE;
     // Waited long enough, it takes any room its length fits in, over the crossing too.
     const pushy = (this.waited[s] ?? 0) >= STUCK_PUSH;
-    const need = (this.front[s] ?? 0) + (this.back[s] ?? 0) + (pushy ? MIN_SPACING : style.gap + JUNCTION_ROOM);
+    const need =
+      (this.front[s] ?? 0) +
+      (this.back[s] ?? 0) +
+      (pushy ? MIN_SPACING : style.gap + JUNCTION_ROOM);
     const clear = pushy ? 0 : Math.max(0, this.crossings.clearAfter(n));
     const length = this.lanes.laneLength(n) + (this.front[s] ?? 0);
     if (length - clear < need) {
@@ -1037,7 +1071,9 @@ export class Traffic {
         for (let e = this.laneStart[key] ?? 0; e < end; e++) {
           const t = this.entrySlot[e] ?? 0;
           const ghost = this.entryGhost[e] === 1;
-          if (this.yieldsTo(s, d, n, t, a, ghost ? (this.edge[t] ?? -1) : (this.next[t] ?? -1), ghost)) {
+          if (
+            this.yieldsTo(s, d, n, t, a, ghost ? (this.edge[t] ?? -1) : (this.next[t] ?? -1), ghost)
+          ) {
             return true;
           }
           if (!ghost) {
@@ -1056,7 +1092,11 @@ export class Traffic {
         if (this.yieldsTo(s, d, n, t, from, at, true)) {
           return true;
         }
-      } else if (net.head[at] === node && at !== d && this.yieldsTo(s, d, n, t, at, this.next[t] ?? -1, false)) {
+      } else if (
+        net.head[at] === node &&
+        at !== d &&
+        this.yieldsTo(s, d, n, t, at, this.next[t] ?? -1, false)
+      ) {
         return true;
       }
     }
@@ -1064,12 +1104,24 @@ export class Traffic {
   }
 
   /** Whether s (from d onto n) waits for t, coming from a onto b, in the junction already or not. */
-  private yieldsTo(s: number, d: number, n: number, t: number, a: number, b: number, inside: boolean): boolean {
+  private yieldsTo(
+    s: number,
+    d: number,
+    n: number,
+    t: number,
+    a: number,
+    b: number,
+    inside: boolean,
+  ): boolean {
     if (b < 0) {
       return false;
     }
     const lanes = this.lanes;
-    if (!inside && (this.waited[s] ?? 0) >= STUCK_PUSH && (this.kind[t] ?? 0) !== VehicleKind.tram) {
+    if (
+      !inside &&
+      (this.waited[s] ?? 0) >= STUCK_PUSH &&
+      (this.kind[t] ?? 0) !== VehicleKind.tram
+    ) {
       // Waited long enough behind a steady stream: it noses out into the next gap it sees.
       return false;
     }
@@ -1255,7 +1307,10 @@ export class Traffic {
       return Infinity;
     }
     const nodes = this.net.nodeCount;
-    return (this.driveTime[n] ?? Infinity) + (this.driveFrom[dz * nodes + (this.net.head[n] ?? 0)] ?? Infinity);
+    return (
+      (this.driveTime[n] ?? Infinity) +
+      (this.driveFrom[dz * nodes + (this.net.head[n] ?? 0)] ?? Infinity)
+    );
   }
 
   /**
@@ -1371,7 +1426,11 @@ export class Traffic {
       const l = this.entrySlot[ahead] ?? 0;
       const room = (this.entryPos[ahead] ?? 0) - (this.back[l] ?? 0) - along - front;
       const stopped = v < STOPPED_SPEED && (this.speed[l] ?? 0) < STOPPED_SPEED;
-      if (stopped ? room < LANE_CHANGE_TIGHT_GAP : room < gap || idm(v, v0, room, v - (this.speed[l] ?? 0), style) < -brake) {
+      if (
+        stopped
+          ? room < LANE_CHANGE_TIGHT_GAP
+          : room < gap || idm(v, v0, room, v - (this.speed[l] ?? 0), style) < -brake
+      ) {
         return false;
       }
     }
@@ -1520,7 +1579,10 @@ export class Traffic {
   }
 
   private grow(size: number): void {
-    const grow = <T extends Int32Array | Float64Array | Int8Array | Uint8Array>(a: T, make: (n: number) => T): T => {
+    const grow = <T extends Int32Array | Float64Array | Int8Array | Uint8Array>(
+      a: T,
+      make: (n: number) => T,
+    ): T => {
       const b = make(size);
       b.set(a);
       return b;
@@ -1589,7 +1651,8 @@ function freeAcc(v: number, v0: number, style: DriveStyle): number {
  */
 function idm(v: number, v0: number, gap: number, dv: number, style: DriveStyle): number {
   const want =
-    style.gap + Math.max(0, v * style.headway + (v * dv) / (2 * Math.sqrt(style.accel * style.brake)));
+    style.gap +
+    Math.max(0, v * style.headway + (v * dv) / (2 * Math.sqrt(style.accel * style.brake)));
   const s = Math.max(gap, 0.05);
   const r = v0 > 0.01 ? v / v0 : 2;
   const free = Math.max(-style.brake / style.accel, 1 - r * r * r * r);

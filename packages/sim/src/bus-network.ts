@@ -3,7 +3,6 @@ import { MAX_AHEAD, NO_LANE, PICK_LANE, SHORT_STREET, VehicleKind } from './traf
 import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
   cityRoads,
-  fromRoadLab,
   heightAt,
   SEA_LEVEL,
   SECONDS_PER_TICK,
@@ -21,9 +20,9 @@ import { joinTram, planTramLink, trackConnection } from '@neon-transit/roadlab/t
 import { types } from '@neon-transit/roadlab/network.ts';
 import type { TrackState } from './tram-track.ts';
 import {
-  laneDirected,
   laneRight,
   NO_TRACK,
+  railPaths,
   planTramPath,
   reservedTrack,
   roadTypes,
@@ -121,6 +120,7 @@ import {
 } from './tuning.ts';
 import type { Zones } from './zones.ts';
 import type { Connector } from './lanes.ts';
+import { railKey } from './lanes.ts';
 
 /** What the bus network needs from the simulation it lives in. */
 export interface TransitHost {
@@ -364,7 +364,7 @@ export class BusNetwork {
     this.buses = copyBuses(snapshot.buses, Math.max(8, snapshot.buses.count));
     this.track = snapshot.track ?? NO_TRACK;
     this.tram = new TramTrack(host.network, this.track);
-    this.rails = this.railPaths();
+    this.rails = railPaths(this.host.city, this.track);
     for (const trip of snapshot.trips) {
       this.trips.set(trip.bus, { ...trip, edges: Int32Array.from(trip.edges) });
     }
@@ -592,62 +592,6 @@ export class BusNetwork {
     return { graph, layout };
   }
 
-  /**
-   * The paths through junctions along the rails, as the track is drawn: by
-   * the edges and lane offsets they join (see railKey). Trams take these
-   * rather than the lanes' own, so they keep to the rails round a corner.
-   */
-  private railPaths(): Map<string, Connector> {
-    const out = new Map<string, Connector>();
-    if (this.track.links.length === 0) {
-      return out;
-    }
-    const net = this.host.network;
-    const typeOf = roadTypes(net);
-    const { graph, layout } = this.trackGraph();
-    for (const link of graph.tramLinks) {
-      const { a, b } = link;
-      if (a.lane === null || b.lane === null) {
-        continue;
-      }
-      let ends = [
-        { road: a.road, lane: a.lane },
-        { road: b.road, lane: b.lane },
-      ];
-      let rows = trackConnection(graph, layout, link).rows.map((r) => fromRoadLab(r.p));
-      // A link joins one lane's end to the next one's start, whichever end was picked first.
-      const first = rows[0] ?? { x: 0, y: 0 };
-      const d0 = laneDirected(typeOf(a.road), ends[0] ?? { road: 0, lane: 0 });
-      const right0 = laneRight(typeOf(a.road), a.lane);
-      const end = net.lanes.onLane(d0, net.lanes.laneLength(d0), right0);
-      const start = net.lanes.onLane(d0, 0, right0);
-      if (
-        Math.hypot(first.x - start.x, first.y - start.y) <
-        Math.hypot(first.x - end.x, first.y - end.y)
-      ) {
-        ends = ends.toReversed();
-        rows = rows.toReversed();
-      }
-      const [p, q] = ends as [{ road: number; lane: number }, { road: number; lane: number }];
-      const from = laneDirected(typeOf(p.road), p);
-      const d = laneDirected(typeOf(q.road), q);
-      const leave = laneRight(typeOf(p.road), p.lane);
-      const enter = laneRight(typeOf(q.road), q.lane);
-      out.set(
-        railKey(from, leave, d, enter),
-        net.lanes.railConnector(
-          from,
-          leave,
-          d,
-          enter,
-          rows.map((r) => r.x),
-          rows.map((r) => r.y),
-        ),
-      );
-    }
-    return out;
-  }
-
   /** The path through the junction from `from` onto d (lane offsets leave and enter) a tram takes: along the rails, where there are any. */
   private tramConnector(from: number, leave: number, d: number, enter: number): Connector {
     return (
@@ -682,7 +626,7 @@ export class BusNetwork {
   private setTrack(track: TrackState): void {
     this.track = track;
     this.tram = new TramTrack(this.host.network, track);
-    this.rails = this.railPaths();
+    this.rails = railPaths(this.host.city, this.track);
     this.meets.clear();
     this.replanAll();
     this.changed();
@@ -3674,8 +3618,3 @@ function samePath(a: LinePath, b: LinePath): boolean {
 
 /** Metres from each end of a tram car to its bogie. */
 const TRAM_BOGIE_INSET = 1.5;
-
-/** A rail path's key: the edges it joins and its lane offsets at each end, to the centimetre. */
-function railKey(from: number, leave: number, d: number, enter: number): string {
-  return `${String(from)}>${String(d)}:${String(Math.round(leave * 100))}:${String(Math.round(enter * 100))}`;
-}

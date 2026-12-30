@@ -1286,6 +1286,11 @@ export class StreetLanes {
   }
 }
 
+/** A rail path's key: the edges it joins and its lane offsets at each end, to the centimetre. */
+export function railKey(from: number, leave: number, d: number, enter: number): string {
+  return `${String(from)}>${String(d)}:${String(Math.round(leave * 100))}:${String(Math.round(enter * 100))}`;
+}
+
 /** A point of a route's line, with the street under it for the height (see LanePlace). */
 export interface RoutePoint {
   readonly x: number;
@@ -1300,6 +1305,8 @@ export interface RoutePoint {
  * between them; back into the first when `closed`. `lanes` holds 2 offsets
  * per edge (entering and leaving, metres right of travel; the kerb lane
  * when missing), and `shift(k)` moves edge k's line that far left.
+ * `rails`, by railKey, holds a tram's paths through junctions: taken
+ * instead of the lanes' own where there is one (see railPaths).
  */
 export function routeLine(
   lanes: StreetLanes,
@@ -1308,6 +1315,7 @@ export function routeLine(
   shift: (k: number) => number,
   closed: boolean,
   step: number,
+  rails?: ReadonlyMap<string, Connector>,
 ): RoutePoint[] {
   const P = edges.length;
   const enter = (k: number): number => (offsets?.[2 * k] ?? lanes.kerb(edges[k] ?? 0)) - shift(k);
@@ -1315,8 +1323,36 @@ export function routeLine(
     (offsets?.[2 * k + 1] ?? lanes.kerb(edges[k] ?? 0)) - shift(k);
   const points: RoutePoint[] = [];
   const join = (k: number, next: number): void => {
-    const connector = lanes.connector(edges[k] ?? 0, leave(k), edges[next] ?? 0, enter(next));
+    const from = edges[k] ?? 0;
     const d = edges[next] ?? 0;
+    const rail = rails?.get(
+      railKey(
+        from,
+        offsets?.[2 * k + 1] ?? lanes.kerb(from),
+        d,
+        offsets?.[2 * next] ?? lanes.kerb(d),
+      ),
+    );
+    if (rail !== undefined) {
+      // Along the rails, moved left as the lanes either side are, blending from one to the other.
+      const { x, y, s: along } = rail;
+      const total = along.at(-1) ?? 1;
+      for (let i = 1; i + 1 < along.length; i++) {
+        const dx = (x[i + 1] ?? 0) - (x[i - 1] ?? 0);
+        const dy = (y[i + 1] ?? 0) - (y[i - 1] ?? 0);
+        const l = Math.hypot(dx, dy) || 1;
+        const f = (along[i] ?? 0) / total;
+        const left = shift(k) * (1 - f) + shift(next) * f;
+        points.push({
+          x: (x[i] ?? 0) - (dy / l) * left,
+          y: (y[i] ?? 0) + (dx / l) * left,
+          edge: d >> 1,
+          t: (d & 1) === 0 ? 0 : 1,
+        });
+      }
+      return;
+    }
+    const connector = lanes.connector(from, leave(k), d, enter(next));
     for (let i = 1; i + 1 < connector.s.length; i++) {
       points.push({
         x: connector.x[i] ?? 0,

@@ -13,7 +13,8 @@ import {
 } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, polygonRange, WATER_SURFACE } from '@neon-transit/core';
-import { routeLine, streetLanes } from '@neon-transit/sim';
+import { railPaths, routeLine, streetLanes } from '@neon-transit/sim';
+import type { Connector } from '@neon-transit/sim';
 import {
   BoxGeometry,
   BufferAttribute,
@@ -83,6 +84,8 @@ export interface TransitFrame {
       /** 0xRRGGBB. */
       readonly colour: number;
       readonly buses: number;
+      /** What runs it; buses when missing. A tram line is drawn along its rails. */
+      readonly mode?: 'bus' | 'tram' | undefined;
       /**
        * Optional: per edge of `edges`, metres right of the centre line the
        * bus drives where it enters and leaves it. The kerb lane when missing.
@@ -830,9 +833,18 @@ export class TransitLayer {
         perLane.set(d, list);
       }
     }
+    const { track } = frame.transit;
+    const rails = track === undefined ? undefined : railPaths(this.city, track);
     const out = new RibbonWriter();
     for (const line of frame.transit.lines) {
-      const { points, half } = this.routePoints(line.edges, line.lanes, line.id, perLane, true);
+      const { points, half } = this.routePoints(
+        line.edges,
+        line.lanes,
+        line.id,
+        perLane,
+        true,
+        line.mode === 'tram' ? rails : undefined,
+      );
       if (points.length < 2) {
         continue;
       }
@@ -848,7 +860,8 @@ export class TransitLayer {
 
   /**
    * The band's centre for a route of directed edges: down each street in its
-   * lane, round each corner into the next; back to the start when `closed`.
+   * lane, round each corner into the next (along `rails` where a tram line
+   * has them); back to the start when `closed`.
    */
   private routePoints(
     edges: Int32Array,
@@ -856,6 +869,7 @@ export class TransitLayer {
     id: number,
     perLane: ReadonlyMap<number, readonly number[]> | undefined,
     closed: boolean,
+    rails?: ReadonlyMap<string, Connector>,
   ): { points: PathPoint[]; half: number } {
     const { city } = this;
     const lift = STREET_LIFT + ROUTE_LIFT;
@@ -865,7 +879,7 @@ export class TransitLayer {
       const sharing = perLane?.get(edges[k] ?? 0) ?? [id];
       return (sharing.indexOf(id) - (sharing.length - 1) / 2) * width(k);
     };
-    const line = routeLine(streetLanes(city), edges, lanes, slot, closed, ROUTE_STEP);
+    const line = routeLine(streetLanes(city), edges, lanes, slot, closed, ROUTE_STEP, rails);
     const points = line.map((p): PathPoint => ({
       x: p.x,
       y: p.y,

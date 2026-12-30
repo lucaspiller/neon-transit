@@ -219,9 +219,9 @@ export function lampPools(lamps: readonly Lamp[]): Pool[] {
 
 /**
  * How much of a lit face's intensity lands in its pool: a shop sign of
- * about 100 peaks near a third of a street lamp's pool, a few metres out.
+ * about 100 peaks near half a street lamp's pool, a couple of metres out.
  */
-export const SIGN_SPILL = 0.14;
+export const SIGN_SPILL = 0.25;
 
 export interface LightPoolOptions {
   /** Pools under signs and other lit faces; off, only the lamps' pools. Default on. */

@@ -4,8 +4,11 @@
  * the wall toward the street, z up, origin at the middle of its base.
  */
 import type { AssetBuild, LightSpec } from './kit/build.ts';
-import { AssetBuilder, place } from './kit/build.ts';
+import { AssetBuilder, edgeFrame, place } from './kit/build.ts';
 import type { Paint, Vec3 } from './kit/mesh.ts';
+import { MeshData } from './kit/mesh.ts';
+import type { Polygon } from './kit/polygon.ts';
+import { ccw, edgeLength } from './kit/polygon.ts';
 import { box, cylinder, extrude, lathe, tube } from './kit/shapes.ts';
 import { LOW_CONTRAST, shows, showsGlow, showsLine } from './kit/detail.ts';
 import { circle } from './kit/polygon.ts';
@@ -98,6 +101,11 @@ export function shopfront(
     // Once its 25 cm inset doesn't show, the room is painted on the wall's face.
     const back = shows(0.25) ? -0.25 : 0.03;
     b.add('glow', box(width - 0.4, 0.02, openingH, { color: room }), place(0, back, 0.5));
+    // The lit room spills onto the pavement through the glass: warm, and
+    // weaker than its face, as shelves and the glass take their share.
+    b.light(
+      faceLight([0, 0.05, 0.5 + openingH / 2], [0, 1, 0], width - 0.4, openingH, fill, 1, 0.3),
+    );
     const shelves = 1 + random.int(0, 2);
     for (let i = 0; i < shelves; i++) {
       const w = random.range(0.6, 1.4);
@@ -390,6 +398,64 @@ export function billboard(random: Random, width: number, height: number, color: 
     place(0, 0.08, legs),
   );
   b.light(faceLight([0, 0.105, legs + height / 2], [0, 1, 0], width, height, color, strength));
+  return b.build();
+}
+
+/** Poster designs the sign material draws (facade.y = 1 to this). */
+export const POSTER_DESIGNS = 3;
+/** Posters are floodlit print: about half their face lit, as the artwork averages. */
+const POSTER_LIT_SHARE = 0.5;
+/** Accent colours for posters, picked by seed: koi red, magenta, hot pink, amber. */
+const POSTER_ACCENTS = [0xff3b2f, 0xff2bd6, 0xff3c78, 0xffa63d];
+
+/**
+ * A big floodlit poster on a blank wall, `width` by `height`, its base at
+ * z = 0, facing +y: one of POSTER_DESIGNS in a dark frame. The artwork is
+ * drawn by the sign material on one quad, so it costs 2 triangles at every
+ * level, and it lights the street in front of it like a sign.
+ */
+export function poster(random: Random, width: number, height: number): AssetBuild {
+  const b = new AssetBuilder();
+  const design = random.int(1, POSTER_DESIGNS);
+  const accent = light(random.pick(POSTER_ACCENTS), 1);
+  const strength = random.range(0.9, 1.3);
+  const paint: Paint = {
+    color: scale(accent, strength),
+    facade: [-1, design, width / height, random.seed()],
+  };
+  if (shows(0.12)) {
+    b.add('metal', box(width + 0.3, 0.1, height + 0.3, METAL), place(0, 0.05, -0.15));
+  }
+  // One quad, u across from the viewer's left and v up, facing +y.
+  const face = new MeshData();
+  const x = width / 2;
+  face.quad([x, 0.11, 0], [-x, 0.11, 0], [-x, 0.11, height], [x, 0.11, height], paint, [
+    [0, 0],
+    [1, 0],
+    [1, 1],
+    [0, 1],
+  ]);
+  b.add('sign', face);
+  b.light(
+    faceLight([0, 0.11, height / 2], [0, 1, 0], width, height, accent, strength, POSTER_LIT_SHARE),
+  );
+  return b.build();
+}
+
+/**
+ * A cool LED strip along the top of a roof's parapet, outside: the line of
+ * light that picks out a roof edge against the dark. `z` is the parapet's top.
+ */
+export function parapetStrip(ring: Polygon, z: number, color: Vec3): AssetBuild {
+  const b = new AssetBuilder();
+  const shape = ccw(ring);
+  for (let i = 0; i < shape.length; i++) {
+    const length = edgeLength(shape, i);
+    if (length < 1 || !showsGlow(length, 0.12)) {
+      continue;
+    }
+    b.add('glow', box(length, 0.06, 0.12, { color }), edgeFrame(shape, i, 0.5, z - 0.2, 0.04));
+  }
   return b.build();
 }
 

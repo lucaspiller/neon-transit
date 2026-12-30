@@ -7,7 +7,9 @@ import {
   floor,
   fract,
   hash,
+  length,
   max,
+  min,
   mix,
   mx_noise_float,
   positionLocal,
@@ -251,8 +253,89 @@ function sign(): AssetMaterial {
   // About a quarter of a sign's face is lit stroke (0.12 + 0.85 x 0.28 = 0.36); less, as bloom
   // spreads an even band more than broken strokes.
   const plain = step(f.x, -0.5);
-  const emissive = vertexColor().mul(mix(on.mul(0.85).add(0.12), float(0.3), plain));
+  const glyphs = vertexColor().mul(mix(on.mul(0.85).add(0.12), float(0.3), plain));
+  // facade.y above 0 picks a poster design instead (see poster()).
+  const emissive = select(f.y.greaterThan(0.5), poster(f), glyphs);
   return standard({ color: vec3(0, 0, 0), emissive, roughness: float(0.3), metalness: float(0) });
+}
+
+/** 1 inside a disc of radius r round c, softened over `soft`. */
+function disc(q: Node<'vec2'>, c: Node<'vec2'>, r: number, soft = 0.006): Float {
+  return float(1).sub(smoothstep(float(r - soft), float(r + soft), length(q.sub(c))));
+}
+
+/**
+ * Floodlit poster artwork, original and flat-coloured so it reads from a
+ * distance: uv runs 0 to 1 across and up the poster. facade.y is the design
+ * (1 koi, 2 eye, 3 peak), facade.z the poster's width over its height,
+ * facade.w a seed; the vertex colour is its accent, as light. Each design
+ * averages about half its accent's brightness, as faceLight assumes.
+ */
+function poster(f: Node<'vec4'>): Vec3Node {
+  const accent = vertexColor();
+  const aspect = max(f.z, float(0.2));
+  const seed = f.w;
+  // Centred, in poster heights: x from -aspect/2 to aspect/2, y from -0.5 to 0.5.
+  const q = vec2(uv().x.sub(0.5).mul(aspect), uv().y.sub(0.5));
+  const flip = select(hash(seed.add(7)).greaterThan(0.5), float(1), float(-1));
+  const qf = vec2(q.x.mul(flip), q.y);
+  const white = vec3(0.75, 0.72, 0.68).mul(accent.x.max(accent.y).max(accent.z));
+  const lum = accent.x.max(accent.y).max(accent.z);
+
+  // 1. Koi: a red and white fish curling over blue waves.
+  const navy = vec3(0.02, 0.05, 0.16).mul(lum);
+  const scales = fract(qf.mul(9).add(vec2(0, 0.5).mul(floor(qf.y.mul(9))))).sub(vec2(0.5, 0));
+  const wave = smoothstep(0.32, 0.36, length(scales)).mul(
+    float(1).sub(smoothstep(0.4, 0.44, length(scales))),
+  );
+  const sea = mix(navy, vec3(0.1, 0.25, 0.6).mul(lum), wave.mul(0.6));
+  const head = disc(qf, vec2(0.02, 0.2), 0.24);
+  const cheek = disc(qf, vec2(0.12, 0.28), 0.13);
+  const body = disc(qf, vec2(-0.06, -0.08), 0.17).max(disc(qf, vec2(0.02, -0.3), 0.1));
+  const tailX = qf.x.sub(0.1);
+  const tail = step(abs(qf.y.add(0.36)), tailX.mul(0.9)).mul(step(tailX, 0.18));
+  const spot = disc(qf, vec2(-0.1, 0.05), 0.07).add(disc(qf, vec2(0.05, -0.18), 0.05));
+  const fish = head.max(body).max(tail);
+  const koi = mix(
+    mix(sea, accent, fish),
+    white,
+    cheek.max(spot.mul(fish)).max(body.mul(step(qf.x, -0.12))),
+  );
+
+  // 2. Eye: an almond eye with a cyan iris on violet, cut by an accent slash.
+  const violet = mix(vec3(0.08, 0.03, 0.18), vec3(0.32, 0.12, 0.34), uv().y).mul(lum);
+  const almond = disc(qf, vec2(0, -0.32), 0.48).mul(disc(qf, vec2(0, 0.32), 0.48));
+  const iris = disc(qf, vec2(0, 0), 0.13);
+  const pupil = disc(qf, vec2(0, 0), 0.055);
+  const glint = disc(qf, vec2(0.04, 0.05), 0.02);
+  const slash = step(0.18, qf.x.sub(qf.y.mul(0.7)));
+  const eyeBg = mix(violet, accent, slash.mul(0.85));
+  const eye = mix(
+    mix(mix(mix(eyeBg, white.mul(0.85), almond), vec3(0.1, 0.8, 1).mul(lum), iris), vec3(0), pupil),
+    white,
+    glint,
+  );
+
+  // 3. Peak: a white mountain mark on the accent, a line of glyphs under it.
+  const peakY = qf.y.sub(0.08);
+  const peakShape = step(abs(qf.x).mul(1.1), float(0.22).sub(peakY)).mul(step(-0.2, peakY));
+  const notch = step(abs(qf.x.sub(0.05)).mul(1.1), float(0.04).sub(peakY)).mul(step(-0.2, peakY));
+  const row = step(abs(q.y.add(0.3)), 0.05).mul(step(abs(q.x), aspect.mul(0.35)));
+  const letters = step(hash3(floor(q.x.mul(16).add(40)), float(3), seed), 0.6);
+  const peak = mix(
+    mix(accent.mul(0.75), white, peakShape.mul(float(1).sub(notch))),
+    white.mul(0.8),
+    row.mul(letters),
+  );
+
+  const design = f.y;
+  const art = select(design.lessThan(1.5), koi, select(design.lessThan(2.5), eye, peak));
+  // A dark frame round the edge, so the poster's outline holds.
+  const edge = min(
+    min(uv().x, float(1).sub(uv().x)).mul(aspect),
+    min(uv().y, float(1).sub(uv().y)),
+  );
+  return art.mul(smoothstep(0.012, 0.03, edge));
 }
 
 function standard(nodes: MaterialNodes): AssetMaterial {

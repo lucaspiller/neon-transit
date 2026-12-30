@@ -1,4 +1,4 @@
-import { bladeSign, chimney, antenna, dish, acUnit, shopfront } from '../components.ts';
+import { bladeSign, chimney, antenna, dish, acUnit, poster, shopfront } from '../components.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
@@ -198,6 +198,20 @@ export function tenement(input: BuildingInput): AssetBuild {
         ground + floorH * random.int(0, floors - 2) + 0.3,
         0.35,
       ),
+    );
+  }
+
+  // A poster on a party wall, from a seed of its own so the rest stays as it was.
+  // Where a neighbour stands against the wall, the neighbour hides it.
+  const accents = new Random(input.seed * 31 + 7);
+  const sides = sideAndOther(lot.length, front, back).filter((i) => edgeLength(lot, i) >= 7);
+  if (sides.length > 0 && wallTop - ground > 6 && accents.chance(0.35)) {
+    const side = accents.pick(sides);
+    const width = Math.min(edgeLength(lot, side) * 0.65, accents.range(5, 8));
+    const height = Math.min(wallTop - ground - 1, width * accents.range(1.1, 1.6));
+    b.include(
+      poster(accents, width, height),
+      edgeFrame(lot, side, 0.5, ground + (wallTop - ground - height) * 0.6, 0.02),
     );
   }
   return b.build();

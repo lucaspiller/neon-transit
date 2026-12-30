@@ -1,7 +1,17 @@
-import { acUnit, antenna, billboard, roofHut, shopfront, waterTank } from '../components.ts';
+import {
+  acUnit,
+  antenna,
+  billboard,
+  parapetStrip,
+  poster,
+  roofHut,
+  shopfront,
+  waterTank,
+} from '../components.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
+import type { Polygon } from '../kit/polygon.ts';
 import { edgeLength, inset } from '../kit/polygon.ts';
 import { shows } from '../kit/detail.ts';
 import { box, walls } from '../kit/shapes.ts';
@@ -14,6 +24,7 @@ import {
   facadePaint,
   flatRoof,
   place,
+  sideEdges,
   safeInset,
   sampleLot,
   scatter,
@@ -116,7 +127,8 @@ export function midrise(input: BuildingInput): AssetBuild {
     b.add('facade', walls(roofRing, wallTop, wallTop + floorH, topPaint, { vBase: wallTop }));
     roofZ = wallTop + floorH;
   }
-  flatRoof(b, roofRing, roofZ, blank(paint), { color: srgb(0x15161a) }, random.range(0.8, 1.2));
+  const parapet = random.range(0.8, 1.2);
+  flatRoof(b, roofRing, roofZ, blank(paint), { color: srgb(0x15161a) }, parapet);
 
   // Roof plant: a stair hut, a tank, AC units, an aerial or 2.
   const inner = inset(roofRing, 0.3);
@@ -148,7 +160,35 @@ export function midrise(input: BuildingInput): AssetBuild {
       edgeFrame(roofRing, front, 0.5, roofZ, -1.5),
     );
   }
+
+  // Night accents from a seed of their own, so the rest of the building stays as it was.
+  const accents = new Random(input.seed * 31 + 7);
+  // A cool strip along the parapet, picking the roof out of the dark.
+  if (accents.chance(0.35)) {
+    const cool = light(accents.pick([HEX.led, 0x24e1ff, 0x9fd8ff]), accents.range(1.5, 2.5));
+    b.include(parapetStrip(roofRing, roofZ + (shows(parapet) ? parapet : 0), cool));
+  }
+  // A poster wrapped over a side wall's windows, on some.
+  const side = longest(lot, sideEdges(lot, front));
+  const sideLength = side === undefined ? 0 : edgeLength(lot, side);
+  if (side !== undefined && sideLength >= 9 && accents.chance(0.3)) {
+    const width = Math.min(sideLength * 0.6, accents.range(7, 11));
+    const height = Math.min((wallTop - ground) * 0.8, width * accents.range(1, 1.5));
+    const z = ground + (wallTop - ground - height) * 0.5;
+    b.include(poster(accents, width, height), edgeFrame(lot, side, 0.5, z, 0.02));
+  }
   return b.build();
+}
+
+/** Of some edges, the longest. */
+function longest(lot: Polygon, edges: readonly number[]): number | undefined {
+  let best: number | undefined;
+  for (const i of edges) {
+    if (best === undefined || edgeLength(lot, i) > edgeLength(lot, best)) {
+      best = i;
+    }
+  }
+  return best;
 }
 
 function allBut(n: number, skip: number): number[] {

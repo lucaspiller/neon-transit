@@ -61,8 +61,12 @@ export function buildLightMap(city: City, pools: readonly Pool[], size = LIGHT_M
   return { size, data };
 }
 
-/** Mounting heights under this are taken as this, so a face at knee height doesn't burn a dot. */
-const LOWEST_FACE = 1.5;
+/**
+ * Mounting heights under this are taken as this: a shop window's light
+ * spreads over the pavement rather than burning a line at its foot, and the
+ * map's 1.5 m texels couldn't draw a narrower pool anyway.
+ */
+const LOWEST_FACE = 3;
 
 /**
  * A lit face's pool: what a small flat source facing (nx, ny, nz) gives the

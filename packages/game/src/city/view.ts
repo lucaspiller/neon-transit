@@ -360,6 +360,11 @@ export class CityView {
     return this.current?.transit.busAt(id, performance.now());
   }
 
+  /** Where a person or their car is drawn now, city space, by citizen id; undefined when not out. */
+  agentAt(id: number): CityPoint | undefined {
+    return this.current?.agents.positionOf(id, performance.now());
+  }
+
   /** Where the camera is, city space. */
   eye(): CityPoint {
     const p = this.camera.position;

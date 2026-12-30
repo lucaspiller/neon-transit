@@ -740,3 +740,22 @@ body {
 #cursor-tag[hidden] {
   display: none;
 }
+
+/* ?mark=: an arrow pointing down at what a movement clip follows (showMark in main.ts). */
+#mark {
+  position: fixed;
+  z-index: 1;
+  left: -9px;
+  top: -18px;
+  width: 0;
+  height: 0;
+  border: 9px solid transparent;
+  border-top: 18px solid #ff2bd6;
+  border-bottom: 0;
+  filter: drop-shadow(0 0 4px #ff2bd6);
+  pointer-events: none;
+}
+
+#mark[hidden] {
+  display: none;
+}

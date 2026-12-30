@@ -23,6 +23,11 @@ const PIN_LIFT = 5;
 const PIN_COLOUR = '#19e6ff';
 /** Glow on the badge, so it blooms. */
 const PIN_GLOW = 2.5;
+/** Seconds for the ring to turn once round the bolt. */
+const SPIN_PERIOD = 3;
+/** How it rides, as if on water: metres up and down, and radians of rock. */
+const BOB = 0.4;
+const ROCK = 0.08;
 /** Where they're going, and a place picked in their panel. */
 const DEST_COLOUR = 0xffb020;
 const PLACE_COLOUR = 0xff40d8;
@@ -47,14 +52,17 @@ export interface PersonMarkState {
  * Marks for the person in the front panel: a badge over their head (a
  * ring with a lightning bolt through it), seen through buildings; a beam
  * of light over the lot they're going to, its building glowing amber; and
- * a place picked in their panel, its building glowing pink. The glow is in the building materials (each vertex carries its
- * lot, see HiddenLots), so it changes the materials in place: pass the
- * city's building set.
+ * a place picked in their panel, its building glowing pink. The glow is
+ * in the building materials (each vertex carries its lot, see
+ * HiddenLots), so it changes the materials in place: pass the city's
+ * building set.
  */
 export class PersonMarks {
   readonly root = new Group();
   private readonly city: City;
-  private readonly pin: Sprite;
+  /** The badge's ring and bolt, as sprites: the ring narrows and widens to turn round the bolt. */
+  private readonly ring: Sprite;
+  private readonly bolt: Sprite;
   private readonly beam: Mesh;
   /** Lot + 1 lit in each colour; -1 is none. */
   private readonly lit = [uniform(-1), uniform(-1)];
@@ -62,20 +70,10 @@ export class PersonMarks {
   constructor(city: City, materials: Readonly<Record<MaterialName, AssetMaterial>>) {
     this.city = city;
     this.root.name = 'person-marks';
-    this.pin = new Sprite(
-      new SpriteNodeMaterial({
-        map: badgeTexture(),
-        color: new Color(PIN_GLOW, PIN_GLOW, PIN_GLOW),
-        transparent: true,
-        depthTest: false,
-        depthWrite: false,
-      }),
-    );
-    this.pin.name = 'person-badge';
-    this.pin.renderOrder = 12;
-    this.pin.visible = false;
-    this.pin.frustumCulled = false;
-    this.root.add(this.pin);
+    const textures = badgeTextures();
+    this.ring = badgeSprite(textures?.ring ?? null, 12);
+    this.bolt = badgeSprite(textures?.bolt ?? null, 13);
+    this.root.add(this.ring, this.bolt);
     this.beam = new Mesh(beamGeometry(), beamMaterial(DEST_COLOUR));
     this.beam.name = 'person-beam';
     this.beam.renderOrder = 11;
@@ -103,12 +101,24 @@ export class PersonMarks {
   set(state: PersonMarkState, eye: readonly [number, number, number]): void {
     const far = (x: number, y: number, z: number) => Math.hypot(x - eye[0], y - eye[1], z - eye[2]);
     const p = state.person;
-    this.pin.visible = p !== undefined;
+    this.ring.visible = p !== undefined;
+    this.bolt.visible = p !== undefined;
     if (p !== undefined) {
       const grow = Math.max(1, far(p[0], p[1], p[2]) / PIN_REACH);
-      const bob = Math.sin(performance.now() / 400) * 0.3;
-      this.pin.scale.setScalar(PIN_SIZE * grow);
-      this.pin.position.set(p[0], p[1], p[2] + (PIN_LIFT + bob) * grow);
+      const t = performance.now() / 1000;
+      // Two slow swells out of step, so it rides like a float, not a spring.
+      const bob = BOB * (Math.sin(t * 1.9) * 0.7 + Math.sin(t * 1.1 + 1.3) * 0.3);
+      const rock = ROCK * (Math.sin(t * 1.4 + 0.6) * 0.7 + Math.sin(t * 0.9) * 0.3);
+      const size = PIN_SIZE * grow;
+      const z = p[2] + (PIN_LIFT + bob) * grow;
+      // A flat ring turning on the upright axis looks cos(turn) as wide; never quite edge-on.
+      const turn = Math.cos((t / SPIN_PERIOD) * Math.PI * 2);
+      this.ring.scale.set(size * Math.max(0.06, Math.abs(turn)), size, 1);
+      this.bolt.scale.set(size, size, 1);
+      for (const sprite of [this.ring, this.bolt]) {
+        sprite.position.set(p[0], p[1], z);
+        sprite.material.rotation = rock;
+      }
     }
     // A place that is also where they're going glows once, in pink.
     const dest = state.dest === state.place ? undefined : state.dest;
@@ -129,8 +139,10 @@ export class PersonMarks {
   }
 
   dispose(): void {
-    this.pin.material.map?.dispose();
-    this.pin.material.dispose();
+    for (const sprite of [this.ring, this.bolt]) {
+      sprite.material.map?.dispose();
+      sprite.material.dispose();
+    }
     this.beam.geometry.dispose();
     (this.beam.material as MeshBasicNodeMaterial).dispose();
   }
@@ -157,63 +169,87 @@ export function lotMiddle(city: City, lot: number): [number, number, number] | u
   return [x, y, Math.max(heightAt(city, x, y), WATER_SURFACE)];
 }
 
+/** One layer of the badge: drawn over everything, glowing. */
+function badgeSprite(map: CanvasTexture | null, order: number): Sprite {
+  const sprite = new Sprite(
+    new SpriteNodeMaterial({
+      map,
+      color: new Color(PIN_GLOW, PIN_GLOW, PIN_GLOW),
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  );
+  sprite.name = 'person-badge';
+  sprite.renderOrder = order;
+  sprite.visible = false;
+  sprite.frustumCulled = false;
+  return sprite;
+}
+
 /**
- * The badge: a ring with a lightning bolt through it, the bolt reaching a
- * fifth of the ring's width past it top and bottom. A dark edge round the
- * bolt keeps it apart from the ring where they cross. Null without a page.
+ * The badge's two layers: a ring, and a lightning bolt through it reaching
+ * a fifth of the ring's width past it top and bottom, with a dark edge to
+ * keep it apart from the ring where they cross. Null without a page.
  */
-function badgeTexture(): CanvasTexture | null {
+function badgeTextures(): { ring: CanvasTexture; bolt: CanvasTexture } | null {
   if (typeof document === 'undefined') {
     return null;
   }
   const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const g = canvas.getContext('2d');
-  if (g === null) {
-    return null;
-  }
   const c = size / 2;
   const r = size * 0.3;
-  g.shadowColor = PIN_COLOUR;
-  g.shadowBlur = 12;
-  g.strokeStyle = PIN_COLOUR;
-  g.lineWidth = size * 0.075;
-  g.beginPath();
-  g.arc(c, c, r, 0, Math.PI * 2);
-  g.stroke();
-  // The bolt, in units of the ring's radius from the middle: 1.4 r up and down.
-  const bolt: [number, number][] = [
-    [0.42, -1.4],
-    [-0.42, 0.12],
-    [0.02, 0.12],
-    [-0.42, 1.4],
-    [0.42, -0.12],
-    [-0.02, -0.12],
-  ];
-  g.beginPath();
-  bolt.forEach(([x, y], k) => {
-    const px = c + x * r;
-    const py = c + y * r;
-    if (k === 0) {
-      g.moveTo(px, py);
-    } else {
-      g.lineTo(px, py);
+  const layer = (draw: (g: CanvasRenderingContext2D) => void): CanvasTexture | null => {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const g = canvas.getContext('2d');
+    if (g === null) {
+      return null;
     }
+    g.shadowColor = PIN_COLOUR;
+    g.shadowBlur = 12;
+    draw(g);
+    const texture = new CanvasTexture(canvas);
+    texture.colorSpace = 'srgb';
+    return texture;
+  };
+  const ring = layer((g) => {
+    g.strokeStyle = PIN_COLOUR;
+    g.lineWidth = size * 0.075;
+    g.beginPath();
+    g.arc(c, c, r, 0, Math.PI * 2);
+    g.stroke();
   });
-  g.closePath();
-  g.lineJoin = 'round';
-  g.shadowBlur = 0;
-  g.strokeStyle = '#04070c';
-  g.lineWidth = size * 0.04;
-  g.stroke();
-  g.shadowBlur = 12;
-  g.fillStyle = PIN_COLOUR;
-  g.fill();
-  const texture = new CanvasTexture(canvas);
-  texture.colorSpace = 'srgb';
-  return texture;
+  const bolt = layer((g) => {
+    // In units of the ring's radius from the middle: 1.4 r up and down.
+    const points: [number, number][] = [
+      [0.42, -1.4],
+      [-0.42, 0.12],
+      [0.02, 0.12],
+      [-0.42, 1.4],
+      [0.42, -0.12],
+      [-0.02, -0.12],
+    ];
+    g.beginPath();
+    points.forEach(([x, y], k) => {
+      if (k === 0) {
+        g.moveTo(c + x * r, c + y * r);
+      } else {
+        g.lineTo(c + x * r, c + y * r);
+      }
+    });
+    g.closePath();
+    g.lineJoin = 'round';
+    g.shadowBlur = 0;
+    g.strokeStyle = '#04070c';
+    g.lineWidth = size * 0.04;
+    g.stroke();
+    g.shadowBlur = 12;
+    g.fillStyle = PIN_COLOUR;
+    g.fill();
+  });
+  return ring === null || bolt === null ? null : { ring, bolt };
 }
 
 /** An open tube standing on z = 0, BEAM_HEIGHT tall, BEAM_RADIUS wide. */

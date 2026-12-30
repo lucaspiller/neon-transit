@@ -710,3 +710,23 @@ body {
   background: rgb(0 0 0 / 55%);
   color: #9fe8ff;
 }
+
+/* Debug: the street and junction under the mouse, with junction numbers on. */
+#cursor-tag {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 80%);
+  color: #ffe61a;
+  font:
+    12px/16px ui-monospace,
+    monospace;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#cursor-tag[hidden] {
+  display: none;
+}

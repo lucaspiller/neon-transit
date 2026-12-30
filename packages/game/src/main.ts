@@ -168,6 +168,11 @@ function element<T extends Element>(selector: string, type: new () => T): T {
 const canvas = element('#map', HTMLCanvasElement);
 const canvas3d = element('#city', HTMLCanvasElement);
 const cursorText = element('#cursor', HTMLDivElement);
+/** With junction numbers on (debug panel), the street and junction under the mouse, next to it. */
+const cursorTag = document.createElement('div');
+cursorTag.id = 'cursor-tag';
+cursorTag.hidden = true;
+document.body.append(cursorTag);
 const hud = element('#hud', HTMLDivElement);
 const clockText = element('#clock', HTMLDivElement);
 const peopleText = element('#people', HTMLDivElement);
@@ -1080,7 +1085,8 @@ function snap(x: number, y: number): CursorHit['street'] {
   };
 }
 
-function showCursor(hit: CursorHit | undefined): void {
+function showCursor(hit: CursorHit | undefined, event?: MouseEvent): void {
+  showCursorTag(hit, event);
   if (hit === undefined) {
     cursorText.textContent = '--';
     return;
@@ -1096,6 +1102,32 @@ function showCursor(hit: CursorHit | undefined): void {
     node === undefined
       ? street
       : `${street} · ${node.streets > 2 ? 'junction' : 'bend'} ${String(node.id)}`;
+}
+
+/** The street (S) and junction (J) under the mouse, by it, as the junction numbers label them. */
+function showCursorTag(hit: CursorHit | undefined, event: MouseEvent | undefined): void {
+  const parts: string[] = [];
+  if (
+    hit !== undefined &&
+    event !== undefined &&
+    mode === 'city' &&
+    city3d?.junctionNumbers === true
+  ) {
+    const edge = hit.street?.edge;
+    const kind = edge === undefined ? undefined : currentCity?.edges.kind[edge];
+    if (edge !== undefined) {
+      parts.push(`S${String(edge)} ${STREET_KIND_NAMES[kind ?? 1] ?? 'street'}`);
+    }
+    const node = nearNode(hit.x, hit.y);
+    if (node !== undefined) {
+      parts.push(`J${String(node.id)} ${node.streets > 2 ? 'junction' : 'bend'}`);
+    }
+  }
+  cursorTag.hidden = parts.length === 0;
+  if (event !== undefined && parts.length > 0) {
+    cursorTag.textContent = parts.join(' · ');
+    cursorTag.style.transform = `translate(${String(event.clientX + 14)}px, ${String(event.clientY + 14)}px)`;
+  }
 }
 
 /** How near a junction or bend node the cursor has to be to name it. */
@@ -1341,7 +1373,7 @@ function hover(target: HTMLCanvasElement, event: MouseEvent): void {
   const rect = target.getBoundingClientRect();
   const hit = pick(event.clientX - rect.left, event.clientY - rect.top);
   lastHover = hit;
-  showCursor(hit);
+  showCursor(hit, event);
   showDepotGhost(hit);
   if (mode === 'city') {
     city3d?.setGhost(stopGhost(hit));

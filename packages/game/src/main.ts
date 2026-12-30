@@ -279,7 +279,7 @@ let citySummary: CitySummary | null = null;
 let dirty = false;
 /** Kept so a view made after the output arrived (on load) can show it. */
 let lastOutput: OutputMessage | undefined;
-/** Plans the line being drawn with the sim's planner; per city. */
+/** Plans the line being drawn with the sim's planner; per city, made when first needed (draftPlanner). */
 let planner: DraftPlanner | undefined;
 /** Where the pointer last was, for the draft's pending leg. */
 let lastHover: CursorHit | undefined;
@@ -533,6 +533,7 @@ function showTransit(output: OutputMessage): void {
 function plannedDraft(): TransitDraft | undefined {
   const draft = tools.draft();
   const stops = tools.routeStops(lastHover, pickRadius());
+  const planner = draftPlanner();
   if (draft === undefined || stops === undefined || planner === undefined) {
     return draft;
   }
@@ -1149,27 +1150,34 @@ let building: { city: City; done: Promise<void> } | undefined;
  */
 async function buildCity3d(city: City): Promise<void> {
   if (building?.city !== city) {
+    // With the view made, straight away: the scene's workers get the city
+    // before whatever the caller does next (the map view) takes the thread.
+    const made = city3d;
     building = {
       city,
-      done: (async () => {
-        const view3d = await cityView();
-        view3d.setOverlay(cityOverlay(overlay));
-        await view3d.setCity(city);
-        city3dFor = city;
-        if (lastOutput !== undefined) {
-          view3d.setSim(lastOutput);
-        }
-        view3d.resize(window.innerWidth, window.innerHeight);
-        const pose = poseFromMap(city);
-        view3d.look(pose.eye, pose.target);
-        await view3d.renderer.compileAsync(view3d.scene, view3d.camera);
-        if (lastOutput !== undefined) {
-          showAgents(lastOutput);
-        }
-      })(),
+      done:
+        made === undefined
+          ? cityView().then(async (view3d) => buildOn(view3d, city))
+          : buildOn(made, city),
     };
   }
   return building.done;
+}
+
+async function buildOn(view3d: CityView, city: City): Promise<void> {
+  view3d.setOverlay(cityOverlay(overlay));
+  await view3d.setCity(city);
+  city3dFor = city;
+  if (lastOutput !== undefined) {
+    view3d.setSim(lastOutput);
+  }
+  view3d.resize(window.innerWidth, window.innerHeight);
+  const pose = poseFromMap(city);
+  view3d.look(pose.eye, pose.target);
+  await view3d.renderer.compileAsync(view3d.scene, view3d.camera);
+  if (lastOutput !== undefined) {
+    showAgents(lastOutput);
+  }
 }
 
 async function setMode(next: Mode): Promise<void> {
@@ -1330,6 +1338,17 @@ function showError(message: string): void {
   errorBox.hidden = false;
 }
 
+/**
+ * The current city's planner. It takes a quarter of a second to make, so
+ * start-up leaves it till the first line or a quiet moment after.
+ */
+function draftPlanner(): DraftPlanner | undefined {
+  if (planner === undefined && currentCity !== undefined) {
+    planner = new DraftPlanner(currentCity);
+  }
+  return planner;
+}
+
 /** Builds a map view for the worker's new city. */
 function show(city: City, generateMs: number | null): void {
   citySummary = {
@@ -1344,7 +1363,7 @@ function show(city: City, generateMs: number | null): void {
   };
   currentCity = city;
   streets = new StreetIndex(city);
-  planner = new DraftPlanner(city);
+  planner = undefined;
   view?.dispose();
   view = createMapView(canvas, city, { shedFit: fitShed });
   view.setOverlay(overlay ?? 'landuse');
@@ -1524,6 +1543,12 @@ async function start(): Promise<void> {
   await nextFrame();
   document.documentElement.dataset['ready'] = 'true';
   setSpeed(options.speed);
+  // Safari may not have requestIdleCallback.
+  if ('requestIdleCallback' in window) {
+    requestIdleCallback(() => draftPlanner(), { timeout: 5000 });
+  } else {
+    setTimeout(() => draftPlanner(), 2000);
+  }
 }
 
 // --- Input ---

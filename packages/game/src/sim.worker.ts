@@ -155,6 +155,8 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       return current().ridersOn(message.bus);
     case 'citizen':
       return current().citizenDetail(message.citizen) ?? null;
+    case 'building':
+      return current().buildingDetail(message.lot) ?? null;
   }
 }
 
@@ -181,6 +183,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
     case 'hash':
     case 'riders':
     case 'citizen':
+    case 'building':
       try {
         post({ type: 'result', id: message.id, value: call(message) });
       } catch (error) {

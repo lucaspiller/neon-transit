@@ -909,12 +909,37 @@ export function draw(
     offset: phase % 0.65,
   });
   const laneRows = lanesHere.map((lane) => visibleLaneTrack(graph, result, lane));
+  // The planted middle stops before a junction's crossing, so the crossing and the junction
+  // mouth behind it are clear asphalt for walkers and turning cars. A tram on it keeps it whole,
+  // its rails raised on the planted bed into the junction.
+  const reservationRows = (i: number): Station[] => {
+    const road = required(graph.roads[i]);
+    const rows = required(result.streets[i]).rows;
+    if (lanesHere.some((lane) => lane.road === i && isReservationLane(road.type, lane.lane))) {
+      return rows;
+    }
+    let lo = required(rows[0]).s;
+    let hi = required(rows.at(-1)).s;
+    for (const zebra of zebrasOf(graph, result).get(i) ?? []) {
+      if (!zebra.junction) continue;
+      if (zebra.node === road.a) lo = Math.max(lo, zebra.s + zebraDepth / 2 + 0.5);
+      else if (zebra.node === road.b) hi = Math.min(hi, zebra.s - zebraDepth / 2 - 0.5);
+    }
+    if (hi - lo < 1) return [];
+    const samples = required(result.samples[i]);
+    return [
+      atDistance(road.curve, samples, lo),
+      ...rows.filter((row) => row.s > lo && row.s < hi),
+      atDistance(road.curve, samples, hi),
+    ];
+  };
   const reservation = [
     ...roadIds.flatMap((i) =>
-      required(graph.roads[i]).type === 'boulevard' ? [required(result.streets[i]).rows] : [],
+      required(graph.roads[i]).type === 'boulevard' ? [reservationRows(i)] : [],
     ),
     ...roadBends.flatMap((bend) => (bend.type === 'boulevard' ? [bend.rows] : [])),
   ]
+    .filter((rows) => rows.length > 1)
     .map((rows) => sweepStrip(rows, -reservationHalf('boulevard'), reservationHalf('boulevard')))
     .concat(transitionsHere.flatMap(reservationNose));
   const onReservation = ({ road, lane }: Pick<TrackPoint, 'road' | 'lane'>): boolean =>

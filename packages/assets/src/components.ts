@@ -366,7 +366,22 @@ export function roofHut(random: Random, w: number, d: number, h: number, paint: 
   return b.build();
 }
 
-/** A billboard on a frame: a big glyph screen facing +y. */
+/**
+ * A neon colour toned down by how bright it looks: greens and cyans look far
+ * brighter than magenta at the same strength and would burn every board white.
+ */
+export function tame(color: Vec3): Vec3 {
+  const looks = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
+  return looks <= 0.3 ? color : scale(color, Math.pow(0.3 / looks, 0.6));
+}
+
+/** The poster material's segmented wordmark (facade.y), for billboards. */
+const WORDMARK = 4;
+
+/**
+ * A billboard on a frame facing +y: poster artwork on some, a big
+ * segmented wordmark on the rest, both drawn on one quad by the sign material.
+ */
 export function billboard(random: Random, width: number, height: number, color: Vec3): AssetBuild {
   const b = new AssetBuilder();
   const legs = random.range(1.2, 2.5);
@@ -392,21 +407,48 @@ export function billboard(random: Random, width: number, height: number, color: 
   }
   b.add('metal', box(width + 0.3, 0.3, height + 0.3, METAL), place(0, -0.1, legs - 0.15));
   const strength = random.range(3, 5);
+  const seed = random.seed();
+  // From the seed already drawn, so the rest of the building stays as it was.
+  const art = seed % 20 < 9;
+  const design = art ? 1 + (seed % POSTER_DESIGNS) : WORDMARK;
+  const tone = tame(color);
+  const glow = strength * (art ? 0.3 : 0.5);
   b.add(
     'sign',
-    box(width, 0.05, height, signPaint(scale(color, strength), height * 0.3, random.seed())),
-    place(0, 0.08, legs),
+    posterQuad(width, height, 0.06, {
+      color: scale(tone, glow),
+      facade: [-1, design, width / height, seed],
+    }),
+    place(0, 0, legs),
   );
-  b.light(faceLight([0, 0.105, legs + height / 2], [0, 1, 0], width, height, color, strength));
+  b.light(
+    faceLight([0, 0.06, legs + height / 2], [0, 1, 0], width, height, tone, glow, POSTER_LIT_SHARE),
+  );
   return b.build();
+}
+
+/** One quad `width` by `height` at y, base at z = 0, facing +y, uv 0 to 1 from the viewer's bottom left. */
+function posterQuad(width: number, height: number, y: number, paint: Paint): MeshData {
+  const face = new MeshData();
+  const x = width / 2;
+  face.quad([x, y, 0], [-x, y, 0], [-x, y, height], [x, y, height], paint, [
+    [0, 0],
+    [1, 0],
+    [1, 1],
+    [0, 1],
+  ]);
+  return face;
 }
 
 /** Poster designs the sign material draws (facade.y = 1 to this). */
 export const POSTER_DESIGNS = 3;
-/** Posters are floodlit print: about half their face lit, as the artwork averages. */
-const POSTER_LIT_SHARE = 0.5;
-/** Accent colours for posters, picked by seed: koi red, magenta, hot pink, amber. */
-const POSTER_ACCENTS = [0xff3b2f, 0xff2bd6, 0xff3c78, 0xffa63d];
+/**
+ * Posters and wordmarks light the street as if about a third of their face were lit at the
+ * accent's strength: their dark grounds leave most of each design dim.
+ */
+const POSTER_LIT_SHARE = 0.3;
+/** Accent colours for posters, picked by seed: koi red, magenta, cyan, amber, warm white. */
+const POSTER_ACCENTS = [0xff3b2f, 0xff2bd6, 0x2fd2ff, 0xffa63d, 0xfff0d6];
 
 /**
  * A big floodlit poster on a blank wall, `width` by `height`, its base at
@@ -417,7 +459,7 @@ const POSTER_ACCENTS = [0xff3b2f, 0xff2bd6, 0xff3c78, 0xffa63d];
 export function poster(random: Random, width: number, height: number): AssetBuild {
   const b = new AssetBuilder();
   const design = random.int(1, POSTER_DESIGNS);
-  const accent = light(random.pick(POSTER_ACCENTS), 1);
+  const accent = tame(light(random.pick(POSTER_ACCENTS), 1));
   const strength = random.range(0.9, 1.3);
   const paint: Paint = {
     color: scale(accent, strength),
@@ -426,16 +468,7 @@ export function poster(random: Random, width: number, height: number): AssetBuil
   if (shows(0.12)) {
     b.add('metal', box(width + 0.3, 0.1, height + 0.3, METAL), place(0, 0.05, -0.15));
   }
-  // One quad, u across from the viewer's left and v up, facing +y.
-  const face = new MeshData();
-  const x = width / 2;
-  face.quad([x, 0.11, 0], [-x, 0.11, 0], [-x, 0.11, height], [x, 0.11, height], paint, [
-    [0, 0],
-    [1, 0],
-    [1, 1],
-    [0, 1],
-  ]);
-  b.add('sign', face);
+  b.add('sign', posterQuad(width, height, 0.11, paint));
   b.light(
     faceLight([0, 0.11, height / 2], [0, 1, 0], width, height, accent, strength, POSTER_LIT_SHARE),
   );

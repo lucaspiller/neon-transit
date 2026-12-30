@@ -3,6 +3,7 @@ import { DoubleSide, MeshStandardNodeMaterial } from 'three/webgpu';
 import {
   abs,
   attribute,
+  clamp,
   float,
   floor,
   fract,
@@ -267,9 +268,10 @@ function disc(q: Node<'vec2'>, c: Node<'vec2'>, r: number, soft = 0.006): Float 
 /**
  * Floodlit poster artwork, original and flat-coloured so it reads from a
  * distance: uv runs 0 to 1 across and up the poster. facade.y is the design
- * (1 koi, 2 eye, 3 peak), facade.z the poster's width over its height,
+ * (1 koi, 2 eye, 3 peak, 4 wordmark), facade.z the poster's width over its height,
  * facade.w a seed; the vertex colour is its accent, as light. Each design
- * averages about half its accent's brightness, as faceLight assumes.
+ * averages about a third of its accent's brightness, as faceLight assumes
+ * (POSTER_LIT_SHARE in components.ts).
  */
 function poster(f: Node<'vec4'>): Vec3Node {
   const accent = vertexColor();
@@ -328,8 +330,47 @@ function poster(f: Node<'vec4'>): Vec3Node {
     row.mul(letters),
   );
 
+  // 4. Wordmark: one row of chunky segmented letters and an underline, accent
+  // on black or black on the accent, so it reads as a name, not as noise.
+  const cellW = 0.36;
+  const count = clamp(floor(aspect.mul(1.3)), 3, 8);
+  const lx = q.x.add(count.mul(cellW / 2)).div(cellW);
+  const v = q.y.sub(0.06).div(0.5).add(0.5);
+  const inRow = step(0, lx).mul(step(lx, count)).mul(step(0, v)).mul(step(v, 1));
+  const lu = fract(lx).sub(0.14).div(0.72);
+  const across = step(0, lu).mul(step(lu, 1));
+  const bar = (y: number): Float => step(abs(v.sub(y)), 0.075).mul(across);
+  const post = (x: number, y0: number, y1: number): Float =>
+    step(abs(lu.sub(x)), 0.13)
+      .mul(step(y0, v))
+      .mul(step(v, y1));
+  const segments = [
+    bar(0.92),
+    bar(0.5),
+    bar(0.08),
+    post(0.13, 0.08, 0.5),
+    post(0.13, 0.5, 0.92),
+    post(0.87, 0.08, 0.5),
+    post(0.87, 0.5, 0.92),
+  ];
+  const letter = floor(lx);
+  let ink: Float = float(0);
+  segments.forEach((segment, k) => {
+    ink = ink.max(segment.mul(step(hash3(letter, float(k + 11), seed), 0.62)));
+  });
+  ink = ink.mul(inRow);
+  const underline = step(abs(q.y.add(0.31)), 0.03).mul(step(abs(q.x), count.mul(cellW / 2)));
+  const inverse = step(0.5, hash(seed.add(3)));
+  const ground = mix(accent.mul(0.04), accent.mul(0.55), inverse);
+  const inkColor = mix(accent, vec3(0.01, 0.01, 0.015), inverse);
+  const wordmark = mix(mix(ground, inkColor, ink), white.mul(0.7), underline);
+
   const design = f.y;
-  const art = select(design.lessThan(1.5), koi, select(design.lessThan(2.5), eye, peak));
+  const art = select(
+    design.lessThan(1.5),
+    koi,
+    select(design.lessThan(2.5), eye, select(design.lessThan(3.5), peak, wordmark)),
+  );
   // A dark frame round the edge, so the poster's outline holds.
   const edge = min(
     min(uv().x, float(1).sub(uv().x)).mul(aspect),

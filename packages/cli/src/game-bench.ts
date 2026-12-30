@@ -1,24 +1,30 @@
-// yarn bench:game [--seed N] [--population N] [--save FILE] [--at 8,17.5] [--minutes N] [--speed N]
+// yarn bench:game [--seed N] [--population N] [--save FILE] [--at 8,17.5] [--minutes N] [--speed N] [--bus-lines N] [--tram-lines N]
 // Times what the game's sim worker does, not just the sim: it steps at the
 // game speed and builds the drawn output once a frame (60 a second) when a
 // tick has passed. For each window it reports step and output time, the
 // fastest speed the worker can keep up, and the frame times at the chosen speed.
+// With --bus-lines or --tram-lines, a transit network goes in at 05:00
+// (or at once, from a save) as a busy player would build it.
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { generateCity } from '@neon-transit/citygen';
 import { formatClock, TICKS_PER_HOUR, TICKS_PER_SECOND } from '@neon-transit/core';
 import type { SimOutput } from '@neon-transit/sim';
-import { buildRouteTable, decodeSave, Simulation } from '@neon-transit/sim';
+import { buildRouteTable, buildScenarioNetwork, decodeSave, Simulation } from '@neon-transit/sim';
 import { parseInteger, runMain, UserError, withUsage } from './common.ts';
 
 const USAGE =
-  'yarn bench:game [--seed N] [--population N] [--save FILE] [--at 8,17.5] [--minutes N] [--speed N]';
+  'yarn bench:game [--seed N] [--population N] [--save FILE] [--at 8,17.5] [--minutes N] [--speed N] [--bus-lines N] [--tram-lines N]';
+/** When a generated city gets its network: before the morning rush. */
+const NETWORK_HOUR = 5;
 /** The worker posts output once per display frame. */
 const FRAMES_PER_SECOND = 60;
 
 interface Window {
   readonly clock: string;
   readonly people: number;
+  /** Buses and trams drawn, at most. */
+  readonly vehicles: number;
   readonly stepMs: number;
   readonly outputMs: number;
   readonly sustainable: number;
@@ -46,6 +52,7 @@ function timeWindow(sim: Simulation, ticks: number, speed: number): Window {
   let outputMs = 0;
   let outputs = 0;
   let people = 0;
+  let vehicles = 0;
   let rebuildMs = 0;
   const frames: number[] = [];
   while (sim.tick < end) {
@@ -72,6 +79,7 @@ function timeWindow(sim: Simulation, ticks: number, speed: number): Window {
     outputMs += performance.now() - began;
     outputs++;
     people = Math.max(people, scratch.agentCount);
+    vehicles = Math.max(vehicles, scratch.busCount);
     frames.push(performance.now() - frameBegan);
   }
   const perStep = stepMs / Math.max(1, steps);
@@ -87,6 +95,7 @@ function timeWindow(sim: Simulation, ticks: number, speed: number): Window {
   return {
     clock,
     people,
+    vehicles,
     stepMs: perStep,
     outputMs: perOutput,
     sustainable,
@@ -108,6 +117,8 @@ runMain(async (args) => {
         at: { type: 'string', default: '8,17.5' },
         minutes: { type: 'string', default: '30' },
         speed: { type: 'string', default: '4' },
+        'bus-lines': { type: 'string', default: '0' },
+        'tram-lines': { type: 'string', default: '0' },
       },
     }),
   );
@@ -115,6 +126,8 @@ runMain(async (args) => {
   const population = parseInteger('population', values.population, 0, 100_000);
   const minutes = parseInteger('minutes', values.minutes, 1, 24 * 60);
   const speed = parseInteger('speed', values.speed, 1, 64);
+  const busLines = parseInteger('bus-lines', values['bus-lines'], 0, 50);
+  const tramLines = parseInteger('tram-lines', values['tram-lines'], 0, 20);
   const hours = values.at.split(',').map(Number);
   if (hours.some((h) => !Number.isFinite(h) || h < 0)) {
     throw new UserError(`--at ${values.at} must be game hours, like 8,17.5`);
@@ -136,6 +149,14 @@ runMain(async (args) => {
   const routeMs = performance.now() - began;
 
   const day = 24 * TICKS_PER_HOUR;
+  let network = '';
+  if (busLines > 0 || tramLines > 0) {
+    if (values.save === undefined) {
+      sim.runUntil(Math.round(NETWORK_HOUR * TICKS_PER_HOUR));
+    }
+    const made = buildScenarioNetwork(sim, { busLines, tramLines });
+    network = `, ${String(made.busLines)} bus and ${String(made.tramLines)} tram lines from ${formatClock(sim.tick)}`;
+  }
   const windows: Window[] = [];
   for (const hour of hours) {
     // From a save, an hour already behind it means the next day's.
@@ -150,11 +171,12 @@ runMain(async (args) => {
   }
 
   process.stdout.write(
-    `first output ${firstOutputMs.toFixed(0)} ms, route build ${routeMs.toFixed(0)} ms, frames at ${String(speed)}x\n`,
+    `first output ${firstOutputMs.toFixed(0)} ms, route build ${routeMs.toFixed(0)} ms, frames at ${String(speed)}x${network}\n`,
   );
   const header = [
     'clock',
     'drawn',
+    'vehicles',
     'step ms',
     'output ms',
     'max speed',
@@ -166,6 +188,7 @@ runMain(async (args) => {
   const rows = windows.map((w) => [
     w.clock,
     String(w.people),
+    String(w.vehicles),
     w.stepMs.toFixed(2),
     w.outputMs.toFixed(2),
     `${w.sustainable.toFixed(1)}x`,

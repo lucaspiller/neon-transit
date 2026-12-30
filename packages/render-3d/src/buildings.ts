@@ -21,7 +21,7 @@ export const TILE_DETAILS: readonly Detail[] = ['lowest'];
 
 /**
  * Every building whose footprint centre falls in one square of the city,
- * and what else the tile sources put there (parks).
+ * and what else the tile sources put there (parks, trees).
  */
 export interface BuildingTile {
   readonly ix: number;
@@ -43,7 +43,7 @@ export interface BuildingStats {
   readonly buildings: number;
   readonly triangles: number;
   readonly byArchetype: Readonly<Record<Archetype, number>>;
-  /** Per tile source, how many things it drew (parks). */
+  /** Per tile source, how many things it drew (parks, trees). */
   readonly extras: Readonly<Record<string, number>>;
 }
 

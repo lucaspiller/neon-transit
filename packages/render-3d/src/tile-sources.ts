@@ -4,9 +4,10 @@ import type { BuildBatch } from './pack.ts';
 import { parkSites } from './park-sites.ts';
 import type { ParkPlan } from './parks/index.ts';
 import { buildPark, planPark } from './parks/index.ts';
+import { treeSource } from './trees/source.ts';
 
 /**
- * What a building tile draws besides its buildings: parks now, trees later.
+ * What a building tile draws besides its buildings: parks, and trees outside them.
  * Each source says which of its things fall in a tile and adds them to the
  * tile's batch at a level of detail, so they ride everything a tile has: the
  * LOD workers, its box for culling and level choice, and its lights in the
@@ -26,7 +27,7 @@ export interface TileSource {
 
 /** Every source for a city's tiles, `size` metres a side and `cols` across. */
 export function tileSources(city: City, size: number, cols: number): TileSource[] {
-  return [parkSource(city, size, cols)];
+  return [parkSource(city, size, cols), treeSource(city, size, cols)];
 }
 
 /** Which tile a point is in. */

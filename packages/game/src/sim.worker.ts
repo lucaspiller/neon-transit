@@ -108,7 +108,6 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       scratch = undefined;
       speed = 0;
       owed = 0;
-      postOutput();
       return { city: save.city, tick: sim.tick };
     }
     case 'generate': {
@@ -140,7 +139,6 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       scratch = undefined;
       speed = 0;
       owed = 0;
-      postOutput();
       return { tick: sim.tick };
     }
     case 'advanceTo': {
@@ -187,6 +185,12 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
     case 'citizen':
       try {
         post({ type: 'result', id: message.id, value: call(message) });
+        // The first output of a new simulation comes after its city, so the
+        // page builds the city while it is made: on a busy save it builds
+        // every walker's way to their door, which takes a good part of a second.
+        if (message.type === 'load' || message.type === 'populate') {
+          postOutput();
+        }
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
         post({ type: 'failed', id: message.id, message: text });

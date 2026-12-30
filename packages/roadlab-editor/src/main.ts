@@ -52,7 +52,7 @@ import { railDirections } from '@neon-transit/roadlab/rail.ts';
 import { RoadMeshes } from '@neon-transit/roadlab/roads3d.ts';
 import { GroundMesh } from '@neon-transit/roadlab/terrain3d.ts';
 import { Scene3D } from './scene3d.ts';
-import { boxOf, ChunkedRoads, meets, roadCoats } from './chunks.ts';
+import { boxOf, changedAreas, ChunkedRoads, meets, roadCoats } from './chunks.ts';
 import type { Box } from './chunks.ts';
 import { cityRequest, loadCity } from './city.ts';
 import { groundAt, hills } from '@neon-transit/roadlab/terrain.ts';
@@ -234,6 +234,8 @@ function paintGraph(): void {
 
 // What the drag meshes and the ground were last built for.
 let built: { graph: Network; layout: Layout; around: Set<string> | undefined } | undefined;
+// The road chunks the ground was last earthworked to, by signature (see ChunkedRoads.areas).
+let groundAreas: ReadonlyMap<string, Box> | undefined;
 
 // What moving a node can reshape: the node, its roads, the junctions or bends at their far ends,
 // and the other roads there, whose visible stretch those ends trim.
@@ -279,6 +281,8 @@ function paintRoads(): void {
     built = { graph: visibleGraph, layout: visible, around };
     // The ground is earthworked to the roads: slow on a big map, so not on every drag frame.
     if (around === undefined) {
+      // Only round the road chunks that changed since it was last built.
+      const was = visible === result ? groundAreas : undefined;
       earth.build(
         visibleGraph.terrain,
         levels(visible).map((level) =>
@@ -287,7 +291,9 @@ function paintRoads(): void {
         [...visible.streets, ...visible.junctions, ...visible.bends, ...visible.transitions].map(
           ({ pavement }) => pavement,
         ),
+        was === undefined ? undefined : changedAreas(was, base.areas),
       );
+      groundAreas = visible === result ? base.areas : undefined;
       scene.grid = visibleGraph.terrain === undefined;
     }
     roads.build(around === undefined ? [] : roadCoats(visibleGraph, visible, around));

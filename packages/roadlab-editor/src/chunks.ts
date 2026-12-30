@@ -286,13 +286,43 @@ function signature(g: Network, l: Layout, chunk: Chunk, only: (key: string) => b
   return hash.value;
 }
 
+// Where two builds' chunks differ (see ChunkedRoads.areas): a box for each cell with a chunk
+// built or gone, round both.
+export function changedAreas(was: ReadonlyMap<string, Box>, now: ReadonlyMap<string, Box>): Box[] {
+  const cells = new Map<string, Box>();
+  const add = (key: string, box: Box): void => {
+    const cell = key.slice(0, key.indexOf('|'));
+    const other = cells.get(cell);
+    cells.set(
+      cell,
+      other === undefined
+        ? box
+        : {
+            minX: Math.min(other.minX, box.minX),
+            maxX: Math.max(other.maxX, box.maxX),
+            minY: Math.min(other.minY, box.minY),
+            maxY: Math.max(other.maxY, box.maxY),
+          },
+    );
+  };
+  for (const [key, box] of now) if (!was.has(key)) add(key, box);
+  for (const [key, box] of was) if (!now.has(key)) add(key, box);
+  return [...cells.values()];
+}
+
 // The road meshes of a network, chunk by chunk. A rebuild keeps every chunk whose signature is
 // the same as before, so an edit costs the chunks it touches, not the whole map.
 export class ChunkedRoads {
   readonly group = new THREE.Group();
   private built = new Map<string, RoadMeshes>();
+  private bounds = new Map<string, Box>();
   private dim = 0;
   private last: { g: Network; l: Layout; only: unknown } | undefined;
+
+  // The box of each chunk built, by its signature: two builds' differ where they differ.
+  get areas(): ReadonlyMap<string, Box> {
+    return this.bounds;
+  }
 
   set fade(amount: number) {
     this.dim = amount;
@@ -304,6 +334,7 @@ export class ChunkedRoads {
     if (this.last?.g === g && this.last.l === l && this.last.only === token) return;
     this.last = { g, l, only: token };
     const next = new Map<string, RoadMeshes>();
+    this.bounds = new Map();
     for (const [cell, chunk] of chunksFor(l)) {
       const key = `${cell}|${g.terrain === undefined ? 'flat' : 'hills'}|${signature(g, l, chunk, only)}`;
       let meshes = this.built.get(key);
@@ -313,6 +344,7 @@ export class ChunkedRoads {
         meshes.fade = this.dim;
       }
       next.set(key, meshes);
+      this.bounds.set(key, chunk.bounds);
     }
     for (const [key, meshes] of this.built) {
       if (!next.has(key)) meshes.build([]);

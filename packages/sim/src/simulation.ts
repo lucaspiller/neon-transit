@@ -516,7 +516,9 @@ export class Simulation {
       const phase = ctz.phase[c];
       if (phase === Phase.drive) {
         const e = ctz.edge[c] ?? -1;
-        if (e >= 0) {
+        // A car still at the kerb joins the street's load as it pulls out (see kerbStep).
+        const atKerb = (ctz.park[c] ?? 0) >= 1 && (ctz.goal[c] ?? 0) === 0;
+        if (e >= 0 && !atKerb) {
           this.load[e] = (this.load[e] ?? 0) + 1;
         }
       } else if (phase !== Phase.walk && phase !== Phase.ride) {
@@ -1970,6 +1972,9 @@ export class Simulation {
       const kerb = (ctz.goal[c] ?? 0) === 0 && (ctz.park[c] ?? 0) >= 1;
       this.parking.set(space, kerb ? Space.parked : Space.empty);
     }
+    // Still pulling out of a driveway (see driveStep): it won't finish now, so the next car may come.
+    const park = Math.min(ctz.park[c] ?? 0, 1);
+    this.leaveDriveway(c, ctz.edge[c] ?? 0, (ctz.along[c] ?? 0) - PULL_OUT_LENGTH * (1 - park));
     ctz.space[c] = 0;
     ctz.goal[c] = 0;
     ctz.park[c] = 0;

@@ -291,9 +291,13 @@ export class CityView {
     this.current?.transit.setDepotGhost(ghost);
   }
 
-  /** The front person panel's marks: a pin over them, a beam over where they're going and a place picked. */
+  /** The front person panel's marks: them (or their bus or tram) in neon under a beam, a beam over where they're going and a place picked. */
   setPersonMarks(state: PersonMarkState): void {
-    this.current?.marks.set(state, this.eye());
+    if (this.current !== undefined) {
+      this.current.agents.marked = state.citizen;
+      this.current.transit.marked = state.vehicle;
+      this.current.marks.set(state, this.eye());
+    }
   }
 
   setSelection(selection: TransitSelection): void {

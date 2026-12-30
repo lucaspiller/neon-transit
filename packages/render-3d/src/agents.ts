@@ -13,14 +13,16 @@ import type { City } from '@neon-transit/core';
 import { heightAt, WATER_SURFACE, StreetIndex } from '@neon-transit/core';
 import type { Node } from 'three/webgpu';
 import {
+  Color,
   DynamicDrawUsage,
   Group,
   InstancedBufferAttribute,
   InstancedMesh,
+  Mesh,
   MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
 } from 'three/webgpu';
-import { attribute, float, fract, mix, step, uniform } from 'three/tsl';
+import { attribute, float, fract, mix, sin, step, time, uniform, vec3 } from 'three/tsl';
 import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
@@ -155,6 +157,16 @@ interface CarBatch {
  * any game speed. `root` is in city space (z up): add it under the city
  * scene's root.
  */
+/** The marked agent's neon, and how brightly it glows (pulsing, like a lit building). */
+const MARK_COLOUR = new Color(0x19e6ff);
+const MARK_GLOW = 1.6;
+
+/** The neon a marked car, walker, bus or tram glows, pulsing. */
+export function markGlow(): Node<'vec3'> {
+  const pulse = sin(time.mul(3)).mul(0.35).add(0.65);
+  return vec3(MARK_COLOUR.r, MARK_COLOUR.g, MARK_COLOUR.b).mul(pulse.mul(MARK_GLOW));
+}
+
 export class AgentLayer {
   readonly root = new Group();
   /** Every car's light splats, city space, drawn into the car light map (see carlight.ts). */
@@ -168,6 +180,10 @@ export class AgentLayer {
   /** 1 paints every car its detail level's colour (DETAIL_TINT), lit up. */
   private readonly tint = uniform(0);
   private readonly walkerMesh: InstancedMesh;
+  /** The marked walker, drawn on its own in neon. */
+  private readonly markedWalker: Mesh;
+  /** A citizen to draw in neon, walking or in their car; undefined for none. */
+  marked: number | undefined;
   /** Every car's blob shadow, by day; its own matrices, as cars are spread over many batches. */
   private readonly carShadows: InstancedMesh;
   /** Every walker's, sharing the walkers' matrices. */
@@ -247,6 +263,14 @@ export class AgentLayer {
     this.walkerMesh.frustumCulled = false;
     this.walkerMesh.name = 'walkers';
     this.root.add(this.walkerMesh);
+    const neon = new MeshBasicNodeMaterial();
+    neon.colorNode = markGlow();
+    this.owned.push(neon);
+    this.markedWalker = new Mesh(body, neon);
+    this.markedWalker.name = 'marked-walker';
+    this.markedWalker.visible = false;
+    this.markedWalker.frustumCulled = false;
+    this.root.add(this.markedWalker);
     carLights?.add(this.lights);
 
     const carBlob = blob(CAR_BODY_LENGTH, CAR_BODY_WIDTH, CAR_SHADOW_SPREAD, VEHICLE_SHADOW_LIFT);
@@ -298,7 +322,8 @@ export class AgentLayer {
     const meshes: InstancedMesh[] = [];
     const lamps: InstancedMesh[] = [];
     let shared: InstancedBufferAttribute | undefined;
-    const colors = new InstancedBufferAttribute(new Float32Array(this.perVariant * 3), 3);
+    // Paint, and w 1 for the marked car.
+    const colors = new InstancedBufferAttribute(new Float32Array(this.perVariant * 4), 4);
     const signals = new InstancedBufferAttribute(new Float32Array(this.perVariant * 3), 3);
     for (const [name, mesh] of build.parts) {
       if (mesh.vertexCount === 0) {
@@ -451,6 +476,7 @@ export class AgentLayer {
     const shadowRoom = this.carShadows.instanceMatrix.count;
     let shadows = 0;
     let walkers = 0;
+    this.markedWalker.visible = false;
     let dropped = 0;
     for (let k = 0; k < this.activeCount; k++) {
       const id = this.active[k] ?? 0;
@@ -481,6 +507,11 @@ export class AgentLayer {
           dropped++;
           continue;
         }
+        if (id === this.marked) {
+          this.markedWalker.position.set(x, y, z);
+          this.markedWalker.visible = true;
+          continue;
+        }
         writeMatrix(walkerArray, walkers, x, y, z, 1, 0);
         walkers++;
       }
@@ -505,7 +536,7 @@ export class AgentLayer {
         }
         if (n > 0) {
           upload(batch.matrices, n * 16);
-          upload(batch.colors, n * 3);
+          upload(batch.colors, n * 4);
           upload(batch.signals, n * 3);
         }
       });
@@ -564,9 +595,10 @@ export class AgentLayer {
     // Hash bits past the palette pick, for brightness and the blink phase.
     const shade = 0.85 + 0.3 * fract1(hash * 97.13);
     const colors = batch.colors.array;
-    colors[n * 3] = paint[0] * shade;
-    colors[n * 3 + 1] = paint[1] * shade;
-    colors[n * 3 + 2] = paint[2] * shade;
+    colors[n * 4] = paint[0] * shade;
+    colors[n * 4 + 1] = paint[1] * shade;
+    colors[n * 4 + 2] = paint[2] * shade;
+    colors[n * 4 + 3] = id === this.marked ? 1 : 0;
     const given = this.signalOf[id] ?? 0;
     const parked = this.kindOf[id] === AgentKind.parkedCar;
     const stopped =
@@ -799,7 +831,10 @@ function carPaint(
   cars: Node<'vec3'> | undefined,
   tint: Node<'float'>,
 ): MeshStandardNodeMaterial {
-  const color = base.nodes.color.mul(attribute('carPaint', 'vec3'));
+  const paint = attribute('carPaint', 'vec4');
+  const marked = paint.w;
+  // The marked car is painted in the neon and glows it, like a lit building.
+  const color = mix(base.nodes.color.mul(paint.xyz), vec3(0.05, 0.4, 0.5), marked);
   const material = new MeshStandardNodeMaterial();
   material.colorNode = color;
   material.roughnessNode = base.nodes.roughness;
@@ -807,7 +842,7 @@ function carPaint(
   const emissive =
     cars === undefined ? base.nodes.emissive : carLit(base.nodes.emissive, color, cars);
   // The debug tint glows, so the levels read at night too.
-  material.emissiveNode = mix(emissive, attribute('carPaint', 'vec3').mul(0.6), tint);
+  material.emissiveNode = mix(emissive, paint.xyz.mul(0.6), tint).add(markGlow().mul(marked));
   return material;
 }
 

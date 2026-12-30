@@ -1048,7 +1048,7 @@ function lotCentre(lot: number): { x: number; y: number; z: number } | undefined
   return at === undefined ? undefined : { x: at[0], y: at[1], z: at[2] };
 }
 
-/** Each frame: the front person panel's pin, where they're going, and a place lit from it. */
+/** Each frame: the front person panel's person in neon under a beam (or the bus they're on, or the building they're in), where they're going, and a place lit from it. */
 function showPersonMarks(): void {
   if (mode !== 'city' || city3d === undefined) {
     return;
@@ -1062,7 +1062,10 @@ function showPersonMarks(): void {
   }
   const at = personPosition(id);
   city3d.setPersonMarks({
-    person: at === undefined ? undefined : [at.x, at.y, at.z],
+    citizen: id,
+    at: at === undefined ? undefined : [at.x, at.y, at.z],
+    vehicle: detail?.phase === Phase.ride ? detail.bus : undefined,
+    here: detail?.phase === Phase.at ? detail.lot : undefined,
     dest: detail !== undefined && detail.dest !== detail.lot ? detail.dest : undefined,
     place: placeLit?.person === id ? placeLit.lot : undefined,
   });

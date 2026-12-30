@@ -185,7 +185,6 @@ export class Traffic {
   private waited = new Float64Array(0);
   private flags = new Uint8Array(0);
   private dest = new Int32Array(0);
-  debugOff = [0, 0, 0, 0];
   /** VehicleSpec.after per slot, MAX_AHEAD each, and how many. */
   private afters = new Int32Array(0);
   private afterCount = new Uint8Array(0);
@@ -209,8 +208,6 @@ export class Traffic {
   outIndicator = new Int8Array(0);
   /** What held it back most this tick (Held), for stats and tests. */
   outHeld = new Uint8Array(0);
-  /** The slot of the vehicle it was held behind, -1 for none. */
-  outLeader = new Int32Array(0);
 
   /** Per lane key: where its entries start (CSR), front first. */
   private laneStart: Int32Array;
@@ -586,8 +583,7 @@ export class Traffic {
     let allowed = fixed || rank < 0 || (mask & (1 << leaveRank)) !== 0;
     // In the wrong lane with no room left to move over (or stuck waiting to for long
     // enough): any turn this lane allows, finding a new way on from there.
-    let offWhy = 0;
-    const tooLate = (globalThis as { NOLATE?: boolean }).NOLATE !== true && along + LANE_CHANGE_MIN > gate + 1;
+    const tooLate = along + LANE_CHANGE_MIN > gate + 1;
     if (
       !allowed &&
       next >= 0 &&
@@ -602,7 +598,6 @@ export class Traffic {
         this.nextMask[s] = ALL;
         this.afterCount[s] = 0;
         allowed = true;
-        offWhy = tooLate ? 1 : 2;
       } else if ((this.waited[s] ?? 0) >= 2 * WRONG_LANE_WAIT) {
         // A lane that leads nowhere (it should never be): squeeze into the nearest that does.
         allowed = true;
@@ -616,7 +611,6 @@ export class Traffic {
     const nearJunction = next >= 0 && allowed && dist <= look;
     if (
       nearJunction &&
-      (globalThis as { NODETOUR?: boolean }).NODETOUR !== true &&
       (flags & 1) !== 0 &&
       rank >= 0 &&
       v < STOPPED_SPEED &&
@@ -630,7 +624,6 @@ export class Traffic {
         this.next[s] = other;
         this.nextMask[s] = ALL;
         this.afterCount[s] = 0;
-        offWhy = 3;
       }
     }
     if (nearJunction) {
@@ -650,8 +643,6 @@ export class Traffic {
     let acc = freeAcc(v, v0, style);
     let limit = Infinity;
     let limitSpeed = Infinity;
-    let leader = -1;
-    let blocker = -1;
     let firstOnEdge = true;
     const follow = (e: number, start: number): void => {
       if (e <= start) {
@@ -665,7 +656,6 @@ export class Traffic {
       if (tail - front - MIN_SPACING < limit) {
         limit = tail - front - MIN_SPACING;
         limitSpeed = vl;
-        leader = l;
       }
       if (this.entryGhost[e - 1] === 0) {
         firstOnEdge = false;
@@ -713,7 +703,6 @@ export class Traffic {
             if (tail - front - MIN_SPACING < limit) {
               limit = tail - front - MIN_SPACING;
               limitSpeed = this.speed[l] ?? 0;
-              leader = l;
             }
           }
         }
@@ -749,10 +738,6 @@ export class Traffic {
         } else if (!room && canStop) {
           stopAt = gate;
           why = Held.noRoom;
-          if (enter >= 0) {
-            const key = lanes.key(next, enter);
-            blocker = this.isTouched(key) ? (this.entrySlot[this.endOf(key) - 1] ?? -1) : -1;
-          }
         } else {
           go = true;
           if (enter >= 0) {
@@ -772,7 +757,6 @@ export class Traffic {
                 if (tail - front - MIN_SPACING < limit) {
                   limit = tail - front - MIN_SPACING;
                   limitSpeed = vl;
-                  leader = l;
                 }
               }
             }
@@ -804,7 +788,6 @@ export class Traffic {
       if (stopAt < limit) {
         limit = Math.max(stopAt, along);
         limitSpeed = 0;
-        leader = -1;
       }
     }
 
@@ -886,12 +869,6 @@ export class Traffic {
       x1 = Math.max(along, gate);
       v1 = Math.min(v1, v);
     }
-    if ((globalThis as { TRACE?: number }).TRACE === this.owner[s]) {
-      console.log('TRACE', { d, along, v, v0, gate, dist, next, rank, to, leaveRank, allowed, mask, nearJunction, enter, conn, acc, limit, stopAt, why, x1, v1, edge, go, firstOnEdge, waited: this.waited[s], want });
-    }
-    if (edge !== d) {
-      this.debugOff[offWhy] = (this.debugOff[offWhy] ?? 0) + 1;
-    }
     this.outEdge[s] = edge;
     this.outAlong[s] = x1;
     this.outSpeed[s] = v1;
@@ -913,7 +890,6 @@ export class Traffic {
       indicator = lanes.turnKind(d, next);
     }
     this.outIndicator[s] = indicator;
-    this.outLeader[s] = why === Held.noRoom && stopAt <= limit + MIN_SPACING ? blocker : leader;
     this.outHeld[s] = stopAt < Infinity && stopAt <= limit + MIN_SPACING ? why : limit < Infinity ? Held.following : Held.free;
   }
 
@@ -930,9 +906,6 @@ export class Traffic {
    * known (`depth` into the streets after `next`; -1 for none known).
    */
   private roomFor(s: number, n: number, enter: number, depth = 0): boolean {
-    if ((globalThis as { NOROOM?: boolean }).NOROOM === true) {
-      return true;
-    }
     if (enter < 0) {
       return true;
     }
@@ -1434,7 +1407,6 @@ export class Traffic {
     this.outAccel = grow(this.outAccel, (n) => new Float64Array(n));
     this.outIndicator = grow(this.outIndicator, (n) => new Int8Array(n));
     this.outHeld = grow(this.outHeld, (n) => new Uint8Array(n));
-    this.outLeader = grow(this.outLeader, (n) => new Int32Array(n));
     this.capacity = size;
   }
 }

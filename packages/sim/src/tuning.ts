@@ -435,7 +435,19 @@ export const PARKING_JUNCTION_CLEAR = 20;
 export const CAR_WALK = 150;
 /** On the way: a driver takes a free space this near the destination, metres in a straight line; on the last street, any within CAR_WALK. */
 export const PARK_NEAR = 60;
-/** Seconds to pull in to the kerb from the lane, or out from it. */
+/** Seconds to turn off the street into a driveway (the last resort: see CitizenFlag.anyKerb). */
 export const PULL_SECONDS = 2.5;
+/** Metres a car rolls on pulling out from the kerb into the lane: it moves over only as it goes. */
+export const PULL_OUT_LENGTH = 9;
+/** Metres past its space a car parking stops to back in from: level with the car in front. */
+export const PARK_PAST = 6;
+/** Seconds to back into a space. */
+export const REVERSE_SECONDS = 6;
+/** Seconds a driver sits in the car, lights on, after getting in and before getting out. */
+export const SIT_SECONDS = 2;
+/** Seconds a car stopped by its space waits for the lane behind to clear to back in, before trying further on. */
+export const PARK_WAIT = 8;
+/** Metres from the destination a driver looks for a free space anywhere when none is left by it. */
+export const PARK_SEARCH = 600;
 /** Metres of a car's walk counted against a parked car that faces away from the way it's going. */
 export const FACING_AWAY = 40;

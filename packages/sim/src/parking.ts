@@ -22,6 +22,10 @@ export const Space = {
 
 /** Metres from a car's middle to where its driver gets in, past the kerb side of the car. */
 const DOOR_SIDE = 1.6;
+/** Metres into a lane, from either end, a driveway is at least. */
+const DRIVEWAY_END = 3;
+/** Metres a side of the cells spaces are found by. */
+const CELL = 50;
 
 export class Parking {
   readonly count: number;
@@ -44,13 +48,35 @@ export class Parking {
   /** Per street edge (both kerbs): spaces, and spaces not empty. */
   readonly spacesOn: Int32Array;
   readonly takenOn: Int32Array;
+  /** Spaces by their door's cell (CSR over cells, row by row), for near(). */
+  private readonly cellStart: Int32Array;
+  private readonly cellSpaces: Int32Array;
+  private readonly minX: number;
+  private readonly minY: number;
+  private readonly cols: number;
+  private readonly rows: number;
 
-  constructor(lanes: StreetLanes) {
+  /** Per directed edge, CSR: lots' driveways off it, metres into its lane, in order; nobody parks across one. */
+  readonly drivewayStart: Int32Array;
+  readonly driveway: Float64Array;
+
+  /** `driveways`: per directed edge, metres into its lane the lots along it want a driveway at. */
+  constructor(lanes: StreetLanes, driveways: readonly (readonly number[])[]) {
     const m = lanes.edgeCount;
     this.start = new Int32Array(2 * m + 1);
+    this.drivewayStart = new Int32Array(2 * m + 1);
     const edge: number[] = [];
     const along: number[] = [];
+    const gaps: number[] = [];
     for (let d = 0; d < 2 * m; d++) {
+      const want = [...(driveways[d] ?? [])].sort((a, b) => a - b);
+      const length = lanes.laneLength(d);
+      const mine: number[] = [];
+      const add = (a: number): void => {
+        if (mine.at(-1) !== a) {
+          mine.push(a);
+        }
+      };
       if ((lanes.parkingRight[d >> 1] ?? 0) > 0 && lanes.lanes(d) > 0) {
         // Lane metres level with PARKING_JUNCTION_CLEAR from each end's node, a car's half in from there.
         const first = PARKING_JUNCTION_CLEAR - (lanes.laneFromNode[d] ?? 0) + KERB_PER_CAR / 2;
@@ -59,13 +85,35 @@ export class Parking {
           (PARKING_JUNCTION_CLEAR - (lanes.laneFromNode[d ^ 1] ?? 0)) -
           KERB_PER_CAR / 2;
         const from = Math.max(first, KERB_PER_CAR / 2);
+        let k = 0;
         for (let a = from; a <= last; a += KERB_PER_CAR) {
+          // Driveways short of this space: where they are; one across it: the space is its gap instead.
+          while (k < want.length && (want[k] ?? 0) < a - KERB_PER_CAR / 2) {
+            add(Math.min(Math.max(want[k++] ?? 0, DRIVEWAY_END), length - DRIVEWAY_END));
+          }
+          if (k < want.length && (want[k] ?? 0) < a + KERB_PER_CAR / 2) {
+            add(a);
+            while (k < want.length && (want[k] ?? 0) < a + KERB_PER_CAR / 2) {
+              k++;
+            }
+            continue;
+          }
           edge.push(d);
           along.push(a);
         }
+        while (k < want.length) {
+          add(Math.min(Math.max(want[k++] ?? 0, DRIVEWAY_END), length - DRIVEWAY_END));
+        }
+      } else {
+        for (const w of want) {
+          add(Math.min(Math.max(w, DRIVEWAY_END), length - DRIVEWAY_END));
+        }
       }
       this.start[d + 1] = edge.length;
+      gaps.push(...mine);
+      this.drivewayStart[d + 1] = gaps.length;
     }
+    this.driveway = Float64Array.from(gaps);
     const n = edge.length;
     this.count = n;
     this.edge = Int32Array.from(edge);
@@ -94,6 +142,83 @@ export class Parking {
       this.doorY[i] = door.y;
       this.spacesOn[d >> 1] = (this.spacesOn[d >> 1] ?? 0) + 1;
     }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < n; i++) {
+      minX = Math.min(minX, this.doorX[i] ?? 0);
+      minY = Math.min(minY, this.doorY[i] ?? 0);
+      maxX = Math.max(maxX, this.doorX[i] ?? 0);
+      maxY = Math.max(maxY, this.doorY[i] ?? 0);
+    }
+    this.minX = n > 0 ? minX : 0;
+    this.minY = n > 0 ? minY : 0;
+    this.cols = n > 0 ? Math.floor((maxX - minX) / CELL) + 1 : 1;
+    this.rows = n > 0 ? Math.floor((maxY - minY) / CELL) + 1 : 1;
+    const cellOf = Int32Array.from({ length: n }, (_, i) =>
+      this.cellAt(this.doorX[i] ?? 0, this.doorY[i] ?? 0),
+    );
+    this.cellStart = new Int32Array(this.cols * this.rows + 1);
+    for (const cell of cellOf) {
+      this.cellStart[cell + 1] = (this.cellStart[cell + 1] ?? 0) + 1;
+    }
+    for (let k = 0; k < this.cols * this.rows; k++) {
+      this.cellStart[k + 1] = (this.cellStart[k + 1] ?? 0) + (this.cellStart[k] ?? 0);
+    }
+    const fill = this.cellStart.slice(0, -1);
+    this.cellSpaces = new Int32Array(n);
+    cellOf.forEach((cell, i) => {
+      const k = fill[cell] ?? 0;
+      fill[cell] = k + 1;
+      this.cellSpaces[k] = i;
+    });
+  }
+
+  private cellAt(x: number, y: number): number {
+    const cx = Math.min(Math.max(Math.floor((x - this.minX) / CELL), 0), this.cols - 1);
+    const cy = Math.min(Math.max(Math.floor((y - this.minY) / CELL), 0), this.rows - 1);
+    return cy * this.cols + cx;
+  }
+
+  /** Calls `visit` with each space whose door is within about `r` metres of (x, y) (whole cells: check the distance), in a fixed order. */
+  near(x: number, y: number, r: number, visit: (i: number) => void): void {
+    const x0 = Math.max(Math.floor((x - r - this.minX) / CELL), 0);
+    const x1 = Math.min(Math.floor((x + r - this.minX) / CELL), this.cols - 1);
+    const y0 = Math.max(Math.floor((y - r - this.minY) / CELL), 0);
+    const y1 = Math.min(Math.floor((y + r - this.minY) / CELL), this.rows - 1);
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const cell = cy * this.cols + cx;
+        for (let k = this.cellStart[cell] ?? 0; k < (this.cellStart[cell + 1] ?? 0); k++) {
+          visit(this.cellSpaces[k] ?? 0);
+        }
+      }
+    }
+  }
+
+  /** The driveway (index) off d nearest `along` metres into its lane, -1 for none. */
+  drivewayNear(d: number, along: number): number {
+    let best = -1;
+    for (let i = this.drivewayStart[d] ?? 0; i < (this.drivewayStart[d + 1] ?? 0); i++) {
+      if (
+        best < 0 ||
+        Math.abs((this.driveway[i] ?? 0) - along) < Math.abs((this.driveway[best] ?? 0) - along)
+      ) {
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /** The first driveway off d at least `along` metres into its lane, -1 for none. */
+  drivewayAhead(d: number, along: number): number {
+    for (let i = this.drivewayStart[d] ?? 0; i < (this.drivewayStart[d + 1] ?? 0); i++) {
+      if ((this.driveway[i] ?? 0) >= along) {
+        return this.driveway[i] ?? 0;
+      }
+    }
+    return -1;
   }
 
   /** Puts space i in `state`, keeping the counts. */

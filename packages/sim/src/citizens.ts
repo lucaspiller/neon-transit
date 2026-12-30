@@ -65,6 +65,10 @@ export const CitizenFlag = {
   toCar: 128,
   /** The door leg runs between the lot and a car in a kerb space (`space`), not a node. */
   byCar: 256,
+  /** Driving, nowhere free left to park: pulls off at the kerb of the next street, into a driveway, and the car is gone. */
+  anyKerb: 512,
+  /** Setting off in a car out of the lot's driveway (not a parking space): one car at a time at it, from getting in till out in the lane. */
+  driveway: 1024,
 } as const;
 
 /**
@@ -150,6 +154,11 @@ export const CITIZEN_FIELDS = {
   goal: Float32Array,
   /** Driving: how far over to the kerb they are, 0 in the lane to 1 pulled in. */
   park: Float32Array,
+  /**
+   * Driving, no space found by the destination: the directed edge with the
+   * nearest free one they drive to instead, plus one; 0 for none.
+   */
+  aim: Int32Array,
 } as const;
 
 type FieldName = keyof typeof CITIZEN_FIELDS;

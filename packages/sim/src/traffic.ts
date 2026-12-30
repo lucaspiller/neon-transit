@@ -632,6 +632,22 @@ export class Traffic {
     return true;
   }
 
+  /** After run(): whether nobody but slot `skip` takes up any of lane `rank` of d from `lo` to `hi` metres in. */
+  laneClear(d: number, rank: number, lo: number, hi: number, skip: number): boolean {
+    const key = this.lanes.key(d, rank);
+    if (!this.isTouched(key)) {
+      return true;
+    }
+    for (let k = this.laneStart[key] ?? 0; k < this.endOf(key); k++) {
+      const l = this.entrySlot[k] ?? 0;
+      const pos = this.entryPos[k] ?? 0;
+      if (l !== skip && pos + (this.front[l] ?? 0) > lo && pos - (this.back[l] ?? 0) < hi) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * After run(): whether a car standing at the kerb `along` metres into lane
    * `rank` of d, beside it, has room to pull out into it: clear of the car

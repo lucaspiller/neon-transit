@@ -7,7 +7,6 @@ import {
   BufferAttribute,
   BufferGeometry,
   DataTexture,
-  DataUtils,
   Group,
   HalfFloatType,
   LinearFilter,
@@ -19,8 +18,7 @@ import type { BuildingStats } from './buildings.ts';
 import type { Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
-import { buildLightMap } from './lightmap.ts';
-import { ROAD_BLOCK, ROAD_CHUNK } from './roads.ts';
+import { addPools, groundLightMap, halfFloats } from './lightmap.ts';
 import { RoadLayer } from './road-lod.ts';
 import { buildPartsInWorkers } from './parts.ts';
 import { BuildingLayer } from './building-layer.ts';
@@ -117,7 +115,12 @@ export async function createCityScene(
 ): Promise<CityScene> {
   const started = performance.now();
   // The ground, buildings and roads take longest: other threads build them.
-  const parts = await buildPartsInWorkers(city);
+  const building = buildPartsInWorkers(city);
+  // Meanwhile, what needs only the city: the lamps, and the light map's ground.
+  const lamps = placeLamps(city);
+  const lightMap = groundLightMap(city);
+  const half = halfFloats(lightMap);
+  const { parts, workers: built } = await building;
   // Filled in once the lamps and buildings are placed; materials read it from the start.
   const lightTexture = new DataTexture(null, 1, 1, RGBAFormat, HalfFloatType);
   lightTexture.magFilter = LinearFilter;
@@ -139,7 +142,8 @@ export async function createCityScene(
 
   // Ground and water.
   // Each layer's finer levels, built on demand near the camera.
-  const workers = new LodWorkers(city);
+  // The threads that built the parts build the finer levels too.
+  const workers = new LodWorkers(city, built);
   owned.push(workers);
   const terrain = new TerrainLayer(parts.terrain, lit, workers);
   root.add(terrain.root);
@@ -156,13 +160,7 @@ export async function createCityScene(
   add(waterMesh, 2);
 
   // Roads, a level of detail per block of chunks.
-  const roads = new RoadLayer(
-    parts.roads,
-    Math.ceil(city.size / ROAD_CHUNK),
-    ROAD_BLOCK,
-    lit,
-    workers,
-  );
+  const roads = new RoadLayer(parts.roads, lit, workers);
   root.add(roads.root);
   owned.push(roads);
   triangles += roads.triangles;
@@ -191,7 +189,6 @@ export async function createCityScene(
   }
 
   // Street lamps: each drawn at the level of detail for its distance.
-  const lamps = placeLamps(city);
   const lampLayer = new LampLayer(lamps, lit, (build, name) => {
     const packed = packMesh(build, name);
     return packed === undefined ? undefined : geometryOf(packed);
@@ -204,12 +201,8 @@ export async function createCityScene(
   // Light pools, baked into the light map.
   pools.push(...lampPools(lamps));
   const lightStarted = performance.now();
-  const map = buildLightMap(city, pools);
-  const half = new Uint16Array(map.data.length);
-  for (let i = 0; i < half.length; i++) {
-    half[i] = DataUtils.toHalfFloat(map.data[i] ?? 0);
-  }
-  lightTexture.image = { data: half, width: map.size, height: map.size };
+  addPools(city, lightMap, pools, half);
+  lightTexture.image = { data: half, width: lightMap.size, height: lightMap.size };
   lightTexture.needsUpdate = true;
   owned.push(lightTexture);
   const lightMapMs = Math.round(performance.now() - lightStarted);

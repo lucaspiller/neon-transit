@@ -178,3 +178,36 @@ export function checkEdits(start: Network, steps: number, seed: number, every = 
   }
   return done;
 }
+
+/**
+ * Lays out the graph after each of `steps` random edits both quietly and with its problems, and
+ * checks the two layouts match. Returns how many edits it checked.
+ */
+export function checkQuiet(start: Network, steps: number, seed: number): number {
+  const rand = random(seed);
+  let graph = start;
+  let done = 0;
+  for (let attempt = 0; done < steps && attempt < steps * 4; attempt++) {
+    if (attempt > 0) {
+      try {
+        graph = randomEdit(graph, rand);
+      } catch {
+        continue;
+      }
+    }
+    const full = laidOut(graph);
+    let quiet: Outcome;
+    try {
+      quiet = { layout: layout(graph, { quiet: true }), problems: [] };
+    } catch (error) {
+      quiet = { error: (error as Error).message };
+    }
+    done++;
+    const fullLayout = 'layout' in full ? full.layout : full;
+    const quietLayout = 'layout' in quiet ? quiet.layout : quiet;
+    if (!same(quietLayout, fullLayout)) {
+      expect(quietLayout, `edit ${String(done - 1)} of seed ${String(seed)}`).toEqual(fullLayout);
+    }
+  }
+  return done;
+}

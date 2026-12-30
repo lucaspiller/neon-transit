@@ -9,13 +9,16 @@ export interface Calls {
   /** Replaces the simulation with the save's; it starts paused. */
   load: { args: { text: string }; result: { city: City; tick: number } };
   /**
-   * Generates the seed's city (or builds the named test map, with
-   * `population` people) and starts a fresh simulation on it, paused.
+   * Generates the seed's city (or builds the named test map) for `populate`.
+   * Its own call so the page can start drawing the city while the
+   * simulation is built.
    */
   generate: {
-    args: { seed: number; map?: string | undefined; population?: number | undefined };
-    result: { city: City; tick: number; generateMs: number };
+    args: { seed: number; map?: string | undefined };
+    result: { city: City; generateMs: number };
   };
+  /** Starts a fresh simulation, paused, on the city `generate` made, with `population` people. */
+  populate: { args: { population?: number | undefined }; result: { tick: number } };
   /** Steps synchronously up to a tick (never backwards); posts output first. */
   advanceTo: { args: { tick: number }; result: number };
   /** The current state as save file text. */

@@ -1,5 +1,6 @@
 import { TICKS_PER_SECOND } from '@neon-transit/core';
-import type { SimOutput } from '@neon-transit/sim';
+import type { City } from '@neon-transit/core';
+import type { SimOutput, TestMapName } from '@neon-transit/sim';
 import { generateCity } from '@neon-transit/citygen';
 import {
   decodeSave,
@@ -21,6 +22,8 @@ const INTERVAL_MS = 1000 / 60;
 const MAX_CATCH_UP_SECONDS = 0.25;
 
 let sim: Simulation | undefined;
+/** The city `generate` made, waiting for `populate`. */
+let generated: { city: City; map: TestMapName | undefined } | undefined;
 let speed = 0;
 let owed = 0;
 let last = performance.now();
@@ -114,7 +117,15 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
         throw new Error(`map=${map} must be one of ${Object.keys(TEST_MAPS).join(', ')}`);
       }
       const city = map === undefined ? generateCity(message.seed) : TEST_MAPS[map]();
-      const generateMs = performance.now() - started;
+      generated = { city, map };
+      return { city, generateMs: performance.now() - started };
+    }
+    case 'populate': {
+      if (generated === undefined) {
+        throw new Error('populate needs a generated city first');
+      }
+      const { city, map } = generated;
+      generated = undefined;
       sim = new Simulation(
         city,
         undefined,
@@ -126,7 +137,7 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       speed = 0;
       owed = 0;
       postOutput();
-      return { city, tick: sim.tick, generateMs };
+      return { tick: sim.tick };
     }
     case 'advanceTo': {
       const simulation = current();
@@ -164,6 +175,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
       return;
     case 'load':
     case 'generate':
+    case 'populate':
     case 'advanceTo':
     case 'save':
     case 'hash':

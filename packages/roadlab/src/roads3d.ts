@@ -195,22 +195,6 @@ const stepAt = (zone: Zone, points: readonly Point[]): number => {
 const orient = (a: Point, b: Point, c: Point): number =>
   (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 
-// Whether d lies inside the circle through a, b and c, taken counter-clockwise. Points on the
-// circle are outside, so four corners of a rectangle never flip back and forth.
-function inCircle(a: Point, b: Point, c: Point, d: Point): boolean {
-  const [ax, ay, bx, by, cx, cy] = [
-    a.x - d.x,
-    a.y - d.y,
-    b.x - d.x,
-    b.y - d.y,
-    c.x - d.x,
-    c.y - d.y,
-  ];
-  const [aa, bb, cc] = [ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy];
-  const det = aa * (bx * cy - cx * by) - bb * (ax * cy - cx * ay) + cc * (ax * by - bx * ay);
-  return det > 1e-9 * (aa + bb + cc) * (aa + bb + cc);
-}
-
 // Most triangles one polygon's roof may refine to, so a bad input can't take the page down.
 const maxTriangles = 2_000_000;
 
@@ -221,13 +205,16 @@ const maxTriangles = 2_000_000;
 // is halved on both sides, so no crack opens, and flipped again. Outline edges never flip and are
 // halved at the same points as the walls along them.
 function refine(points: Point[], faces: readonly number[][], zone: Zone): number[] {
+  // Plain numbers rather than objects and tuples: this runs for every triangle of every road.
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
   const corners: number[] = []; // Three per triangle, counter-clockwise.
   const twin: number[] = []; // The half-edge across each edge, -1 on the outline.
   const done: number[] = []; // Per triangle, 1 once its edges are short enough.
-  const at = (i: number): Point => points[i] ?? { x: 0, y: 0 };
   const corner = (e: number): number => corners[e] ?? 0;
-  const next = (e: number): number => e - (e % 3) + (((e % 3) + 1) % 3);
-  const prev = (e: number): number => e - (e % 3) + (((e % 3) + 2) % 3);
+  const twinOf = (e: number): number => twin[e] ?? -1;
+  const next = (e: number): number => (e % 3 === 2 ? e - 2 : e + 1);
+  const prev = (e: number): number => (e % 3 === 0 ? e + 2 : e - 1);
   const link = (e: number, f: number): void => {
     twin[e] = f;
     if (f >= 0) twin[f] = e;
@@ -238,11 +225,34 @@ function refine(points: Point[], faces: readonly number[][], zone: Zone): number
     corners[t + 2] = c;
     done[t / 3] = 0;
   };
+  // Orientation of corners i, j and k, as orient gives it.
+  const turn = (i: number, j: number, k: number): number => {
+    const ax = xs[i] ?? 0;
+    const ay = ys[i] ?? 0;
+    return ((xs[j] ?? 0) - ax) * ((ys[k] ?? 0) - ay) - ((ys[j] ?? 0) - ay) * ((xs[k] ?? 0) - ax);
+  };
+  // Whether corner d lies inside the circle through corners a, b and c, taken counter-clockwise.
+  // Points on the circle are outside, so four corners of a rectangle never flip back and forth.
+  const circles = (a: number, b: number, c: number, d: number): boolean => {
+    const dx = xs[d] ?? 0;
+    const dy = ys[d] ?? 0;
+    const ax = (xs[a] ?? 0) - dx;
+    const ay = (ys[a] ?? 0) - dy;
+    const bx = (xs[b] ?? 0) - dx;
+    const by = (ys[b] ?? 0) - dy;
+    const cx = (xs[c] ?? 0) - dx;
+    const cy = (ys[c] ?? 0) - dy;
+    const aa = ax * ax + ay * ay;
+    const bb = bx * bx + by * by;
+    const cc = cx * cx + cy * cy;
+    const det = aa * (bx * cy - cx * by) - bb * (ax * cy - cx * ay) + cc * (ax * by - bx * ay);
+    return det > 1e-9 * (aa + bb + cc) * (aa + bb + cc);
+  };
   const n = points.length;
   const open = new Map<number, number>();
   for (const [a = 0, b = 0, c = 0] of faces) {
     const t = corners.length;
-    if (orient(at(a), at(b), at(c)) < 0) set(t, a, c, b);
+    if (turn(a, b, c) < 0) set(t, a, c, b);
     else set(t, a, b, c);
     for (let e = t; e < t + 3; e++) {
       const from = corner(e);
@@ -262,17 +272,21 @@ function refine(points: Point[], faces: readonly number[][], zone: Zone): number
   const legalise = (): void => {
     while (stack.length > 0 && flips < maxTriangles) {
       const e = stack.pop() ?? 0;
-      const f = twin[e] ?? -1;
+      const f = twinOf(e);
       if (f < 0) continue;
-      const [a, b, c, d] = [corner(e), corner(next(e)), corner(prev(e)), corner(prev(f))];
-      const [pa, pb, pc, pd] = [at(a), at(b), at(c), at(d)];
-      if (!inCircle(pa, pb, pc, pd) || orient(pa, pd, pc) <= 0 || orient(pd, pb, pc) <= 0) {
-        continue;
-      }
+      const ne = next(e);
+      const pe = prev(e);
+      const a = corner(e);
+      const b = corner(ne);
+      const c = corner(pe);
+      const d = corner(prev(f));
+      if (!circles(a, b, c, d) || turn(a, d, c) <= 0 || turn(d, b, c) <= 0) continue;
       // Triangles abc and bad become dca and cdb.
       flips++;
-      const [x1, x2] = [twin[next(e)] ?? -1, twin[prev(e)] ?? -1];
-      const [y1, y2] = [twin[next(f)] ?? -1, twin[prev(f)] ?? -1];
+      const x1 = twinOf(ne);
+      const x2 = twinOf(pe);
+      const y1 = twinOf(next(f));
+      const y2 = twinOf(prev(f));
       const t = e - (e % 3);
       const u = f - (f % 3);
       set(t, d, c, a);
@@ -287,12 +301,18 @@ function refine(points: Point[], faces: readonly number[][], zone: Zone): number
   };
   // Halves edge e, and the triangle across it too.
   const halve = (e: number): void => {
-    const f = twin[e] ?? -1;
+    const f = twinOf(e);
     const t = e - (e % 3);
-    const [a, b, c] = [corner(e), corner(next(e)), corner(prev(e))];
-    const [x1, x2] = [twin[next(e)] ?? -1, twin[prev(e)] ?? -1];
+    const a = corner(e);
+    const b = corner(next(e));
+    const c = corner(prev(e));
+    const x1 = twinOf(next(e));
+    const x2 = twinOf(prev(e));
     const m = points.length;
-    points.push({ x: (at(a).x + at(b).x) / 2, y: (at(a).y + at(b).y) / 2 });
+    const mid = { x: ((xs[a] ?? 0) + (xs[b] ?? 0)) / 2, y: ((ys[a] ?? 0) + (ys[b] ?? 0)) / 2 };
+    points.push(mid);
+    xs.push(mid.x);
+    ys.push(mid.y);
     // Triangle abc becomes amc and mbc.
     const s = corners.length;
     set(t, a, m, c);
@@ -308,7 +328,8 @@ function refine(points: Point[], faces: readonly number[][], zone: Zone): number
       // Triangle bad becomes bmd and mad.
       const u = f - (f % 3);
       const d = corner(prev(f));
-      const [y1, y2] = [twin[next(f)] ?? -1, twin[prev(f)] ?? -1];
+      const y1 = twinOf(next(f));
+      const y2 = twinOf(prev(f));
       const w = corners.length;
       set(u, b, m, d);
       set(w, m, a, d);
@@ -324,33 +345,43 @@ function refine(points: Point[], faces: readonly number[][], zone: Zone): number
   };
   for (let e = 0; e < corners.length; e++) stack.push(e);
   legalise();
+  // Whether edge i of triangle t, `length` long, is longer than its step.
+  const over = (t: number, i: number, length: number): boolean => {
+    const a = corner(t + i);
+    const b = corner(t + (i === 2 ? 0 : i + 1));
+    const ax = xs[a] ?? 0;
+    const ay = ys[a] ?? 0;
+    const bx = xs[b] ?? 0;
+    const by = ys[b] ?? 0;
+    return (
+      length > stepIn(zone, Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by))
+    );
+  };
   // The longest edge of triangle t that is longer than its step, or -1.
   const tooLong = (t: number): number => {
-    const [p, q, r] = [at(corner(t)), at(corner(t + 1)), at(corner(t + 2))];
-    const lengths = [
-      Math.hypot(q.x - p.x, q.y - p.y),
-      Math.hypot(r.x - q.x, r.y - q.y),
-      Math.hypot(p.x - r.x, p.y - r.y),
-    ];
-    const longest = Math.max(...lengths);
+    const p = corner(t);
+    const q = corner(t + 1);
+    const r = corner(t + 2);
+    const px = xs[p] ?? 0;
+    const py = ys[p] ?? 0;
+    const qx = xs[q] ?? 0;
+    const qy = ys[q] ?? 0;
+    const rx = xs[r] ?? 0;
+    const ry = ys[r] ?? 0;
+    const l0 = Math.hypot(qx - px, qy - py);
+    const l1 = Math.hypot(rx - qx, ry - qy);
+    const l2 = Math.hypot(px - rx, py - ry);
+    const longest = Math.max(l0, l1, l2);
     // The triangle's step is the finest of its edges', so most triangles stop here.
-    const minX = Math.min(p.x, q.x, r.x);
-    const minY = Math.min(p.y, q.y, r.y);
-    if (longest <= stepIn(zone, minX, minY, Math.max(p.x, q.x, r.x), Math.max(p.y, q.y, r.y))) {
+    const minX = Math.min(px, qx, rx);
+    const minY = Math.min(py, qy, ry);
+    if (longest <= stepIn(zone, minX, minY, Math.max(px, qx, rx), Math.max(py, qy, ry))) {
       return -1;
     }
-    const order = [0, 1, 2].sort((i, j) => (lengths[j] ?? 0) - (lengths[i] ?? 0));
-    for (const i of order) {
-      const a = at(corner(t + i));
-      const b = at(corner(t + ((i + 1) % 3)));
-      const step = stepIn(
-        zone,
-        Math.min(a.x, b.x),
-        Math.min(a.y, b.y),
-        Math.max(a.x, b.x),
-        Math.max(a.y, b.y),
-      );
-      if ((lengths[i] ?? 0) > step) return t + i;
+    // Longest first, and of two the same length the earlier.
+    const lengths = [l0, l1, l2];
+    for (const i of [0, 1, 2].sort((i, j) => (lengths[j] ?? 0) - (lengths[i] ?? 0))) {
+      if (over(t, i, lengths[i] ?? 0)) return t + i;
     }
     return -1;
   };
@@ -370,14 +401,26 @@ function refine(points: Point[], faces: readonly number[][], zone: Zone): number
   return corners;
 }
 
+// Which parts of a slab to build. `least` leaves out walls lower than that everywhere along a
+// piece, Infinity leaving out every wall; `top: false` leaves out the top.
+export interface SlabParts {
+  least?: number;
+  top?: boolean;
+}
+
 // A slab of the region: shaded walls along every outline, then the top. Shades are grey
 // multipliers of the material colour, 1 on top. Clipper hands back outer rings and holes with
 // opposite windings, so the same edge rule points every wall outward. Inside `zone` the slab is
 // cut finer so its height can follow the level function.
-export function slab(region: PathsD, level: Level, zone?: Zone): Solid {
+export function slab(
+  region: PathsD,
+  level: Level,
+  zone?: Zone,
+  { least = 0, top = true }: SlabParts = {},
+): Solid {
   const positions: number[] = [];
   const shades: number[] = [];
-  for (const ring of region) {
+  for (const ring of least === Infinity ? [] : region) {
     for (const [i, p0] of ring.entries()) {
       const q0 = ring[(i + 1) % ring.length] ?? p0;
       const d = Math.hypot(q0.x - p0.x, q0.y - p0.y);
@@ -392,7 +435,7 @@ export function slab(region: PathsD, level: Level, zone?: Zone): Solid {
         const p = points[k - 1] ?? p0;
         const q = points[k] ?? q0;
         const [qb, qt] = level(q);
-        if (pt - pb >= 1e-3 || qt - qb >= 1e-3) {
+        if ((pt - pb >= 1e-3 || qt - qb >= 1e-3) && Math.max(qt - qb, pt - pb) >= least) {
           positions.push(
             ...[p.x, pb, p.y, q.x, qb, q.y, q.x, qt, q.y],
             ...[p.x, pb, p.y, q.x, qt, q.y, p.x, pt, p.y],
@@ -403,6 +446,7 @@ export function slab(region: PathsD, level: Level, zone?: Zone): Solid {
       }
     }
   }
+  if (!top) return { positions, shades };
   // Each corner's height once, however many triangles share it.
   const { points, index } = roof(region, zone);
   const tops = points.map((p) => level(p)[1]);
@@ -560,19 +604,21 @@ const smooth = (t: number): number => t * t * (3 - 2 * t);
 const vertical = (t: number): number => (t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t));
 
 // A coat's heights, eased from its ramp heights at the ramp region to its own over the ramp length.
-export function coatLevel(coat: Coat, lift = 0): { level: Level; zone?: Zone } {
+// `tallest` is the most its top can stand over its base anywhere, so the highest its walls go.
+export function coatLevel(coat: Coat, lift = 0): { level: Level; zone?: Zone; tallest: number } {
   const base = coat.base ?? 0;
   // Only flat coats (paint) are lifted over what they cover. Raised coats keep their true heights,
   // so a rail head set flush in the asphalt really is flush.
   const raised = (coat.top ?? 0) - base > 1e-3;
   const top = (coat.top ?? 0) + (raised ? 0 : lift);
   const ramp = coat.ramp;
-  if (ramp === undefined) return { level: flatLevel(base, top) };
+  const flat = { level: flatLevel(base, top), tallest: Math.max(0, top - base) };
+  if (ramp === undefined) return flat;
   let distance: (p: Point) => number;
   let boxes: Box[];
   if (ramp.near !== undefined) {
     const lines = ramp.near.filter((line) => line.length > 0);
-    if (lines.length === 0) return { level: flatLevel(base, top) };
+    if (lines.length === 0) return flat;
     distance = distanceToLines(lines, ramp.length);
     boxes = lines.map((line) => boxOf(line, ramp.length));
   } else {
@@ -580,7 +626,7 @@ export function coatLevel(coat: Coat, lift = 0): { level: Level; zone?: Zone } {
     if (ramp.within !== undefined) {
       from = intersectD(from, positive(ramp.within), FillRule.NonZero, precision);
     }
-    if (from.length === 0) return { level: flatLevel(base, top) };
+    if (from.length === 0) return flat;
     const region = unionD(from, [], FillRule.NonZero, precision);
     distance = distanceTo(region, ramp.length);
     boxes = region.map((ring) => boxOf(ring, ramp.length));
@@ -593,6 +639,8 @@ export function coatLevel(coat: Coat, lift = 0): { level: Level; zone?: Zone } {
       return [lower[0] + (base - lower[0]) * t, lower[1] + (top - lower[1]) * t];
     },
     zone: { boxes, step: ramp.ease === 'vertical' ? 2 : 0.5 },
+    // The height eases between the ramp's and its own, so it stays within the two.
+    tallest: Math.max(0, top - base, lower[1] - lower[0]),
   };
 }
 

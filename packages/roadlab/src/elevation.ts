@@ -963,16 +963,18 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
     const { a, b, surface } = required(segments[who]);
     return surface.height(a.s + (b.s - a.s) * (bestU[own] ?? 0));
   };
-  // Meshes ask for the same corners many times, once per triangle and wall that shares them.
-  // Keyed by the point to the millimetre, as one number: exact within 67 km of the origin.
-  const memo = new Map<number, { top: number | undefined; near: number | undefined }>();
+  // Meshes ask for the same corners many times, once per triangle and wall that shares them, and
+  // corners of different coats that meet can be a fraction of a millimetre apart. So heights are
+  // worked out at the nearest whole millimetre and kept by it. Where the field jumps, at a seam
+  // between two surfaces, every corner in that millimetre gets the same side, in any order.
+  const memo = new PointMemo(1 << 19);
   const query = (p: Point): { top: number | undefined; near: number | undefined } => {
-    const key = Math.round(p.x * 1000) * 134_217_728 + Math.round(p.y * 1000);
-    const known = memo.get(key);
-    if (known !== undefined) return known;
-    if (memo.size > 1_000_000) memo.clear();
-    const found = lookup(p);
-    memo.set(key, found);
+    const x = Math.round(p.x * 1000);
+    const y = Math.round(p.y * 1000);
+    const slot = memo.find(x, y);
+    if (slot >= 0) return { top: memo.top(slot), near: memo.near(slot) };
+    const found = lookup({ x: x / 1000, y: y / 1000 });
+    memo.set(x, y, found.top, found.near);
     return found;
   };
   const lookup = (p: Point): { top: number | undefined; near: number | undefined } => {
@@ -1091,6 +1093,78 @@ export const roadField = (graph: Network, layout: Layout, road: number): Elevati
   elevation(graph, layout, layout.layers.size === 0 ? -1 : (layout.layers.get(roadKey(road)) ?? 0));
 export const nodeField = (graph: Network, layout: Layout, node: number): Elevation =>
   elevation(graph, layout, layout.layers.size === 0 ? -1 : (layout.layers.get(nodeKey(node)) ?? 0));
+
+// Two numbers per point, keyed by its coordinates in whole millimetres (exact within 2,000 km of
+// the origin), in a table of plain numbers: a Map makes an object per entry, and the collector's
+// work outweighed the lookups. Undefined is kept as NaN. Once it holds `most` entries, the next
+// starts it again empty.
+class PointMemo {
+  private size = 0;
+  private mask = 0;
+  private keys = new Int32Array(0);
+  private values = new Float64Array(0);
+  private used = new Uint8Array(0);
+  private readonly most: number;
+
+  constructor(most: number) {
+    this.most = most;
+    this.reset(1 << 12);
+  }
+
+  private reset(slots: number): void {
+    this.size = 0;
+    this.mask = slots - 1;
+    this.keys = new Int32Array(slots * 2);
+    this.values = new Float64Array(slots * 2);
+    this.used = new Uint8Array(slots);
+  }
+
+  private hash(x: number, y: number): number {
+    const h = Math.imul(Math.imul(x, 0x9e3779b1) ^ y, 0x85ebca6b);
+    return (h ^ (h >>> 15)) & this.mask;
+  }
+
+  // The slot holding millimetre point (x, y), or -1.
+  find(x: number, y: number): number {
+    for (let i = this.hash(x, y); this.used[i] === 1; i = (i + 1) & this.mask) {
+      if (this.keys[i * 2] === x && this.keys[i * 2 + 1] === y) return i;
+    }
+    return -1;
+  }
+
+  top(slot: number): number | undefined {
+    const v = this.values[slot * 2] ?? NaN;
+    return Number.isNaN(v) ? undefined : v;
+  }
+
+  near(slot: number): number | undefined {
+    const v = this.values[slot * 2 + 1] ?? NaN;
+    return Number.isNaN(v) ? undefined : v;
+  }
+
+  set(x: number, y: number, top: number | undefined, near: number | undefined): void {
+    if (this.size >= this.most) this.reset(this.mask + 1);
+    else if (this.size * 2 >= this.mask + 1) this.grow();
+    let i = this.hash(x, y);
+    while (this.used[i] === 1) i = (i + 1) & this.mask;
+    this.used[i] = 1;
+    this.keys[i * 2] = x;
+    this.keys[i * 2 + 1] = y;
+    this.values[i * 2] = top ?? NaN;
+    this.values[i * 2 + 1] = near ?? NaN;
+    this.size++;
+  }
+
+  private grow(): void {
+    const { keys, values, used } = this;
+    this.reset((this.mask + 1) * 2);
+    for (let i = 0; i < used.length; i++) {
+      if (used[i] === 1) {
+        this.set(keys[i * 2] ?? 0, keys[i * 2 + 1] ?? 0, values[i * 2], values[i * 2 + 1]);
+      }
+    }
+  }
+}
 
 const boxOf = (points: Point[], pad: number): Box => ({
   minX: Math.min(...points.map((p) => p.x)) - pad,

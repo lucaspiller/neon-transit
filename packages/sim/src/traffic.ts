@@ -233,7 +233,9 @@ export class Traffic {
   /** Every tram this tick, on its own track or in a lane: one on its own track follows whichever is ahead. */
   private readonly trams: number[] = [];
   /** Per node this tick: the vehicles in its junction on a lane's connector, for their conflict points. */
-  private readonly inJunction = new Map<number, number[]>();
+  private readonly inJunction: (number[] | undefined)[] = [];
+  /** The nodes whose inJunction lists have anyone in them this tick, so only those are emptied. */
+  private readonly junctionsUsed: number[] = [];
 
   /** Where each vehicle ended the tick: the owner copies these back. */
   outEdge = new Int32Array(0);
@@ -569,9 +571,13 @@ export class Traffic {
     // Off the lanes (trams on their own track): checked separately for giving way.
     this.loose.length = 0;
     this.trams.length = 0;
-    for (const list of this.inJunction.values()) {
-      list.length = 0;
+    for (const node of this.junctionsUsed) {
+      const list = this.inJunction[node];
+      if (list !== undefined) {
+        list.length = 0;
+      }
     }
+    this.junctionsUsed.length = 0;
     for (let s = 0; s < n; s++) {
       if ((this.kind[s] ?? 0) === VehicleKind.tram) {
         this.trams.push(s);
@@ -580,10 +586,13 @@ export class Traffic {
         this.loose.push(s);
       } else if (this.pathOf(s) !== null) {
         const node = this.net.head[this.from[s] ?? 0] ?? 0;
-        let list = this.inJunction.get(node);
+        let list = this.inJunction[node];
         if (list === undefined) {
           list = [];
-          this.inJunction.set(node, list);
+          this.inJunction[node] = list;
+        }
+        if (list.length === 0) {
+          this.junctionsUsed.push(node);
         }
         list.push(s);
       }
@@ -1613,7 +1622,7 @@ export class Traffic {
    * first. Infinity when nothing holds it.
    */
   private blockedOn(s: number, node: number, path: Connector, p: number): number {
-    const list = this.inJunction.get(node);
+    const list = this.inJunction[node];
     if (list === undefined || list.length === 0) {
       return Infinity;
     }
@@ -1706,7 +1715,7 @@ export class Traffic {
     own: Connector | null,
     p: number,
   ): { gap: number; v: number } | null {
-    const list = this.inJunction.get(node);
+    const list = this.inJunction[node];
     if (list === undefined) {
       return null;
     }

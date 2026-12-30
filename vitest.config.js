@@ -10,5 +10,10 @@ export default defineConfig({
     // dev servers doesn't fail them; a test that hangs still does.
     testTimeout: 60_000,
     hookTimeout: 60_000,
+    experimental: {
+      // Node loads the sources itself instead of Vite's module runner, whose imported bindings
+      // cost the simulation's hot loops about half again as much time. No test uses vi.mock.
+      viteModuleRunner: false,
+    },
   },
 });

@@ -3,8 +3,10 @@ import type { City } from '@neon-transit/core';
 import type { BufferGeometry, Object3D } from 'three/webgpu';
 import { Mesh } from 'three/webgpu';
 import type { PackedMesh, TileMesh } from './pack.ts';
-import type { RoadPiece } from './roads.ts';
+import type { RoadBlock } from './roads.ts';
 import type { TerrainChunk } from './terrain.ts';
+import type { FromSceneWorker, ToSceneWorker } from './parts.ts';
+import { newSceneWorker } from './parts.ts';
 
 /**
  * Levels of detail built on demand. A city loads with each layer's coarsest
@@ -62,15 +64,9 @@ export type LodJob =
 /** A built job, as it comes back. */
 export type LodDone =
   | { readonly kind: 'tile'; readonly meshes: ReadonlyMap<TileMesh, PackedMesh> }
-  | { readonly kind: 'road'; readonly pieces: readonly RoadPiece[] }
+  /** Undefined for a block with no roads at that level. */
+  | { readonly kind: 'road'; readonly block: RoadBlock | undefined }
   | { readonly kind: 'terrain'; readonly chunk: TerrainChunk };
-
-/** What the page tells an LOD worker: the city once, then a job at a time. */
-export type ToLodWorker = { readonly city: City } | { readonly job: LodJob };
-
-export interface FromLodWorker {
-  readonly done: LodDone;
-}
 
 interface Offer {
   readonly distance: number;
@@ -91,22 +87,37 @@ export class LodWorkers {
   private offers: Offer[] = [];
   private readonly inHand = new Map<Worker, Offer>();
 
-  constructor(city: City, threads = defaultThreads()) {
+  /**
+   * Takes over `given`, scene workers that already have the city (the ones
+   * that built the parts), as far as `threads`; ends the rest, and starts
+   * new ones if they are too few.
+   */
+  constructor(city: City, given: readonly Worker[] = [], threads = defaultThreads()) {
     if (typeof Worker === 'undefined') {
       return;
     }
-    for (let t = 0; t < threads; t++) {
-      const worker = new Worker(new URL('./lod.worker.ts', import.meta.url), { type: 'module' });
+    for (const worker of given.slice(threads)) {
+      worker.terminate();
+    }
+    const workers = given.slice(0, threads);
+    while (workers.length < threads) {
+      const worker = newSceneWorker();
+      worker.postMessage({ city } satisfies ToSceneWorker);
+      workers.push(worker);
+    }
+    for (const worker of workers) {
       worker.onerror = (event) => {
         console.error(`Detail worker failed: ${event.message}`);
       };
-      worker.onmessage = ({ data }: MessageEvent<FromLodWorker>) => {
+      worker.onmessage = ({ data }: MessageEvent<FromSceneWorker>) => {
+        if (!('lod' in data)) {
+          return;
+        }
         const offer = this.inHand.get(worker);
         this.inHand.delete(worker);
         this.idle.push(worker);
-        offer?.arrive(data.done);
+        offer?.arrive(data.lod);
       };
-      worker.postMessage({ city } satisfies ToLodWorker);
       this.workers.push(worker);
       this.idle.push(worker);
     }
@@ -135,7 +146,7 @@ export class LodWorkers {
         }
         offer.start();
         this.inHand.set(worker, offer);
-        worker.postMessage({ job: offer.job } satisfies ToLodWorker);
+        worker.postMessage({ lod: offer.job } satisfies ToSceneWorker);
       }
     }
     this.offers = [];

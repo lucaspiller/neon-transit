@@ -1,5 +1,6 @@
 import type { City } from '@neon-transit/core';
 import { heightAt, WATER_SURFACE } from '@neon-transit/core';
+import { DataUtils } from 'three/webgpu';
 import type { Pool } from './lamps.ts';
 
 /**
@@ -21,6 +22,13 @@ export interface LightMap {
 export const LIGHT_MAP_SIZE = 2048;
 
 export function buildLightMap(city: City, pools: readonly Pool[], size = LIGHT_MAP_SIZE): LightMap {
+  const map = groundLightMap(city, size);
+  addPools(city, map, pools);
+  return map;
+}
+
+/** A light map with no light yet, only the ground heights: what needs no lamps or buildings. */
+export function groundLightMap(city: City, size = LIGHT_MAP_SIZE): LightMap {
   const data = new Float32Array(size * size * 4);
   const texel = city.size / size;
   for (let j = 0; j < size; j++) {
@@ -29,6 +37,30 @@ export function buildLightMap(city: City, pools: readonly Pool[], size = LIGHT_M
       data[(j * size + i) * 4 + 3] = Math.max(heightAt(city, (i + 0.5) * texel, y), WATER_SURFACE);
     }
   }
+  return { size, data };
+}
+
+/** A map's texels as half floats, for the texture. */
+export function halfFloats(map: LightMap): Uint16Array {
+  const half = new Uint16Array(map.data.length);
+  for (let i = 0; i < half.length; i++) {
+    half[i] = DataUtils.toHalfFloat(map.data[i] ?? 0);
+  }
+  return half;
+}
+
+/**
+ * Adds pools of light to a map, in order. Given `half`, the map's texels as
+ * half floats, it brings the ones it lights up to date there too.
+ */
+export function addPools(
+  city: City,
+  map: LightMap,
+  pools: readonly Pool[],
+  half?: Uint16Array,
+): void {
+  const { size, data } = map;
+  const texel = city.size / size;
   for (const pool of pools) {
     const r = pool.radius;
     const i0 = Math.max(0, Math.floor((pool.x - r) / texel));
@@ -54,5 +86,22 @@ export function buildLightMap(city: City, pools: readonly Pool[], size = LIGHT_M
       }
     }
   }
-  return { size, data };
+  if (half === undefined) {
+    return;
+  }
+  // Again over each pool's square: a texel two pools light gets its sum either time.
+  for (const pool of pools) {
+    const r = pool.radius;
+    const i0 = Math.max(0, Math.floor((pool.x - r) / texel));
+    const i1 = Math.min(size - 1, Math.ceil((pool.x + r) / texel));
+    const j0 = Math.max(0, Math.floor((pool.y - r) / texel));
+    const j1 = Math.min(size - 1, Math.ceil((pool.y + r) / texel));
+    for (let j = j0; j <= j1; j++) {
+      for (let at = (j * size + i0) * 4; at <= (j * size + i1) * 4; at += 4) {
+        half[at] = DataUtils.toHalfFloat(data[at] ?? 0);
+        half[at + 1] = DataUtils.toHalfFloat(data[at + 1] ?? 0);
+        half[at + 2] = DataUtils.toHalfFloat(data[at + 2] ?? 0);
+      }
+    }
+  }
 }

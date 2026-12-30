@@ -205,16 +205,44 @@ export interface CityRoads {
 
 const cache = new WeakMap<City, CityRoads>();
 
-/** The city's road network and its Road Lab layout, worked out once per city. */
+/**
+ * The city's road network and its Road Lab layout, worked out once per city. The checks that
+ * find broken rules cost about a third of the layout and only a city's validation reads them, so
+ * the layout leaves them out and `problems` lays the roads out again, with them, when first read.
+ * The layout is the same either way.
+ */
 export function cityRoads(city: City): CityRoads {
   let roads = cache.get(city);
   if (roads === undefined) {
     const network = cityNetwork(city);
-    const problems: Problem[] = [];
-    roads = { network, layout: layout(network, { problems }), problems };
+    let found: Problem[] | undefined;
+    roads = {
+      network,
+      layout: layout(network, { quiet: true }),
+      get problems(): readonly Problem[] {
+        if (found === undefined) {
+          found = [];
+          layout(network, { problems: found });
+        }
+        return found;
+      },
+    };
     cache.set(city, roads);
   }
   return roads;
+}
+
+/**
+ * The Road Lab rules the city breaks. For a city not laid out yet, the layout that finds them is
+ * kept as its `cityRoads`, so a check that goes on to read the layout doesn't pay for it twice.
+ */
+export function cityRoadProblems(city: City): readonly Problem[] {
+  const known = cache.get(city);
+  if (known !== undefined) return known.problems;
+  const network = cityNetwork(city);
+  const problems: Problem[] = [];
+  cache.set(city, { network, layout: layout(network, { problems }), problems });
+  return problems;
 }
 
 /**

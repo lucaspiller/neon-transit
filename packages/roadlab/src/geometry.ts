@@ -115,6 +115,10 @@ export interface LayoutOptions {
   problems?: Problem[];
   // Results kept from earlier layouts of much the same network, to skip work that repeats.
   memo?: LayoutMemo;
+  // Leaves out the checks that only find rule breaks, for a caller that never reads them (the
+  // scene workers). The layout is the same; it can't take `problems` or a memo, since a memo
+  // filled without the checks would hand a later layout an answer with some left out.
+  quiet?: boolean;
 }
 type Fail = (
   message: string,
@@ -596,10 +600,14 @@ const unlink = (list: Piece[], piece: Piece): void => {
  * is the same either way.
  */
 export function layout(graph: Network, options: LayoutOptions = {}): Layout {
-  const fail = failer(options.problems);
+  const quiet = options.quiet === true;
+  if (quiet && (options.problems !== undefined || options.memo !== undefined)) {
+    throw new Error('A quiet layout takes neither problems nor a memo');
+  }
+  const fail: Fail = quiet ? () => undefined : failer(options.problems);
   const memo = options.memo ?? layoutMemo();
   const round = ++memo.round;
-  checkArms(graph, fail);
+  if (!quiet) checkArms(graph, fail);
   const roadCount = graph.roads.length;
   const nodeCount = graph.nodes.length;
 
@@ -789,7 +797,7 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
   });
   const raised = graph.terrain !== undefined || graph.nodes.some((node) => (node.h ?? 0) !== 0);
   const planned = plan(graph, samples, streets);
-  checkGrades(graph, samples, streets, fail, planned.lines);
+  if (!quiet) checkGrades(graph, samples, streets, fail, planned.lines);
 
   // The surfaces at nodes: bends, then transitions and junctions.
   const trimmed = (arm: number): number => required(pieces[arm >> 1]).trims[arm & 1] ?? 0;
@@ -967,7 +975,7 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       piece = {
         pavement,
         box: bounds(pavement),
-        folds: !simple(pavement) || !simple(asphalt),
+        folds: !quiet && (!simple(pavement) || !simple(asphalt)),
         index: i,
         round,
         stamp: -1,
@@ -1007,6 +1015,8 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       // The test is not quite symmetric: run it the same way round however the surfaces are
       // numbered, so a layout kept in a memo finds what one from scratch does.
       const [p, q] = first(piece, other) ? [other, piece] : [piece, other];
+      // A path meeting a street is never a problem nor a bridge (see the loop below).
+      if (quiet && (kinds[piece.index] === 'path') !== (kinds[other.index] === 'path')) continue;
       if (overlaps(p.pavement, q.pavement)) {
         piece.touching.push(other);
         other.touching.push(piece);
@@ -1086,7 +1096,7 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       fail('Roads overlap. Snap to a road to join it, or leave more space.', both(i, j));
     }
   });
-  checkSpacing(graph, samples, bends, fail, memo.spacing);
+  if (!quiet) checkSpacing(graph, samples, bends, fail, memo.spacing);
   // Only surfaces that pass over another take a layer: the rest stay in the bottom one.
   const lifting = [...new Set(conflicts.flat())].sort((p, q) => p - q);
   const index = new Map(lifting.map((i, k) => [i, k]));

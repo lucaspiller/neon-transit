@@ -39,6 +39,9 @@ export interface LanePlace {
 export interface Connector {
   /** A number for it, unique among connectors (-1 for none). */
   readonly id: number;
+  /** The node it goes through, and a number for it among that node's connectors (-1 for none). */
+  readonly junction: number;
+  readonly slot: number;
   /** Metres. */
   readonly length: number;
   /** Radians it turns through, end to end (0 straight on). */
@@ -213,6 +216,8 @@ function sampled(pieces: readonly ((f: number) => [number, number])[]): {
 }
 const NO_CONNECTOR: Connector = {
   id: -1,
+  junction: -1,
+  slot: -1,
   length: 0,
   bend: 0,
   speed: Infinity,
@@ -295,11 +300,25 @@ export class StreetLanes {
   readonly laneCount: number;
   /** Per turn (turnKey), its connectors by `turn`'s pick, for turnConnector. */
   private readonly turnConnectors = new Map<number, Connector[]>();
-  /** Per pair of connector ids, where they come too close to pass side by side (see conflict). */
   /** The directed edges into each node, by node: filled the first time it's wanted. */
   private readonly arrivals = new Map<number, number[]>();
-  private readonly conflicts = new Map<number, Float64Array | null>();
-  private readonly partings = new Map<number, number>();
+  /**
+   * Per connector id, then per the other connector's id, where they come too close to pass side
+   * by side (see conflict). Keyed in two steps so both keys stay small integers, which Maps
+   * look up much faster than a combined key past 2^31.
+   */
+  private readonly conflicts: (Map<number, Float64Array | null> | undefined)[] = [];
+  /** Per node, how many connectors through it there are so far (Connector.slot). */
+  private readonly junctionSlots: number[] = [];
+  /**
+   * Per node, conflict's answers for pairs of connectors through it, at
+   * a.slot * size + b.slot: conflict runs for every pair of vehicles in a
+   * junction every tick, so this is a plain array, not a map.
+   */
+  private readonly junctionConflicts: (
+    { size: number; z: (Float64Array | null | undefined)[] } | undefined
+  )[] = [];
+  private readonly partings: (Map<number, number> | undefined)[] = [];
   /** Road Lab's asphalt (streets, junctions, bends, transitions) in city space, for keeping turns on it. */
   private readonly asphalt: Asphalt[];
 
@@ -813,8 +832,13 @@ export class StreetLanes {
     const { x, y, s } = this.turnPath(a, b, this.waiting(from, leave));
     const length = snap(s.at(-1) ?? 0);
     const bend = Math.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
+    const junction = this.tailOf[from ^ 1] ?? 0;
+    const slot = this.junctionSlots[junction] ?? 0;
+    this.junctionSlots[junction] = slot + 1;
     const connector = {
       id: this.made++,
+      junction,
+      slot,
       length,
       bend,
       speed: turnSpeed(length, bend),
@@ -864,8 +888,13 @@ export class StreetLanes {
     const { x, y, s } = sampled(pieces);
     const length = snap(s.at(-1) ?? 0);
     const bend = Math.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
+    const junction = this.tailOf[from ^ 1] ?? 0;
+    const slot = this.junctionSlots[junction] ?? 0;
+    this.junctionSlots[junction] = slot + 1;
     const connector = {
       id: this.made++,
+      junction,
+      slot,
       length,
       bend,
       speed: turnSpeed(length, bend),
@@ -878,19 +907,17 @@ export class StreetLanes {
   }
 
   /**
-   * Where two paths through the same junction come close enough that cars on
-   * both would touch: metres into a where that stretch starts and ends, then
-   * the same into b. Null when they never do, or when they start from the
-   * same lane (cars on them follow each other there).
-   */
-  /**
    * Two connectors out of the same lane: metres along a from which it is
    * clear of b (further than CONFLICT_GAP from it), so that a vehicle on a
    * with its back past there no longer holds up one on b.
    */
   parting(a: Connector, b: Connector): number {
-    const key = a.id * 1_000_003 + b.id;
-    const cached = this.partings.get(key);
+    let partings = this.partings[a.id];
+    if (partings === undefined) {
+      partings = new Map();
+      this.partings[a.id] = partings;
+    }
+    const cached = partings.get(b.id);
     if (cached !== undefined) {
       return cached;
     }
@@ -910,18 +937,64 @@ export class StreetLanes {
         break;
       }
     }
-    this.partings.set(key, at);
+    partings.set(b.id, at);
     return at;
   }
 
+  /** Node `junction`'s table of conflicts, grown to hold at least `size` connectors a side. */
+  private conflictTable(
+    junction: number,
+    size: number,
+  ): { size: number; z: (Float64Array | null | undefined)[] } {
+    const table = this.junctionConflicts[junction];
+    if (table !== undefined && table.size >= size) {
+      return table;
+    }
+    const grown = Math.max(size, 2 * (table?.size ?? 4));
+    const z = new Array<Float64Array | null | undefined>(grown * grown).fill(undefined);
+    if (table !== undefined) {
+      for (let i = 0; i < table.size; i++) {
+        for (let j = 0; j < table.size; j++) {
+          z[i * grown + j] = table.z[i * table.size + j];
+        }
+      }
+    }
+    const next = { size: grown, z };
+    this.junctionConflicts[junction] = next;
+    return next;
+  }
+
+  private conflictsOf(id: number): Map<number, Float64Array | null> {
+    let map = this.conflicts[id];
+    if (map === undefined) {
+      map = new Map();
+      this.conflicts[id] = map;
+    }
+    return map;
+  }
+
+  /**
+   * Where two paths through the same junction come close enough that cars on
+   * both would touch: metres into a where that stretch starts and ends, then
+   * the same into b. Null when they never do, or when they start from the
+   * same lane (cars on them follow each other there).
+   */
   conflict(a: Connector, b: Connector): Float64Array | null {
     if (a.id < 0 || b.id < 0 || a.id === b.id) {
       return null;
     }
-    const key = a.id * 1_000_003 + b.id;
-    const cached = this.conflicts.get(key);
-    if (cached !== undefined) {
-      return cached;
+    const same = a.junction === b.junction;
+    const table = same ? this.junctionConflicts[a.junction] : undefined;
+    if (table !== undefined && a.slot < table.size && b.slot < table.size) {
+      const kept = table.z[a.slot * table.size + b.slot];
+      if (kept !== undefined) {
+        return kept;
+      }
+    } else if (!same) {
+      const cached = this.conflictsOf(a.id).get(b.id);
+      if (cached !== undefined) {
+        return cached;
+      }
     }
     let result: Float64Array | null = null;
     const n = a.x.length;
@@ -953,13 +1026,18 @@ export class StreetLanes {
         result = Float64Array.of(aIn, aOut, bIn, bOut);
       }
     }
-    this.conflicts.set(key, result);
-    this.conflicts.set(
-      b.id * 1_000_003 + a.id,
+    const reverse =
       result === null
         ? null
-        : Float64Array.of(result[2] ?? 0, result[3] ?? 0, result[0] ?? 0, result[1] ?? 0),
-    );
+        : Float64Array.of(result[2] ?? 0, result[3] ?? 0, result[0] ?? 0, result[1] ?? 0);
+    if (same) {
+      const z = this.conflictTable(a.junction, Math.max(a.slot, b.slot) + 1);
+      z.z[a.slot * z.size + b.slot] = result;
+      z.z[b.slot * z.size + a.slot] = reverse;
+    } else {
+      this.conflictsOf(a.id).set(b.id, result);
+      this.conflictsOf(b.id).set(a.id, reverse);
+    }
     return result;
   }
 

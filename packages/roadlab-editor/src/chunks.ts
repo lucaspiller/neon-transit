@@ -45,33 +45,37 @@ interface Chunk {
   keys: string[];
   bounds: Box;
 }
-// The surfaces of a layout by chunk: each in the chunk its outline's middle falls in.
+// Puts a surface in the chunk its outline's middle falls in.
+function put(found: Map<string, Chunk>, key: string, outline: readonly Point[]): void {
+  const box = boxOf(outline);
+  const cell = `${String(Math.floor((box.minX + box.maxX) / 2 / chunkSize))},${String(Math.floor((box.minY + box.maxY) / 2 / chunkSize))}`;
+  const chunk = found.get(cell);
+  if (chunk === undefined) {
+    found.set(cell, { keys: [key], bounds: box });
+    return;
+  }
+  chunk.keys.push(key);
+  chunk.bounds = {
+    minX: Math.min(chunk.bounds.minX, box.minX),
+    maxX: Math.max(chunk.bounds.maxX, box.maxX),
+    minY: Math.min(chunk.bounds.minY, box.minY),
+    maxY: Math.max(chunk.bounds.maxY, box.maxY),
+  };
+}
+// The surfaces of a layout by chunk.
 function chunks(l: Layout): Map<string, Chunk> {
   const found = new Map<string, Chunk>();
   const seen = new Set<string>();
-  const put = (key: string, outline: readonly Point[]): void => {
+  const once = (key: string, outline: readonly Point[]): void => {
     if (seen.has(key)) return;
     seen.add(key);
-    const box = boxOf(outline);
-    const cell = `${String(Math.floor((box.minX + box.maxX) / 2 / chunkSize))},${String(Math.floor((box.minY + box.maxY) / 2 / chunkSize))}`;
-    const chunk = found.get(cell);
-    if (chunk === undefined) {
-      found.set(cell, { keys: [key], bounds: box });
-      return;
-    }
-    chunk.keys.push(key);
-    chunk.bounds = {
-      minX: Math.min(chunk.bounds.minX, box.minX),
-      maxX: Math.max(chunk.bounds.maxX, box.maxX),
-      minY: Math.min(chunk.bounds.minY, box.minY),
-      maxY: Math.max(chunk.bounds.maxY, box.maxY),
-    };
+    put(found, key, outline);
   };
   l.streets.forEach((street, road) => {
-    put(roadKey(road), street.pavement);
+    once(roadKey(road), street.pavement);
   });
   for (const surface of [...l.junctions, ...l.bends, ...l.transitions]) {
-    put(nodeKey(surface.node), surface.pavement);
+    once(nodeKey(surface.node), surface.pavement);
   }
   return found;
 }
@@ -103,33 +107,6 @@ function chunkCoats(
     const height = elevation(g, l, own ?? -1);
     return [{ coats, height: { ...height, sloped: height.sloped.filter((b) => meets(b, near)) } }];
   });
-}
-
-// The coats of the surfaces `keys` names, chunk by chunk: for the few a node drag reshapes.
-export function roadCoats(
-  g: Network,
-  l: Layout,
-  keys: ReadonlySet<string>,
-): { coats: Coat[]; height: Elevation }[] {
-  const only = (key: string): boolean => keys.has(key);
-  return [...chunksFor(l).values()].flatMap((chunk) => chunkCoats(g, l, chunk, only));
-}
-
-// A 53-bit hash of numbers, rounded to the centimetre.
-class Hash {
-  private a = 0x811c9dc5;
-  private b = 0x01000193;
-  add(n: number): void {
-    const v = Math.round(n * 100) | 0;
-    this.a = Math.imul(this.a ^ v, 0x01000193);
-    this.b = Math.imul(this.b ^ v, 0x5bd1e995) ^ (this.b >>> 13);
-  }
-  text(s: string): void {
-    for (let i = 0; i < s.length; i++) this.add(s.charCodeAt(i) / 100);
-  }
-  get value(): string {
-    return `${(this.a >>> 0).toString(36)}${(this.b >>> 0).toString(36)}`;
-  }
 }
 
 // A layout's node surfaces by key and its level crossings by road, and a network's tram lanes and
@@ -182,6 +159,43 @@ function tramsFor(g: Network): Trams {
   }
   trams.set(g, found);
   return found;
+}
+
+// The coats of the surfaces `keys` names, chunk by chunk: for the few a node drag reshapes. A drag
+// lays out the network afresh every frame, so only these surfaces are put in chunks, not all.
+export function roadCoats(
+  g: Network,
+  l: Layout,
+  keys: ReadonlySet<string>,
+): { coats: Coat[]; height: Elevation }[] {
+  const { junctions, bends, transitions } = indexFor(l);
+  const found = new Map<string, Chunk>();
+  for (const key of keys) {
+    const road = key.startsWith('road:') ? Number(key.slice(5)) : undefined;
+    const surface =
+      road === undefined
+        ? (junctions.get(key) ?? bends.get(key) ?? transitions.get(key))
+        : l.streets[road];
+    if (surface !== undefined) put(found, key, surface.pavement);
+  }
+  return [...found.values()].flatMap((chunk) => chunkCoats(g, l, chunk, () => true));
+}
+
+// A 53-bit hash of numbers, rounded to the centimetre.
+class Hash {
+  private a = 0x811c9dc5;
+  private b = 0x01000193;
+  add(n: number): void {
+    const v = Math.round(n * 100) | 0;
+    this.a = Math.imul(this.a ^ v, 0x01000193);
+    this.b = Math.imul(this.b ^ v, 0x5bd1e995) ^ (this.b >>> 13);
+  }
+  text(s: string): void {
+    for (let i = 0; i < s.length; i++) this.add(s.charCodeAt(i) / 100);
+  }
+  get value(): string {
+    return `${(this.a >>> 0).toString(36)}${(this.b >>> 0).toString(36)}`;
+  }
 }
 
 // Everything that shapes a chunk's meshes: its surfaces' outlines, lanes and paint, their heights,

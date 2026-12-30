@@ -11,7 +11,8 @@ import { OverlayLayer, type Scene3D } from './scene3d.ts';
 
 // Budgets for the editor's hot paths, on the example with a steep slip off the bridge. Vertex
 // counts are exact, so they catch a mesh that grows; times are about twice what they take now,
-// so they catch a path that gets several times slower without failing on a busy machine.
+// so they catch a path that gets several times slower without failing on a busy machine. A
+// budget missed under a burst of load is retried; a real slowdown misses every try.
 const graph = addRoad(
   example(),
   { p: point(-20, 80), node: 10 },
@@ -46,7 +47,7 @@ function meshes(): number {
   return vertices;
 }
 
-describe('performance', () => {
+describe('performance', { retry: 2 }, () => {
   it('lays out the network quickly', () => {
     expect(fastest(() => layout(graph))).toBeLessThan(10);
   });

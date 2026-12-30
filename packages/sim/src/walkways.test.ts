@@ -1,9 +1,9 @@
-import { generateCity } from '@neon-transit/citygen';
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { describe, expect, test } from 'vitest';
 import { streetLanes } from './lanes.ts';
 import { Walkways } from './walkways.ts';
 
-const city = generateCity(7);
+const city = testCity(7);
 const lanes = streetLanes(city);
 const walkways = new Walkways(city, lanes);
 

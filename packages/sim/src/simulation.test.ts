@@ -1,11 +1,11 @@
-import { generateCity } from '@neon-transit/citygen';
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import type { StampedCommand } from './commands.ts';
 import { decodeSave, encodeSave, SAVE_VERSION } from './save.ts';
 import { Simulation } from './simulation.ts';
 
-const city = generateCity(7);
+const city = testCity(7);
 const population = 3000;
 const commands: StampedCommand[] = [
   { tick: 10, command: { type: 'closeStreet', x: 1500, y: 1500, closed: true } },
@@ -29,36 +29,26 @@ function run(): Simulation {
   return sim;
 }
 
-/** Two full runs each; more than the default five seconds when the suite runs in parallel. */
-const SLOW = 20_000;
+// One straight run through the morning rush, shared: each takes seconds.
+let ran: Simulation | undefined;
+const ranOnce = (): Simulation => (ran ??= run());
 
 describe('determinism', () => {
-  test(
-    'the same commands give the same state hash',
-    () => {
-      const first = run();
-      expect(first.statistics.tripsStarted).toBeGreaterThan(population / 3);
-      expect(first.statistics.driveTrips).toBeGreaterThan(0);
-      expect(first.statistics.walkTrips).toBeGreaterThan(0);
-      expect(run().hash()).toBe(first.hash());
-    },
-    SLOW,
-  );
-
-  test(
-    'saving and loading mid-run changes nothing',
-    () => {
-      const straight = run();
-      const sim = fresh();
-      sim.runUntil(1000); // Before the last command, so it's still pending.
-      const save = decodeSave(encodeSave({ city: sim.city, sim: sim.snapshot() }));
-      const resumed = new Simulation(save.city, save.sim);
-      expect(resumed.hash()).toBe(sim.hash());
-      resumed.runUntil(end);
-      expect(resumed.hash()).toBe(straight.hash());
-    },
-    SLOW,
-  );
+  // Also the determinism check: the resumed run starts afresh with the same commands and must
+  // end where the straight one did.
+  test('saving and loading mid-run changes nothing', () => {
+    const straight = ranOnce();
+    expect(straight.statistics.tripsStarted).toBeGreaterThan(population / 3);
+    expect(straight.statistics.driveTrips).toBeGreaterThan(0);
+    expect(straight.statistics.walkTrips).toBeGreaterThan(0);
+    const sim = fresh();
+    sim.runUntil(1000); // Before the last command, so it's still pending.
+    const save = decodeSave(encodeSave({ city: sim.city, sim: sim.snapshot() }));
+    const resumed = new Simulation(save.city, save.sim);
+    expect(resumed.hash()).toBe(sim.hash());
+    resumed.runUntil(end);
+    expect(resumed.hash()).toBe(straight.hash());
+  });
 
   test('a command changes the state from its tick on', () => {
     const sim = new Simulation(city, undefined, { population });
@@ -80,9 +70,6 @@ describe('determinism', () => {
 });
 
 describe('people', () => {
-  let ran: Simulation | undefined;
-  const ranOnce = (): Simulation => (ran ??= run());
-
   test('everyone ends up somewhere and parked cars stay within the kerbs', () => {
     const sim = ranOnce();
     const counts = sim.counts();

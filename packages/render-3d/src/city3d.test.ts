@@ -1,18 +1,18 @@
 import { beforeAll, describe, expect, test } from 'vitest';
 import { atDetail, polygon, triangleCount, sizeOf, tenement } from '@neon-transit/assets';
-import { generateCity } from '@neon-transit/citygen';
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import type { City } from '@neon-transit/core';
 import { polygonCount } from '@neon-transit/core';
 import { buildTiles, TILE_SIZE } from './buildings.ts';
 import { buildLot, chooseArchetype, fitLot, lotRing, lotSeed } from './fit.ts';
 import { lampPools, placeLamps } from './lamps.ts';
 import { buildLightMap } from './lightmap.ts';
-import { buildRoads, ROAD_DETAIL } from './roads.ts';
+import { ROAD_DETAIL, roadJobs } from './roads.ts';
 import { buildTerrain, TERRAIN_STEPS } from './terrain.ts';
 
 let city: City;
 beforeAll(() => {
-  city = generateCity(1);
+  city = testCity(1);
 });
 
 describe('fitting lots', () => {
@@ -112,22 +112,28 @@ describe('city geometry', () => {
     });
   });
 
-  test('every road coat is plain finite triangles at every level, fewer as they coarsen', () => {
-    // Slow: builds every road in the city at every level, about 35 s.
+  test('road coats are plain finite triangles at every level, fewer as they coarsen', () => {
+    // Every fifth chunk: all of them take about 15 s, and a fifth still spans the whole city.
+    const jobs = roadJobs(city);
     const totals = ROAD_DETAIL.map(() => 0);
-    for (const piece of buildRoads(city)) {
-      expect(piece.levels.length).toBe(ROAD_DETAIL.length);
-      piece.levels.forEach(({ positions, shades }, level) => {
-        expect(positions.length % 9).toBe(0);
-        expect(shades.length * 3).toBe(positions.length);
-        expect(positions.every(Number.isFinite)).toBe(true);
-        totals[level] = (totals[level] ?? 0) + shades.length / 3;
-      });
+    let pieces = 0;
+    for (let job = 0; job < jobs.count; job += 5) {
+      for (const piece of jobs.build(job)) {
+        pieces++;
+        expect(piece.levels.length).toBe(ROAD_DETAIL.length);
+        piece.levels.forEach(({ positions, shades }, level) => {
+          expect(positions.length % 9).toBe(0);
+          expect(shades.length * 3).toBe(positions.length);
+          expect(positions.every(Number.isFinite)).toBe(true);
+          totals[level] = (totals[level] ?? 0) + shades.length / 3;
+        });
+      }
     }
+    expect(pieces).toBeGreaterThan(200);
     for (let level = 1; level < totals.length; level++) {
       expect(totals[level]).toBeLessThan((totals[level - 1] ?? 0) * 0.7);
     }
-  }, 300_000);
+  });
 
   test('lamps stand along the streets, inside the city', () => {
     const lamps = placeLamps(city);

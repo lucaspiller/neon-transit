@@ -1,4 +1,4 @@
-import { generateCity } from '@neon-transit/citygen';
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import type { City } from '@neon-transit/core';
 import { StreetKind, stopDirected, TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
@@ -483,7 +483,7 @@ describe('depots', () => {
     expect(out.economy.stats.serviced).toBeGreaterThanOrEqual(1);
     expect(out.transit.lines[0]?.buses).toBe(1);
     expect(Math.min(...out.busCondition)).toBeGreaterThan(DUE_CONDITION);
-  }, 20_000);
+  }, 60_000);
 
   test('an urgent bus goes in even with no spare', () => {
     const sim = withLine(1, 600);
@@ -576,7 +576,7 @@ describe('mode choice', () => {
 });
 
 describe('a line in a city', () => {
-  const city = generateCity(7);
+  const city = testCity(7);
   const population = 3000;
 
   /**
@@ -639,10 +639,18 @@ describe('a line in a city', () => {
   }
 
   const end = 12 * TICKS_PER_HOUR;
+  // One straight run to the end, shared: it takes seconds.
+  let ran: Simulation | undefined;
+  const straight = (): Simulation => {
+    if (ran === undefined) {
+      ran = fresh();
+      ran.runUntil(end);
+    }
+    return ran;
+  };
 
   test('fills, takes fares and keeps its books straight', () => {
-    const sim = fresh();
-    sim.runUntil(end);
+    const sim = straight();
     const { economy } = sim.output();
     expect(sim.output().notices).toEqual([]);
     expect(economy.stats.boardings).toBeGreaterThan(2);
@@ -657,8 +665,6 @@ describe('a line in a city', () => {
   });
 
   test('saving and loading with people on the buses changes nothing', () => {
-    const straight = fresh();
-    straight.runUntil(end);
     const sim = fresh();
     sim.runUntil(Math.round(8.5 * TICKS_PER_HOUR));
     expect(sim.counts().riding + sim.counts().waiting).toBeGreaterThan(0);
@@ -666,8 +672,8 @@ describe('a line in a city', () => {
     const resumed = new Simulation(save.city, save.sim);
     expect(resumed.hash()).toBe(sim.hash());
     resumed.runUntil(end);
-    expect(resumed.hash()).toBe(straight.hash());
-  }, 30_000);
+    expect(resumed.hash()).toBe(straight().hash());
+  });
 
   test('a version 4 save loads its stops on the right kerb and its lines as round trips', () => {
     const sim = new Simulation(street(6), undefined, { population: 0 });

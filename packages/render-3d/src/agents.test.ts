@@ -1,13 +1,13 @@
 import { beforeAll, describe, expect, test } from 'vitest';
 import { createMaterials } from '@neon-transit/assets';
-import { generateCity } from '@neon-transit/citygen';
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import type { City } from '@neon-transit/core';
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import { AgentKind, AgentLayer } from './agents.ts';
 
 let city: City;
 beforeAll(() => {
-  city = generateCity(1);
+  city = testCity(1);
 });
 
 /** Where the one car is drawn, city space, and the way it faces (radians). */

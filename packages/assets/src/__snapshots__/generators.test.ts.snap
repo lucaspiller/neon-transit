@@ -36,5 +36,9 @@ exports[`generator output is pinned, so an accidental change shows up 1`] = `
   "tower-lowest": "c87b932b",
   "tram": "261e9a42",
   "tram-high": "e32d76c0",
+  "tree": "abddfd0f",
+  "tree-low": "573c0d26",
+  "tree-lowest": "a8779625",
+  "tree-medium": "0ea45048",
 }
 `;

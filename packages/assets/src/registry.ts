@@ -13,6 +13,9 @@ import { midrise, sampleMidrise } from './generators/midrise.ts';
 import { INTERIOR_RANGE } from './generators/doors.ts';
 import { busStop } from './generators/stop.ts';
 import { tram } from './generators/tram.ts';
+import type { TreeSpecies } from './generators/tree.ts';
+import { pickTree, tree, TREE_SPECIES } from './generators/tree.ts';
+import { Random } from './random.ts';
 import { sampleTenement, tenement } from './generators/tenement.ts';
 import { sampleTower, tower } from './generators/tower.ts';
 
@@ -54,6 +57,14 @@ export interface GenerateOptions {
 /** A generator's detail levels, most detailed first; `[undefined]` when it has just the one. */
 export function detailsOf(generator: AssetGenerator): readonly (string | undefined)[] {
   return generator.details ?? [undefined];
+}
+
+/** A park tree from the seed, of the asked-for species if any, at the asked-for level. */
+function treeBuild(seed: number, options?: GenerateOptions): AssetBuild {
+  const picked = pickTree(new Random(seed), 'park');
+  const species = TREE_SPECIES.find((s): s is TreeSpecies => s === options?.variant);
+  const spec = species === undefined ? picked : { ...picked, species };
+  return atDetail(options?.detail, () => tree(spec));
 }
 
 /** A car of the asked-for body type and detail level, else the seed's type at the city's detail. */
@@ -208,6 +219,17 @@ export const GENERATORS: readonly AssetGenerator[] = [
           ),
         LAMP_DETAIL_FROM,
       ),
+  },
+  {
+    name: 'tree',
+    kind: 'kit',
+    summary: 'Northern European tree: birch, pine, spruce, oak, linden, maple, alder, rowan',
+    front: 0,
+    variants: TREE_SPECIES,
+    details: DETAILS,
+    detail: 'full',
+    detailFrom: DETAIL_FROM,
+    generate: treeBuild,
   },
 ];
 

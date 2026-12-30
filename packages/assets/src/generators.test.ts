@@ -37,6 +37,11 @@ const BUDGET: Record<string, number> = {
   'shed-lowest': 150,
   stop: 1000,
   lamp: 1500,
+  // Hundreds per park and thousands citywide, merged into the building tiles.
+  tree: 700,
+  'tree-medium': 130,
+  'tree-low': 25,
+  'tree-lowest': 9,
 };
 
 /** Overall heights in metres, from the style bible's archetypes. */
@@ -51,6 +56,8 @@ const HEIGHT: Record<string, [number, number]> = {
   car: [1.3, 2.1],
   stop: [2.5, 3.5],
   lamp: [4, 12],
+  // A park's trees, the registry's sample setting.
+  tree: [5.5, 14.5],
   // From the skirt under the paving to the top of a garden tree.
   frontage: [0.5, 10],
 };

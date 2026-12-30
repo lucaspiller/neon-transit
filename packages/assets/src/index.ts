@@ -23,6 +23,22 @@ export type { CarDetail, CarOptions, CarType } from './generators/car.ts';
 export { car, CAR_DETAILS, CAR_TYPES, CarLamp, carPaints } from './generators/car.ts';
 export { busStop } from './generators/stop.ts';
 export type { LampStyle } from './generators/lamp.ts';
+export type {
+  PlantedTree,
+  TreeSetting,
+  TreeSize,
+  TreeSpec,
+  TreeSpecies,
+} from './generators/tree.ts';
+export {
+  pickTree,
+  plantTrees,
+  tree,
+  TREE_LIMITS,
+  TREE_SETTINGS,
+  TREE_SPECIES,
+  treeSize,
+} from './generators/tree.ts';
 export { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 export type { AssetGenerator, GenerateOptions } from './registry.ts';
 export { detailsOf, findGenerator, GENERATORS } from './registry.ts';

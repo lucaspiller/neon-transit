@@ -43,6 +43,7 @@ import {
 import type { BufferGeometry, Node } from 'three/webgpu';
 import { pass } from 'three/tsl';
 import { CityControls } from './controls.ts';
+import { NumberLabels } from './numbers.ts';
 
 export type CityPoint = readonly [number, number, number];
 
@@ -73,6 +74,7 @@ export class CityView {
   readonly controls: CityControls;
   readonly glow: SkyGlow;
   readonly carLights = new CarLights();
+  private readonly numbers: NumberLabels;
   private current:
     | {
         city: City;
@@ -115,6 +117,7 @@ export class CityView {
 
   constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
     const renderer = new WebGPURenderer({ canvas, antialias: true });
+    this.numbers = new NumberLabels(canvas);
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1;
     this.renderer = renderer;
@@ -210,6 +213,7 @@ export class CityView {
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
     this.current = { city, built, agents, overlay, transit, cleared, top: groundTop(city) };
+    this.numbers.setCity(city);
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
     this.setDetailTint(this.detailTintOn);
@@ -398,6 +402,16 @@ export class CityView {
     this.current?.agents.update(now, this.eye());
     this.current?.transit.update(now);
     this.render();
+    this.numbers.update(this.camera, this.width, this.height);
+  }
+
+  get junctionNumbers(): boolean {
+    return this.numbers.shown;
+  }
+
+  /** Debug: junction and street numbers over the view, to say which is which in a screenshot. */
+  setJunctionNumbers(on: boolean): void {
+    this.numbers.shown = on;
   }
 
   get detailTint(): boolean {

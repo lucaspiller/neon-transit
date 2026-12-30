@@ -23,6 +23,7 @@ body {
 #hud,
 .panel {
   position: fixed;
+  z-index: 2;
   top: 12px;
   left: 12px;
   display: flex;
@@ -673,4 +674,39 @@ body {
 .confirm button:focus-visible {
   outline: 1px solid #fff;
   outline-offset: 1px;
+}
+
+/* Debug: junction and street numbers over the 3D view (city/numbers.ts). */
+.number-labels {
+  position: fixed;
+  inset: 0;
+  /* Under the panels, which come later on the page. */
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+}
+#city[hidden] + .number-labels {
+  display: none;
+}
+.number-labels > div {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0 3px;
+  border-radius: 3px;
+  font:
+    11px/14px ui-monospace,
+    monospace;
+  white-space: nowrap;
+}
+.number-labels > div[hidden] {
+  display: none;
+}
+.number-labels > .junction {
+  background: rgb(0 0 0 / 75%);
+  color: #ffe61a;
+}
+.number-labels > .street {
+  background: rgb(0 0 0 / 55%);
+  color: #9fe8ff;
 }

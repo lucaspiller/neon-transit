@@ -41,6 +41,14 @@ const TOGGLES: readonly Toggle[] = [
     },
   },
   {
+    // J for junctions (sim nodes), S for streets (yarn probe --edges takes these).
+    label: 'Junction numbers',
+    get: (view) => view.junctionNumbers,
+    set: (view, on) => {
+      view.setJunctionNumbers(on);
+    },
+  },
+  {
     // Everything drawn at a detail level, coloured by it: green nearest, then cyan, yellow, magenta.
     label: 'LOD colours',
     get: (view) => view.detailTint,

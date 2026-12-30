@@ -34,6 +34,7 @@ export type { PersonMarkState } from './person-marks.ts';
 export { lotMiddle, PersonMarks } from './person-marks.ts';
 export { fitShed } from './depot-shed.ts';
 export { CarLights, CAR_LIGHT_SIZE } from './carlight.ts';
+export { tyreContacts, vehicleShadowShape } from './vehicle-shadow.ts';
 export { lightVehicles } from './surfaces.ts';
 export { MovingHighlights, WetRoads } from './wet.ts';
 export type { ElevatedLine, ElevatedOptions, ElevatedStats } from './elevated.ts';

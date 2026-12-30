@@ -372,6 +372,9 @@ export class WetRoads {
           color: Vec3Node,
           reach: Float,
           focus: Float,
+          // Lobe length along the view, and where the streaks start; see the callers.
+          lobeAlong: Float,
+          streakSeed?: Float,
         ): Vec3Node => {
           const toC = C.sub(X);
           // Fades over the outer half of its reach, measured on the ground.
@@ -382,7 +385,7 @@ export class WetRoads {
           const toEye = cameraPosition.xz.sub(C.xz);
           const D = toEye.div(max(length(toEye), 1e-3));
           const rel = X.xz.sub(C.xz);
-          const seed = C.x.mul(0.37).add(C.z.mul(0.71)).fract().mul(40);
+          const seed = streakSeed ?? C.x.mul(0.37).add(C.z.mul(0.71)).fract().mul(40);
           const u = dot(rel, vec2(D.y.negate(), D.x)).add(seed);
           const v = dot(rel, D);
           const bar = (noise: Float): Float =>
@@ -411,14 +414,14 @@ export class WetRoads {
           // Only out of its front, sharper for headlamps.
           const emit = pow(clamp(dot(S, L.negate()), 0, 1), focus);
           const H = normalize(L.add(V));
-          const ht = dot(H, T).div(at);
+          const ht = dot(H, T).div(lobeAlong);
           const hb = dot(H, B).div(ab);
           const hn = dot(H, N);
           const k = ht.mul(ht).add(hb.mul(hb)).add(hn.mul(hn));
-          const lobe = float(1).div(at.mul(ab).mul(Math.PI).mul(k.mul(k)));
+          const lobe = float(1).div(lobeAlong.mul(ab).mul(Math.PI).mul(k.mul(k)));
           // The rectangle widens the lobe: keep its energy (Karis' representative point).
           const size = hw.add(hh).div(dist.mul(2));
-          const norm = at.mul(ab).div(at.add(size).mul(ab.add(size)));
+          const norm = lobeAlong.mul(ab).div(lobeAlong.add(size).mul(ab.add(size)));
           const VoH = clamp(dot(V, H), 0, 1);
           const F = float(F0).add(float(1 - F0).mul(pow(float(1).sub(VoH), 5)));
           const LoH = max(dot(L, H), 0.1);
@@ -440,7 +443,7 @@ export class WetRoads {
             const b = textureLoad(sourceB, at2);
             const c = textureLoad(sourceC, at2);
             If(length(a.xz.sub(X.xz)).lessThan(a.w), () => {
-              total.addAssign(shine(a.xyz, b.xyz, b.w, c.w, c.rgb, a.w, float(1)));
+              total.addAssign(shine(a.xyz, b.xyz, b.w, c.w, c.rgb, a.w, float(1), at));
             });
           });
         };
@@ -452,25 +455,13 @@ export class WetRoads {
           slot(slots.w);
         }
 
-        // Moving: each car's tail and head lamps as long streaks on the road, running from under
-        // the lamp towards the eye, as photographs of wet streets show them. Exaggerated past
-        // physics, which from a raised camera would put a car's reflection right under it.
-        // The breaks are fixed to the road, so a streak slides over them as its car drives on.
-        const paint = clamp(float(0.32).sub(roughness).div(0.15), 0, 1);
-        const streakWidth = float(STREAK_WIDTH).add(footprint.mul(0.35));
-        const dashBlur = smoothstep(0.35, 0.8, footprint);
-        // Every car near this fragment sees the eye the same way, near enough: once, outside the loop.
-        const toEye = normalize(cameraPosition.xz.sub(X.xz).add(vec2(1e-4, 0)));
-        const across = vec2(toEye.y.negate(), toEye.x);
-        // Breaks on the road: dashes along the streaks, a few per streak.
-        const dash = mx_noise_float(
-          vec2(dot(X.xz, across).mul(0.35), dot(X.xz, toEye).mul(DASH_FREQ)),
-        );
-        const breaks = mix(
-          mix(float(STREAK_GAP), float(1), smoothstep(-0.15, 0.05, dash)),
-          float(0.55),
-          dashBlur,
-        );
+        // Moving: each car's head and tail lamps, reflected like any other light: small faces at
+        // their real height, shining forward or back. A grazing eye sees each as a long streak
+        // towards it; a high one a short glow at its mirror point, mostly under the car's own
+        // body, with only a little peeking out ahead of the heads and behind the tails. Never a
+        // plume down the screen. A shorter lobe than the static sources': a car's lamps sit
+        // under a metre up, so the street lamps' long one would still run them out from under it.
+        const carAlong = ab.mul(CAR_STRETCH);
         const cars = vec3(0, 0, 0).toVar();
         Loop(moving.count, ({ i }) => {
           const p = moving.cars.element(i.mul(2)) as unknown as Node<'vec4'>;
@@ -480,33 +471,41 @@ export class WetRoads {
             const fwd = vec2(p.w, q.x.negate());
             const side = vec2(fwd.y.negate(), fwd.x).mul(LAMP_APART / 2);
             const half = fwd.mul(q.w.mul(0.5));
-            const lamp = (at: Node<'vec2'>, length: number): Float => {
-              const r = X.xz.sub(at);
-              const v = dot(r, toEye);
-              const u = dot(r, across).div(streakWidth.mul(float(1).add(max(v, 0).mul(0.04))));
-              const run = smoothstep(-0.5, 0.3, v).mul(
-                float(1)
-                  .sub(smoothstep(0, length, v))
-                  .pow(1.5),
+            // The streaks ride with the car: seeded from it, not from where it is, which changes
+            // every frame and would make them flicker.
+            const seed = q.w.mul(7.31).fract().mul(40);
+            const lamp = (
+              at: Node<'vec2'>,
+              height: number,
+              out: Node<'vec2'>,
+              color: Vec3Node,
+              focus: number,
+              offset: number,
+            ): Vec3Node =>
+              shine(
+                vec3(at.x, p.y.add(height), at.y),
+                normalize(vec3(out.x, -LAMP_DIP, out.y)),
+                float(LAMP_HALF_WIDTH),
+                float(LAMP_HALF_HEIGHT),
+                color,
+                float(CAR_REACH),
+                float(focus),
+                carAlong,
+                seed.add(offset),
               );
-              return run.mul(u.mul(u).negate().exp());
-            };
-            // Tails show most to an eye behind the car, heads to one ahead.
-            const ahead = dot(fwd, toEye);
-            const tailSeen = mix(float(0.35), float(1), smoothstep(0.2, -0.7, ahead));
-            const headSeen = mix(float(0.12), float(1), smoothstep(-0.2, 0.7, ahead));
             const back = centre.sub(half);
             const front = centre.add(half);
-            const tails = lamp(back.add(side), TAIL_LENGTH).add(lamp(back.sub(side), TAIL_LENGTH));
-            const heads = lamp(front.add(side), HEAD_LENGTH).add(
-              lamp(front.sub(side), HEAD_LENGTH),
-            );
             const red = vec3(...TAIL).mul(float(1).add(q.y.mul(BRAKE_GAIN - 1)));
-            const lit = red.mul(tails.mul(tailSeen)).add(vec3(...HEAD).mul(heads.mul(headSeen)));
+            const white = vec3(...HEAD);
+            const rear = fwd.negate();
+            const lit = lamp(back.add(side), TAIL_HEIGHT, rear, red, TAIL_FOCUS, 0)
+              .add(lamp(back.sub(side), TAIL_HEIGHT, rear, red, TAIL_FOCUS, 11))
+              .add(lamp(front.add(side), HEAD_HEIGHT, fwd, white, HEAD_FOCUS, 23))
+              .add(lamp(front.sub(side), HEAD_HEIGHT, fwd, white, HEAD_FOCUS, 31));
             cars.addAssign(lit.mul(q.z));
           });
         });
-        total.addAssign(cars.mul(breaks.mul(paint).mul(moving.on)));
+        total.addAssign(cars.mul(moving.on));
         // Rolls off rather than clipping, so a lamp right below the eye doesn't flood the bloom.
         const lit = total.mul(weight.mul(GAIN));
         const peak = max(max(lit.x, lit.y), lit.z);
@@ -525,18 +524,23 @@ export class WetRoads {
   }
 }
 
-/** How far from a car its streaks can reach, metres. */
+/** How far from a car its lamps' reflections can reach, metres. */
 const CAR_REACH = 21;
-/** Streak lengths from tail and head lamps, metres; half-width at the lamp; lamps apart. */
-const TAIL_LENGTH = 16;
-const HEAD_LENGTH = 15;
-const STREAK_WIDTH = 0.09;
+/** How much longer a car lamp's glossy lobe runs along the view than across it (STRETCH's). */
+const CAR_STRETCH = 2.5;
+/** Lamps apart; each lamp's half width and height; their height above the road, metres. */
 const LAMP_APART = 1.3;
-/** Dashes per metre along a car's streak. */
-const DASH_FREQ = 0.55;
-/** Tail and head streaks, linear HDR before GAIN and wetness. */
-const TAIL: readonly [number, number, number] = [0.8, 0.03, 0.015];
-const HEAD: readonly [number, number, number] = [0.3, 0.3, 0.34];
+const LAMP_HALF_WIDTH = 0.14;
+const LAMP_HALF_HEIGHT = 0.07;
+const HEAD_HEIGHT = 0.65;
+const TAIL_HEIGHT = 0.8;
+/** How far the lamps aim down, and how tight their beams are (higher, tighter). */
+const LAMP_DIP = 0.12;
+const HEAD_FOCUS = 4;
+const TAIL_FOCUS = 1.5;
+/** Tail and head lamps' brightness per square metre, linear HDR, as the static sources'. */
+const TAIL: readonly [number, number, number] = [90, 3, 1.5];
+const HEAD: readonly [number, number, number] = [20, 20, 23];
 const BRAKE_GAIN = 1.8;
 
 function replace(texture: DataTexture, data: Float32Array, width: number, height: number): void {

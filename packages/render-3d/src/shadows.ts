@@ -49,7 +49,7 @@ export function blob(long: number, wide: number, spread: number, lift: number): 
   return { geometry, material };
 }
 
-/** Blob shadows sharing `matrices`: draw as many as the owner's meshes. Hidden until shown by day. */
+/** Shadows sharing `matrices`: draw as many as the owner's meshes. Hidden until the owner shows them. */
 export function shadowMesh(
   shape: Blob,
   matrices: InstancedBufferAttribute | undefined,

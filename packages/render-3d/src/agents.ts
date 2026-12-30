@@ -46,6 +46,7 @@ import { carLightGeometry } from './carlight.ts';
 import type { MovingHighlights } from './wet.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
 import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
+import { vehicleShadowShape } from './vehicle-shadow.ts';
 import { carLit } from './surfaces.ts';
 import type { PersonDetail } from './person.ts';
 import { MODEL_HEIGHT, NECK, personLooks, walkerModel } from './person.ts';
@@ -148,10 +149,8 @@ const MIN_BEND = 0.1;
 const SURFACE_REFRESH = 8;
 /** How far an agent can be from a street's centre line and still be on it. */
 const ON_STREET = 7;
-/** Blob shadows by day (see shadows.ts), metres: a car's body and how far its blob reaches past it. */
-const CAR_BODY_LENGTH = 4.6;
-const CAR_BODY_WIDTH = 1.9;
-const CAR_SHADOW_SPREAD = 0.6;
+/** The car whose contact shadow (see vehicle-shadow.ts) every car's is scaled from. */
+const SHADOW_CAR: CarType = 'saloon';
 /** A walker's footprint across, its blob's reach past it, and its lift. */
 const WALKER_FOOT = 0.45;
 const WALKER_SHADOW_SPREAD = 0.35;
@@ -212,7 +211,7 @@ export class AgentLayer {
   /** Per car model, per detail level. */
   private readonly carBatches: CarBatch[][] = [];
   private readonly carPalettes: (readonly Vec3[])[] = [];
-  /** Per car model: its length over CAR_BODY_LENGTH, to size its blob shadow. */
+  /** Per car model: its length over SHADOW_CAR's, to size its contact shadow. */
   private readonly carShadowScale: number[] = [];
   private readonly clock = uniform(0);
   /** 1 paints every car its detail level's colour (DETAIL_TINT), lit up. */
@@ -223,7 +222,7 @@ export class AgentLayer {
   private readonly markedWalker: Mesh;
   /** A citizen to draw in neon, walking or in their car; undefined for none. */
   marked: number | undefined;
-  /** Every car's blob shadow, by day; its own matrices, as cars are spread over many batches. */
+  /** Every car's contact shadow, day and night; its own matrices, as cars are spread over many batches. */
   private readonly carShadows: InstancedMesh;
   /** Every walker's, likewise: walkers are spread over the detail levels. */
   private readonly walkerShadows: InstancedMesh;
@@ -286,6 +285,8 @@ export class AgentLayer {
     const glow = carGlow(this.clock);
     const paint = carPaint(materials.paint, carLights?.light, this.tint);
 
+    const shadowCar = carModel(SHADOW_CAR, 'standard', 1);
+    const shadowLength = boundsOf(shadowCar).max[0] - boundsOf(shadowCar).min[0];
     CAR_MODELS.forEach((type, v) => {
       const batches = CAR_DETAILS.flatMap((detail) => {
         const batch = this.carBatch(v, type, detail, materials, glow, paint, carLights);
@@ -295,7 +296,7 @@ export class AgentLayer {
         this.carBatches.push(batches);
         this.carPalettes.push(carModelPaints(type));
         const { min, max } = boundsOf(carModel(type, 'lowest', v + 1));
-        this.carShadowScale.push((max[0] - min[0]) / CAR_BODY_LENGTH);
+        this.carShadowScale.push((max[0] - min[0]) / shadowLength);
       }
     });
     this.owned.push(glow, paint);
@@ -316,7 +317,7 @@ export class AgentLayer {
     carLights?.add(this.lights);
     this.highlights = carLights?.highlights;
 
-    const carBlob = blob(CAR_BODY_LENGTH, CAR_BODY_WIDTH, CAR_SHADOW_SPREAD, VEHICLE_SHADOW_LIFT);
+    const carBlob = vehicleShadowShape(shadowCar, VEHICLE_SHADOW_LIFT);
     const walkerBlob = blob(WALKER_FOOT, WALKER_FOOT, WALKER_SHADOW_SPREAD, WALKER_SHADOW_LIFT);
     for (const shape of [carBlob, walkerBlob]) {
       this.owned.push(shape.geometry, shape.material);
@@ -330,14 +331,13 @@ export class AgentLayer {
     }
   }
 
-  /** Day: blob shadows under cars and walkers. Night has none. */
+  /** Day: blob shadows under walkers. Cars keep their contact shadows day and night. */
   get day(): boolean {
     return this.dayOn;
   }
 
   set day(on: boolean) {
     this.dayOn = on;
-    this.carShadows.visible = on && this.carShadows.count > 0;
     this.walkerShadows.visible = on && this.walkerShadows.count > 0;
   }
 
@@ -573,7 +573,8 @@ export class AgentLayer {
           continue;
         }
         writeMatrix(batch.matrices.array, n, x, y, z, Math.cos(h), Math.sin(h));
-        if (this.dayOn && shadows < shadowRoom) {
+        // Day and night: by night the dark patch keeps a car on the wet, mirror-bright road.
+        if (shadows < shadowRoom) {
           const k = this.carShadowScale[v] ?? 1;
           writeMatrix(shadowArray, shadows++, x, y, z, k * Math.cos(h), k * Math.sin(h));
         }

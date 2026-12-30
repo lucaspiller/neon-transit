@@ -29,6 +29,7 @@ export function journeyCosts(
   zones: Zones,
   originLot: number,
   destLot: number,
+  walkCost = 1,
 ): JourneyCosts {
   const oz = zones.lotZone[originLot] ?? 0;
   const dz = zones.lotZone[destLot] ?? 0;
@@ -41,7 +42,7 @@ export function journeyCosts(
   }
   const access = (zones.lotDoor[originLot] ?? 0) + (zones.lotDoor[destLot] ?? 0);
   const pair = oz * table.zones + dz;
-  const walk = WALK_WEIGHT * ((table.walk[pair] ?? Infinity) + access);
+  const walk = WALK_WEIGHT * walkCost * ((table.walk[pair] ?? Infinity) + access);
   const driving = table.drive[pair] ?? Infinity;
   const drive =
     driving === Infinity

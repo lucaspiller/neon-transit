@@ -179,6 +179,11 @@ export interface SimCounts {
 export interface SimOptions {
   /** Citizens in a fresh simulation; ignored when resuming a snapshot. */
   readonly population?: number | undefined;
+  /**
+   * Walking between zones counts this many times what it costs, so more
+   * drive: for test maps, too small for a walk to put anyone off. Not saved.
+   */
+  readonly walkCost?: number | undefined;
 }
 
 const DEMAND_DECAY_EVERY = 25;
@@ -238,6 +243,7 @@ export class Simulation {
   private readonly traffic: Traffic;
   /** Per citizen: their car's slot in traffic this tick, -1 for none. */
   private carSlot: Int32Array;
+  private readonly walkCost: number;
   /** Per citizen, findWay's answer: for which edge, destination and route build, the next edge and those after. */
   private wayEdge: Int32Array;
   private wayDest: Int32Array;
@@ -322,6 +328,7 @@ export class Simulation {
     this.routes = this.build(this.routeInputs);
     this.routesBuilt++;
     this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
+    this.walkCost = options.walkCost ?? 1;
     this.carSlot = new Int32Array(this.citizens.count).fill(-1);
     this.wayEdge = new Int32Array(this.citizens.count).fill(-1);
     this.wayDest = new Int32Array(this.citizens.count);
@@ -1236,7 +1243,9 @@ export class Simulation {
       ctz.mode[c] = Mode.walk;
       this.stats.walkTrips++;
     } else {
-      const [, drive, bus] = modeShares(journeyCosts(this.routes, zones, origin, dest));
+      const [, drive, bus] = modeShares(
+        journeyCosts(this.routes, zones, origin, dest, this.walkCost),
+      );
       const pick = nextFloat(this.rng);
       ctz.mode[c] = pick < drive ? Mode.drive : pick < drive + bus ? Mode.bus : Mode.walk;
       if (ctz.mode[c] === Mode.drive) {
@@ -1443,7 +1452,12 @@ export class Simulation {
     this.wayNext[c] = next;
     this.wayCount[c] = count;
     if (next >= 0) {
-      this.wayMask[c] = this.traffic.routeMasks(e, next, this.wayAfter.subarray(c * MAX_AHEAD), count);
+      this.wayMask[c] = this.traffic.routeMasks(
+        e,
+        next,
+        this.wayAfter.subarray(c * MAX_AHEAD),
+        count,
+      );
       this.wayWant[c] = this.traffic.routeWant;
     } else {
       this.wayMask[c] = 0;

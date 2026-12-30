@@ -5,7 +5,7 @@
 import { parseArgs } from 'node:util';
 import { generateCity } from '@neon-transit/citygen';
 import { TICKS_PER_HOUR, TICKS_PER_SECOND } from '@neon-transit/core';
-import { Held, isTestMap, Simulation, TEST_MAP_POPULATION, TEST_MAPS } from '@neon-transit/sim';
+import { Held, isTestMap, Simulation, TEST_MAPS, testMapOptions } from '@neon-transit/sim';
 import { parseInteger, runMain, withUsage } from './common.ts';
 
 const USAGE = 'yarn probe [--seed N | --map NAME] [--population N] [--hour H] [--edges a,b]';
@@ -35,9 +35,11 @@ runMain(async (args) => {
   const sim =
     map === undefined
       ? new Simulation(generateCity(seed), undefined, { population })
-      : new Simulation(TEST_MAPS[map](), undefined, {
-          population: values.population === '25000' ? TEST_MAP_POPULATION : population,
-        });
+      : new Simulation(
+          TEST_MAPS[map](),
+          undefined,
+          testMapOptions(values.population === '25000' ? undefined : population),
+        );
   // Internals, for debugging only.
   const s = sim as unknown as {
     citizens: Record<string, ArrayLike<number>> & { count: number };

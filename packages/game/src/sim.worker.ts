@@ -6,8 +6,8 @@ import {
   encodeSave,
   isTestMap,
   Simulation,
-  TEST_MAP_POPULATION,
   TEST_MAPS,
+  testMapOptions,
 } from '@neon-transit/sim';
 import { FLEET_KEYS } from './fleet.ts';
 import type { CallMessage, Calls, FromWorker, ToWorker } from './protocol.ts';
@@ -113,9 +113,11 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       }
       const city = map === undefined ? generateCity(message.seed) : TEST_MAPS[map]();
       const generateMs = performance.now() - started;
-      sim = new Simulation(city, undefined, {
-        population: message.population ?? (map === undefined ? undefined : TEST_MAP_POPULATION),
-      });
+      sim = new Simulation(
+        city,
+        undefined,
+        map === undefined ? { population: message.population } : testMapOptions(message.population),
+      );
       scratch = undefined;
       speed = 0;
       owed = 0;

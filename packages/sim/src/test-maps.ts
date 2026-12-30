@@ -1,6 +1,7 @@
 import type { City, LandUse, StreetKind } from '@neon-transit/core';
 import { StreetKind as Kind } from '@neon-transit/core';
 import type { TinyEdge, TinyLot, TinyNode } from './test-city.ts';
+import type { SimOptions } from './simulation.ts';
 import { tinyCity } from './test-city.ts';
 
 /**
@@ -88,3 +89,11 @@ export function isTestMap(name: string): name is TestMapName {
 
 /** People on a test map unless the URL says otherwise: enough for queues at rush hour. */
 export const TEST_MAP_POPULATION = 3000;
+
+/** How much more walking costs on a test map: short enough to walk anywhere, so most would, and it's for watching traffic. */
+export const TEST_MAP_WALK_COST = 4;
+
+/** Simulation options for a test map: TEST_MAP_POPULATION people (or `population`) who mostly drive. */
+export function testMapOptions(population?: number): SimOptions {
+  return { population: population ?? TEST_MAP_POPULATION, walkCost: TEST_MAP_WALK_COST };
+}

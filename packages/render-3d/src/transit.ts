@@ -240,8 +240,6 @@ const DOOR_BUSY = 2.6;
 const DOORWAY = 9;
 /** Seconds a vehicle's doors take to open or shut, real time. */
 const DOOR_SECONDS = 1.1;
-/** A stop further than this from a dwelling tram, metres, isn't the one it's at. */
-const STOP_REACH = 40;
 
 interface Glide {
   fx: number;
@@ -261,8 +259,6 @@ interface Glide {
   ct?: Float32Array;
   /** How far its doors are open, 0 shut to 1, eased towards `hazard`. */
   open: number;
-  /** The side its doors open on, the stop's: -1 right, 1 left. */
-  side: 1 | -1;
 }
 
 /** One line's buses: the bus model in its livery, a mesh per material sharing one matrix buffer. */
@@ -597,7 +593,7 @@ export class TransitLayer {
       this.drawn.push(this.at.x, this.at.y);
       this.matrix.compose(this.at, this.turn, this.one);
       fleet.meshes[0]?.setMatrixAt(slot, this.matrix);
-      fleet.doors[0]?.add(this.matrix, g.open, g.side, near(this.at.x, this.at.y, this.at.z));
+      fleet.doors[0]?.add(this.matrix, g.open, -1, near(this.at.x, this.at.y, this.at.z));
     }
     for (const [line, fleet] of this.fleets) {
       for (const doors of fleet.doors) {
@@ -658,7 +654,7 @@ export class TransitLayer {
       const kind = c === 0 ? 0 : c === TRAM_CARS - 1 ? 2 : 1;
       const index = kind === 1 ? slot * (TRAM_CARS - 2) + c - 1 : slot;
       cars[kind]?.[0]?.setMatrixAt(index, this.matrix);
-      fleet.doors[kind]?.add(this.matrix, g.open, g.side, near(this.at.x, this.at.y, this.at.z));
+      fleet.doors[kind]?.add(this.matrix, g.open, -1, near(this.at.x, this.at.y, this.at.z));
     }
     // Each joint sits between the back of one car and the front of the next, turned halfway.
     const half = TRAM_CAR_LENGTH / 2;
@@ -1197,7 +1193,7 @@ export class TransitLayer {
       dropFleet(existing);
     }
     const capacity = Math.max(8, Math.ceil(needed * 1.5));
-    const model = busModel({ seed: 11, lineColor: colour, length: BUS_LENGTH });
+    const model = busModel({ seed: 11, lineColor: colour, length: BUS_LENGTH, doors: 2 });
     const build = model.body;
     const meshes: InstancedMesh[] = [];
     for (const [name, mesh] of build.parts) {
@@ -1269,38 +1265,6 @@ export class TransitLayer {
     mesh.frustumCulled = false;
     this.root.add(mesh);
     return mesh;
-  }
-
-  /**
-   * The side a vehicle at (x, y) facing `heading` opens its doors on: a bus
-   * always on the right, by the kerb; a tram on the side of the nearest
-   * stop, measured from its middle (it can stop at a platform either side).
-   */
-  private doorSide(
-    frame: TransitFrame,
-    x: number,
-    y: number,
-    heading: number,
-    cars: Float32Array | undefined,
-  ): 1 | -1 {
-    if (cars === undefined) {
-      return -1;
-    }
-    const mid = (TRAM_CARS / 2) * 4;
-    const mx = ((cars[mid - 4] ?? x) + (cars[mid] ?? x)) / 2;
-    const my = ((cars[mid - 3] ?? y) + (cars[mid + 1] ?? y)) / 2;
-    const h = cars[mid - 1] ?? heading;
-    let best = STOP_REACH;
-    let side: 1 | -1 = -1;
-    for (const stop of frame.transit.stops) {
-      const d = Math.hypot(stop.x - mx, stop.y - my);
-      if (d < best) {
-        best = d;
-        const cross = Math.cos(h) * (stop.y - my) - Math.sin(h) * (stop.x - mx);
-        side = cross > 0 ? 1 : -1;
-      }
-    }
-    return side;
   }
 
   private setBuses(frame: TransitFrame, now: number): void {
@@ -1383,9 +1347,6 @@ export class TransitLayer {
         g.fh += angleTo(g.fh, g.th) * alpha;
         // A bus standing at a stop keeps facing the way it was.
         const moved = Math.hypot(x - g.tx, y - g.ty) > 0.05;
-        if (hazard && !g.hazard) {
-          g.side = this.doorSide(frame, x, y, moved ? h : g.th, cars);
-        }
         Object.assign(g, { tx: x, ty: y, tz: z, th: moved ? h : g.th, seen: stamp, hazard });
       } else {
         this.glides.set(id, {
@@ -1402,7 +1363,6 @@ export class TransitLayer {
           hazard,
           ...(cars !== undefined && { cf: cars, ct: cars }),
           open: hazard ? 1 : 0,
-          side: hazard ? this.doorSide(frame, x, y, h, cars) : -1,
         });
       }
     }

@@ -45,7 +45,7 @@ function leaves(layer: TransitLayer): Vector3[] {
 }
 
 describe('bus doors', () => {
-  const model = busModel({ seed: 11, lineColor: LINE.colour, length: 12 });
+  const model = busModel({ seed: 11, lineColor: LINE.colour, length: 12, doors: 2 });
   const doors = model.doorways.length;
 
   test('open while the bus stands at a stop, and shut again when it leaves', () => {

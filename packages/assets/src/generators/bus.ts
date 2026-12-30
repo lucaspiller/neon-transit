@@ -30,6 +30,8 @@ export interface BusOptions {
   /** Metres; 12 for the standard bus. */
   readonly length?: number;
   readonly lineColor?: number;
+  /** How many doors; random when missing (two on a short bus). */
+  readonly doors?: 2 | 3;
 }
 
 const WIDTH = 2.55;
@@ -73,8 +75,10 @@ export function busModel(options: BusOptions): VehicleModel {
   const halfWidth = WIDTH / 2;
 
   // Doors on the right side, clear of the wheel arches.
-  const doors = length > 11 ? random.pick([2, 3, 3]) : 2;
-  const doorXs = doors === 3 ? [half - 1.45, 0.2, -half + 2.2] : [half - 1.45, -0.6];
+  const picked = length > 11 ? random.pick([2, 3, 3]) : 2;
+  const doors = options.doors ?? picked;
+  // Two doors where the sim's walkers board a 12 m bus (boarding.ts BUS_DOOR_AHEAD).
+  const doorXs = doors === 3 ? [half - 1.45, 0.2, -half + 2.2] : [half - 1.6, -0.6];
   const doorways: Doorway[] = doorXs.map((x) => ({
     x,
     width: DOOR_WIDTH,

@@ -54,6 +54,11 @@ export interface AgentFrame {
    * direction of travel.
    */
   readonly heading?: Float32Array | undefined;
+  /**
+   * Cars' lights from the sim: bit 0 brake lights, bit 1 indicating left,
+   * bit 2 right. Without it they're guessed from how the car moves.
+   */
+  readonly signal?: Uint8Array | undefined;
 }
 
 export interface AgentStats {
@@ -183,6 +188,8 @@ export class AgentLayer {
   private speedOf = new Float32Array(0);
   /** 1 turning left, -1 right, 0 straight on. */
   private turnOf = new Int8Array(0);
+  /** Per id: the sim's light bits + 1 (AgentFrame.signal), 0 when it sent none. */
+  private signalOf = new Uint8Array(0);
   /** Index into CAR_DETAILS a car was last drawn at. */
   private detailOf = new Uint8Array(0);
   private seenAt = new Uint32Array(0);
@@ -393,6 +400,11 @@ export class AgentLayer {
       this.toZ[id] = z;
       this.toH[id] = heading;
       this.bend(id, isCar(kind) && moved);
+      const signal = frame.signal?.[i];
+      this.signalOf[id] = signal === undefined ? 0 : signal + 1;
+      if (signal !== undefined) {
+        this.turnOf[id] = (signal & 2) !== 0 ? 1 : (signal & 4) !== 0 ? -1 : 0;
+      }
       this.kindOf[id] = kind;
       this.seenAt[id] = stamp;
       this.active[this.activeCount++] = id;
@@ -521,7 +533,11 @@ export class AgentLayer {
     colors[n * 3] = paint[0] * shade;
     colors[n * 3 + 1] = paint[1] * shade;
     colors[n * 3 + 2] = paint[2] * shade;
-    const stopped = this.kindOf[id] === AgentKind.stuckCar || (this.speedOf[id] ?? 0) < BRAKE_SPEED;
+    const given = this.signalOf[id] ?? 0;
+    const stopped =
+      given > 0
+        ? ((given - 1) & 1) !== 0
+        : this.kindOf[id] === AgentKind.stuckCar || (this.speedOf[id] ?? 0) < BRAKE_SPEED;
     const signals = batch.signals.array;
     signals[n * 3] = stopped ? 1 : 0;
     signals[n * 3 + 1] = this.turnOf[id] ?? 0;
@@ -667,6 +683,9 @@ export class AgentLayer {
     const turns = new Int8Array(size);
     turns.set(this.turnOf);
     this.turnOf = turns;
+    const signals = new Uint8Array(size);
+    signals.set(this.signalOf);
+    this.signalOf = signals;
     const kinds = new Uint8Array(size);
     kinds.set(this.kindOf);
     this.kindOf = kinds;

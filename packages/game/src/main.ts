@@ -952,6 +952,7 @@ function showAgents(output: OutputMessage): void {
       id: output.agentId,
       z: output.agentZ,
       heading: output.agentHeading,
+      signal: output.agentSignal,
     },
     performance.now(),
   );

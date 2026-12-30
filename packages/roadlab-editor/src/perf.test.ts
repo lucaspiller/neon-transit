@@ -115,11 +115,14 @@ describe('performance', { retry: 2 }, () => {
       ({ pavement }) => pavement,
     );
     const ground = new GroundMesh();
-    ground.build(before.terrain, [elevation(before, first)], []);
-    expect(
-      fastest(() => {
-        ground.build(after.terrain, fields, paved, changed);
-      }),
-    ).toBeLessThan(8);
+    // About 3 ms against 12 ms for all of it; timed against the whole ground, as both slow down
+    // alike when the machine is busy.
+    const whole = fastest(() => {
+      ground.build(after.terrain, fields, paved);
+    });
+    const edit = fastest(() => {
+      ground.build(after.terrain, fields, paved, changed);
+    });
+    expect(edit).toBeLessThan(whole / 2);
   });
 });

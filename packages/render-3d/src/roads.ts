@@ -423,8 +423,13 @@ export function buildRoads(city: City, detail = ROAD_DETAIL): RoadPiece[] {
   return pieces;
 }
 
-/** Faces tilted less than this (cosine of 30°) count as tops and are smoothed together. */
-const TOP = Math.cos(Math.PI / 6);
+/**
+ * Faces tilted less than this (cosine of 60°) count as tops and are smoothed
+ * together. Walls stand upright, so the line sits well clear of them; at 30°
+ * the pavement on the inside of a steep hairpin, which twists through 20° to
+ * 45°, shaded as alternate smooth and flat triangles.
+ */
+const TOP = Math.cos(Math.PI / 3);
 
 /**
  * Normals for a coat's plain triangles. Tops get one normal per corner,

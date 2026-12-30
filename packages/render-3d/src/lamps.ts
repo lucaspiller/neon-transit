@@ -69,7 +69,7 @@ export function placeLamps(city: City): Lamp[] {
     const first = rows[0];
     const last = rows.at(-1);
     if (
-      ((edges.flags[e] ?? 0) & StreetFlag.stairs) !== 0 ||
+      ((edges.flags[e] ?? 0) & StreetFlag.path) !== 0 ||
       first === undefined ||
       last === undefined
     ) {

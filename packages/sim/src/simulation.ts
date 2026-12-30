@@ -1747,7 +1747,7 @@ export class Simulation {
       const { from, to, kind, flags } = this.city.edges;
       const kerb = new Float64Array(this.network.nodeCount);
       for (let e = 0; e < from.length; e++) {
-        if (((flags[e] ?? 0) & StreetFlag.stairs) !== 0) {
+        if (((flags[e] ?? 0) & StreetFlag.path) !== 0) {
           continue;
         }
         const pavement = PAVEMENT_CENTRE[(kind[e] ?? 0) as StreetKind];

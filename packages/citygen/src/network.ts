@@ -49,11 +49,11 @@ function edgeLength(s: Streets, e: number): number {
 }
 
 export function isMajor(s: Streets, e: number): boolean {
-  return (s.edges.kind[e] ?? 0) >= StreetKind.avenue && !isStairs(s, e);
+  return (s.edges.kind[e] ?? 0) >= StreetKind.avenue && !isPath(s, e);
 }
 
-function isStairs(s: Streets, e: number): boolean {
-  return ((s.edges.flags[e] ?? 0) & StreetFlag.stairs) !== 0;
+function isPath(s: Streets, e: number): boolean {
+  return ((s.edges.flags[e] ?? 0) & StreetFlag.path) !== 0;
 }
 
 /**
@@ -152,7 +152,7 @@ export function linkDistricts(
       ) / Math.max(len, 1);
   }
   const upgrade = (e: number): number => {
-    if (isStairs(streets, e)) {
+    if (isPath(streets, e)) {
       return Infinity;
     }
     // A street Road Lab would not take wider stays as it is, unless it is a main road already.
@@ -404,7 +404,7 @@ function graphDistances(g: Graph, start: number, limit: number): Float64Array {
       continue;
     }
     for (const e of g.adj[v] ?? []) {
-      if (((g.flags[e] ?? 0) & StreetFlag.stairs) !== 0) {
+      if (((g.flags[e] ?? 0) & StreetFlag.path) !== 0) {
         continue;
       }
       const o = g.other(e, v);

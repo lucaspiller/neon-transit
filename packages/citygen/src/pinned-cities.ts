@@ -9,11 +9,11 @@ import { validateCity } from './validate.ts';
  * along with the goldens (see AGENTS.md).
  */
 export const PINNED: Readonly<Record<number, string>> = {
-  7: '23262d0f',
-  42: 'db2f37f4',
-  48: 'd196faac',
-  125: '077cee6d',
-  186: 'd6f8e4f0',
+  7: '536ffd4d',
+  42: '56c82905',
+  48: 'da670b64',
+  125: 'd4fd806f',
+  186: '020f5fbc',
 };
 
 /**

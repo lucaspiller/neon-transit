@@ -31,7 +31,7 @@ export class RoadNetwork {
   readonly head: Int32Array;
   /** Per directed edge: walking time in seconds, slope included. */
   readonly walkTime: Float64Array;
-  /** Per directed edge: free-flow car speed in m/s; 0 where cars can't go (stairs). */
+  /** Per directed edge: free-flow car speed in m/s; 0 where cars can't go (paths). */
   readonly carSpeed: Float64Array;
   /** Per directed edge: rise over run, positive uphill. */
   readonly slope: Float64Array;
@@ -79,7 +79,7 @@ export class RoadNetwork {
       const b = to[e] ?? 0;
       const k = (kind[e] ?? 0) as StreetKind;
       const f = flags[e] ?? 0;
-      const stairs = (f & StreetFlag.stairs) !== 0;
+      const path = (f & StreetFlag.path) !== 0;
       const bridge = (f & StreetFlag.bridge) !== 0;
       const horizontal =
         this.lanes.roadLength[e] ??
@@ -95,20 +95,20 @@ export class RoadNetwork {
         const s = dir === 0 ? slope : -slope;
         this.slope[d] = s;
         let speed = WALK_SPEED * tobler(s);
-        if (stairs) {
+        if (path) {
           speed = Math.max(speed, STAIRS_MIN_SPEED);
         }
         this.walkTime[d] = length / speed;
-        this.carSpeed[d] = stairs ? 0 : CAR_SPEED[k];
+        this.carSpeed[d] = path ? 0 : CAR_SPEED[k];
         const lanes = this.lanes.lanes(d);
-        this.capacity[d] = stairs ? 0 : Math.max(1, Math.floor((length * lanes) / JAM_SPACING));
+        this.capacity[d] = path ? 0 : Math.max(1, Math.floor((length * lanes) / JAM_SPACING));
       }
-      if (!stairs && !bridge) {
+      if (!path && !bridge) {
         const kerb = Math.max(0, length - 2 * KERB_JUNCTION_CLEAR) * 2;
         const share = KERB_SHARE[k] * (1 - KERB_DENSITY_CUT * (frontDensity[e] ?? 0));
         this.kerbSpaces[e] = Math.floor((kerb * share) / KERB_PER_CAR);
       }
-      if (!stairs) {
+      if (!path) {
         degree[a] = (degree[a] ?? 0) + 1;
         degree[b] = (degree[b] ?? 0) + 1;
         if (k >= 2) {

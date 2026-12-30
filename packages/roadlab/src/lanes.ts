@@ -1,7 +1,7 @@
 import type { Layout } from './geometry.ts';
 import { atDistance, cross, dot, frame, mul, offset, required } from './math.ts';
 import type { Point } from './math.ts';
-import { isReservationLane, laneOffset, types } from './network.ts';
+import { carries, isReservationLane, laneOffset, types } from './network.ts';
 import type { Network } from './network.ts';
 
 export type Turn = 'left' | 'straight' | 'right';
@@ -46,7 +46,7 @@ interface Approach {
 export function laneLinks(graph: Network, layout: Layout): LaneLinks {
   const atNode = graph.nodes.map((): Approach[] => []);
   graph.roads.forEach((road, id) => {
-    if (road.type === 'rail') {
+    if (!carries(road.type)) {
       return;
     }
     const type = types[road.type];

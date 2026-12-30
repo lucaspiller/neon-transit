@@ -1,6 +1,7 @@
 import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { describe, expect, test } from 'vitest';
 import type { Citizens } from './citizens.ts';
+import { Phase } from './citizens.ts';
 import type { Crossings } from './crossings.ts';
 import type { Parking } from './parking.ts';
 import { Space } from './parking.ts';
@@ -27,7 +28,9 @@ interface Inside {
     ): boolean;
   };
   lookForSpace(c: number, e: number, last: boolean): void;
+  aimForSpace(c: number, e: number): void;
   wayOn(c: number, e: number): number;
+  freeSpaces(d: number): number;
 }
 
 function grid(): Inside {
@@ -106,5 +109,24 @@ describe('jams clear', () => {
     }
     expect(tried).toBeGreaterThan(100);
     expect(lost).toBe(0);
+  });
+
+  test('drivers looking for a space spread over streets with room, not all onto the nearest', () => {
+    const inside = grid();
+    const ctz = inside.citizens;
+    const dest = ctz.dest[0] ?? 0;
+    const aims = new Map<number, number>();
+    for (let c = 0; c < 60; c++) {
+      ctz.phase[c] = Phase.drive;
+      ctz.dest[c] = dest;
+      ctz.aim[c] = 0;
+      inside.aimForSpace(c, 0);
+      const aim = (ctz.aim[c] ?? 0) - 1;
+      aims.set(aim, (aims.get(aim) ?? 0) + 1);
+    }
+    expect(aims.size).toBeGreaterThan(1);
+    for (const [aim, count] of aims) {
+      expect(count).toBeLessThanOrEqual(inside.freeSpaces(aim));
+    }
   });
 });

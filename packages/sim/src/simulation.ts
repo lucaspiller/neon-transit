@@ -405,6 +405,9 @@ export class Simulation {
   private aimFor = -1;
   private aimRoutes = -1;
   private readonly aimHeap = new MinHeap();
+  /** Per directed edge, how many drivers aim to park on it (see aimForSpace); counted afresh each tick it's needed. */
+  private aimers = new Int32Array(0);
+  private aimersTick = -1;
   /** How many times the route table has been built, so findWay knows its answers are stale. */
   private routesBuilt = 0;
   /**
@@ -2659,6 +2662,7 @@ export class Simulation {
     const dest = ctz.dest[c] ?? 0;
     const lx = zones.lotX[dest] ?? 0;
     const ly = zones.lotY[dest] ?? 0;
+    const aimers = this.countAimers();
     let best = -1;
     let bestWalk = PARK_SEARCH;
     p.near(lx, ly, PARK_SEARCH, (i) => {
@@ -2667,8 +2671,11 @@ export class Simulation {
         p.state[i] !== Space.empty ||
         d === e ||
         (zones.nodeZone[net.tail[d] ?? 0] ?? -1) < 0 ||
-        this.parkGoal(i) < 0
+        this.parkGoal(i) < 0 ||
+        (aimers[d] ?? 0) >= this.freeSpaces(d)
       ) {
+        // A street with as many already on their way to it as it has spaces free is as good as full:
+        // all heading for the one nearest left, most circle the block for good.
         return;
       }
       const walk = Math.hypot((p.doorX[i] ?? 0) - lx, (p.doorY[i] ?? 0) - ly);
@@ -2695,8 +2702,41 @@ export class Simulation {
       }
     }
     ctz.aim[c] = best + 1;
+    aimers[best] = (aimers[best] ?? 0) + 1;
     this.wayEdge[c] = -1;
     ctz.looked[c] = 0;
+  }
+
+  /** Per directed edge, the drivers aiming to park on it now. */
+  private countAimers(): Int32Array {
+    const ctz = this.citizens;
+    if (this.aimersTick === this.tickNow) {
+      return this.aimers;
+    }
+    if (this.aimers.length !== this.network.carSpeed.length) {
+      this.aimers = new Int32Array(this.network.carSpeed.length);
+    }
+    const aimers = this.aimers.fill(0);
+    for (let c = 0; c < ctz.count; c++) {
+      const aim = (ctz.aim[c] ?? 0) - 1;
+      if (aim >= 0 && ctz.phase[c] === Phase.drive) {
+        aimers[aim] = (aimers[aim] ?? 0) + 1;
+      }
+    }
+    this.aimersTick = this.tickNow;
+    return aimers;
+  }
+
+  /** Empty kerb spaces on directed edge d a car can park in. */
+  private freeSpaces(d: number): number {
+    const p = this.parking;
+    let free = 0;
+    for (let i = p.start[d] ?? 0; i < (p.start[d + 1] ?? 0); i++) {
+      if (p.state[i] === Space.empty && this.parkGoal(i) >= 0) {
+        free++;
+      }
+    }
+    return free;
   }
 
   /** Citizen c's car is pulled in at its goal on e: left in its space (or gone up a driveway), and they walk to the door. */

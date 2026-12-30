@@ -162,7 +162,7 @@ const AIM_REACH = 600;
 /**
  * A search out from a street aimed at, backwards over the streets that lead
  * onto it: per directed edge the seconds found so far, and what is still to
- * look at. It goes only as far as it has been asked about (see aimDistance).
+ * look at. It goes only as far as it has been asked about (see aimBest).
  */
 interface AimSearch {
   readonly dist: Float64Array;
@@ -2621,17 +2621,7 @@ export class Simulation {
     const aim = (this.citizens.aim[c] ?? 0) - 1;
     if (aim >= 0) {
       // Near the street it aims to park on: the quickest way onto it by the turns there are.
-      const search = this.toAim(aim);
-      let best = -1;
-      let bestDist = Infinity;
-      for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
-        const n = net.outEdges[i] ?? 0;
-        const dist = this.aimDistance(search, n);
-        if (dist < bestDist && net.lanes.links(e, n).length > 0) {
-          best = n;
-          bestDist = dist;
-        }
-      }
+      const best = this.aimBest(this.toAim(aim), e, node);
       if (best >= 0) {
         return best;
       }
@@ -2665,7 +2655,7 @@ export class Simulation {
 
   /**
    * The search for seconds onto street `aim` from each directed edge (see
-   * aimDistance), kept until routes are rebuilt. Heading at the street's end
+   * aimBest), kept until routes are rebuilt. Heading at the street's end
    * node instead circles for good where its way in is a U-turn there, or
    * through a street of the next zone.
    */
@@ -2703,16 +2693,33 @@ export class Simulation {
   }
 
   /**
-   * Seconds from directed edge n's tail onto the street `search` is for, by
-   * the turns there are, up to AIM_REACH (Infinity beyond, or with no way).
-   * Its search (Dijkstra) goes on only until n's time can't get any shorter,
-   * so it settles in the same order, with the same times, as one run to the end.
+   * The way out of `node` after e, by the turns there are, that is quickest
+   * onto the street `search` is for, up to AIM_REACH; -1 when none gets there.
+   * The search (Dijkstra) goes on only until the quickest of them is certain:
+   * everything still to look at is slower. It settles in the same order, with
+   * the same times, as one run to the end, so the answer is the same; ties go
+   * to the first way out.
    */
-  private aimDistance(search: AimSearch, n: number): number {
+  private aimBest(search: AimSearch, e: number, node: number): number {
     const net = this.network;
     const driveTime = this.routeInputs.driveTime;
     const { dist, heap } = search;
-    while (heap.length > 0 && heap.peekKey() < (dist[n] ?? Infinity)) {
+    const first = net.outStart[node] ?? 0;
+    const last = net.outStart[node + 1] ?? 0;
+    for (;;) {
+      let best = -1;
+      let bestDist = Infinity;
+      for (let i = first; i < last; i++) {
+        const n = net.outEdges[i] ?? 0;
+        if ((dist[n] ?? Infinity) < bestDist && net.lanes.links(e, n).length > 0) {
+          best = n;
+          bestDist = dist[n] ?? Infinity;
+        }
+      }
+      // Strictly past it, so another way out can't still tie with it.
+      if (heap.length === 0 || heap.peekKey() > bestDist) {
+        return best;
+      }
       const at = heap.peekKey();
       const m = heap.pop();
       if (at > (dist[m] ?? Infinity)) {
@@ -2733,7 +2740,6 @@ export class Simulation {
         }
       }
     }
-    return dist[n] ?? Infinity;
   }
 
   /** The zone citizen c drives for: their destination's, or that of the street they aim to park on. */

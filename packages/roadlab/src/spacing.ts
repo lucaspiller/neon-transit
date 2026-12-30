@@ -121,6 +121,8 @@ interface Coarse {
   reach: number;
   room: number;
   shape: number;
+  /** The memo generation the shape number belongs to. */
+  generation: number;
 }
 
 type Fail = (message: string, where: { nodes?: number[]; roads?: number[] }) => void;
@@ -203,10 +205,19 @@ export interface SpacingMemo {
   coarse: WeakMap<readonly Station[], Coarse>;
   /** The grid and reach the hits were found with. */
   key: string;
+  /** Counts the times the shapes were forgotten, which renumbers them. */
+  generation: number;
 }
 
 export function spacingMemo(): SpacingMemo {
-  return { buckets: new Map(), shapes: [], found: new Map(), coarse: new WeakMap(), key: '' };
+  return {
+    buckets: new Map(),
+    shapes: [],
+    found: new Map(),
+    coarse: new WeakMap(),
+    key: '',
+    generation: 0,
+  };
 }
 
 const bits = new Float64Array(1);
@@ -280,6 +291,15 @@ export function checkSpacing(
 ): void {
   const roads = graph.roads;
   const count = roads.length;
+  // Shapes of roads long gone pile up as a network is edited: once they far outnumber the roads,
+  // start again, which costs one search in full.
+  if (memo.shapes.length > 8 * count + 64) {
+    memo.buckets.clear();
+    memo.shapes = [];
+    memo.found = new Map();
+    memo.key = '';
+    memo.generation++;
+  }
   // The bend ends on each road, in the order they round it off.
   const endsOf: BendEnd[][] = [];
   const halves = new Map<readonly Station[], Station[][]>();
@@ -338,7 +358,7 @@ export function checkSpacing(
         data[at++] = p.y;
         data[at++] = s;
       }
-      known = { ends, data, reach: 0, room: 0, shape: -1 };
+      known = { ends, data, reach: 0, room: 0, shape: -1, generation: memo.generation };
       memo.coarse.set(own, known);
     }
     coarse[id] = known;
@@ -415,7 +435,13 @@ export function checkSpacing(
   for (let id = 0; id < count && !alike; id++) {
     if (skip[id] === 0) {
       const known = required(coarse[id]);
-      if (known.shape < 0 || known.reach !== reachOf[id] || known.room !== roomOf[id]) {
+      if (
+        known.shape < 0 ||
+        known.generation !== memo.generation ||
+        known.reach !== reachOf[id] ||
+        known.room !== roomOf[id]
+      ) {
+        known.generation = memo.generation;
         known.reach = reachOf[id] ?? 0;
         known.room = roomOf[id] ?? 0;
         known.shape = shapeOf(

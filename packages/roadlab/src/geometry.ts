@@ -27,7 +27,7 @@ import {
 import type { Curve, Point, Station } from './math.ts';
 import { sameNetwork, types, verge } from './network.ts';
 import type { Network, RoadType, TramLink } from './network.ts';
-import { layoutMemo, mixHash } from './memo.ts';
+import { KEEP, layoutMemo, mixHash } from './memo.ts';
 import type {
   CornerPlan,
   LayoutMemo,
@@ -300,6 +300,7 @@ function makeShape(curve: Curve, type: RoadType, hash: number): Shape {
   }) as [Point, Point];
   return {
     serial: serials++,
+    round: 0,
     hash,
     curve: curve.map(({ x, y }) => ({ x, y })) as unknown as Curve,
     type,
@@ -332,6 +333,7 @@ function planNode(shapes: Shape[], starts: boolean[], hash: number, key: number[
   const arms = list.slice();
   const plan: NodePlan = {
     serial: serials++,
+    round: 0,
     hash,
     key,
     trims: [],
@@ -598,17 +600,18 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
 
   // Each road's shape: its samples and end directions.
   const shapes: Shape[] = [];
-  const nextShapes = new Map<number, Shape[]>();
   for (const road of graph.roads) {
     const hash = curveHash(road.curve, road.type);
     let shape = memo.shapes
       .get(hash)
       ?.find((known) => known.type === road.type && sameCurve(known.curve, road.curve));
-    shape ??= makeShape(road.curve, road.type, hash);
+    if (shape === undefined) {
+      shape = makeShape(road.curve, road.type, hash);
+      file(memo.shapes, hash, shape);
+    }
+    shape.round = round;
     shapes.push(shape);
-    file(nextShapes, hash, shape);
   }
-  memo.shapes = nextShapes;
   const samples = shapes.map((shape) => shape.samples);
   for (let id = 0; id < roadCount; id++) {
     const shape = required(shapes[id]);
@@ -648,7 +651,6 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
 
   // What each node makes of its arms.
   const plans: (NodePlan | undefined)[] = [];
-  const nextPlans = new Map<number, NodePlan[]>();
   for (let node = 0; node < nodeCount; node++) {
     const count = degree(node);
     if (count < 2) {
@@ -673,11 +675,11 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
         starts.push((arm & 1) === 0);
       }
       plan = planNode(own, starts, hash, key);
+      file(memo.plans, hash, plan);
     }
+    plan.round = round;
     plans.push(plan);
-    file(nextPlans, hash, plan);
   }
-  memo.plans = nextPlans;
   for (let node = 0; node < nodeCount; node++) {
     for (const { message, roads } of plans[node]?.problems ?? []) {
       fail(message, { nodes: [node], roads: roads.map((k) => armOf(node, k) >> 1) });
@@ -694,7 +696,6 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
   );
   const trimOf = (node: number, arm: number): number => plans[node]?.trims[place[arm] ?? 0] ?? 0;
   const pieces: StreetPiece[] = [];
-  const nextStreets = new Map<Shape, StreetPiece[]>();
   const streets = graph.roads.map((road, id): Street => {
     const shape = required(shapes[id]);
     const planA = plans[road.a];
@@ -754,10 +755,10 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
         surface: sweep(rows, road.type, (flags & 16) !== 0, (flags & 32) !== 0),
         clearance,
       };
+      file(memo.streets, shape, piece);
     }
     piece.round = round;
     pieces.push(piece);
-    file(nextStreets, shape, piece);
     return {
       ...piece.surface,
       rows: piece.rows,
@@ -767,7 +768,6 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       reverse: false,
     };
   });
-  memo.streets = nextStreets;
   graph.roads.forEach((road, id) => {
     const piece = required(pieces[id]);
     if (piece.clearance !== undefined) {
@@ -787,7 +787,6 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
   checkGrades(graph, samples, streets, fail, planned.lines);
 
   // The surfaces at nodes: bends, then transitions and junctions.
-  const nextNodes = new Map<NodePlan, NodePiece[]>();
   const trimmed = (arm: number): number => required(pieces[arm >> 1]).trims[arm & 1] ?? 0;
   const nodePieces: (NodePiece | undefined)[] = [];
   for (let node = 0; node < nodeCount; node++) {
@@ -817,12 +816,11 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
         });
       }
       piece = makeNodePiece(plan, arms, round);
+      file(memo.nodes, plan, piece);
     }
     piece.round = round;
     nodePieces.push(piece);
-    file(nextNodes, plan, piece);
   }
-  memo.nodes = nextNodes;
   const seamOf = (node: number, piece: NodePiece, k: number, end: 0 | 1): Seam => {
     const arm = armOf(node, k);
     return { road: arm >> 1, start: (arm & 1) === 0, s: piece.seams[end] };
@@ -1087,8 +1085,25 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
     lifting.map((i) => required(lifted[i])),
     conflicts.map(([i, j]) => [required(index.get(i)), required(index.get(j))] as const),
   );
+  forget(memo);
   for (const link of graph.tramLinks) {
     result.trackConnections.set(link, trackConnection(graph, result, link));
   }
   return result;
+}
+
+// Drops what none of the last KEEP layouts used.
+function forget(memo: LayoutMemo): void {
+  const oldest = memo.round - KEEP;
+  for (const map of [memo.shapes, memo.plans, memo.streets, memo.nodes] as Map<
+    unknown,
+    { round: number }[]
+  >[]) {
+    for (const [key, list] of map) {
+      if (list.every((entry) => entry.round > oldest)) continue;
+      const kept = list.filter((entry) => entry.round > oldest);
+      if (kept.length === 0) map.delete(key);
+      else map.set(key, kept);
+    }
+  }
 }

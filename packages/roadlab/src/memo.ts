@@ -10,6 +10,8 @@ import type { SpacingMemo } from './spacing.ts';
  */
 export interface Shape {
   serial: number;
+  /** The last layout that used it. */
+  round: number;
   hash: number;
   curve: Curve;
   type: RoadType;
@@ -41,6 +43,8 @@ export interface CornerPlan {
  */
 export interface NodePlan {
   serial: number;
+  /** The last layout that used it. */
+  round: number;
   hash: number;
   /** Each arm's shape serial and whether the road starts here. */
   key: number[];
@@ -102,8 +106,9 @@ export interface Piece {
  * What one layout found, kept for the next layout of much the same network: a generated city
  * laid out again after each round of fixes, or the editor's network as a node is dragged. Each
  * road, node and surface is matched by what it is made from, not by its id, so roads added,
- * removed or renumbered only cost the work round them. Only what the last layout used is kept.
- * Everything handed out is shared between layouts and must not be changed.
+ * removed or renumbered only cost the work round them. What none of the last few layouts used is
+ * dropped, so a memo can be kept for as long as its network is edited. Everything handed out is
+ * shared between layouts and must not be changed.
  */
 export interface LayoutMemo {
   round: number;
@@ -117,6 +122,9 @@ export interface LayoutMemo {
   /** What the spacing check found beside each road shape. */
   readonly spacing: SpacingMemo;
 }
+
+/** How many layouts back a memo keeps what was used: enough for a drag back and forth. */
+export const KEEP = 3;
 
 export function layoutMemo(): LayoutMemo {
   return {
@@ -138,3 +146,29 @@ export const mixHash = (h: number, v: number): number => {
   bits[0] = v;
   return Math.imul(Math.imul(h ^ (words[0] ?? 0), 0x01000193) ^ (words[1] ?? 0), 0x01000193);
 };
+
+/** How much a memo holds: entries of each kind, for tests that check it stays bounded. */
+export interface MemoSize {
+  shapes: number;
+  plans: number;
+  streets: number;
+  nodes: number;
+  surfaces: number;
+  spacing: number;
+}
+
+export function memoSize(memo: LayoutMemo): MemoSize {
+  const count = (map: Map<unknown, unknown[]>): number => {
+    let n = 0;
+    for (const list of map.values()) n += list.length;
+    return n;
+  };
+  return {
+    shapes: count(memo.shapes),
+    plans: count(memo.plans),
+    streets: count(memo.streets),
+    nodes: count(memo.nodes),
+    surfaces: memo.pieces.size,
+    spacing: memo.spacing.shapes.length,
+  };
+}

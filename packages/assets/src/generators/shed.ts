@@ -8,12 +8,15 @@ import { showsGlow } from '../kit/detail.ts';
 import { box, cylinder, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
+import type { RoofSpot } from '../roofs.ts';
+import { roofTone, solarArray } from '../roofs.ts';
 import type { BuildingInput } from './building.ts';
 import {
   AssetBuilder,
   blank,
   facadePaint,
   flatRoof,
+  quarterRandom,
   place,
   safeInset,
   sampleLot,
@@ -53,7 +56,12 @@ export function shed(input: BuildingInput): AssetBuild {
     random.seed(),
   );
   b.add('facade', walls(lot, 0, height, paint, { vBase: -height * 0.35 }));
-  flatRoof(b, lot, height, blank(paint), { color: srgb(0x121316) }, 0.6);
+  // The quarter sets how keen its sheds are on solar; most big roofs that have it are covered.
+  const quarter = quarterRandom(input, 307);
+  const solarShare = quarter.pick([0.15, 0.35, 0.6]);
+  const roofBase = quarter.int(0, 3);
+  flatRoof(b, lot, height, blank(paint), roofTone(random, roofBase), 0.6);
+  const solar = random.chance(solarShare);
 
   // Loading doors along the front, each with a lamp above.
   const width = edgeLength(lot, front);
@@ -67,6 +75,25 @@ export function shed(input: BuildingInput): AssetBuild {
       b.add('glow', box(0.5, 0.3, 0.15, { color: lamp }), edgeFrame(lot, front, t, 5, 0.2));
     }
     b.light(lightAt(lot, front, t, 5, 0.6));
+  }
+
+  // Roof kit and, on some, a tall stack with an aircraft light.
+  const spots = scatter(random, inset(lot, 1.5), [2.5, 1.5, 1], 0.5);
+  const keep: RoofSpot[] = [];
+  for (const [i, [x, y, r]] of spots.entries()) {
+    if (i === 0 && random.chance(0.35)) {
+      const stack = random.range(12, 22);
+      b.add('stone', cylinder(1, stack, { color: srgb(0x3a2a24) }, 12, 0.8), place(x, y, height));
+      b.include(antenna(random, 1, true), place(x, y, height + stack));
+      keep.push([x, y, r]);
+    } else if (i === 1) {
+      b.include(roofHut(random, 2.5, 2.5, 2.4, { color: scale(clad, 0.9) }), place(x, y, height));
+      keep.push([x, y, 1.8]);
+    }
+  }
+  // Solar on some: rows across the roof in place of the skylights, clear of the plant.
+  if (solar) {
+    solarArray(b, random, lot, height, keep, { clearance: 1.5 });
   }
 
   // Skylight strips: dim, warm, seen from above. They run back from the
@@ -83,7 +110,7 @@ export function shed(input: BuildingInput): AssetBuild {
     const offset = lo + ((i + 0.5) * (hi - lo)) / strips;
     for (const [a, z] of crossings(roof, ny, -nx, offset)) {
       const length = (z - a) * 0.9;
-      if (length > 3) {
+      if (length > 3 && !solar) {
         const mid = (a + z) / 2;
         // Along the edge by offset, then -mid along the outward normal.
         const x = ny * offset - nx * mid;
@@ -93,17 +120,6 @@ export function shed(input: BuildingInput): AssetBuild {
     }
   }
 
-  // Roof kit and, on some, a tall stack with an aircraft light.
-  const spots = scatter(random, inset(lot, 1.5), [2.5, 1.5, 1], 0.5);
-  for (const [i, [x, y]] of spots.entries()) {
-    if (i === 0 && random.chance(0.35)) {
-      const stack = random.range(12, 22);
-      b.add('stone', cylinder(1, stack, { color: srgb(0x3a2a24) }, 12, 0.8), place(x, y, height));
-      b.include(antenna(random, 1, true), place(x, y, height + stack));
-    } else if (i === 1) {
-      b.include(roofHut(random, 2.5, 2.5, 2.4, { color: scale(clad, 0.9) }), place(x, y, height));
-    }
-  }
   return b.build();
 }
 

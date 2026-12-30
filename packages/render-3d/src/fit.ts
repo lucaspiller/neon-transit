@@ -152,6 +152,18 @@ export function lotSeed(city: City, lot: number): number {
   return ((h ^ (h >>> 13)) >>> 0) % 1_000_000;
 }
 
+/** Side of a quarter, metres: about 3 blocks, the scale at which a neighbourhood keeps a character. */
+const QUARTER = 260;
+
+/** A seed for the quarter of the city (x, y) is in, shared by the buildings there. */
+export function quarterSeed(city: City, x: number, y: number): number {
+  const qx = Math.floor(x / QUARTER);
+  const qy = Math.floor(y / QUARTER);
+  let h = Math.imul(city.seed ^ 0x51ed270b, 0x9e3779b1) ^ Math.imul(qx + 1013, 0x85ebca6b);
+  h = Math.imul(h ^ Math.imul(qy + 7919, 0xc2b2ae35), 0x27d4eb2f);
+  return ((h ^ (h >>> 15)) >>> 0) % 1_000_000;
+}
+
 /** Smallest footprint, m², worth a building. */
 const MIN_FOOTPRINT = 20;
 
@@ -215,8 +227,91 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
       secondUse: use === 'retail' ? 'retail' : secondUse(city, lot, use),
       retail: use === 'retail' || (city.lots.uses.retail[lot] ?? 0) > 0,
       seed: lotSeed(city, lot),
+      open: openEdges(city, lot, ring, front),
+      quarter: quarterSeed(city, cx, cy),
     },
   };
+}
+
+/** A wall shorter than this doesn't count as open: too narrow for a poster or to notice. */
+const OPEN_WALL = 7;
+/** Metres out from a wall that must be clear of other buildings' lots for it to be open. */
+const OPEN_PROBES = [3, 9, 16] as const;
+/** Side of a cell of the lot grid, metres. */
+const GRID_CELL = 32;
+
+/** Built lots by grid cell, per city: which lots' boxes touch each cell. */
+interface LotGrid {
+  readonly cols: number;
+  readonly cells: readonly (readonly number[])[];
+  readonly rings: readonly (Vec2[] | undefined)[];
+}
+
+const grids = new WeakMap<City, LotGrid>();
+
+function lotGrid(city: City): LotGrid {
+  const cached = grids.get(city);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const cols = Math.max(1, Math.ceil(city.size / GRID_CELL));
+  const cells: number[][] = Array.from({ length: cols * cols }, () => []);
+  const rings: (Vec2[] | undefined)[] = [];
+  const cell = (v: number): number => Math.min(cols - 1, Math.max(0, Math.floor(v / GRID_CELL)));
+  const count = city.lots.density.length;
+  for (let lot = 0; lot < count; lot++) {
+    if (dominantUse(city.lots, lot) === undefined) {
+      rings.push(undefined);
+      continue;
+    }
+    const ring = lotRing(city, lot);
+    rings.push(ring);
+    const xs = ring.map(([x]) => x);
+    const ys = ring.map(([, y]) => y);
+    for (let j = cell(Math.min(...ys)); j <= cell(Math.max(...ys)); j++) {
+      for (let i = cell(Math.min(...xs)); i <= cell(Math.max(...xs)); i++) {
+        cells[j * cols + i]?.push(lot);
+      }
+    }
+  }
+  const grid = { cols, cells, rings };
+  grids.set(city, grid);
+  return grid;
+}
+
+/**
+ * The footprint's walls other than the front with open ground in front of
+ * them: a side street, a square, a gap. No other building's lot within a few
+ * metres, so a wall there is seen (and a poster on it).
+ */
+function openEdges(city: City, lot: number, ring: Polygon, front: number): number[] {
+  const grid = lotGrid(city);
+  const built = (x: number, y: number): boolean => {
+    const i = Math.floor(x / GRID_CELL);
+    const j = Math.floor(y / GRID_CELL);
+    if (i < 0 || j < 0 || i >= grid.cols || j >= grid.cols) {
+      return false;
+    }
+    return (grid.cells[j * grid.cols + i] ?? []).some((other) => {
+      const r = grid.rings[other];
+      return other !== lot && r !== undefined && polygon.contains(r, x, y);
+    });
+  };
+  const out: number[] = [];
+  for (let e = 0; e < ring.length; e++) {
+    if (e === front || polygon.edgeLength(ring, e) < OPEN_WALL) {
+      continue;
+    }
+    const [nx, ny] = polygon.edgeNormal(ring, e);
+    const clear = [0.25, 0.5, 0.75].every((t) => {
+      const [x, y] = polygon.alongEdge(ring, e, t);
+      return OPEN_PROBES.every((d) => !built(x + nx * d, y + ny * d));
+    });
+    if (clear) {
+      out.push(e);
+    }
+  }
+  return out;
 }
 
 /** The part of a ring on the side of the line through (x, y) that (nx, ny) points to. */

@@ -2,7 +2,7 @@ import type { City } from '@neon-transit/core';
 import { cityRoads } from '@neon-transit/core';
 import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import { offset } from '@neon-transit/roadlab/math.ts';
-import type { Point, Station } from '@neon-transit/roadlab/math.ts';
+import type { Station } from '@neon-transit/roadlab/math.ts';
 import { types } from '@neon-transit/roadlab/network.ts';
 import type { MeshStandardNodeMaterial } from 'three/webgpu';
 import { BufferAttribute, BufferGeometry, Group, Mesh } from 'three/webgpu';
@@ -30,17 +30,24 @@ const KERB_TOP = PAVEMENT + 0.02;
 /** Half a kerb stone's width, as Road Lab lays them. */
 const KERB_HALF = 0.125;
 /**
- * Walls start this far under the asphalt, so no seam shows at its foot:
- * Road Lab's asphalt, cut into triangles, sags up to about 3 cm under the
- * road's line over a crest.
+ * Walls start this far under the road's line, so no seam shows at their
+ * foot: Road Lab's asphalt, cut into triangles every few metres on a long
+ * grade, lies up to about 15 cm under the line over a crest.
  */
-export const SINK = 0.05;
+export const SINK = 0.25;
 /** Metres at each end over which the kerb swings out to the build-out and back (the sim's STOP_BAY_MARGIN). */
 const TAPER = 3;
 /** Metres between the cross-sections the shape is swept through. */
 const STEP = 0.25;
 /** Road Lab's light, for the walls' shade (see its slab()). */
 const LIGHT = { x: -Math.SQRT1_2, y: -Math.SQRT1_2 };
+
+/** A point in Road Lab's plane, and the road's height there. */
+interface Placed {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
 
 /** A station on the street's line `s` metres along it, between Road Lab's samples. */
 function stationAt(rows: readonly Station[], s: number): Station {
@@ -113,21 +120,24 @@ export function buildOutMeshes(
       continue;
     }
     const count = Math.max(2, Math.ceil((to - from) / STEP) + 1);
-    // Per cross-section: the kerb's line, where its stone's edges and the old kerb are, and the road's height.
+    // Per cross-section: where the stone's edges and the old kerb are, each with the road's
+    // height there as Road Lab lifts its own coats (its street's layer, so never a bridge's).
     const sections = Array.from({ length: count }, (_, i) => {
       const s = from + ((to - from) * i) / (count - 1);
       const at = stationAt(rows, s);
       const edge = spec.half - spec.parking * swing(s, from, to);
-      const across = (w: number): Point => offset(at.p, at.dir, build.side * w);
+      const across = (w: number): Placed => {
+        const p = offset(at.p, at.dir, build.side * w);
+        return { x: p.x, y: p.y, z: field.at(p) };
+      };
       return {
-        z: field.road(build.edge, at.t),
         road: across(edge - KERB_HALF),
         back: across(edge + KERB_HALF),
         kerb: across(spec.half),
       };
     });
-    // Road Lab (x, y down) and a height to city (x, y north, z up).
-    const at3 = (p: Point, z: number): number[] => [p.x, -p.y, z];
+    // Road Lab (x, y down) to city (x, y north, z up), `lift` over the road.
+    const at3 = (p: Placed, lift: number): number[] => [p.x, -p.y, p.z + lift];
     for (let i = 0; i + 1 < count; i++) {
       const a = sections[i];
       const b = sections[i + 1];
@@ -137,32 +147,26 @@ export function buildOutMeshes(
       // The pavement's top, from behind the stone to the old kerb.
       quad(
         pavement,
-        at3(a.back, a.z + PAVEMENT),
-        at3(b.back, b.z + PAVEMENT),
-        at3(b.kerb, b.z + PAVEMENT),
-        at3(a.kerb, a.z + PAVEMENT),
+        at3(a.back, PAVEMENT),
+        at3(b.back, PAVEMENT),
+        at3(b.kerb, PAVEMENT),
+        at3(a.kerb, PAVEMENT),
       );
       // The stone: its top, then the face to the road and the lip to the pavement.
       quad(
         kerbs,
-        at3(a.road, a.z + KERB_TOP),
-        at3(b.road, b.z + KERB_TOP),
-        at3(b.back, b.z + KERB_TOP),
-        at3(a.back, a.z + KERB_TOP),
+        at3(a.road, KERB_TOP),
+        at3(b.road, KERB_TOP),
+        at3(b.back, KERB_TOP),
+        at3(a.back, KERB_TOP),
       );
       kerbShades.push(1, 1, 1, 1, 1, 1);
-      const walls: [Point, Point, number, -1 | 1][] = [
+      const walls: [Placed, Placed, number, -1 | 1][] = [
         [a.road, b.road, ASPHALT - SINK, -1],
         [a.back, b.back, PAVEMENT - SINK, 1],
       ];
       for (const [p, q, base, away] of walls) {
-        quad(
-          kerbs,
-          at3(p, a.z + base),
-          at3(q, b.z + base),
-          at3(q, b.z + KERB_TOP),
-          at3(p, a.z + KERB_TOP),
-        );
+        quad(kerbs, at3(p, base), at3(q, base), at3(q, KERB_TOP), at3(p, KERB_TOP));
         // Lit as Road Lab shades a wall: by how far it faces the light. Right of the
         // street's way is (-dy, dx); a wall faces the pavement (away 1) or the road (-1).
         const dx = q.x - p.x;

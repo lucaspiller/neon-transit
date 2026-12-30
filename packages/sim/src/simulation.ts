@@ -357,6 +357,10 @@ function alongLeg(leg: readonly number[], t: number): { x: number; y: number; he
 
 /** Radians a drawn path turns by, at most, and still counts as going straight on. */
 const STRAIGHT_TURN = 0.3;
+/** What drawCar keeps per citizen: the CAR_MEMO_KEYS numbers it placed a car from, then x, y, z and heading. */
+const CAR_MEMO_KEYS = 8;
+const CAR_MEMO = CAR_MEMO_KEYS + 4;
+
 /** Metres before a corner, a crossing or the end of their path a walker is back on the drawn line. */
 const LINE_FADE = 4;
 
@@ -371,8 +375,7 @@ function straightReach(path: DrawPath, k: number, u: number): number {
   if ((path.cross[k] ?? -1) >= 0) {
     return 0;
   }
-  const heading = (j: number): number =>
-    Math.atan2((path.y[j] ?? 0) - (path.y[j - 1] ?? 0), (path.x[j] ?? 0) - (path.x[j - 1] ?? 0));
+  const heading = (j: number): number => path.heading[j] ?? 0;
   const long = (j: number): boolean => (path.at[j] ?? 0) - (path.at[j - 1] ?? 0) > 0.05;
   // Against their own segment, so the many small turns of a rounded corner add up.
   const bends = (a: number, b: number): boolean => {
@@ -407,17 +410,8 @@ function straightReach(path: DrawPath, k: number, u: number): number {
 
 /** Where the road is by segment k of drawn path `path`: as for roadFirst, 0 between crossings. */
 function roadSide(path: DrawPath, k: number): number {
-  let before = false;
-  let after = false;
-  for (let j = 1; j < path.cross.length; j++) {
-    if ((path.cross[j] ?? -1) >= 0) {
-      if (j <= k) {
-        before = true;
-      } else {
-        after = true;
-      }
-    }
-  }
+  const before = path.firstCross <= k;
+  const after = path.lastCross > k;
   return !before ? path.roadFirst : !after ? path.roadLast : 0;
 }
 
@@ -525,6 +519,11 @@ interface DrawPath {
    */
   readonly roadFirst: number;
   readonly roadLast: number;
+  /** The first point past 0 with a crossing (the point count for none), and the last (-1 for none). */
+  readonly firstCross: number;
+  readonly lastCross: number;
+  /** Per point past 0: the heading of the stretch to it. */
+  readonly heading: Float64Array;
 }
 
 /** Slack in metres when matching a walker's spot on their path to a kerb. */
@@ -552,6 +551,26 @@ export class Simulation {
   private readonly moving: Int32Array;
   /** Walkers' drawn paths by (segment, side, next segment, next side); bounded by the street graph. */
   private readonly pathCache = new Map<number, DrawPath>();
+  /** Per citizen, CAR_MEMO numbers: what drawCar last placed their car from, then where. */
+  private carMemo = new Float64Array(0);
+  /**
+   * Per walker: the street path drawPath last gave them, with the segment,
+   * side and destination it was for, good while the route table it came
+   * from stands. Saves finding the next segment again every frame.
+   */
+  private pathMemo: {
+    routes: RouteTable | undefined;
+    edge: Int32Array;
+    side: Int8Array;
+    dest: Int32Array;
+    path: (DrawPath | undefined)[];
+  } = {
+    routes: undefined,
+    edge: new Int32Array(0),
+    side: new Int8Array(0),
+    dest: new Int32Array(0),
+    path: [],
+  };
   private readonly load: Int32Array;
   private readonly demandOut: Float32Array;
   private readonly demandIn: Float32Array;
@@ -1100,11 +1119,13 @@ export class Simulation {
         continue;
       }
       const c = agentId[i] ?? 0;
-      const place = this.placeCar(c);
-      agentX[i] = place.x;
-      agentY[i] = place.y;
-      agentZ[i] = this.laneZ(place);
-      agentHeading[i] = place.heading;
+      this.drawCar(c);
+      const m = CAR_MEMO * c + CAR_MEMO_KEYS;
+      const memo = this.carMemo;
+      agentX[i] = memo[m] ?? 0;
+      agentY[i] = memo[m + 1] ?? 0;
+      agentZ[i] = memo[m + 2] ?? 0;
+      agentHeading[i] = memo[m + 3] ?? 0;
       const slot = this.carSlot[c] ?? -1;
       if (slot >= 0 && this.traffic.owner[slot] === c) {
         const t = this.traffic;
@@ -1139,9 +1160,17 @@ export class Simulation {
       const path = this.drawPath(agentId[i] ?? 0, drawEdge[i] ?? 0);
       const last = path.at.length - 1;
       const u = (drawAlong[i] ?? 0) * (path.at[last] ?? 0);
+      // The first point from 1 at least u along (the last if none), halving:
+      // paths round corners in many short steps.
       let k = 1;
-      while (k < last && (path.at[k] ?? 0) < u) {
-        k++;
+      let hi = last;
+      while (k < hi) {
+        const mid = (k + hi) >> 1;
+        if ((path.at[mid] ?? 0) < u) {
+          k = mid + 1;
+        } else {
+          hi = mid;
+        }
       }
       const x0 = path.x[k - 1] ?? 0;
       const y0 = path.y[k - 1] ?? 0;
@@ -1177,7 +1206,7 @@ export class Simulation {
               : z0
           : z0 + (z1 - z0) * f;
       if (span > 0) {
-        agentHeading[i] = Math.atan2(y1 - y0, x1 - x0);
+        agentHeading[i] = path.heading[k] ?? 0;
       }
     }
 
@@ -1279,6 +1308,58 @@ export class Simulation {
   ): VehiclePlace {
     const place = this.network.lanes.place(from, leave, d, enter, exit, along);
     return { x: place.x, y: place.y, z: this.laneZ(place), heading: place.heading };
+  }
+
+  /**
+   * Puts where citizen c's car is drawn (x, y, z, heading) in carMemo, after
+   * what placeCar reads. A car standing still reads the same each frame, so
+   * it is placed again only when one of those has changed.
+   */
+  private drawCar(c: number): void {
+    const ctz = this.citizens;
+    if (CAR_MEMO * (c + 1) > this.carMemo.length) {
+      const grown = new Float64Array(CAR_MEMO * Math.max(ctz.count, c + 1)).fill(Number.NaN);
+      grown.set(this.carMemo);
+      this.carMemo = grown;
+    }
+    const memo = this.carMemo;
+    const m = CAR_MEMO * c;
+    const park = ctz.park[c] ?? 0;
+    const from = ctz.from[c] ?? -1;
+    const fromLane = ctz.fromLane[c] ?? 0;
+    const edge = ctz.edge[c] ?? 0;
+    const lane = ctz.lane[c] ?? -1;
+    const laneTo = ctz.laneTo[c] ?? -1;
+    const shift = ctz.laneShift[c] ?? 0;
+    const speed = ctz.speed[c] ?? 0;
+    const along = ctz.along[c] ?? 0;
+    // Pulling in or out reads more besides: placed every time.
+    if (
+      park <= 0 &&
+      memo[m] === from &&
+      memo[m + 1] === fromLane &&
+      memo[m + 2] === edge &&
+      memo[m + 3] === lane &&
+      memo[m + 4] === laneTo &&
+      memo[m + 5] === shift &&
+      memo[m + 6] === speed &&
+      memo[m + 7] === along
+    ) {
+      return;
+    }
+    const place = this.placeCar(c);
+    memo[m] = park > 0 ? Number.NaN : from;
+    memo[m + 1] = fromLane;
+    memo[m + 2] = edge;
+    memo[m + 3] = lane;
+    memo[m + 4] = laneTo;
+    memo[m + 5] = shift;
+    memo[m + 6] = speed;
+    memo[m + 7] = along;
+    memo[m + CAR_MEMO_KEYS] = place.x;
+    memo[m + CAR_MEMO_KEYS + 1] = place.y;
+    memo[m + CAR_MEMO_KEYS + 2] = this.laneZ(place);
+    memo[m + CAR_MEMO_KEYS + 3] = place.heading;
   }
 
   /** Where citizen c's car is, as traffic has it (see output). */
@@ -1511,9 +1592,29 @@ export class Simulation {
    */
   private drawPath(c: number, e: number, side = this.citizens.side[c] ?? 1): DrawPath {
     const net = this.network;
+    const toStop = ((this.citizens.flags[c] ?? 0) & CitizenFlag.toStop) !== 0;
+    const dest = this.citizens.dest[c] ?? 0;
+    let memo = this.pathMemo;
+    if (memo.routes !== this.routes || c >= memo.edge.length) {
+      const size = Math.max(this.citizens.count, c + 1);
+      memo = {
+        routes: this.routes,
+        edge: new Int32Array(size).fill(-1),
+        side: new Int8Array(size),
+        dest: new Int32Array(size),
+        path: [],
+      };
+      this.pathMemo = memo;
+    }
+    // Walking to a stop, the way on depends on the buses too: not kept.
+    if (!toStop && memo.edge[c] === e && memo.side[c] === side && memo.dest[c] === dest) {
+      const kept = memo.path[c];
+      if (kept !== undefined) {
+        return kept;
+      }
+    }
     const b = net.head[e] ?? 0;
     const state = walkState(e, side);
-    const toStop = ((this.citizens.flags[c] ?? 0) & CitizenFlag.toStop) !== 0;
     const ahead = toStop ? this.transit.peekTowardStop(c, b, state) : -1;
     const then = ahead >= 0 ? ahead : this.nextWalkFrom(c, b, state);
     const next = then < 0 ? -1 : then >> 1;
@@ -1539,12 +1640,28 @@ export class Simulation {
             (walk.y[k] ?? 0) - (walk.y[k - 1] ?? 0),
           );
       }
+      const x = Float64Array.from(walk.x);
+      const y = Float64Array.from(walk.y);
+      const cross = Int32Array.from(walk.cross);
+      const heading = new Float64Array(x.length);
+      let firstCross = cross.length;
+      let lastCross = -1;
+      for (let k = 1; k < x.length; k++) {
+        heading[k] = Math.atan2((y[k] ?? 0) - (y[k - 1] ?? 0), (x[k] ?? 0) - (x[k - 1] ?? 0));
+        if ((cross[k] ?? -1) >= 0) {
+          firstCross = Math.min(firstCross, k);
+          lastCross = k;
+        }
+      }
       path = {
-        x: Float64Array.from(walk.x),
-        y: Float64Array.from(walk.y),
+        x,
+        y,
         z: Float64Array.from(walk.z),
         at,
-        cross: Int32Array.from(walk.cross),
+        cross,
+        firstCross,
+        lastCross,
+        heading,
         // Side +1 is the pavement right of the segment, so the road is on its left.
         roadFirst: side,
         roadLast: nextSide,
@@ -1553,6 +1670,12 @@ export class Simulation {
       if (next >= 0) {
         this.pathCache.set(key, path);
       }
+    }
+    if (next >= 0 && !toStop) {
+      memo.edge[c] = e;
+      memo.side[c] = side;
+      memo.dest[c] = dest;
+      memo.path[c] = path;
     }
     return path;
   }

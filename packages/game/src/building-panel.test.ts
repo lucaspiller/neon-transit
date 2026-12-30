@@ -37,7 +37,7 @@ function ctx(stops: StopView[] = [], lines: PanelLine[] = []): PanelContext {
 }
 
 function stopAt(id: number, x: number, y: number): StopView {
-  return { id, x, y, z: 0, edge: 0, t: 0.5, side: 1, dir: 0, kerbX: x, kerbY: y };
+  return { id, x, y, z: 0, edge: 0, t: 0.5, side: 1, dir: 0, kerbX: x, kerbY: y, buildOut: null };
 }
 
 /** A built lot with homes on the grid. */

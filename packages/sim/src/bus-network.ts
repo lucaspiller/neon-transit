@@ -83,6 +83,8 @@ import {
   DUE_DETOUR,
   DWELL_BASE,
   DWELL_PER_PASSENGER,
+  BUS_DOORS,
+  DOOR_OPEN,
   LINE_COLOURS,
   MAX_HEADWAY,
   MIN_DISPATCH_SHARE,
@@ -109,6 +111,7 @@ import {
   TRAM_CAR_SPACING,
   TRAM_BODY,
   TRAM_CARS,
+  WALK_SPEED,
   TRAM_COST,
   TRAM_HOURLY_COST,
   TRAM_TOP_SPEED,
@@ -160,6 +163,8 @@ export interface TransitHost {
   schedule(c: number, tick: number): void;
   /** Send a citizen walking from a street node to their destination. */
   walkOn(c: number, node: number): void;
+  /** Send a citizen off a bus at a stop, walking from the kerb there, once they're out of the door at tick `off`. */
+  walkFrom(c: number, stop: StopState, off: number): void;
 }
 
 export interface VehiclePlace {
@@ -2430,10 +2435,16 @@ export class BusNetwork {
     let moved = 0;
     const onBoard = this.riders.get(busId) ?? [];
     const staying: number[] = [];
+    // One through each door every DWELL_PER_PASSENGER, those getting off first.
+    const doorCount = this.isTram(i) ? TRAM_CARS : BUS_DOORS;
+    const turn = (k: number): number =>
+      host.tick + seconds(DOOR_OPEN + DWELL_PER_PASSENGER * Math.floor(k / doorCount));
+    const through = (moved: number): number =>
+      DWELL_BASE + DWELL_PER_PASSENGER * Math.ceil(moved / doorCount);
     for (const c of onBoard) {
       if (ctz.alight[c] === stopId) {
+        this.alight(c, stopId, turn(moved));
         moved++;
-        this.alight(c, stopId);
       } else {
         staying.push(c);
       }
@@ -2441,24 +2452,38 @@ export class BusNetwork {
     if (this.goesIn(i, line, v)) {
       // Everyone off here: they wait on for the line (or walk), and the bus heads in.
       for (const c of staying) {
+        this.alight(c, stopId, turn(moved));
         moved++;
-        this.alight(c, stopId);
       }
       this.riders.delete(busId);
       b.load[i] = 0;
-      b.dwell[i] = moved > 0 ? seconds(DWELL_BASE + DWELL_PER_PASSENGER * moved) : 0;
+      b.dwell[i] = moved > 0 ? seconds(through(moved)) : 0;
       this.goBack(i);
       return;
     }
     const queue = this.queues.get(stopId) ?? [];
     const capacity = this.capacityOf(i);
     const left: number[] = [];
+    // Waiting starts at the street's end nearest the stop: someone who got there only just now
+    // is still on their way down to it, and too far off to get on.
+    const stop = this.stopById(stopId);
+    const walkOver =
+      stop === undefined
+        ? 0
+        : seconds(
+            (Math.min(stop.t, 1 - stop.t) * host.network.lengthOf(2 * stop.edge)) / WALK_SPEED,
+          );
     for (const c of queue) {
-      if (ctz.line[c] === line.id && staying.length < capacity) {
-        moved++;
+      if (
+        ctz.line[c] === line.id &&
+        staying.length < capacity &&
+        (ctz.legStart[c] ?? 0) + walkOver <= host.tick
+      ) {
         ctz.phase[c] = Phase.ride;
         ctz.bus[c] = busId;
-        ctz.wake[c] = -1;
+        // When they're through the door (they're drawn walking up to it till then).
+        ctz.wake[c] = turn(moved);
+        moved++;
         insertSorted(staying, c, () => 0);
         ctz.legStart[c] = this.host.tick;
         this.moneyNow += line.fare;
@@ -2478,7 +2503,7 @@ export class BusNetwork {
     this.setList(this.queues, stopId, left);
     this.setList(this.riders, busId, staying);
     b.load[i] = staying.length;
-    const doors = moved > 0 ? DWELL_BASE + DWELL_PER_PASSENGER * moved : 0;
+    const doors = moved > 0 ? through(moved) : 0;
     const dwell = Math.max(doors, this.holdFor(i, line));
     b.dwell[i] = dwell > 0 ? seconds(dwell) : 0;
     b.visit[i] = (v + 1) % K;
@@ -2526,14 +2551,18 @@ export class BusNetwork {
   }
 
   /** Off the bus at a stop: change to another line if the route table says so, else walk on. */
-  private alight(c: number, stopId: number): void {
+  /** Rider c off at a stop, out of the door at tick `off`: to wait there for their next line, or to walk on. */
+  private alight(c: number, stopId: number, off: number): void {
     const host = this.host;
     const ctz = host.citizens;
-    const node = this.stopNodeOf(stopId);
-    ctz.bus[c] = -1;
-    ctz.node[c] = node;
-    if (!this.waitAt(c, stopId)) {
-      host.walkOn(c, node);
+    const stop = this.stopById(stopId);
+    ctz.node[c] = stop === undefined ? 0 : stopNode(host.network, stop);
+    if (this.waitAt(c, stopId, off)) {
+      ctz.bus[c] = -1;
+    } else if (stop === undefined) {
+      host.walkOn(c, ctz.node[c] ?? 0);
+    } else {
+      host.walkFrom(c, stop, off);
     }
   }
 
@@ -2616,7 +2645,7 @@ export class BusNetwork {
   }
 
   /** Starts waiting at a stop for the line the route table says to board; false if riding on doesn't beat walking. */
-  private waitAt(c: number, stopId: number): boolean {
+  private waitAt(c: number, stopId: number, from = this.host.tick): boolean {
     const host = this.host;
     const ctz = host.citizens;
     const T = host.routes.transit;
@@ -2641,9 +2670,9 @@ export class BusNetwork {
     ctz.stop[c] = stopId;
     ctz.line[c] = line;
     ctz.alight[c] = T.stopIds[alight] ?? -1;
-    ctz.legStart[c] = host.tick;
+    ctz.legStart[c] = from;
     this.enqueue(c, stopId);
-    host.schedule(c, host.tick + seconds(MAX_STOP_WAIT));
+    host.schedule(c, from + seconds(MAX_STOP_WAIT));
     return true;
   }
 
@@ -2727,11 +2756,6 @@ export class BusNetwork {
 
   private lineById(id: number): LineState | undefined {
     return this.lines.find((l) => l.id === id);
-  }
-
-  private stopNodeOf(stopId: number): number {
-    const stop = this.stops.find((s) => s.id === stopId);
-    return stop === undefined ? 0 : stopNode(this.host.network, stop);
   }
 
   stopById(id: number): StopState | undefined {

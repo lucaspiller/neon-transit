@@ -2,6 +2,7 @@ import type { City, LandUse, StreetKind } from '@neon-transit/core';
 import { StreetKind as Kind } from '@neon-transit/core';
 import type { TinyEdge, TinyLot, TinyNode } from './test-city.ts';
 import type { SimOptions } from './simulation.ts';
+import type { Command } from './commands.ts';
 import { tinyCity } from './test-city.ts';
 
 /**
@@ -97,3 +98,73 @@ export const TEST_MAP_WALK_COST = 2.75;
 export function testMapOptions(population?: number): SimOptions {
   return { population: population ?? TEST_MAP_POPULATION, walkCost: TEST_MAP_WALK_COST };
 }
+
+/** A bus line along the avenue and the north street, its depot by the avenue. */
+const BUS: Command[] = [
+  { type: 'placeStop', x: 170, y: 250, side: 1 },
+  { type: 'placeStop', x: 475, y: 100, side: -1 },
+  { type: 'placeStop', x: 175, y: 100, side: -1 },
+  { type: 'placeDepot', x: 157, y: 218 },
+  { type: 'createLine', stops: [0, 1, 2] },
+  { type: 'buyBuses', depot: 0, count: 6 },
+  // Often at the morning peak, seldom after: spare buses go back to the depot at 10:00, out again at 16:00.
+  { type: 'setLineHeadway', line: 0, headway: 90, periods: [90, 400, 400, 400] },
+];
+/** A tram loop over the avenue, the boulevard and two streets, its depot by the boulevard. */
+const TRAM: Command[] = [
+  { type: 'linkTrack', from: { road: 5, lane: 2, t: 1 }, to: { road: 17, lane: 3, t: 0 } },
+  { type: 'linkTrack', from: { road: 17, lane: 3, t: 1 }, to: { road: 9, lane: 0, t: 1 } },
+  { type: 'linkTrack', from: { road: 9, lane: 0, t: 0 }, to: { road: 15, lane: 0, t: 1 } },
+  { type: 'linkTrack', from: { road: 15, lane: 0, t: 0 }, to: { road: 5, lane: 2, t: 0 } },
+  { type: 'placeStop', x: 475, y: 250, side: 1 },
+  { type: 'placeStop', x: 475, y: 400, side: -1 },
+  { type: 'placeDepot', x: 518, y: 307, mode: 'tram' },
+  { type: 'createLine', stops: [3, 4], mode: 'tram' },
+  { type: 'buyBuses', depot: 1, count: 3 },
+  { type: 'setLineHeadway', line: 1, headway: 45, periods: [45, 400, 400, 400] },
+];
+
+/**
+ * For the clips on foot, a bus line besides: across the grid from the homes
+ * in the west to the offices in the east and back, so buses fill and empty
+ * at the morning and evening peaks.
+ */
+const CROSS: Command[] = [
+  ...[175, 250, 325, 400, 475].map((x, k): Command => ({
+    type: 'placeStop',
+    x,
+    y: 100 + 75 * k,
+    side: 1,
+  })),
+  ...[400, 325, 250].map((x): Command => ({ type: 'placeStop', x, y: x - 75, side: -1 })),
+  { type: 'buyBuses', depot: 0, count: 4 },
+  { type: 'createLine', stops: [5, 6, 7, 8, 9, 10, 11, 12] },
+  { type: 'setLineHeadway', line: 2, headway: 150 },
+  // And the tram loop stretched west past the homes: on along the avenue and
+  // back along the south street, with a stop on each and a line round it all.
+  ...(
+    [
+      [9, 0, 0, 8, 0, 1],
+      [8, 0, 0, 7, 0, 1],
+      [7, 0, 0, 6, 0, 1],
+      [6, 0, 0, 11, 0, 1],
+      [11, 0, 0, 3, 2, 0],
+      [3, 2, 1, 4, 2, 0],
+      [4, 2, 1, 5, 2, 0],
+    ] as const
+  ).map(([road, lane, t, toRoad, toLane, toT]): Command => ({
+    type: 'linkTrack',
+    from: { road, lane, t },
+    to: { road: toRoad, lane: toLane, t: toT },
+  })),
+  { type: 'placeStop', x: 220, y: 250, side: 1 },
+  { type: 'placeStop', x: 175, y: 400, side: -1 },
+  { type: 'createLine', stops: [13, 3, 4, 14], mode: 'tram' },
+  { type: 'buyBuses', depot: 1, count: 3 },
+  { type: 'setLineHeadway', line: 3, headway: 90 },
+];
+
+/** The grid's bus line and tram loop, to enqueue on it (the movement viewer's clips are made with these). */
+export const GRID_LINES: readonly Command[] = [...BUS, ...TRAM];
+/** GRID_LINES, and a bus line across the grid with the tram loop stretched past the homes: more riders, for people on foot. */
+export const GRID_FOOT_LINES: readonly Command[] = [...BUS, ...TRAM, ...CROSS];

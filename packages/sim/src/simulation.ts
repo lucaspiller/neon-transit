@@ -22,6 +22,7 @@ import type {
   VehiclePlace,
 } from './bus-network.ts';
 import { BusNetwork } from './bus-network.ts';
+import { type Drawn, Doorways } from './boarding.ts';
 import { directWalkSeconds, journeyCosts, modeShares, parkingPenalty } from './choice.ts';
 import type { Citizens } from './citizens.ts';
 import {
@@ -45,7 +46,7 @@ import { Planner } from './planner.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
 import { buildRouteTable } from './router.ts';
 import { changeSpan, MAX_AHEAD, PICK_LANE, SHORT_STREET, Traffic, VehicleKind } from './traffic.ts';
-import type { TransitSnapshot } from './transit.ts';
+import type { StopState, TransitSnapshot } from './transit.ts';
 import { coverageGrid, emptyTransit } from './transit.ts';
 import {
   DEFAULT_POPULATION,
@@ -76,9 +77,11 @@ import {
   ROUTE_REFRESH_HOURS,
   SIGNAL_DELAY,
   START_MONEY,
+  TRAM_BODY,
 } from './tuning.ts';
 import type { NearTree } from './walk-routes.ts';
 import { nearDist, nearNext, walkState, WalkTrees } from './walk-routes.ts';
+import { hash, kerbKey, stopKey, walkLine, type WaitPlace, WaitSpots } from './waiting.ts';
 import { Walkways } from './walkways.ts';
 import { Zones } from './zones.ts';
 
@@ -219,6 +222,8 @@ const PULL_IN_SIGNAL = 30;
 const DRIVEWAY_TURN = 5;
 /** m/s² a driver plans on braking at to pull in to a space ahead. */
 const PULL_IN_BRAKE = 2;
+/** How much faster or slower than WALK_SPEED someone walks, at most: each their own pace. */
+const PACE_SPREAD = 0.15;
 /** A car held up this long counts as stuck (drawn so, and in the counts). */
 const STUCK_TICKS = 5 * TICKS_PER_SECOND;
 
@@ -323,6 +328,72 @@ function alongLeg(leg: readonly number[], t: number): { x: number; y: number; he
   return { x: leg[0] ?? 0, y: leg[1] ?? 0, heading: 0 };
 }
 
+/** Radians a drawn path turns by, at most, and still counts as going straight on. */
+const STRAIGHT_TURN = 0.3;
+/** Metres before a corner, a crossing or the end of their path a walker is back on the drawn line. */
+const LINE_FADE = 4;
+
+/**
+ * Metres from `u` metres along drawn path `path` (on its segment k) to the
+ * nearest end of the straight bit of pavement it is on, up to LINE_FADE:
+ * where a walker can keep to a line of their own without cutting a corner
+ * or stepping off the kerb.
+ */
+function straightReach(path: DrawPath, k: number, u: number): number {
+  const last = path.at.length - 1;
+  if ((path.cross[k] ?? -1) >= 0) {
+    return 0;
+  }
+  const heading = (j: number): number =>
+    Math.atan2((path.y[j] ?? 0) - (path.y[j - 1] ?? 0), (path.x[j] ?? 0) - (path.x[j - 1] ?? 0));
+  const long = (j: number): boolean => (path.at[j] ?? 0) - (path.at[j - 1] ?? 0) > 0.05;
+  // Against their own segment, so the many small turns of a rounded corner add up.
+  const bends = (a: number, b: number): boolean => {
+    const d = Math.abs(heading(a) - heading(b));
+    return Math.min(d, 2 * Math.PI - d) > STRAIGHT_TURN;
+  };
+  // Back to where it stops being straight (or the start), then on ahead the same way.
+  let back = k;
+  for (let j = k - 1; j >= 1 && u - (path.at[j] ?? 0) < LINE_FADE; j--) {
+    if (!long(j)) {
+      continue;
+    }
+    if ((path.cross[j] ?? -1) >= 0 || bends(j, k)) {
+      break;
+    }
+    back = j;
+  }
+  let ahead = k;
+  for (let j = k + 1; j <= last && (path.at[j - 1] ?? 0) - u < LINE_FADE; j++) {
+    if (!long(j)) {
+      continue;
+    }
+    if ((path.cross[j] ?? -1) >= 0 || bends(j, k)) {
+      break;
+    }
+    ahead = j;
+  }
+  const from = path.at[back - 1] ?? 0;
+  const to = path.at[ahead] ?? 0;
+  return Math.min(u - from, to - u, LINE_FADE);
+}
+
+/** Where the road is by segment k of drawn path `path`: as for roadFirst, 0 between crossings. */
+function roadSide(path: DrawPath, k: number): number {
+  let before = false;
+  let after = false;
+  for (let j = 1; j < path.cross.length; j++) {
+    if ((path.cross[j] ?? -1) >= 0) {
+      if (j <= k) {
+        before = true;
+      } else {
+        after = true;
+      }
+    }
+  }
+  return !before ? path.roadFirst : !after ? path.roadLast : 0;
+}
+
 /** The point a share `t` of the way along drawn path `path`. */
 function pathPoint(path: DrawPath, t: number): { x: number; y: number } {
   const last = path.at.length - 1;
@@ -385,6 +456,15 @@ function pathBetween(path: DrawPath, t0: number, t1: number, leg: number[]): voi
   leg.push(b.x, b.y);
 }
 
+/** Metres a crowd at a stop keeps clear of the junctions at its street's ends, and may always spread either way. */
+const STOP_JUNCTION_CLEAR = 6;
+const STOP_CROWD_MIN = 1.6;
+/** Metres back from a stop a crowd may spread: beside where a tram (the longest) stands, as it pulls up with its nose at the stop. */
+const STOP_CROWD_BACK = TRAM_BODY.back;
+/** Metres a crowd at a zebra's kerb may spread along it: toward the junction, and away. */
+const KERB_TOWARD_JUNCTION = 0.8;
+const KERB_CROWD_REACH = 20;
+
 /**
  * Walking's pavements, crossings and trees, which depend only on the city
  * (walk times never change in a run). Every simulation of the same City
@@ -412,6 +492,12 @@ interface DrawPath {
   readonly at: Float64Array;
   /** Per point: the arm crossed on the way to it, -1 for none (see Walkways). */
   readonly cross: Int32Array;
+  /**
+   * Where the road is, before its first crossing and after its last: +1 on
+   * the left of the way along, -1 on the right, 0 not known (no street after).
+   */
+  readonly roadFirst: number;
+  readonly roadLast: number;
 }
 
 /** Slack in metres when matching a walker's spot on their path to a kerb. */
@@ -451,6 +537,10 @@ export class Simulation {
   private readonly wakes = new MinHeap(1024);
   /** Who has each pedestrian crossing; counts rebuilt every tick. */
   private readonly crossings: Crossings;
+  /** Where people waiting are drawn (drawing only; not saved). */
+  private readonly waitSpots = new WaitSpots();
+  /** Where those getting on and off buses are drawn (drawing only, not saved). */
+  private readonly doorways = new Doorways();
   private readonly traffic: Traffic;
   /** Per citizen: their car's slot in traffic this tick, -1 for none. */
   private carSlot: Int32Array;
@@ -813,18 +903,67 @@ export class Simulation {
     const onEdge: number[] = [];
     const drawEdge = new Int32Array(agentX.length);
     const drawAlong = new Float64Array(agentX.length);
+    const spots = this.waitSpots;
+    spots.fit(ctz.count);
+    const fleet = this.transit.busOutput();
+    const doorways = this.doorways;
+    doorways.frame(ctz.count, fleet);
+    const now = this.tickNow * SECONDS_PER_TICK;
     let n = 0;
     for (let c = 0; c < ctz.count; c++) {
       const phase = ctz.phase[c];
-      if (phase === Phase.at || phase === Phase.ride) {
+      let boarding: Drawn | undefined;
+      if (phase === Phase.ride) {
+        // Still drawn walking up to the door while they're on their way, even once through it.
+        boarding = doorways.boarding(
+          c,
+          ctz.bus[c] ?? -1,
+          (ctz.wake[c] ?? -1) * SECONDS_PER_TICK,
+          now,
+          spots.last(c, now),
+        );
+        if (boarding === undefined) {
+          doorways.aboard(c, ctz.bus[c] ?? -1);
+          spots.walking(c, 0, 0, now, false);
+          continue;
+        }
+      } else if (
+        phase === Phase.walk &&
+        ((ctz.flags[c] ?? 0) & CitizenFlag.alighting) !== 0 &&
+        (ctz.wake[c] ?? 0) > this.tickNow
+      ) {
+        doorways.aboard(c, ctz.bus[c] ?? -1);
+        continue;
+      } else if (phase === Phase.wait && (ctz.legStart[c] ?? 0) > this.tickNow) {
+        // Changing lines: not off the last one yet.
+        continue;
+      } else {
+        const step = doorways.off(c);
+        if (step !== undefined) {
+          spots.stepOff(c, step.x, step.y, now, step.ox, step.oy);
+        }
+      }
+      if (phase === Phase.at) {
+        spots.walking(c, 0, 0, now, false);
         continue;
       }
       let x: number;
       let y: number;
       let z: number;
       let heading = 0;
-      if (phase === Phase.wait) {
-        ({ x, y, z } = this.placeWaiting(c));
+      if (boarding !== undefined) {
+        spots.walking(c, 0, 0, now, false);
+        ({ x, y, heading } = boarding);
+        z = groundAt(this.city, x, y);
+      } else if (phase === Phase.wait) {
+        const place = this.waitingPlace(c);
+        if (place === undefined) {
+          x = 0;
+          y = 0;
+        } else {
+          ({ x, y } = spots.place(c, stopKey(ctz.stop[c] ?? 0), place, false, now));
+        }
+        z = groundAt(this.city, x, y);
       } else if (phase === Phase.doorOut || phase === Phase.doorIn) {
         const leg = this.doorLeg(c);
         const start = ctz.legStart[c] ?? 0;
@@ -834,18 +973,25 @@ export class Simulation {
         const placed = alongLeg(leg, phase === Phase.doorOut ? t : 1 - t);
         x = placed.x;
         y = placed.y;
-        z = groundAt(this.city, x, y);
         heading =
           phase === Phase.doorOut
             ? placed.heading
             : Math.atan2(-Math.sin(placed.heading), -Math.cos(placed.heading));
+        // Blended, so someone off a bus right by where they're going walks there from its door.
+        ({ x, y } = spots.walking(c, x, y, now, true));
+        z = groundAt(this.city, x, y);
       } else {
         const e = ctz.edge[c] ?? -1;
         if (e < 0) {
           // A tick at the street before the first segment or the last door leg.
-          ({ x, y } = this.cornerToward(ctz.node[c] ?? 0, ctz.dest[c] ?? 0));
+          const corner = this.cornerToward(ctz.node[c] ?? 0, ctz.dest[c] ?? 0);
+          // Blended, so someone just off a bus walks there from its door.
+          ({ x, y } = spots.walking(c, corner.x, corner.y, now, true));
           z = groundAt(this.city, x, y);
         } else {
+          if (phase === Phase.drive) {
+            spots.walking(c, 0, 0, now, false);
+          }
           // Placed below, once cars on the same segment are spaced out.
           onEdge.push(n);
           drawEdge[n] = e;
@@ -866,7 +1012,7 @@ export class Simulation {
       agentId[n] = c;
       agentLook[n] = ctz.car[c] ?? c;
       agentKind[n] =
-        phase === Phase.wait
+        phase === Phase.wait && boarding === undefined
           ? AgentKind.waiting
           : phase !== Phase.drive
             ? AgentKind.walker
@@ -933,12 +1079,24 @@ export class Simulation {
       const a0 = path.at[k - 1] ?? 0;
       const span = (path.at[k] ?? a0) - a0;
       const f = span > 0 ? Math.min(Math.max((u - a0) / span, 0), 1) : 0;
-      const x = x0 + (x1 - x0) * f;
-      const y = y0 + (y1 - y0) * f;
+      // Off the drawn line by their own line, away from the road.
+      const road = roadSide(path, k);
+      const line =
+        span > 0 && road !== 0
+          ? (-road * walkLine(agentId[i] ?? 0, now) * straightReach(path, k, u)) / LINE_FADE / span
+          : 0;
+      const x = x0 + (x1 - x0) * f - (y1 - y0) * line;
+      const y = y0 + (y1 - y0) * f + (x1 - x0) * line;
       const z0 = path.z[k - 1] ?? Number.NaN;
       const z1 = path.z[k] ?? Number.NaN;
-      agentX[i] = x;
-      agentY[i] = y;
+      const c = agentId[i] ?? 0;
+      const kerb = this.kerbPlace(c, path, u);
+      const drawn =
+        kerb === undefined
+          ? spots.walking(c, x, y, now, true)
+          : spots.place(c, kerbKey(kerb.over), kerb.place, true, now);
+      agentX[i] = drawn.x;
+      agentY[i] = drawn.y;
       agentZ[i] =
         Number.isNaN(z0) || Number.isNaN(z1)
           ? Number.isNaN(z0) && Number.isNaN(z1)
@@ -1025,7 +1183,7 @@ export class Simulation {
         previous?.coverage,
       ),
       counts: this.counts(),
-      ...this.transit.busOutput(),
+      ...fleet,
       transit,
       stopWaiting: this.transit.waiting(previous?.stopWaiting),
       ...this.transit.fleetOutput(),
@@ -1157,12 +1315,12 @@ export class Simulation {
     return surfaceAt(this.city, place.edge, place.t, place.x, place.y);
   }
 
-  /** Someone waiting at a stop: on a pavement by it, spread along the kerb so a crowd reads as one. */
-  private placeWaiting(c: number): { x: number; y: number; z: number } {
+  /** Where someone waiting at a stop stands: on the pavement by it, the crowd along the kerb. */
+  private waitingPlace(c: number): WaitPlace | undefined {
     const net = this.network;
     const stop = this.transit.stopById(this.citizens.stop[c] ?? -1);
     if (stop === undefined) {
-      return { x: 0, y: 0, z: 0 };
+      return undefined;
     }
     const d = 2 * stop.edge;
     const a = net.tail[d] ?? 0;
@@ -1172,14 +1330,81 @@ export class Simulation {
     const dx = net.x(b) - ax;
     const dy = net.y(b) - ay;
     const len = Math.hypot(dx, dy) || 1;
-    // (-dy, dx) is left of from → to; a stop's side is 1 on the right kerb.
-    const side = -stop.side * PAVEMENT_CENTRE[(this.city.edges.kind[stop.edge] ?? 0) as StreetKind];
-    // Up to 6 m either side of the stop, by citizen.
-    const spread = ((Math.imul(c, 0x9e3779b1) >>> 0) / 0x100000000 - 0.5) * 12;
-    const t = Math.min(Math.max(stop.t + spread / len, 0), 1);
-    const x = ax + dx * t - (dy / len) * side;
-    const y = ay + dy * t + (dx / len) * side;
-    return { x, y, z: groundAt(this.city, x, y) };
+    const ux = dx / len;
+    const uy = dy / len;
+    // (uy, -ux) is right of a → b, and a stop's side is 1 on the right kerb: the road is back the other way.
+    const centre = PAVEMENT_CENTRE[(this.city.edges.kind[stop.edge] ?? 0) as StreetKind];
+    const at = stop.t * len;
+    // Beside where a bus or tram stands, back from the stop the way it comes (-u on the right
+    // kerb, +u on the left), and clear of the junctions at either end.
+    const back =
+      stop.side === 1 ? Math.min(STOP_CROWD_BACK, at - STOP_JUNCTION_CLEAR) : STOP_CROWD_MIN;
+    const ahead =
+      stop.side === 1 ? STOP_CROWD_MIN : Math.min(STOP_CROWD_BACK, len - at - STOP_JUNCTION_CLEAR);
+    return {
+      x: ax + ux * at + uy * stop.side * centre,
+      y: ay + uy * at - ux * stop.side * centre,
+      ux,
+      uy,
+      wx: -uy * stop.side,
+      wy: ux * stop.side,
+      uMin: Math.min(-STOP_CROWD_MIN, -back),
+      uMax: Math.max(STOP_CROWD_MIN, ahead),
+    };
+  }
+
+  /**
+   * Where walker c, drawn `u` metres along drawn path `path`, waits at a
+   * zebra's kerb, and which; none when they're not held at one.
+   */
+  private kerbPlace(
+    c: number,
+    path: DrawPath,
+    u: number,
+  ): { over: number; place: WaitPlace } | undefined {
+    const ctz = this.citizens;
+    if (((ctz.flags[c] ?? 0) & CitizenFlag.atKerb) === 0) {
+      return undefined;
+    }
+    for (let k = 1; k < path.at.length; k++) {
+      const over = path.cross[k] ?? -1;
+      if (over < 0 || Math.abs((path.at[k - 1] ?? 0) - u) > KERB_EPSILON + 0.01) {
+        continue;
+      }
+      const x = path.x[k - 1] ?? 0;
+      const y = path.y[k - 1] ?? 0;
+      let wx = (path.x[k] ?? x) - x;
+      let wy = (path.y[k] ?? y) - y;
+      const wl = Math.hypot(wx, wy);
+      if (wl < 1e-6) {
+        return undefined;
+      }
+      wx /= wl;
+      wy /= wl;
+      // Along the kerb, away from the junction the arm leaves.
+      const net = this.network;
+      const d = over >> 1;
+      const node = net.tail[d] ?? 0;
+      const ox = x - net.x(node);
+      const oy = y - net.y(node);
+      const across = ox * wx + oy * wy;
+      let ux = ox - wx * across;
+      let uy = oy - wy * across;
+      const out = Math.hypot(ux, uy);
+      if (out < 0.1) {
+        ux = -wy;
+        uy = wx;
+      } else {
+        ux /= out;
+        uy /= out;
+      }
+      const reach = Math.min(KERB_CROWD_REACH, net.lengthOf(d) / 2 - out);
+      return {
+        over,
+        place: { x, y, ux, uy, wx, wy, uMin: -KERB_TOWARD_JUNCTION, uMax: Math.max(0, reach) },
+      };
+    }
+    return undefined;
   }
 
   /** Walking trees, kept across route rebuilds. */
@@ -1249,6 +1474,9 @@ export class Simulation {
         z: Float64Array.from(walk.z),
         at,
         cross: Int32Array.from(walk.cross),
+        // Side +1 is the pavement right of the segment, so the road is on its left.
+        roadFirst: side,
+        roadLast: nextSide,
       };
       // Door-leg paths depend on the lot too: keep only the street ones.
       if (next >= 0) {
@@ -1581,6 +1809,9 @@ export class Simulation {
       walkOn: (c, node) => {
         this.walkOn(c, node);
       },
+      walkFrom: (c, stop, off) => {
+        this.walkFrom(c, stop, off);
+      },
     };
   }
 
@@ -1604,6 +1835,29 @@ export class Simulation {
       }
     }
     return false;
+  }
+
+  /**
+   * Someone off a bus at a stop: on the pavement there, headed for the
+   * stop's node (where the route table has them walk on from), stepping out
+   * of the door at tick `off`.
+   */
+  private walkFrom(c: number, stop: StopState, off: number): void {
+    const ctz = this.citizens;
+    const net = this.network;
+    const bus = ctz.bus[c] ?? -1;
+    // The stop's node is the nearer end: back along 2e (to its tail) or on along it.
+    const back = stop.t < 0.5;
+    const d = 2 * stop.edge + (back ? 1 : 0);
+    this.walkOn(c, net.head[d] ?? 0);
+    ctz.edge[c] = d;
+    ctz.along[c] = (back ? 1 - stop.t : stop.t) * net.lengthOf(d);
+    ctz.side[c] = back ? -stop.side : stop.side;
+    if (off > this.tickNow) {
+      ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.alighting;
+      ctz.bus[c] = bus;
+      ctz.wake[c] = off;
+    }
   }
 
   /** Someone leaving the bus network on foot from a street node, for their destination. */
@@ -1873,9 +2127,8 @@ export class Simulation {
   private reachDoor(c: number): void {
     const ctz = this.citizens;
     this.holdCrossing(c, 0);
-    // Keeps the edge and puts them level with the door on it, where the door leg is drawn from.
-    const e = ctz.edge[c] ?? 0;
-    ctz.along[c] = Math.min(this.doorAlong(c, e, ctz.side[c] ?? 1), this.network.lengthOf(e));
+    // Keeps the edge and where they are on it, where the door leg is drawn from: along the
+    // pavement to in front of the door (someone off a bus there may be past it), then in.
     ctz.phase[c] = Phase.doorIn;
     ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.frontDoor;
     ctz.legStart[c] = this.tickNow;
@@ -2465,8 +2718,17 @@ export class Simulation {
     let e = ctz.edge[c] ?? -1;
     let along = ctz.along[c] ?? 0;
     let side = ctz.side[c] ?? 1;
+    if (((ctz.flags[c] ?? 0) & CitizenFlag.alighting) !== 0) {
+      if ((ctz.wake[c] ?? 0) > this.tickNow) {
+        return; // Still on the bus, waiting their turn at the door.
+      }
+      ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.alighting;
+      ctz.bus[c] = -1;
+    }
     if (e >= 0) {
-      const to = along + (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * SECONDS_PER_TICK;
+      // Their own pace, from who they are (so nothing to save): most near the middle.
+      const pace = 1 + PACE_SPREAD * (hash(c, 20) + hash(c, 21) - 1);
+      const to = along + (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * pace * SECONDS_PER_TICK;
       along = this.crossStep(c, e, along, to);
       if (along >= this.doorAlong(c, e, side)) {
         this.reachDoor(c);

@@ -290,8 +290,12 @@ export const BUS_MIN_CLIMB_SHARE = 0.4;
 export const BUS_CAR_EQUIVALENT = 2;
 /** Seconds a bus stands at a stop to open and close its doors... */
 export const DWELL_BASE = 4 / MOVEMENT_SPEED;
-/** ...plus this per passenger getting on or off. */
+/** ...plus this per passenger getting on or off through each door: they use all of them at once. */
 export const DWELL_PER_PASSENGER = 1.2 / MOVEMENT_SPEED;
+/** Doors a bus has; a tram has one per car (TRAM_CARS). */
+export const BUS_DOORS = 2;
+/** Seconds after a bus or tram pulls up before the first passenger steps off (within DWELL_BASE). */
+export const DOOR_OPEN = 1;
 /**
  * Buses left alone bunch up: the one behind a late bus finds fewer people
  * and catches it. A bus closer than this share of an even spacing behind

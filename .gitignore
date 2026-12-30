@@ -44,4 +44,5 @@ dist-ssr
 /scratch
 # Built by yarn motion-clips
 /saves/motion.json
+/saves/motion-foot.json
 /saves/motion-clips.json

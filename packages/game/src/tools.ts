@@ -62,6 +62,12 @@ export interface ToolHit {
   } | null;
   /** The track lane under the click, as Road Lab picks it; only the Track tool asks. */
   readonly track?: TrackPick | null | undefined;
+  /**
+   * The lot whose building is under the click: in 3D the building the ray
+   * meets first, on the map the lot the point is in. Undefined over a street,
+   * a park or the water.
+   */
+  readonly lot?: number | undefined;
 }
 
 /** A stop for the route planner, with a key that's the same while it is (for caching legs). */
@@ -86,6 +92,8 @@ export interface Selection {
   readonly bus?: number | undefined;
   /** A citizen, by number: someone walking, driving or waiting at a stop. */
   readonly person?: number | undefined;
+  /** A building, by its lot. */
+  readonly building?: number | undefined;
 }
 
 /** Someone out and about (walking, driving, waiting), for picking: their citizen number and where. */
@@ -114,6 +122,8 @@ const DEPOT_RADIUS = 25;
 const BUS_RADIUS = 9;
 /** A click this near a person or their car, metres; tighter than a stop, so a stop's own spot still picks it. */
 const PERSON_RADIUS = 3;
+/** Clicking a building, a line counts as clicked within this much of the usual radius. */
+const LINE_ON_LOT = 0.5;
 
 export class Tools {
   tool: ToolName = 'select';
@@ -231,7 +241,10 @@ export class Tools {
         } else if (depot !== undefined) {
           this.selection = { depot: depot.id };
         } else {
-          this.selection = { line: this.lineNear(hit, radius)?.id };
+          // On a building a line has to be nearer to win: the street, not the pavement opposite.
+          const onLot = hit.lot !== undefined;
+          const line = this.lineNear(hit, onLot ? radius * LINE_ON_LOT : radius)?.id;
+          this.selection = line === undefined && onLot ? { building: hit.lot } : { line };
         }
         return [];
       }
@@ -395,6 +408,7 @@ export class Tools {
       depot: view.depots.some((d) => d.id === depot) ? depot : undefined,
       bus,
       person: this.selection.person,
+      building: this.selection.building,
     };
   }
 

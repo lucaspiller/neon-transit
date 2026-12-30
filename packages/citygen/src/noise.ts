@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import type { RngState } from '@neon-transit/core';
 import { nextFloat } from '@neon-transit/core';
 
@@ -20,8 +21,8 @@ export function createNoise(rng: RngState): Noise2 {
   const gy = new Float64Array(256);
   for (let i = 0; i < 256; i++) {
     const a = (i / 256) * Math.PI * 2;
-    gx[i] = Math.cos(a);
-    gy[i] = Math.sin(a);
+    gx[i] = PortableMath.cos(a);
+    gy[i] = PortableMath.sin(a);
   }
   const grad = (h: number, x: number, y: number): number => (gx[h] ?? 0) * x + (gy[h] ?? 0) * y;
   const fade = (t: number): number => t * t * t * (t * (t * 6 - 15) + 10);

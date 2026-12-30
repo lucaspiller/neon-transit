@@ -13,6 +13,7 @@ import {
 import {
   BLOCK_KIND_NAMES,
   BlockKind,
+  cityRoadProblems,
   cityRoads,
   isWater,
   LAND_USES,
@@ -349,7 +350,7 @@ function sameLength(
 function checkRoadLab(city: City, report: Report): void {
   let problems;
   try {
-    problems = cityRoads(city).problems;
+    problems = cityRoadProblems(city);
   } catch (error) {
     report.add(
       'roadlab',

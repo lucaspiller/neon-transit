@@ -12,6 +12,7 @@ import type {
   DepotGhost,
   ElevatedLine,
   OverlayState,
+  PersonMarkState,
   SkyGlow,
   StopGhost,
   TransitDraft,
@@ -28,6 +29,7 @@ import {
   groundTop,
   HiddenLots,
   lightVehicles,
+  PersonMarks,
   rayToGround,
   tintBuildings,
   TransitLayer,
@@ -47,7 +49,7 @@ import {
   Vector3,
   WebGPURenderer,
 } from 'three/webgpu';
-import type { BufferGeometry, Node } from 'three/webgpu';
+import type { BufferGeometry, Node, Object3D } from 'three/webgpu';
 import { pass } from 'three/tsl';
 import { CityControls } from './controls.ts';
 import { NumberLabels } from './numbers.ts';
@@ -90,6 +92,7 @@ export class CityView {
         overlay: CityOverlay;
         transit: TransitLayer;
         cleared: HiddenLots;
+        marks: PersonMarks;
         top: number;
       }
     | undefined;
@@ -213,6 +216,7 @@ export class CityView {
     this.current?.agents.dispose();
     this.current?.overlay.dispose();
     this.current?.transit.dispose();
+    this.current?.marks.dispose();
     this.current?.built.dispose();
     this.elevated?.dispose();
     this.elevated = undefined;
@@ -234,11 +238,12 @@ export class CityView {
     built.paintDetail(materials);
     // Depots stand where a building was.
     const cleared = new HiddenLots(materials);
+    const marks = new PersonMarks(city, materials);
     overlay.set(this.overlayName);
     const transit = new TransitLayer(city, moving, carLights);
     transit.setDraft(this.draft);
     transit.setSelection(this.selection);
-    built.root.add(agents.root, overlay.ribbons, transit.root);
+    built.root.add(agents.root, overlay.ribbons, transit.root, marks.root);
     const params = new URLSearchParams(window.location.search);
     if (params.get('map') === 'nightAvenue' && params.get('elevated') !== '0') {
       this.elevated = createElevatedLine(city, {
@@ -252,7 +257,7 @@ export class CityView {
     }
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
-    this.current = { city, built, agents, overlay, transit, cleared, top: groundTop(city) };
+    this.current = { city, built, agents, overlay, transit, cleared, marks, top: groundTop(city) };
     this.numbers.setCity(city);
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
@@ -304,6 +309,13 @@ export class CityView {
   setSim(state: OverlayState & TransitFrame): void {
     this.current?.overlay.setSim(state);
     this.current?.transit.set(state, performance.now());
+    this.current?.built.setBuildOuts(
+      state.transit.stops.flatMap((stop) =>
+        stop.buildOut === null || stop.buildOut === undefined
+          ? []
+          : [{ edge: stop.edge, side: stop.side, ...stop.buildOut }],
+      ),
+    );
     this.current?.cleared.set((state.transit.depots ?? []).map((d) => d.lot));
   }
 
@@ -321,6 +333,15 @@ export class CityView {
   /** The lot the Depot tool would take under the cursor, if any. */
   setDepotGhost(ghost: DepotGhost | undefined): void {
     this.current?.transit.setDepotGhost(ghost);
+  }
+
+  /** The front person panel's marks: them (or their bus or tram) in neon under a beam, a beam over where they're going and a place picked. */
+  setPersonMarks(state: PersonMarkState): void {
+    if (this.current !== undefined) {
+      this.current.agents.marked = state.citizen;
+      this.current.transit.marked = state.vehicle;
+      this.current.marks.set(state, this.eye());
+    }
   }
 
   setSelection(selection: TransitSelection): void {
@@ -404,6 +425,11 @@ export class CityView {
     return this.current?.transit.busAt(id, performance.now());
   }
 
+  /** Where a person or their car is drawn now, city space, by citizen id; undefined when not out. */
+  agentAt(id: number): CityPoint | undefined {
+    return this.current?.agents.positionOf(id, performance.now());
+  }
+
   /** Where the camera is, city space. */
   eye(): CityPoint {
     const p = this.camera.position;
@@ -431,6 +457,38 @@ export class CityView {
       [direction.x, -direction.z, direction.y],
       this.current.top,
     );
+  }
+
+  /**
+   * The lot whose building is first under a point of the canvas (CSS
+   * pixels), or undefined when the ray meets the ground, a road or nothing
+   * first. Walks every triangle the ray's near, so it's for clicks, not hovers.
+   */
+  pickLot(px: number, py: number): number | undefined {
+    if (this.current === undefined) {
+      return undefined;
+    }
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.set((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    // The city's own meshes carry a lot per vertex (0 for ground and roads); only those shown now.
+    const meshes: Object3D[] = [];
+    this.current.built.root.traverseVisible((object) => {
+      if (object instanceof Mesh && !(object instanceof InstancedMesh)) {
+        const { attributes } = object.geometry as BufferGeometry;
+        if ('lot' in attributes) {
+          meshes.push(object);
+        }
+      }
+    });
+    const hit = this.raycaster.intersectObjects(meshes, false)[0];
+    const face = hit?.face;
+    if (hit === undefined || face === undefined || face === null) {
+      return undefined;
+    }
+    const { geometry } = hit.object as { geometry?: BufferGeometry };
+    const lot = geometry?.getAttribute('lot').getX(face.a) ?? 0;
+    return lot >= 1 ? Math.round(lot) - 1 : undefined;
   }
 
   /** Where a city point (z up) is on the canvas, CSS pixels. */

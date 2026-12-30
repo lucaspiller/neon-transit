@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import type { City } from '@neon-transit/core';
 import { roadTerrain, StreetFlag, StreetKind, streetNetwork } from '@neon-transit/core';
 import { MAX_ARMS } from '@neon-transit/roadlab/arms.ts';
@@ -352,7 +353,7 @@ function thin(g: Graph, f: Fields, n: number, keep: (e: number) => boolean): boo
   }
   const angle = (e: number): number => {
     const o = g.other(e, n);
-    return Math.atan2((g.y[o] ?? 0) - (g.y[n] ?? 0), (g.x[o] ?? 0) - (g.x[n] ?? 0));
+    return PortableMath.atan2((g.y[o] ?? 0) - (g.y[n] ?? 0), (g.x[o] ?? 0) - (g.x[n] ?? 0));
   };
   const turn = (p: number, q: number): number => {
     const t = Math.abs(angle(p) - angle(q));
@@ -421,7 +422,7 @@ function move(
   const along = Math.abs(dx * ((g.x[m] ?? 0) - nx) + dy * ((g.y[m] ?? 0) - ny)) / (span * length);
   if (
     span < 2 * MIN_EDGE ||
-    Math.acos(Math.min(1, along)) < MOVE_ANGLE ||
+    PortableMath.acos(Math.min(1, along)) < MOVE_ANGLE ||
     g.minAngleAt(o, dx, dy, e) < MOVE_ANGLE ||
     !clearOfWater(f, ox, oy, px, py) ||
     g.firstCrossing(ox, oy, px, py, o, -1, (c) => c === d || c === e) !== undefined
@@ -513,7 +514,7 @@ export function matchBendKinds(
     ends[edges.from[e] ?? 0]?.push(e);
     ends[edges.to[e] ?? 0]?.push(e);
   }
-  const limit = Math.cos(Math.PI / 6);
+  const limit = PortableMath.cos(Math.PI / 6);
   const queue = ends.map((_, n) => n);
   while (queue.length > 0) {
     const n = queue.pop() ?? 0;

@@ -13,8 +13,10 @@ import {
 } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, polygonRange, WATER_SURFACE } from '@neon-transit/core';
-import { routeLine, streetLanes } from '@neon-transit/sim';
+import { railPaths, routeLine, streetLanes } from '@neon-transit/sim';
+import type { Connector } from '@neon-transit/sim';
 import {
+  AdditiveBlending,
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
@@ -55,6 +57,7 @@ import { railMesh } from './rails.ts';
 import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { halfWidth, STREET_LIFT, surfaceAt } from './streets.ts';
 import { DoorSet } from './vehicle-doors.ts';
+import { markGlow } from './agents.ts';
 
 /**
  * The player's bus network in 3D: a glowing ribbon per line along the
@@ -77,12 +80,20 @@ export interface TransitFrame {
       readonly t: number;
       /** The kerb it's on: 1 right of from → to, -1 left (core's stopSide). */
       readonly side: 1 | -1;
+      /** Its build-out over the parking strip, metres along the street (see the sim's StopView). */
+      readonly buildOut?: {
+        readonly from: number;
+        readonly to: number;
+        readonly island?: true;
+      } | null;
     }[];
     readonly lines: readonly {
       readonly id: number;
       /** 0xRRGGBB. */
       readonly colour: number;
       readonly buses: number;
+      /** What runs it; buses when missing. A tram line is drawn along its rails. */
+      readonly mode?: 'bus' | 'tram' | undefined;
       /**
        * Optional: per edge of `edges`, metres right of the centre line the
        * bus drives where it enters and leaves it. The kerb lane when missing.
@@ -175,6 +186,8 @@ const BUS_RING_INNER = 7;
 const BUS_RING_OUTER = 8.5;
 const BUS_RING_LIFT = 6;
 const BUS_RING_COLOUR = 0x19e6ff;
+/** How much bigger than the vehicle the neon shell over a marked one is. */
+const NEON_GROW = 1.03;
 
 /** The map's stop ring, and the selected one. */
 const STOP_RING = 0xf4f8ff;
@@ -271,6 +284,8 @@ interface Fleet {
   readonly hazards: readonly InstancedBufferAttribute[];
   /** Door leaves, interiors and door light: one for a bus, one per kind of car (front, middle, rear) for a tram. */
   readonly doors: readonly DoorSet[];
+  /** The body's geometries per kind of car (a bus has one kind), for drawing a marked one in neon. */
+  readonly bodies: readonly BufferGeometry[][];
 }
 
 export class TransitLayer {
@@ -338,7 +353,14 @@ export class TransitLayer {
   private readonly tramPose = new Float32Array(4 * TRAM_CARS);
   private readonly at = new Vector3();
   private readonly one = new Vector3(1, 1, 1);
+  private readonly grow = new Vector3(NEON_GROW, NEON_GROW, NEON_GROW);
   private readonly up = new Vector3(0, 0, 1);
+  /** A bus or tram to draw in neon (a citizen's ride); undefined for none. */
+  marked: number | undefined;
+  /** Neon shells over the marked vehicle's parts, reused frame to frame. */
+  private readonly neon = new Group();
+  private readonly neonMaterial = neonShell();
+  private neonUsed = 0;
   private readonly busRing = new Mesh(
     new RingGeometry(BUS_RING_INNER, BUS_RING_OUTER, 40),
     new MeshBasicNodeMaterial({
@@ -365,6 +387,8 @@ export class TransitLayer {
     this.busRing.renderOrder = 11;
     this.busRing.visible = false;
     this.root.add(this.busRing);
+    this.neon.name = 'transit-marked';
+    this.root.add(this.neon);
     this.shelterModel = busStop(3);
     this.routeMaterial = routeMaterial(ROUTE_GLOW);
     this.draftMaterial = glowMaterial(DRAFT_GLOW);
@@ -568,7 +592,8 @@ export class TransitLayer {
         lerp(picked.fz, picked.tz, alpha) + BUS_RING_LIFT,
       );
     }
-    for (const [, g] of this.glides) {
+    this.neonUsed = 0;
+    for (const [id, g] of this.glides) {
       const key = g.ct === undefined ? g.line : TRAM_KEY + g.line;
       const fleet = this.fleets.get(key);
       if (fleet === undefined) {
@@ -583,8 +608,9 @@ export class TransitLayer {
         hazard.array[slot] = g.hazard ? 1 : 0;
       }
       g.open = Math.min(1, Math.max(0, g.open + ((g.hazard ? 1 : -1) * dt) / DOOR_SECONDS));
+      const marked = id === this.marked;
       if (g.ct !== undefined && fleet.cars !== undefined) {
-        this.placeTram(g, fleet, slot, alpha, near);
+        this.placeTram(g, fleet, slot, alpha, near, marked);
         continue;
       }
       const h = g.fh + angleTo(g.fh, g.th) * alpha;
@@ -593,8 +619,14 @@ export class TransitLayer {
       this.drawn.push(this.at.x, this.at.y);
       this.matrix.compose(this.at, this.turn, this.one);
       fleet.meshes[0]?.setMatrixAt(slot, this.matrix);
+      if (marked) {
+        this.shell(fleet.bodies[0]);
+      }
       fleet.doors[0]?.add(this.matrix, g.open, -1, near(this.at.x, this.at.y, this.at.z));
     }
+    this.neon.children.forEach((mesh, k) => {
+      mesh.visible = k < this.neonUsed;
+    });
     for (const [line, fleet] of this.fleets) {
       for (const doors of fleet.doors) {
         doors.end();
@@ -626,6 +658,24 @@ export class TransitLayer {
     }
   }
 
+  /** Neon shells over one car's parts, where `this.matrix` puts it, a touch bigger so they wrap it. */
+  private shell(parts: readonly BufferGeometry[] | undefined): void {
+    for (const geometry of parts ?? []) {
+      let mesh = this.neon.children[this.neonUsed] as Mesh | undefined;
+      if (mesh === undefined) {
+        mesh = new Mesh(geometry, this.neonMaterial);
+        mesh.matrixAutoUpdate = false;
+        mesh.frustumCulled = false;
+        mesh.renderOrder = 10;
+        this.neon.add(mesh);
+      }
+      mesh.geometry = geometry;
+      mesh.matrix.copy(this.matrix).scale(this.grow);
+      mesh.matrixWorldNeedsUpdate = true;
+      this.neonUsed++;
+    }
+  }
+
   /** Tram `slot`'s cars, each between its from and to place: the cab first, then the middles, then the rear cab. */
   private placeTram(
     g: Glide,
@@ -633,6 +683,7 @@ export class TransitLayer {
     slot: number,
     alpha: number,
     near: (x: number, y: number, z: number) => boolean,
+    marked: boolean,
   ): void {
     const from = g.cf ?? g.ct;
     const to = g.ct;
@@ -654,6 +705,9 @@ export class TransitLayer {
       const kind = c === 0 ? 0 : c === TRAM_CARS - 1 ? 2 : 1;
       const index = kind === 1 ? slot * (TRAM_CARS - 2) + c - 1 : slot;
       cars[kind]?.[0]?.setMatrixAt(index, this.matrix);
+      if (marked) {
+        this.shell(fleet.bodies[kind]);
+      }
       fleet.doors[kind]?.add(this.matrix, g.open, -1, near(this.at.x, this.at.y, this.at.z));
     }
     // Each joint sits between the back of one car and the front of the next, turned halfway.
@@ -671,6 +725,9 @@ export class TransitLayer {
       this.turn.setFromAxisAngle(this.up, ha + angleTo(ha, hb) / 2);
       this.matrix.compose(this.at, this.turn, this.one);
       cars[3]?.[0]?.setMatrixAt(slot * (TRAM_CARS - 1) + c, this.matrix);
+      if (marked) {
+        this.shell(fleet.bodies[3]);
+      }
     }
   }
 
@@ -700,6 +757,7 @@ export class TransitLayer {
     const capacity = Math.max(4, Math.ceil(needed * 1.5));
     const hazards: InstancedBufferAttribute[] = [];
     const doors: DoorSet[] = [];
+    const bodies: BufferGeometry[][] = [];
     const cars = TRAM_KINDS.map((end, kind) => {
       const count = capacity * (TRAM_PER_KIND[kind] ?? 1);
       const model =
@@ -721,11 +779,14 @@ export class TransitLayer {
         );
       }
       const meshes: InstancedMesh[] = [];
+      const body: BufferGeometry[] = [];
+      bodies.push(body);
       for (const [name, mesh] of build.parts) {
         if (mesh.vertexCount === 0) {
           continue;
         }
         const instanced = new InstancedMesh(toGeometry(mesh), this.materials[name].material, count);
+        body.push(instanced.geometry);
         const first = meshes[0];
         if (first !== undefined) {
           instanced.instanceMatrix = first.instanceMatrix;
@@ -765,7 +826,7 @@ export class TransitLayer {
       }
       return meshes;
     });
-    const fleet: Fleet = { meshes: cars.flat(), capacity, cars, hazards, doors };
+    const fleet: Fleet = { meshes: cars.flat(), capacity, cars, hazards, doors, bodies };
     this.fleets.set(key, fleet);
     return fleet;
   }
@@ -799,6 +860,7 @@ export class TransitLayer {
     this.ringGeometry.dispose();
     this.busRing.geometry.dispose();
     this.busRing.material.dispose();
+    this.neonMaterial.dispose();
     this.routeMaterial.dispose();
     this.draftMaterial.dispose();
     this.ringMaterial.dispose();
@@ -830,9 +892,18 @@ export class TransitLayer {
         perLane.set(d, list);
       }
     }
+    const { track } = frame.transit;
+    const rails = track === undefined ? undefined : railPaths(this.city, track);
     const out = new RibbonWriter();
     for (const line of frame.transit.lines) {
-      const { points, half } = this.routePoints(line.edges, line.lanes, line.id, perLane, true);
+      const { points, half } = this.routePoints(
+        line.edges,
+        line.lanes,
+        line.id,
+        perLane,
+        true,
+        line.mode === 'tram' ? rails : undefined,
+      );
       if (points.length < 2) {
         continue;
       }
@@ -848,7 +919,8 @@ export class TransitLayer {
 
   /**
    * The band's centre for a route of directed edges: down each street in its
-   * lane, round each corner into the next; back to the start when `closed`.
+   * lane, round each corner into the next (along `rails` where a tram line
+   * has them); back to the start when `closed`.
    */
   private routePoints(
     edges: Int32Array,
@@ -856,6 +928,7 @@ export class TransitLayer {
     id: number,
     perLane: ReadonlyMap<number, readonly number[]> | undefined,
     closed: boolean,
+    rails?: ReadonlyMap<string, Connector>,
   ): { points: PathPoint[]; half: number } {
     const { city } = this;
     const lift = STREET_LIFT + ROUTE_LIFT;
@@ -865,7 +938,7 @@ export class TransitLayer {
       const sharing = perLane?.get(edges[k] ?? 0) ?? [id];
       return (sharing.indexOf(id) - (sharing.length - 1) / 2) * width(k);
     };
-    const line = routeLine(streetLanes(city), edges, lanes, slot, closed, ROUTE_STEP);
+    const line = routeLine(streetLanes(city), edges, lanes, slot, closed, ROUTE_STEP, rails);
     const points = line.map((p): PathPoint => ({
       x: p.x,
       y: p.y,
@@ -1218,6 +1291,7 @@ export class TransitLayer {
       meshes.push(instanced);
       this.root.add(instanced);
     }
+    const bodies = [meshes.map((m) => m.geometry)];
     const first = meshes[0];
     const hazards: InstancedBufferAttribute[] = [];
     if (first !== undefined) {
@@ -1250,7 +1324,7 @@ export class TransitLayer {
       this.carLights,
       this.lights,
     );
-    const fleet = { meshes, capacity, hazards, doors: [doors] };
+    const fleet = { meshes, capacity, hazards, doors: [doors], bodies };
     this.fleets.set(line, fleet);
     return fleet;
   }
@@ -1572,5 +1646,16 @@ function hazardMaterial(): MeshBasicNodeMaterial {
         .mul(HAZARD_ON - 1),
     ),
   );
+  return material;
+}
+
+/** The neon over a marked bus or tram, added to what's under it so it glows through. */
+function neonShell(): MeshBasicNodeMaterial {
+  const material = new MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+  });
+  material.colorNode = markGlow();
   return material;
 }

@@ -3,7 +3,6 @@ import { MAX_AHEAD, NO_LANE, PICK_LANE, SHORT_STREET, VehicleKind } from './traf
 import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
   cityRoads,
-  fromRoadLab,
   heightAt,
   SEA_LEVEL,
   SECONDS_PER_TICK,
@@ -12,6 +11,7 @@ import {
   TICKS_PER_DAY,
   TICKS_PER_HOUR,
   TICKS_PER_SECOND,
+  PortableMath,
 } from '@neon-transit/core';
 import type { Citizens } from './citizens.ts';
 import type { Body, Crossings } from './crossings.ts';
@@ -21,9 +21,9 @@ import { joinTram, planTramLink, trackConnection } from '@neon-transit/roadlab/t
 import { types } from '@neon-transit/roadlab/network.ts';
 import type { TrackState } from './tram-track.ts';
 import {
-  laneDirected,
   laneRight,
   NO_TRACK,
+  railPaths,
   planTramPath,
   reservedTrack,
   roadTypes,
@@ -67,8 +67,10 @@ import {
   stopNode,
 } from './transit.ts';
 import { depotDistances, depotSite, servicePeriod, targetHeadway } from './depots.ts';
+import type { KerbStretch } from './parking.ts';
 import {
   BUS_BODY,
+  STOP_BAY_MARGIN,
   CREEP_SPEED,
   BUS_CAPACITY,
   BUS_CAR_EQUIVALENT,
@@ -121,6 +123,7 @@ import {
 } from './tuning.ts';
 import type { Zones } from './zones.ts';
 import type { Connector } from './lanes.ts';
+import { railKey } from './lanes.ts';
 
 /** What the bus network needs from the simulation it lives in. */
 export interface TransitHost {
@@ -196,6 +199,17 @@ export interface StopView {
   /** Where the stop stands on the pavement, metres; x, y is on the centre line. */
   readonly kerbX: number;
   readonly kerbY: number;
+  /**
+   * Its build-out, where kerb parking is: the pavement brought out over the
+   * parking strip, metres along the street as Road Lab measures it, from → to.
+   * Or at a tram stop on a boulevard, an island platform in its planted
+   * middle (`island`). Null where there's neither.
+   */
+  readonly buildOut: {
+    readonly from: number;
+    readonly to: number;
+    readonly island?: true;
+  } | null;
 }
 
 /** A line as the views draw it. */
@@ -305,6 +319,71 @@ const seconds = (s: number): number => Math.max(1, Math.round(s * TICKS_PER_SECO
 /** Stops on one street closer than this are refused. */
 const MIN_STOP_GAP = 25;
 
+/** Metres a build-out keeps from a crossing: Road Lab drops the kerb 3 m either side of one. */
+const CROSSING_RAMP = 3.5;
+
+/**
+ * The kerb a stop keeps clear of parking: where its bus stands (its tram
+ * with `tram`), and STOP_BAY_MARGIN past either end.
+ */
+export function stopStretch(network: RoadNetwork, stop: StopState, tram: boolean): KerbStretch {
+  const d = stopDirected(stop.edge, stop.side);
+  const along = stopAlong(network, stop, d);
+  const body = tram ? TRAM_BODY : BUS_BODY;
+  return {
+    d,
+    from: along - body.back - STOP_BAY_MARGIN,
+    to: along + body.front + STOP_BAY_MARGIN,
+  };
+}
+
+/**
+ * A stop's build-out: its stretch of kerb (stopStretch) as metres along
+ * its street as Road Lab measures it, from → to, kept to the street's lanes
+ * so it stays clear of junctions and crossings. On a street with a parking
+ * strip, the kerb brought out over it. At a tram stop on a boulevard's
+ * planted middle, an island platform beside the tram in the middle's other
+ * half, if no track is laid there (`island`). Otherwise null, as where too
+ * little of it fits.
+ */
+export function stopBuildOut(
+  network: RoadNetwork,
+  stop: StopState,
+  tram: boolean,
+  track: TrackState = NO_TRACK,
+): StopView['buildOut'] {
+  const lanes = network.lanes;
+  const { d, from, to } = stopStretch(network, stop, tram);
+  // The middle's two track slots: 3 runs from → to, 2 back (Road Lab's lane numbers).
+  const other = (d & 1) === 0 ? 2 : 3;
+  const island =
+    tram &&
+    reservedTrack(network, d) &&
+    !track.lanes.some((lane) => lane.road === stop.edge && lane.lane === other);
+  if (!island && (lanes.parkingRight[stop.edge] ?? 0) <= 0) {
+    return null;
+  }
+  const a = Math.max(from, 0);
+  const b = Math.min(to, lanes.laneLength(d));
+  if (b - a < 2 * STOP_BAY_MARGIN) {
+    return null;
+  }
+  const start = lanes.laneStart[stop.edge] ?? 0;
+  const end = lanes.laneEnd[stop.edge] ?? 0;
+  const [sa, sb] = (d & 1) === 0 ? [start + a, start + b] : [end - b, end - a];
+  // Clear of the crossing at either end and the kerb Road Lab drops beside it.
+  const e = stop.edge;
+  const lo = Math.max(sa, (lanes.crossFar[2 * e] ?? 0) + CROSSING_RAMP);
+  const hi = Math.min(
+    sb,
+    (lanes.roadLength[e] ?? 0) - (lanes.crossFar[2 * e + 1] ?? 0) - CROSSING_RAMP,
+  );
+  if (hi - lo < 2 * STOP_BAY_MARGIN) {
+    return null;
+  }
+  return island ? { from: lo, to: hi, island: true } : { from: lo, to: hi };
+}
+
 /**
  * The player's stops, lines and buses, the passengers on them and the
  * money. Lives inside a Simulation, which owns the citizens and the roads.
@@ -364,7 +443,7 @@ export class BusNetwork {
     this.buses = copyBuses(snapshot.buses, Math.max(8, snapshot.buses.count));
     this.track = snapshot.track ?? NO_TRACK;
     this.tram = new TramTrack(host.network, this.track);
-    this.rails = this.railPaths();
+    this.rails = railPaths(this.host.city, this.track);
     for (const trip of snapshot.trips) {
       this.trips.set(trip.bus, { ...trip, edges: Int32Array.from(trip.edges) });
     }
@@ -440,7 +519,11 @@ export class BusNetwork {
       // Search outwards: depotSite only looks within DEPOT_SNAP of the point.
       for (let k = 0; k < 8 && site === undefined; k++) {
         const a = (k / 8) * 2 * Math.PI;
-        site = depotSite(this.host.city, x + Math.cos(a) * r * 60, y + Math.sin(a) * r * 60);
+        site = depotSite(
+          this.host.city,
+          x + PortableMath.cos(a) * r * 60,
+          y + PortableMath.sin(a) * r * 60,
+        );
       }
     }
     const id = site === undefined ? -1 : this.nextDepotId++;
@@ -592,62 +675,6 @@ export class BusNetwork {
     return { graph, layout };
   }
 
-  /**
-   * The paths through junctions along the rails, as the track is drawn: by
-   * the edges and lane offsets they join (see railKey). Trams take these
-   * rather than the lanes' own, so they keep to the rails round a corner.
-   */
-  private railPaths(): Map<string, Connector> {
-    const out = new Map<string, Connector>();
-    if (this.track.links.length === 0) {
-      return out;
-    }
-    const net = this.host.network;
-    const typeOf = roadTypes(net);
-    const { graph, layout } = this.trackGraph();
-    for (const link of graph.tramLinks) {
-      const { a, b } = link;
-      if (a.lane === null || b.lane === null) {
-        continue;
-      }
-      let ends = [
-        { road: a.road, lane: a.lane },
-        { road: b.road, lane: b.lane },
-      ];
-      let rows = trackConnection(graph, layout, link).rows.map((r) => fromRoadLab(r.p));
-      // A link joins one lane's end to the next one's start, whichever end was picked first.
-      const first = rows[0] ?? { x: 0, y: 0 };
-      const d0 = laneDirected(typeOf(a.road), ends[0] ?? { road: 0, lane: 0 });
-      const right0 = laneRight(typeOf(a.road), a.lane);
-      const end = net.lanes.onLane(d0, net.lanes.laneLength(d0), right0);
-      const start = net.lanes.onLane(d0, 0, right0);
-      if (
-        Math.hypot(first.x - start.x, first.y - start.y) <
-        Math.hypot(first.x - end.x, first.y - end.y)
-      ) {
-        ends = ends.toReversed();
-        rows = rows.toReversed();
-      }
-      const [p, q] = ends as [{ road: number; lane: number }, { road: number; lane: number }];
-      const from = laneDirected(typeOf(p.road), p);
-      const d = laneDirected(typeOf(q.road), q);
-      const leave = laneRight(typeOf(p.road), p.lane);
-      const enter = laneRight(typeOf(q.road), q.lane);
-      out.set(
-        railKey(from, leave, d, enter),
-        net.lanes.railConnector(
-          from,
-          leave,
-          d,
-          enter,
-          rows.map((r) => r.x),
-          rows.map((r) => r.y),
-        ),
-      );
-    }
-    return out;
-  }
-
   /** The path through the junction from `from` onto d (lane offsets leave and enter) a tram takes: along the rails, where there are any. */
   private tramConnector(from: number, leave: number, d: number, enter: number): Connector {
     return (
@@ -682,7 +709,7 @@ export class BusNetwork {
   private setTrack(track: TrackState): void {
     this.track = track;
     this.tram = new TramTrack(this.host.network, track);
-    this.rails = this.railPaths();
+    this.rails = railPaths(this.host.city, this.track);
     this.meets.clear();
     this.replanAll();
     this.changed();
@@ -1311,7 +1338,7 @@ export class BusNetwork {
     if (depot === undefined) {
       return false;
     }
-    if (this.yardTaken(i, true)) {
+    if (this.yardTaken(i, true) || this.readyInMouth(i)) {
       return true;
     }
     const shed = this.shed(depot);
@@ -1324,8 +1351,8 @@ export class BusNetwork {
       this.host.carsNear(
         place.x,
         place.y,
-        place.x - Math.cos(place.heading) * back,
-        place.y - Math.sin(place.heading) * back,
+        place.x - PortableMath.cos(place.heading) * back,
+        place.y - PortableMath.sin(place.heading) * back,
         2.5,
       )
     );
@@ -1391,6 +1418,44 @@ export class BusNetwork {
       const mouth = e === d ? at : length - at;
       const nose = b.along[j] ?? 0;
       if (nose > mouth - 2 * reach - CAR_DRIVE.gap && nose - TRAM_BODY.back < mouth + reach) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether another bus or tram stands in the mouth of vehicle i's yard, done
+   * at its stop and free to go: once i set off it would have to stop dead
+   * there (see Traffic.keptInside), and with a line's buses coming out one
+   * after another it could stand there for minutes. It drives out first.
+   */
+  private readyInMouth(i: number): boolean {
+    const b = this.buses;
+    const d = this.edgeOf(i);
+    if (d < 0) {
+      return false;
+    }
+    const length = this.host.network.lanes.laneLength(d);
+    const at = b.along[i] ?? 0;
+    const reach = Math.max(this.body(i).front, this.body(i).back) + YARD_MOUTH;
+    for (let j = 0; j < b.count; j++) {
+      if (
+        j === i ||
+        (b.yard[j] ?? 0) !== 0 ||
+        (b.dwell[j] ?? 0) > 0 ||
+        (b.hold[j] ?? 0) > 0 ||
+        b.mode[j] === BusMode.depot
+      ) {
+        continue;
+      }
+      const e = this.edgeOf(j);
+      if (e !== d && e !== (d ^ 1)) {
+        continue;
+      }
+      const mouth = e === d ? at : length - at;
+      const nose = (b.along[j] ?? 0) + this.body(j).front;
+      if (nose > mouth - reach - CAR_DRIVE.gap && nose <= mouth + reach) {
         return true;
       }
     }
@@ -2916,6 +2981,32 @@ export class BusNetwork {
     return this.lines.find((l) => l.id === id);
   }
 
+  /** Changes whenever stops, lines, depots or track do. */
+  get networkVersion(): number {
+    return this.version;
+  }
+
+  /**
+   * The kerb each stop keeps clear of parking: where its bus stands, or its
+   * tram if a tram line calls there, and STOP_BAY_MARGIN past either end.
+   */
+  kerbStretches(): KerbStretch[] {
+    const tramStops = this.tramStops();
+    return this.stops.map((stop) => this.stretchOf(stop, tramStops));
+  }
+
+  private tramStops(): Set<number> {
+    return new Set(this.lines.filter((l) => l.mode === 'tram').flatMap((l) => l.stops));
+  }
+
+  private stretchOf(stop: StopState, tramStops: Set<number>): KerbStretch {
+    return stopStretch(this.host.network, stop, tramStops.has(stop.id));
+  }
+
+  private buildOutOf(stop: StopState, tramStops: Set<number>): StopView['buildOut'] {
+    return stopBuildOut(this.host.network, stop, tramStops.has(stop.id), this.track);
+  }
+
   stopById(id: number): StopState | undefined {
     return this.stops.find((s) => s.id === id);
   }
@@ -3009,6 +3100,7 @@ export class BusNetwork {
     }
     const net = this.host.network;
     const z = this.host.city.nodes.z;
+    const tramStops = this.tramStops();
     const stops = this.stops.map((s): StopView => {
       const { x, y, dx, dy } = net.lanes.centre(s.edge, s.t);
       const a = net.tail[2 * s.edge] ?? 0;
@@ -3027,6 +3119,7 @@ export class BusNetwork {
         // Right of from → to is (dy, -dx) with y pointing north.
         kerbX: x + dy * out,
         kerbY: y - dx * out,
+        buildOut: this.buildOutOf(s, tramStops),
       };
     });
     const lines = this.lines.map((l): LineView => {
@@ -3266,10 +3359,13 @@ export class BusNetwork {
         out.busZ[k] = shed.z + (place.z - shed.z) * e;
         const dx = place.x - shed.x;
         const dy = place.y - shed.y;
-        const across = yard > 0 ? Math.atan2(dy, dx) : Math.atan2(-dy, -dx);
+        const across = yard > 0 ? PortableMath.atan2(dy, dx) : PortableMath.atan2(-dy, -dx);
         // Turning into (or out of) the lane over the last stretch by the kerb, not all at once.
         const g = Math.min(Math.max((e - 0.6) / 0.4, 0), 1);
-        const turn = Math.atan2(Math.sin(place.heading - across), Math.cos(place.heading - across));
+        const turn = PortableMath.atan2(
+          PortableMath.sin(place.heading - across),
+          PortableMath.cos(place.heading - across),
+        );
         out.busHeading[k] = across + turn * g * g * (3 - 2 * g);
       }
       out.busDwelling[k] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
@@ -3455,7 +3551,7 @@ export class BusNetwork {
       out.tramCars[o] = (front.x + rear.x) / 2;
       out.tramCars[o + 1] = (front.y + rear.y) / 2;
       out.tramCars[o + 2] = (front.z + rear.z) / 2;
-      out.tramCars[o + 3] = Math.atan2(front.y - rear.y, front.x - rear.x);
+      out.tramCars[o + 3] = PortableMath.atan2(front.y - rear.y, front.x - rear.x);
     }
   }
 
@@ -3674,8 +3770,3 @@ function samePath(a: LinePath, b: LinePath): boolean {
 
 /** Metres from each end of a tram car to its bogie. */
 const TRAM_BOGIE_INSET = 1.5;
-
-/** A rail path's key: the edges it joins and its lane offsets at each end, to the centimetre. */
-function railKey(from: number, leave: number, d: number, enter: number): string {
-  return `${String(from)}>${String(d)}:${String(Math.round(leave * 100))}:${String(Math.round(enter * 100))}`;
-}

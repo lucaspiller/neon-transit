@@ -34,13 +34,14 @@ const STEP_SPEED = 1.1;
  */
 const OFF_SPEED = 1.3;
 /**
- * When where someone is headed jumps by more than this (metres, and metres a
- * second since they were last drawn), as when they go from their own line
- * on the pavement to a door leg drawn down its middle, they ease over from
- * where they are instead of jumping with it.
+ * When where someone is headed lands further than this from where it was
+ * going (metres, and metres a second since they were last drawn), as when
+ * they go from their own line on the pavement to a door leg drawn down its
+ * middle, they ease over from where they are instead of jumping with it.
+ * The metres a second are for turning: a full turn about at a walk.
  */
 const JUMP = 0.05;
-const JUMP_SPEED = 2 * WALK_SPEED;
+const JUMP_SPEED = WALK_SPEED;
 const STALE_SECONDS = 1.5;
 
 /** Spots round a place: along the pavement (+ away from the junction at a kerb) and toward the road. */
@@ -135,9 +136,11 @@ export class WaitSpots {
   private offUY = new Float32Array(0);
   /** Per citizen: metres a second they make up the way from where they set off. */
   private offV = new Float32Array(0);
-  /** Per citizen: where they were last headed. */
+  /** Per citizen: where they were last headed, and how fast that was moving (metres a second). */
   private toX = new Float32Array(0);
   private toY = new Float32Array(0);
+  private toVX = new Float32Array(0);
+  private toVY = new Float32Array(0);
   /** Per place: who is on each spot (-1 none). */
   private readonly taken = new Map<number, Int32Array>();
 
@@ -172,6 +175,8 @@ export class WaitSpots {
     this.offV = grow(this.offV, (k) => new Float32Array(k));
     this.toX = grow(this.toX, (k) => new Float32Array(k));
     this.toY = grow(this.toY, (k) => new Float32Array(k));
+    this.toVX = grow(this.toVX, (k) => new Float32Array(k));
+    this.toVY = grow(this.toVY, (k) => new Float32Array(k));
   }
 
   /**
@@ -371,11 +376,14 @@ export class WaitSpots {
   ): { x: number; y: number } {
     let t0 = this.offT[c] ?? -Infinity;
     const since = now - (this.lastT[c] ?? -Infinity);
-    if (
-      !Number.isNaN(t0) &&
-      since <= STALE_SECONDS &&
-      Math.hypot(x - (this.toX[c] ?? 0), y - (this.toY[c] ?? 0)) > JUMP + since * JUMP_SPEED
-    ) {
+    const fresh = since <= STALE_SECONDS && since > 0;
+    // Where they'd be headed now had it gone on as it was going.
+    const missX = x - (this.toX[c] ?? 0) - (this.toVX[c] ?? 0) * since;
+    const missY = y - (this.toY[c] ?? 0) - (this.toVY[c] ?? 0) * since;
+    const jumped = fresh && Math.hypot(missX, missY) > JUMP + since * JUMP_SPEED;
+    this.toVX[c] = fresh ? (x - (this.toX[c] ?? 0)) / since : 0;
+    this.toVY[c] = fresh ? (y - (this.toY[c] ?? 0)) / since : 0;
+    if (jumped && !Number.isNaN(t0)) {
       // Where they're headed jumped: on from where they are, not with it.
       if (t0 === -Infinity) {
         this.offUX[c] = 0;

@@ -1,8 +1,8 @@
 import type { MeshStandardNodeMaterial } from 'three/webgpu';
 import { BufferAttribute, BufferGeometry, Group, Mesh } from 'three/webgpu';
 import { uniform } from 'three/tsl';
-import type { RoadPiece } from './roads.ts';
-import { ROAD_DETAIL, roadNormals } from './roads.ts';
+import type { RoadBlock } from './roads.ts';
+import { ROAD_DETAIL } from './roads.ts';
 import type { StreetLight } from './surfaces.ts';
 import { roadMaterial } from './surfaces.ts';
 import type { LodWorkers } from './lod.ts';
@@ -42,55 +42,32 @@ export class RoadLayer {
   /** Meshes at the level built with the city, every block. */
   readonly drawables: number;
 
-  /**
-   * `pieces`: every road piece at the coarsest level of ROAD_DETAIL (one
-   * level each), `side` chunks across the city.
-   */
-  constructor(
-    pieces: readonly RoadPiece[],
-    side: number,
-    block: number,
-    lit: StreetLight,
-    workers?: LodWorkers,
-  ) {
+  /** `blocks`: every road block at the coarsest level of ROAD_DETAIL, built with the city. */
+  constructor(blocks: readonly RoadBlock[], lit: StreetLight, workers?: LodWorkers) {
     this.root.name = 'roads';
     this.lit = lit;
     const coarsest = ROAD_DETAIL.length - 1;
-    const keys: string[] = [];
     this.units = new LodUnits(
       this.root,
       {
         from: ROAD_DETAIL_FROM.slice(0, ROAD_DETAIL.length),
         keep: KEEP,
-        make: (b, level, done) =>
-          done.kind === 'road' ? this.group(keys[b] ?? '', level, done.pieces).group : undefined,
+        make: (_, level, done) =>
+          done.kind === 'road' && done.block !== undefined
+            ? this.group(level, done.block)
+            : undefined,
       },
       workers,
     );
-    const blocks = new Map<string, { i: number; j: number; pieces: RoadPiece[] }>();
-    for (const piece of pieces) {
-      const i = Math.floor((piece.chunk % side) / block);
-      const j = Math.floor(Math.floor(piece.chunk / side) / block);
-      const key = `${String(i)}-${String(j)}`;
-      const known = blocks.get(key);
-      if (known === undefined) {
-        blocks.set(key, { i, j, pieces: [piece] });
-      } else {
-        known.pieces.push(piece);
-      }
-    }
     let triangles = 0;
     let drawables = 0;
-    for (const [key, { i, j, pieces }] of blocks) {
-      const { group, box, count } = this.group(key, coarsest, pieces);
-      if (group === undefined) {
-        continue;
-      }
+    for (const block of blocks) {
+      const group = this.group(coarsest, block);
       const built: (Group | undefined)[] = [];
       built[coarsest] = group;
-      keys.push(key);
-      this.units.add(box, built, (level) => ({ kind: 'road', i, j, level }));
-      triangles += count;
+      const { i, j } = block;
+      this.units.add(block.box, built, (level) => ({ kind: 'road', i, j, level }));
+      triangles += block.triangles;
       drawables += group.children.length;
     }
     this.triangles = triangles;
@@ -110,59 +87,22 @@ export class RoadLayer {
     return material;
   }
 
-  /** A block's pieces (their first level) at `level`: a mesh per coat, its box and triangles. */
-  private group(
-    key: string,
-    level: number,
-    pieces: readonly RoadPiece[],
-  ): { group: Group | undefined; box: number[]; count: number } {
-    const coats = new Map<string, RoadPiece[]>();
-    for (const piece of pieces) {
-      const list = coats.get(piece.coat);
-      if (list === undefined) {
-        coats.set(piece.coat, [piece]);
-      } else {
-        list.push(piece);
-      }
-    }
-    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-    let count = 0;
+  /** A block at `level`: a mesh per coat. */
+  private group(level: number, block: RoadBlock): Group {
+    const key = `${String(block.i)}-${String(block.j)}`;
     const group = new Group();
     group.name = `roads-${key}-${String(level)}`;
-    for (const [coat, list] of coats) {
-      const meshes = list.map((piece) => piece.levels[0]);
-      const positions = new Float32Array(
-        meshes.reduce((n, m) => n + (m?.positions.length ?? 0), 0),
-      );
-      if (positions.length === 0) {
-        continue;
-      }
-      const shades = new Float32Array(positions.length / 3);
-      let at = 0;
-      for (const mesh of meshes) {
-        if (mesh !== undefined) {
-          positions.set(mesh.positions, at * 3);
-          shades.set(mesh.shades, at);
-          at += mesh.shades.length;
-        }
-      }
-      for (let v = 0; v < positions.length; v++) {
-        const axis = v % 3;
-        const p = positions[v] ?? 0;
-        box[axis] = Math.min(box[axis] ?? p, p);
-        box[axis + 3] = Math.max(box[axis + 3] ?? p, p);
-      }
-      count += shades.length / 3;
+    for (const { coat, positions, shades, normals } of block.coats) {
       const geometry = new BufferGeometry();
       geometry.setAttribute('position', new BufferAttribute(positions, 3));
       geometry.setAttribute('shade', new BufferAttribute(shades, 1));
-      geometry.setAttribute('normal', new BufferAttribute(roadNormals(positions), 3));
+      geometry.setAttribute('normal', new BufferAttribute(normals, 3));
       geometry.computeBoundingSphere();
       const mesh = new Mesh(geometry, this.materialOf(coat, level));
       mesh.name = `road-${coat}-${key}-${String(level)}`;
       group.add(mesh);
     }
-    return { group: group.children.length === 0 ? undefined : group, box, count };
+    return group;
   }
 
   /** Debug: paint each block its level's colour, to see where levels switch. */

@@ -8,7 +8,7 @@
  * front instead.
  */
 
-export type PanelKind = 'line' | 'depot' | 'bus' | 'person';
+export type PanelKind = 'line' | 'depot' | 'bus' | 'person' | 'building';
 
 /** The thing a panel shows. */
 export interface PanelRef {
@@ -24,6 +24,8 @@ export interface Selected {
   readonly bus?: number | undefined;
   /** A citizen, by number. */
   readonly person?: number | undefined;
+  /** A building, by its lot. */
+  readonly building?: number | undefined;
 }
 
 export function sameRef(a: PanelRef | undefined, b: PanelRef | undefined): boolean {
@@ -33,10 +35,13 @@ export function sameRef(a: PanelRef | undefined, b: PanelRef | undefined): boole
   return a.kind === b.kind && a.id === b.id;
 }
 
-/** The thing a selection opens a panel for: a person, a bus over its line, a line over a depot. */
+/** The thing a selection opens a panel for: a person, a building, a bus over its line, a line over a depot. */
 export function refOf(selection: Selected): PanelRef | undefined {
   if (selection.person !== undefined) {
     return { kind: 'person', id: selection.person };
+  }
+  if (selection.building !== undefined) {
+    return { kind: 'building', id: selection.building };
   }
   if (selection.bus !== undefined) {
     return { kind: 'bus', id: selection.bus };

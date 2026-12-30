@@ -82,30 +82,114 @@ const TURN_SECONDS = 3;
 const TURN_AGAIN = 12;
 /** Seconds after crossing its yard a vehicle's turns don't count: that's swinging out of the depot, not a junction. */
 const AFTER_YARD = 20;
+/** Seconds a bus or tram must stand at a stop for its call to make a clip. */
+const STOP_DWELL = 6;
 /** Seconds after the save before anything counts, so every clip has its lead-in. */
 const SETTLE = 15;
 
 /**
- * Each kind of clip: what to call it, seconds shown before the moment it
+ * Each kind of clip: what to call it, what to look for, seconds shown before the moment it
  * starts, how long the clip runs, and for how many seconds from the moment
  * the camera keeps the vehicle in view (it may drive off after).
  */
 const KINDS = {
-  'car-kerb-in': { title: 'Car pulls in to a kerb space', lead: 8, seconds: 18, frame: 6 },
-  'car-kerb-out': { title: 'Car pulls out of a kerb space', lead: 3, seconds: 12, frame: 3 },
-  'car-driveway-in': { title: 'Car turns in to a driveway', lead: 8, seconds: 16, frame: 6 },
-  'car-driveway-out': { title: 'Car comes out of a driveway', lead: 3, seconds: 12, frame: 3 },
-  'bus-depot-out': { title: 'Bus pulls out of its depot', lead: 2, seconds: 20, frame: 10 },
-  'bus-depot-in': { title: 'Bus pulls in to its depot', lead: 8, seconds: 20, frame: 10 },
-  'bus-stop': { title: 'Bus calls at a stop', lead: 10, seconds: 30, frame: 2 },
-  'tram-depot-out': { title: 'Tram pulls out of its depot', lead: 2, seconds: 24, frame: 10 },
-  'tram-depot-in': { title: 'Tram pulls in to its depot', lead: 10, seconds: 24, frame: 10 },
-  'tram-stop': { title: 'Tram calls at a stop', lead: 12, seconds: 30, frame: 2 },
-  'bus-turn-right': { title: 'Bus turns right at a junction', lead: 6, seconds: 16, frame: 1 },
-  'tram-turn-left': { title: 'Tram turns left at a junction', lead: 6, seconds: 20, frame: 1 },
-  'tram-turn-right': { title: 'Tram turns right at a junction', lead: 6, seconds: 20, frame: 1 },
+  'car-kerb-in': {
+    title: 'Car pulls in to a kerb space',
+    note: 'The car slows, swings in to a free kerb space and parks; the driver gets out and walks off.',
+    lead: 8,
+    seconds: 18,
+    frame: 6,
+  },
+  'car-kerb-out': {
+    title: 'Car pulls out of a kerb space',
+    note: 'The driver walks to a parked car and gets in, and it pulls out in to the lane.',
+    lead: 3,
+    seconds: 12,
+    frame: 3,
+  },
+  'car-driveway-in': {
+    title: 'Car turns in to a driveway',
+    note: 'The car turns off the street in to a driveway and is gone; the driver comes back out on foot. They may come out a little way along the street.',
+    lead: 8,
+    seconds: 16,
+    frame: 6,
+  },
+  'car-driveway-out': {
+    title: 'Car comes out of a driveway',
+    note: 'Someone leaves the house, and their car comes out of the driveway and drives off.',
+    lead: 3,
+    seconds: 12,
+    frame: 3,
+  },
+  'bus-depot-out': {
+    title: 'Bus pulls out of its depot',
+    note: "A bus leaves the shed, crosses the yard and turns out on to the street once there's a gap.",
+    lead: 2,
+    seconds: 20,
+    frame: 10,
+  },
+  'bus-depot-in': {
+    title: 'Bus pulls in to its depot',
+    note: 'A bus at the end of its shift turns off the street, crosses the yard and parks in the shed.',
+    lead: 8,
+    seconds: 20,
+    frame: 10,
+  },
+  'bus-stop': {
+    title: 'Bus calls at a stop',
+    note: 'The bus pulls up at the stop, stands with its doors open while people get on and off, then pulls away.',
+    lead: 10,
+    seconds: 30,
+    frame: 2,
+  },
+  'tram-depot-out': {
+    title: 'Tram pulls out of its depot',
+    note: 'A tram leaves the shed, crosses the yard and swings out on to its track.',
+    lead: 2,
+    seconds: 24,
+    frame: 10,
+  },
+  'tram-depot-in': {
+    title: 'Tram pulls in to its depot',
+    note: 'The tram stops on the street at the depot gate and waits until its way across the yard is clear (no other tram crossing it, no car in its path), then swings in.',
+    lead: 10,
+    seconds: 24,
+    frame: 10,
+  },
+  'tram-stop': {
+    title: 'Tram calls at a stop',
+    note: 'The tram pulls up at the stop, stands with its doors open while people get on and off, then pulls away.',
+    lead: 12,
+    seconds: 30,
+    frame: 2,
+  },
+  'bus-turn-right': {
+    title: 'Bus turns right at a junction',
+    note: 'The marked bus turns right at the corner in the middle of the view.',
+    lead: 6,
+    seconds: 12,
+    frame: 0,
+    span: 45,
+  },
+  'tram-turn-left': {
+    title: 'Tram turns left at a junction',
+    note: 'The marked tram turns left at the corner in the middle of the view, its cars following the curve.',
+    lead: 6,
+    seconds: 16,
+    frame: 0,
+    span: 45,
+  },
+  'tram-turn-right': {
+    title: 'Tram turns right at a junction',
+    note: 'The marked tram turns right at the corner in the middle of the view (the tight turn, since traffic keeps right).',
+    lead: 6,
+    seconds: 16,
+    frame: 0,
+    span: 45,
+  },
   'foot-door-out': {
     title: 'Someone comes out of a building',
+    note: 'Someone steps out of a door, walks up the path to the pavement and sets off along it.',
     lead: 2,
     seconds: 14,
     frame: 10,
@@ -113,13 +197,15 @@ const KINDS = {
   },
   'foot-door-in': {
     title: 'Someone goes in to a building',
-    lead: 10,
+    note: "Someone walks along the pavement, turns up the path to a door and goes in; the clip runs until they're inside.",
+    lead: 4,
     seconds: 14,
     frame: 0,
     foot: true,
   },
   'foot-pavement': {
     title: 'People walking along the pavement',
+    note: 'A busy stretch of pavement: people walking both ways, passing each other.',
     lead: 0,
     seconds: 16,
     frame: 8,
@@ -127,6 +213,7 @@ const KINDS = {
   },
   'foot-crossing': {
     title: 'Someone waits at a crossing and crosses',
+    note: 'Someone walks to a crossing, waits at the kerb if a car is coming, then crosses.',
     lead: 2,
     seconds: 16,
     frame: 12,
@@ -134,6 +221,7 @@ const KINDS = {
   },
   'foot-stop-wait': {
     title: 'People waiting at a stop',
+    note: 'People standing at a stop, waiting for a bus or tram; more arrive over the clip.',
     lead: 0,
     seconds: 20,
     frame: 0,
@@ -142,6 +230,7 @@ const KINDS = {
   },
   'foot-bus-off': {
     title: 'People get off a bus',
+    note: 'The marked bus stops; people step off and walk away along the pavement.',
     lead: 2,
     seconds: 24,
     frame: 0,
@@ -150,6 +239,7 @@ const KINDS = {
   },
   'foot-bus-on': {
     title: 'People get on a bus',
+    note: 'The bus pulls up at a crowded stop and people get on until it is full; the rest wait for the next one.',
     lead: 4,
     seconds: 30,
     frame: 0,
@@ -158,6 +248,7 @@ const KINDS = {
   },
   'foot-tram-off': {
     title: 'People get off a tram',
+    note: 'The marked tram stops; people step off on to the pavement and walk away.',
     lead: 2,
     seconds: 24,
     frame: 0,
@@ -166,6 +257,7 @@ const KINDS = {
   },
   'foot-tram-on': {
     title: 'People get on a tram',
+    note: 'The tram pulls up at a crowded stop and the crowd gets on.',
     lead: 4,
     seconds: 30,
     frame: 0,
@@ -174,7 +266,15 @@ const KINDS = {
   },
 } as const satisfies Record<
   string,
-  { title: string; lead: number; seconds: number; frame: number; foot?: boolean; span?: number }
+  {
+    title: string;
+    note: string;
+    lead: number;
+    seconds: number;
+    frame: number;
+    foot?: boolean;
+    span?: number;
+  }
 >;
 type Kind = keyof typeof KINDS;
 
@@ -182,6 +282,8 @@ export interface MotionClip {
   readonly id: string;
   readonly kind: Kind;
   readonly title: string;
+  /** What to look for, and anything to confirm. */
+  readonly note: string;
   /** Tick the clip starts at, and how long it runs, game seconds. */
   readonly tick: number;
   readonly seconds: number;
@@ -201,6 +303,8 @@ interface Watch {
   subject: string;
   where: () => { x: number; y: number } | undefined;
   points: { x: number; y: number }[];
+  /** Seconds it runs on from the moment, when not the kind's: followed all the way. */
+  after?: number;
 }
 
 /** The sim's insides the finder reads: not part of its API. */
@@ -351,7 +455,13 @@ async function find(
       })
     );
   };
-  const watch = (kind: Kind, subject: string, where: Watch['where'], car = -1): void => {
+  const watch = (
+    kind: Kind,
+    subject: string,
+    where: Watch['where'],
+    car = -1,
+    after?: number,
+  ): void => {
     if (!wanted.includes(kind)) {
       return;
     }
@@ -362,7 +472,14 @@ async function find(
     if (p === undefined || !room(kind, p.x, p.y) || (car >= 0 && busy(p.x, p.y, car) > BUSY)) {
       return;
     }
-    watching.push({ kind, at: sim.tick, subject, where, points: [p] });
+    watching.push({
+      kind,
+      at: sim.tick,
+      subject,
+      where,
+      points: [p],
+      ...(after !== undefined && { after }),
+    });
   };
 
   let prevPhase = Uint8Array.from(ctz.phase);
@@ -380,7 +497,9 @@ async function find(
       if (phase === Phase.doorOut && was === Phase.at) {
         watch('foot-door-out', `walker ${String(c)}`, footAt(c));
       } else if (phase === Phase.doorIn && was !== Phase.doorIn) {
-        watch('foot-door-in', `walker ${String(c)}`, footAt(c));
+        // Till they're in: their walk to the door takes as long as it takes.
+        const leg = ((ctz.wake[c] ?? 0) - sim.tick) / TICKS_PER_SECOND;
+        watch('foot-door-in', `walker ${String(c)}`, footAt(c), -1, Math.ceil(leg) + 2);
       } else if (
         phase === Phase.walk &&
         (prevCrossing[c] ?? 0) === 0 &&
@@ -450,7 +569,10 @@ async function find(
       } else if (was === -YARD && yard === 1 - YARD) {
         watch(`${who}-depot-in`, `${who} ${String(id)}`, busAt(id));
       } else if ((prevDwell[i] ?? 0) === 0 && (b.dwell[i] ?? 0) > 0 && yard === 0) {
-        watch(`${who}-stop`, `${who} ${String(id)}`, busAt(id));
+        // A call long enough to see: someone getting on or off, not a moment's pause.
+        if ((b.dwell[i] ?? 0) >= STOP_DWELL * TICKS_PER_SECOND) {
+          watch(`${who}-stop`, `${who} ${String(id)}`, busAt(id));
+        }
         // Those through its doors at this call: getting on, and getting off.
         let on = 0;
         let off = 0;
@@ -512,13 +634,17 @@ async function find(
       }
       const spec = KINDS[one.kind];
       const age = sim.tick - one.at;
-      if (age % (TICKS_PER_SECOND / 2) === 0 && age <= spec.frame * TICKS_PER_SECOND) {
+      const after = one.after ?? spec.seconds - spec.lead;
+      if (
+        age % (TICKS_PER_SECOND / 2) === 0 &&
+        age <= (one.after ?? spec.frame) * TICKS_PER_SECOND
+      ) {
         const p = one.where();
         if (p !== undefined) {
           one.points.push(p);
         }
       }
-      if (age >= (spec.seconds - spec.lead) * TICKS_PER_SECOND) {
+      if (age >= after * TICKS_PER_SECOND) {
         watching.splice(w, 1);
         const list = kept.get(one.kind) ?? [];
         if (list.length < PER_KIND) {
@@ -544,10 +670,12 @@ async function find(
         id: `${kind}-${String(n + 1)}`,
         kind,
         title: spec.title,
+        note: spec.note,
         tick: w.at - spec.lead * TICKS_PER_SECOND,
-        seconds: spec.seconds,
-        x: Math.round((x0 + x1) / 2),
-        y: Math.round((y0 + y1) / 2),
+        seconds: w.after === undefined ? spec.seconds : spec.lead + w.after,
+        // A turn is centred on where it was seen turning: the corner.
+        x: Math.round(kind.includes('-turn-') ? (w.points[0]?.x ?? 0) : (x0 + x1) / 2),
+        y: Math.round(kind.includes('-turn-') ? (w.points[0]?.y ?? 0) : (y0 + y1) / 2),
         // People on foot are small: closer in.
         span: Math.round(
           'foot' in spec
@@ -555,7 +683,9 @@ async function find(
                 'span' in spec ? spec.span : 18,
                 Math.min(Math.max(x1 - x0, y1 - y0) + 12, 35),
               )
-            : Math.min(Math.max(30, Math.max(x1 - x0, y1 - y0) + 20), 55),
+            : 'span' in spec
+              ? spec.span
+              : Math.min(Math.max(30, Math.max(x1 - x0, y1 - y0) + 20), 55),
         ),
         subject: w.subject,
         ...(foot ? { save: saveName } : {}),

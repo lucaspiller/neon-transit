@@ -1,3 +1,4 @@
+import { PortableMath } from './portable-math.ts';
 import {
   checkGrades,
   clearance,
@@ -115,6 +116,10 @@ export interface LayoutOptions {
   problems?: Problem[];
   // Results kept from earlier layouts of much the same network, to skip work that repeats.
   memo?: LayoutMemo;
+  // Leaves out the checks that only find rule breaks, for a caller that never reads them (the
+  // scene workers). The layout is the same; it can't take `problems` or a memo, since a memo
+  // filled without the checks would hand a later layout an answer with some left out.
+  quiet?: boolean;
 }
 type Fail = (
   message: string,
@@ -328,7 +333,7 @@ function planNode(shapes: Shape[], starts: boolean[], hash: number, key: number[
       id,
       start,
       dir,
-      angle: Math.atan2(dir.y, dir.x),
+      angle: PortableMath.atan2(dir.y, dir.x),
       half: types[shape.type].half,
       type: shape.type,
       trim: 0,
@@ -369,7 +374,7 @@ function planNode(shapes: Shape[], starts: boolean[], hash: number, key: number[
   if (list.length === 2) {
     plan.partner[a.id] = b.id;
     plan.partner[b.id] = a.id;
-    const turn = Math.acos(Math.max(-1, Math.min(1, -dot(a.dir, b.dir))));
+    const turn = PortableMath.acos(Math.max(-1, Math.min(1, -dot(a.dir, b.dir))));
     if (b.type !== type) {
       if (turn > Math.PI / 6 + 1e-8) {
         fail(
@@ -383,8 +388,13 @@ function planNode(shapes: Shape[], starts: boolean[], hash: number, key: number[
       if (turn > 1e-5) {
         // Round the corner on the centreline, then sweep the whole road over it.
         const bendRadius = type === 'rail' ? 10 : roadBendRadius(type);
-        a.trim = b.trim = bendRadius * Math.tan(turn / 2);
-        plan.bend = { a: a.id, b: b.id, type, handle: ((4 * bendRadius) / 3) * Math.tan(turn / 4) };
+        a.trim = b.trim = bendRadius * PortableMath.tan(turn / 2);
+        plan.bend = {
+          a: a.id,
+          b: b.id,
+          type,
+          handle: ((4 * bendRadius) / 3) * PortableMath.tan(turn / 4),
+        };
       }
       return done();
     }
@@ -404,10 +414,10 @@ function planNode(shapes: Shape[], starts: boolean[], hash: number, key: number[
       // Intersect the facing kerb rays, then advance by the fillet tangent length.
       const diff = sub(mul(normal(b.dir), -b.half), mul(normal(a.dir), a.half));
       const sin = cross(a.dir, b.dir);
-      const advance = radius / Math.tan(gap / 2);
+      const advance = radius / PortableMath.tan(gap / 2);
       from = Math.max(2, cross(diff, b.dir) / sin + advance);
       to = Math.max(2, cross(diff, a.dir) / sin + advance);
-      handle = ((4 * radius) / 3) * Math.tan((Math.PI - gap) / 4);
+      handle = ((4 * radius) / 3) * PortableMath.tan((Math.PI - gap) / 4);
       outerHandle = (handle * (radius - sidewalk)) / radius;
     }
     a.trim = Math.max(a.trim, from);
@@ -596,10 +606,14 @@ const unlink = (list: Piece[], piece: Piece): void => {
  * is the same either way.
  */
 export function layout(graph: Network, options: LayoutOptions = {}): Layout {
-  const fail = failer(options.problems);
+  const quiet = options.quiet === true;
+  if (quiet && (options.problems !== undefined || options.memo !== undefined)) {
+    throw new Error('A quiet layout takes neither problems nor a memo');
+  }
+  const fail: Fail = quiet ? () => undefined : failer(options.problems);
   const memo = options.memo ?? layoutMemo();
   const round = ++memo.round;
-  checkArms(graph, fail);
+  if (!quiet) checkArms(graph, fail);
   const roadCount = graph.roads.length;
   const nodeCount = graph.nodes.length;
 
@@ -789,7 +803,7 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
   });
   const raised = graph.terrain !== undefined || graph.nodes.some((node) => (node.h ?? 0) !== 0);
   const planned = plan(graph, samples, streets);
-  checkGrades(graph, samples, streets, fail, planned.lines);
+  if (!quiet) checkGrades(graph, samples, streets, fail, planned.lines);
 
   // The surfaces at nodes: bends, then transitions and junctions.
   const trimmed = (arm: number): number => required(pieces[arm >> 1]).trims[arm & 1] ?? 0;
@@ -967,7 +981,7 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       piece = {
         pavement,
         box: bounds(pavement),
-        folds: !simple(pavement) || !simple(asphalt),
+        folds: !quiet && (!simple(pavement) || !simple(asphalt)),
         index: i,
         round,
         stamp: -1,
@@ -1007,6 +1021,8 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       // The test is not quite symmetric: run it the same way round however the surfaces are
       // numbered, so a layout kept in a memo finds what one from scratch does.
       const [p, q] = first(piece, other) ? [other, piece] : [piece, other];
+      // A path meeting a street is never a problem nor a bridge (see the loop below).
+      if (quiet && (kinds[piece.index] === 'path') !== (kinds[other.index] === 'path')) continue;
       if (overlaps(p.pavement, q.pavement)) {
         piece.touching.push(other);
         other.touching.push(piece);
@@ -1086,7 +1102,7 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
       fail('Roads overlap. Snap to a road to join it, or leave more space.', both(i, j));
     }
   });
-  checkSpacing(graph, samples, bends, fail, memo.spacing);
+  if (!quiet) checkSpacing(graph, samples, bends, fail, memo.spacing);
   // Only surfaces that pass over another take a layer: the rest stay in the bottom one.
   const lifting = [...new Set(conflicts.flat())].sort((p, q) => p - q);
   const index = new Map(lifting.map((i, k) => [i, k]));

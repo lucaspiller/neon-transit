@@ -154,11 +154,13 @@ function lifted(
   field: Elevation,
   near: SlopedGrid,
   area: Bounds,
-): { level: (p: Point) => readonly [number, number]; zone?: Zone } {
+): { level: (p: Point) => readonly [number, number]; zone?: Zone; tallest: number } {
   const own = coatLevel(coat, lift);
   if (!field.raised) {
     return own;
   }
+  // Bases stop at the ground, which only ever makes a wall lower than the coat's own.
+  const { tallest } = own;
   const boxes = [
     ...(own.zone?.boxes.map((box) => ({ ...box, step: box.step ?? own.zone?.step ?? 2 })) ?? []),
     ...near(area).map((box) => ({ ...box, step: Math.max(MIN_STEP, box.step ?? 6) })),
@@ -168,7 +170,7 @@ function lifted(
     const h = field.at(p);
     return [Math.min(top + h, Math.max(field.ground(p), base + h)), top + h];
   };
-  return boxes.length > 0 ? { level, zone: { boxes, step: 2 } } : { level };
+  return boxes.length > 0 ? { level, zone: { boxes, step: 2 }, tallest } : { level, tallest };
 }
 
 /** A zone with every step `times` as long. */
@@ -179,30 +181,6 @@ const coarser = (zone: Zone | undefined, times: number): Zone | undefined =>
         step: zone.step * times,
         boxes: zone.boxes.map((box) => ({ ...box, step: (box.step ?? zone.step) * times })),
       };
-
-/**
- * Drops walls lower than `least`. A slab's walls come first, two triangles
- * per piece of outline, shaded below 1; its top follows, shaded 1.
- */
-function lowWallsOff(solid: { positions: number[]; shades: number[] }, least: number): void {
-  if (least <= 0) {
-    return;
-  }
-  const { positions, shades } = solid;
-  const keptPositions: number[] = [];
-  const keptShades: number[] = [];
-  let v = 0;
-  // Positions are Road Lab's (x, height, -north); a piece is pb, qb, qt, pb, qt, pt.
-  for (; v + 5 < shades.length / 3 && (shades[v * 3] ?? 1) < 1; v += 6) {
-    const y = (k: number): number => positions[(v + k) * 3 + 1] ?? 0;
-    if (Math.max(y(2) - y(1), y(5) - y(0)) >= least) {
-      keptPositions.push(...positions.slice(v * 3, (v + 6) * 3));
-      keptShades.push(...shades.slice(v * 3, (v + 6) * 3));
-    }
-  }
-  solid.positions = [...keptPositions, ...positions.slice(v * 3)];
-  solid.shades = [...keptShades, ...shades.slice(v * 3)];
-}
 
 /** Road Lab's slab, turned into the city's frame. */
 function toCity(solid: { positions: number[]; shades: number[] }): RoadMesh {
@@ -217,22 +195,6 @@ function toCity(solid: { positions: number[]; shades: number[] }): RoadMesh {
     shades[v] = solid.shades[v * 3] ?? 1;
   }
   return { positions, shades };
-}
-
-/** Keeps a deck's walls and drops its top, which the pavement and asphalt cover. */
-function wallsOnly(solid: { positions: number[]; shades: number[] }): void {
-  const positions: number[] = [];
-  const shades: number[] = [];
-  for (let v = 0; v < solid.shades.length; v += 9) {
-    if ((solid.shades[v] ?? 1) < 1) {
-      for (let k = 0; k < 9; k++) {
-        positions.push(solid.positions[v + k] ?? 0);
-        shades.push(solid.shades[v + k] ?? 0);
-      }
-    }
-  }
-  solid.positions = positions;
-  solid.shades = shades;
 }
 
 /**
@@ -314,15 +276,18 @@ export function roadJobs(city: City, detail = ROAD_DETAIL): RoadJobs {
         continue;
       }
       const area = boundsOf(region.flat());
-      const { level: at, zone } = lifted(coat, flat ? flats * FLAT_LIFT : 0, field, near, area);
-      const levels = detail.map(({ step, wall }) => {
-        const solid = slab(region, at, coarser(zone, step));
-        if (deck) {
-          wallsOnly(solid);
-        }
-        lowWallsOff(solid, wall);
-        return toCity(solid);
-      });
+      const lift = flat ? flats * FLAT_LIFT : 0;
+      const { level: at, zone, tallest } = lifted(coat, lift, field, near, area);
+      const levels = detail.map(({ step, wall }) =>
+        toCity(
+          slab(region, at, coarser(zone, step), {
+            // Walls that can't reach `wall` anywhere are left out without working out heights.
+            least: wall > tallest + 1e-6 ? Infinity : wall,
+            // A deck's top is covered by the pavement and asphalt.
+            top: !deck,
+          }),
+        ),
+      );
       if (levels.every((mesh) => mesh.shades.length === 0)) {
         continue;
       }
@@ -331,6 +296,121 @@ export function roadJobs(city: City, detail = ROAD_DETAIL): RoadJobs {
     return pieces;
   };
   return { count: levels.length * chunks, build };
+}
+
+/** One coat of a road block at one level: its pieces put together, ready to draw. */
+export interface RoadCoatMesh {
+  readonly coat: string;
+  /** City space, z up. */
+  readonly positions: Float32Array;
+  readonly shades: Float32Array;
+  /** From roadNormals, over the whole block, so tops shade smoothly across its chunks. */
+  readonly normals: Float32Array;
+}
+
+/** A block of ROAD_BLOCK × ROAD_BLOCK chunks at one level: a mesh per coat. */
+export interface RoadBlock {
+  /** Column and row of blocks, from the north-west. */
+  readonly i: number;
+  readonly j: number;
+  /** In the order each coat first comes in the block's pieces. */
+  readonly coats: readonly RoadCoatMesh[];
+  /** Min x, y, z, max x, y, z over every coat, city space. */
+  readonly box: readonly number[];
+  readonly triangles: number;
+}
+
+/**
+ * The city's roads at one level of detail as jobs a block each, numbered row
+ * by row from the north-west. The merging and normals happen in the job, so
+ * a worker can do them and the page only hands the arrays to the GPU.
+ */
+export interface RoadBlockJobs {
+  /** Blocks across the city, per side. */
+  readonly side: number;
+  readonly count: number;
+  /** Undefined for a block with no roads. */
+  build(i: number, j: number): RoadBlock | undefined;
+}
+
+export function roadBlockJobs(city: City, detail: RoadDetail): RoadBlockJobs {
+  const jobs = roadJobs(city, [detail]);
+  const chunkSide = Math.ceil(city.size / ROAD_CHUNK);
+  const chunks = chunkSide * chunkSide;
+  const side = Math.ceil(chunkSide / ROAD_BLOCK);
+  const build = (i: number, j: number): RoadBlock | undefined => {
+    // The block's chunks, on every layer: as roadJobs numbers them, layer by layer.
+    const pieces: RoadPiece[] = [];
+    for (let layer = 0; layer * chunks < jobs.count; layer++) {
+      for (let cj = j * ROAD_BLOCK; cj < Math.min(chunkSide, (j + 1) * ROAD_BLOCK); cj++) {
+        for (let ci = i * ROAD_BLOCK; ci < Math.min(chunkSide, (i + 1) * ROAD_BLOCK); ci++) {
+          pieces.push(...jobs.build(layer * chunks + cj * chunkSide + ci));
+        }
+      }
+    }
+    return mergeBlock(i, j, pieces);
+  };
+  return { side, count: side * side, build };
+}
+
+/** A block's arrays' buffers, to hand over from a worker rather than copy. */
+export function roadBuffers(block: RoadBlock | undefined): ArrayBuffer[] {
+  const buffers: ArrayBuffer[] = [];
+  for (const { positions, shades, normals } of block?.coats ?? []) {
+    for (const view of [positions, shades, normals]) {
+      if (view.buffer instanceof ArrayBuffer) {
+        buffers.push(view.buffer);
+      }
+    }
+  }
+  return buffers;
+}
+
+/** A block's pieces (their first level) put together a coat at a time. */
+export function mergeBlock(
+  i: number,
+  j: number,
+  pieces: readonly RoadPiece[],
+): RoadBlock | undefined {
+  const byCoat = new Map<string, RoadMesh[]>();
+  for (const piece of pieces) {
+    const mesh = piece.levels[0];
+    if (mesh === undefined) {
+      continue;
+    }
+    const list = byCoat.get(piece.coat);
+    if (list === undefined) {
+      byCoat.set(piece.coat, [mesh]);
+    } else {
+      list.push(mesh);
+    }
+  }
+  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  let triangles = 0;
+  const coats: RoadCoatMesh[] = [];
+  for (const [coat, meshes] of byCoat) {
+    const positions = new Float32Array(meshes.reduce((n, m) => n + m.positions.length, 0));
+    if (positions.length === 0) {
+      continue;
+    }
+    const shades = new Float32Array(positions.length / 3);
+    let at = 0;
+    for (const mesh of meshes) {
+      positions.set(mesh.positions, at * 3);
+      shades.set(mesh.shades, at);
+      at += mesh.shades.length;
+    }
+    for (let v = 0; v < positions.length; v += 3) {
+      for (let axis = 0; axis < 3; axis++) {
+        const p = positions[v + axis] ?? 0;
+        box[axis] = Math.min(box[axis] ?? p, p);
+        box[axis + 3] = Math.max(box[axis + 3] ?? p, p);
+      }
+    }
+    triangles += shades.length / 3;
+    coats.push({ coat, positions, shades, normals: roadNormals(positions) });
+  }
+  return coats.length === 0 ? undefined : { i, j, coats, box, triangles };
 }
 
 /** Every chunk's coats, built. */
@@ -343,8 +423,13 @@ export function buildRoads(city: City, detail = ROAD_DETAIL): RoadPiece[] {
   return pieces;
 }
 
-/** Faces tilted less than this (cosine of 30°) count as tops and are smoothed together. */
-const TOP = Math.cos(Math.PI / 6);
+/**
+ * Faces tilted less than this (cosine of 60°) count as tops and are smoothed
+ * together. Walls stand upright, so the line sits well clear of them; at 30°
+ * the pavement on the inside of a steep hairpin, which twists through 20° to
+ * 45°, shaded as alternate smooth and flat triangles.
+ */
+const TOP = Math.cos(Math.PI / 3);
 
 /**
  * Normals for a coat's plain triangles. Tops get one normal per corner,
@@ -357,15 +442,35 @@ const TOP = Math.cos(Math.PI / 6);
 export function roadNormals(positions: Float32Array): Float32Array {
   const count = positions.length / 3;
   const normals = new Float32Array(count * 3);
-  // One slot per corner position, rounded to 1/32 m and packed in one number.
-  const slots = new Map<number, number>();
+  // One slot per corner position, rounded to 1/32 m, found in an open-addressed table of plain
+  // numbers: there are never more positions than corners, so a table twice that size never fills.
   const sums: number[] = [];
   const slot = new Int32Array(count).fill(-1);
+  const size = 2 ** Math.ceil(Math.log2(count * 2 + 2));
+  const mask = size - 1;
+  const keys = new Int32Array(size * 3);
+  const held = new Int32Array(size).fill(-1);
   const q = (n: number, bits: number): number =>
     Math.min(2 ** bits - 1, Math.max(0, Math.round(n * 32) + 2 ** (bits - 1)));
-  const keyOf = (v: number): number =>
-    (q(positions[v * 3] ?? 0, 18) * 2 ** 18 + q(positions[v * 3 + 1] ?? 0, 18)) * 2 ** 16 +
-    q(positions[v * 3 + 2] ?? 0, 16);
+  const slotOf = (v: number): number => {
+    const kx = q(positions[v * 3] ?? 0, 18);
+    const ky = q(positions[v * 3 + 1] ?? 0, 18);
+    const kz = q(positions[v * 3 + 2] ?? 0, 16);
+    let h = Math.imul(Math.imul(kx, 0x9e3779b1) ^ ky, 0x85ebca6b) ^ kz;
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    for (let i = (h ^ (h >>> 16)) & mask; ; i = (i + 1) & mask) {
+      const at = held[i] ?? -1;
+      if (at < 0) {
+        held[i] = sums.length;
+        keys[i * 3] = kx;
+        keys[i * 3 + 1] = ky;
+        keys[i * 3 + 2] = kz;
+        sums.push(0, 0, 0);
+        return sums.length - 3;
+      }
+      if (keys[i * 3] === kx && keys[i * 3 + 1] === ky && keys[i * 3 + 2] === kz) return at;
+    }
+  };
   for (let v = 0; v + 2 < count; v += 3) {
     const ax = positions[v * 3] ?? 0;
     const ay = positions[v * 3 + 1] ?? 0;
@@ -394,13 +499,7 @@ export function roadNormals(positions: Float32Array): Float32Array {
     }
     const up = nz < 0 ? -1 : 1;
     for (let k = 0; k < 3; k++) {
-      const key = keyOf(v + k);
-      let at = slots.get(key);
-      if (at === undefined) {
-        at = sums.length;
-        slots.set(key, at);
-        sums.push(0, 0, 0);
-      }
+      const at = slotOf(v + k);
       slot[v + k] = at;
       sums[at] = (sums[at] ?? 0) + nx * up;
       sums[at + 1] = (sums[at + 1] ?? 0) + ny * up;

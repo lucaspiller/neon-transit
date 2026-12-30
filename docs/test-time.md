@@ -1,7 +1,10 @@
 # Why `yarn test` takes ~12 s
 
 Investigated at `main` 2c13a34 on an M5 (15 cores). Profiles and scratch scripts were in
-`/tmp/test-time/`. Nothing here is fixed yet.
+`/tmp/test-time/`. F, G and H are done (below). Fix I was already in
+place at `main` 74e732d (`viteModuleRunner: false`). Since the numbers below were taken, a
+`build-outs.test.ts` (~53 s) and `ridership.test.ts` (~17 s) have appeared and now set the wall
+time of `yarn test` (~54 s, unchanged by F, G and H), so the savings are per file.
 
 ## What sets the wall time
 
@@ -53,9 +56,9 @@ suite went from 11.6 s to 10.0 s; only `render-3d/src/roads.test.ts` failed, on 
 | C   | Take the 8.5 h (transit) and tick-1000 (simulation) saves from the straight runs.                                                                              | ~2 s transit, ~0.6 s simulation                                                      | test files                                    | no              |
 | D   | Reuse one sim for simulation's small tests (A makes it moot).                                                                                                  | ~2 s                                                                                 | `simulation.test.ts`                          | no              |
 | E   | Split city3d, transit's "a line in a city" and simulation's determinism into their own files.                                                                  | critical path ~9 s to ~4-5 s                                                         | test files                                    | no              |
-| F   | One `terrainJobs` for all four levels in the city3d terrain test.                                                                                              | ~2 s                                                                                 | `city3d.test.ts`                              | no              |
-| G   | Cache global-setup cities on disk, keyed by a hash of citygen, roadlab and core sources.                                                                       | ~1.5 s every run                                                                     | `cli/test-cities.setup.ts`                    | no              |
-| H   | Pin tests use `testCity` for seeds 7 and 42.                                                                                                                   | ~1.5-3 s per generate file                                                           | `citygen/generate*.test.ts`                   | no              |
+| F   | **Done.** One `terrainJobs` for all four levels in the city3d terrain test.                                                                                    | measured 4.1 s to 2.2 s (test alone)                                                 | `city3d.test.ts`                              | no              |
+| G   | **Done.** Cache global-setup cities on disk (`node_modules/.cache/neon-transit/test-cities`), keyed by a hash of citygen, roadlab and core sources.            | measured setup 1.7 s cold, 0.2 s warm                                                | `cli/test-cities.setup.ts`                    | no              |
+| H   | **Done.** Pin tests use `testCity` for seeds 7 and 42 (7 is now a shared seed); 48 and 125 stay generated in turn, so leaks between seeds still show.          | measured generate-more 7.6 s to 5.4 s; generate unchanged (48 is its floor)          | `citygen/generate*.test.ts`                   | no              |
 | I   | `viteModuleRunner: false`, with `readFileSync` instead of `?raw`.                                                                                              | ~1.5 s wall, 15-20% on sim files                                                     | `vitest.config.js`, `render-3d/roads.test.ts` | no              |
 | J   | Requirement on the new car system: per-tick work scales with moving agents, not population, and command-triggered route rebuilds are cheap or merged per tick. | ~1 s per sim file, plus most stepping                                                | sim car movement and routing                  | yes             |
 

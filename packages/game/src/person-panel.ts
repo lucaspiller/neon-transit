@@ -2,7 +2,7 @@ import type { City } from '@neon-transit/core';
 import { formatTimeOfDay, TICKS_PER_DAY, TICKS_PER_HOUR } from '@neon-transit/core';
 import type { CitizenDetail, CostParts, JourneyBreakdown } from '@neon-transit/sim';
 import { Activity, CitizenFlag, Job, Mode, Phase } from '@neon-transit/sim';
-import type { Action, Block, ListRow, PanelContext, PanelModel, Tone } from './panels.ts';
+import type { Act, Action, Block, ListRow, PanelContext, PanelModel, Tone } from './panels.ts';
 import { colourHex, lineName, percent, stopName } from './panels.ts';
 
 /**
@@ -81,7 +81,12 @@ function atActivity(activity: number, job: number): string {
 }
 
 /** What someone's doing, in a line: "Driving to work", "Waiting at Stop 12 for Line 3". */
-export function personStatus(d: CitizenDetail): string {
+export function personStatus(
+  d: Pick<
+    CitizenDetail,
+    'phase' | 'mode' | 'activity' | 'purpose' | 'job' | 'stop' | 'line' | 'alight' | 'toStop'
+  >,
+): string {
   const to = where(d.purpose, d.job);
   switch (d.phase) {
     case Phase.at:
@@ -113,6 +118,11 @@ function clock(tick: number, now: number): string {
 /** Game hours as a clock time: 6.5 → "06:30"; 26.5 → "02:30". */
 function hourClock(hours: number): string {
   return formatTimeOfDay(Math.round(hours * TICKS_PER_HOUR));
+}
+
+/** A place row's link: lights the building and takes the camera there. */
+function showLot(lot: number): Act {
+  return { act: 'showLot', arg: lot, tip: 'Light up the building and go there' };
 }
 
 /** The person panel; `detail` is the citizen as last asked (undefined until the first answer). */
@@ -175,12 +185,13 @@ function personBlocks(
   const job = school ? 'School' : 'Work';
   const onTrip = d.phase !== Phase.at;
   const rows: Extract<Block, { kind: 'facts' }>['rows'][number][] = [
-    { label: 'Home', tip: 'Where they live', value: place(d.home) },
+    { label: 'Home', tip: 'Where they live', value: place(d.home), open: showLot(d.home) },
     {
       label: job,
       tip: school ? 'Where they go to school' : 'Where they work',
       value: d.work < 0 ? 'No job' : place(d.work),
       tone: d.work < 0 ? 'dim' : undefined,
+      open: d.work < 0 ? undefined : showLot(d.work),
     },
     {
       label: 'Drives',
@@ -195,6 +206,7 @@ function personBlocks(
       label: onTrip ? 'Going to' : 'Next',
       tip: onTrip ? 'Where this trip ends' : 'Their next trip, and when they leave',
       value: `${place(d.dest)}${onTrip ? '' : ` · leaves ${clock(d.departTick, ctx.tick)}`}`,
+      open: showLot(d.dest),
     });
   }
   const day: Extract<Block, { kind: 'facts' }>['rows'][number][] = [];
@@ -225,7 +237,12 @@ function personBlocks(
       value: `${where(d.purpose, d.job)}${onTrip ? ', on the way' : `, leaves ${clock(d.departTick, ctx.tick)}`}`,
     });
     if (d.after !== d.dest) {
-      day.push({ label: 'Then', tip: 'Where they go after it', value: place(d.after) });
+      day.push({
+        label: 'Then',
+        tip: 'Where they go after it',
+        value: place(d.after),
+        open: showLot(d.after),
+      });
     }
   } else if (d.hours === null) {
     day.push({

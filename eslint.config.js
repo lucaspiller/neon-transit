@@ -48,6 +48,46 @@ export default defineConfig(
     },
   },
   {
+    // The simulation and the cities it runs on must come out the same in Node and every browser,
+    // and Math's trigonometry and exp differ between engines in the last bit.
+    files: ['packages/{sim,core,roadlab,citygen}/src/**/*.ts'],
+    ignores: [
+      '**/*.test.ts',
+      '**/*.testing.ts',
+      // Drawing only: nothing here feeds back into the simulation.
+      'packages/roadlab/src/{draw,roads3d}.ts',
+      'packages/sim/src/{boarding,waiting}.ts',
+    ],
+    rules: {
+      'no-restricted-properties': [
+        'error',
+        ...[
+          'sin',
+          'cos',
+          'tan',
+          'asin',
+          'acos',
+          'atan',
+          'atan2',
+          'exp',
+          'expm1',
+          'log',
+          'log1p',
+          'log2',
+          'log10',
+          'cbrt',
+          'sinh',
+          'cosh',
+          'tanh',
+        ].map((property) => ({
+          object: 'Math',
+          property,
+          message: 'Engines differ here: use PortableMath (or add the function to it).',
+        })),
+      ],
+    },
+  },
+  {
     files: ['*.config.{js,ts}'],
     languageOptions: { globals: { ...globals.node } },
   },

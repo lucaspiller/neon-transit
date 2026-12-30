@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import type { City, LandUse, RngState } from '@neon-transit/core';
 import { BlockKind, LAND_USES, nextFloat, nextRange, StreetKind } from '@neon-transit/core';
 import type { Centre } from './centres.ts';
@@ -128,7 +129,7 @@ export function gauss(hubs: readonly Hub[], x: number, y: number): number {
   let v = 0;
   for (const h of hubs) {
     const d2 = ((x - h.x) ** 2 + (y - h.y) ** 2) / (h.r * h.r);
-    v = Math.max(v, Math.exp(-d2));
+    v = Math.max(v, PortableMath.exp(-d2));
   }
   return v;
 }
@@ -168,7 +169,7 @@ export function assignLandUse(
     for (const ce of centres) {
       centrality = Math.max(
         centrality,
-        Math.exp(-Math.hypot(c.x - ce.x, c.y - ce.y) / (ce.radius * 0.9)),
+        PortableMath.exp(-Math.hypot(c.x - ce.x, c.y - ce.y) / (ce.radius * 0.9)),
       );
     }
     access[i] = Math.min(Math.max(0.35 * (kind / StreetKind.sixLane) + 0.65 * centrality, 0), 1);
@@ -179,8 +180,8 @@ export function assignLandUse(
   const offAngle = nextRange(rng, 0, Math.PI * 2);
   const offDist = nextRange(rng, 280, 480);
   officeHubs.push({
-    x: core.x + Math.cos(offAngle) * offDist,
-    y: core.y + Math.sin(offAngle) * offDist,
+    x: core.x + PortableMath.cos(offAngle) * offDist,
+    y: core.y + PortableMath.sin(offAngle) * offDist,
     r: nextRange(rng, 170, 240),
   });
   const youngest = centres[centres.length - 1];
@@ -191,7 +192,7 @@ export function assignLandUse(
   const nearPark = (x: number, y: number): number => {
     let v = 0;
     for (const p of parks) {
-      v = Math.max(v, Math.exp(-((x - p.x) ** 2 + (y - p.y) ** 2) / (140 * 140)));
+      v = Math.max(v, PortableMath.exp(-((x - p.x) ** 2 + (y - p.y) ** 2) / (140 * 140)));
     }
     return v;
   };
@@ -209,7 +210,7 @@ export function assignLandUse(
     const wobble = (u: number): number => fbm(noise, x / 260 + u * 17, y / 260 - u * 9, 2);
     // Nobody wants to live by the runway: homes fade out toward the fence,
     // sheds and depots take their place.
-    const runway = Math.exp(-Math.max(nearAirport(x, y), 0) / (AIRPORT_QUIET / 2));
+    const runway = PortableMath.exp(-Math.max(nearAirport(x, y), 0) / (AIRPORT_QUIET / 2));
     score[i * k + idx('homes')] = (0.55 + wobble(1) * 0.2) * (1 - runway);
     score[i * k + idx('retail')] =
       gauss(retailHubs, x, y) * 0.75 + main * d * 0.55 + wobble(2) * 0.2 - 0.1;

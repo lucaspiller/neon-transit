@@ -6,6 +6,9 @@ export type { Lamp, Pool } from './lamps.ts';
 export { lampPools, placeLamps } from './lamps.ts';
 export type { CityScene, CitySceneOptions, CitySceneStats } from './scene.ts';
 export { createCityScene } from './scene.ts';
+export { startSceneWorkers } from './parts.ts';
+export type { BuildOut } from './build-outs.ts';
+export { buildOutMeshes } from './build-outs.ts';
 export { addSkyGlow } from './atmosphere.ts';
 export type { SkyGlow } from './atmosphere.ts';
 export type { AgentFrame, AgentStats } from './agents.ts';
@@ -27,6 +30,8 @@ export type {
 } from './transit.ts';
 export { TransitLayer } from './transit.ts';
 export { HiddenLots, MAX_HIDDEN_LOTS } from './hidden-lots.ts';
+export type { PersonMarkState } from './person-marks.ts';
+export { lotMiddle, PersonMarks } from './person-marks.ts';
 export { fitShed } from './depot-shed.ts';
 export { CarLights, CAR_LIGHT_SIZE } from './carlight.ts';
 export { lightVehicles } from './surfaces.ts';

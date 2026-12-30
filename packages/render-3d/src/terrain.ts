@@ -334,3 +334,98 @@ export function buildTerrain(city: City, level = 0): TerrainChunk[] {
   const jobs = terrainJobs(city);
   return Array.from({ length: jobs.count }, (_, job) => jobs.build(job, level)).flat();
 }
+
+/** Vertices along a side of the blocks drawnGround works the ground out in. */
+const BLOCK = 8;
+
+const drawn = new WeakMap<City, (x: number, y: number) => number>();
+
+/**
+ * The ground's height where the terrain mesh draws it, city metres: the
+ * natural ground earthworked to the roads, which near a street can be a
+ * metre or more off heightAt. Read off the finest level's triangles, so
+ * things laid on it sit on what shows. Works the ground out a block at a
+ * time as it's asked for, and keeps it.
+ */
+export function drawnGround(city: City): (x: number, y: number) => number {
+  const known = drawn.get(city);
+  if (known !== undefined) {
+    return known;
+  }
+  const { network, layout } = cityRoads(city);
+  const terrain = network.terrain;
+  if (terrain === undefined) {
+    throw new Error('The city network has no terrain');
+  }
+  const layered = layout.layers.size > 0;
+  const fields = layers(layout).map((level) => elevation(network, layout, layered ? level : -1));
+  const paved = [
+    ...layout.streets,
+    ...layout.junctions,
+    ...layout.bends,
+    ...layout.transitions,
+  ].map(({ pavement }) => pavement);
+  const { cols, rows } = groundSize(terrain);
+  const { x0 } = terrain;
+  const spacing = (terrain.spacing * (terrain.cols - 1)) / (cols - 1);
+  // Each outline's box, so a block only hands on the outlines near it.
+  const boxes = paved.map((outline) => {
+    let [minX, maxX, minY, maxY] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const q of outline) {
+      minX = Math.min(minX, q.x);
+      maxX = Math.max(maxX, q.x);
+      minY = Math.min(minY, q.y);
+      maxY = Math.max(maxY, q.y);
+    }
+    return { minX, maxX, minY, maxY };
+  });
+  // Further than the earthworks look from a block, with room to spare.
+  const reach = 20 * spacing;
+  const blocks = new Map<number, Float32Array>();
+  // The mesh's vertex (i, j), j counting north; Road Lab's rows run south.
+  const at = (i: number, j: number): number => {
+    const ci = Math.min(cols - 1, Math.max(0, i));
+    const r = rows - 1 - Math.min(rows - 1, Math.max(0, j));
+    const bi = Math.floor(ci / BLOCK);
+    const bj = Math.floor(r / BLOCK);
+    const key = bj * Math.ceil(cols / BLOCK) + bi;
+    const left = bi * BLOCK;
+    const from = bj * BLOCK;
+    const right = Math.min(cols, left + BLOCK);
+    let block = blocks.get(key);
+    if (block === undefined) {
+      const to = Math.min(rows, from + BLOCK);
+      const [bx0, bx1] = [x0 + left * spacing - reach, x0 + right * spacing + reach];
+      const [by0, by1] = [terrain.y0 + from * spacing - reach, terrain.y0 + to * spacing + reach];
+      const near = paved.filter((_, k) => {
+        const box = boxes[k];
+        return (
+          box !== undefined &&
+          box.maxX >= bx0 &&
+          box.minX <= bx1 &&
+          box.maxY >= by0 &&
+          box.minY <= by1
+        );
+      });
+      block = earthworkArea(terrain, fields, near, left, right, from, to);
+      blocks.set(key, block);
+    }
+    return block[(r - from) * (right - left) + ci - left] ?? 0;
+  };
+  const ground = (x: number, y: number): number => {
+    const fx = (x - x0) / spacing;
+    const fy = y / spacing;
+    const i = Math.floor(fx);
+    const j = Math.floor(fy);
+    const u = fx - i;
+    const v = fy - j;
+    // Each cell is two triangles split corner (i, j) to (i + 1, j + 1).
+    const a = at(i, j);
+    const c = at(i + 1, j + 1);
+    return u >= v
+      ? a + (at(i + 1, j) - a) * u + (c - at(i + 1, j)) * v
+      : a + (at(i, j + 1) - a) * v + (c - at(i, j + 1)) * u;
+  };
+  drawn.set(city, ground);
+  return ground;
+}

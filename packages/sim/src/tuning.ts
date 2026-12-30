@@ -164,6 +164,8 @@ export const INDICATE_REACH = 40;
 /** How far a vehicle reaches ahead of and behind where it is placed, metres (see crossings.ts). */
 export const CAR_BODY = { front: 2.3, back: 2.3 } as const;
 export const BUS_BODY = { front: 6, back: 6 } as const;
+/** Metres of kerb past each end of a bus or tram at a stop kept clear of parking too: its build-out's taper. */
+export const STOP_BAY_MARGIN = 3;
 /** A walker at a crossing's kerb stops this long to look before stepping out, if it's clear. */
 export const KERB_LOOK = 1 / MOVEMENT_SPEED;
 /** Seconds a walker's route counts for crossing a street on a zebra: about 7 m of road. */
@@ -262,6 +264,11 @@ export const CHOICE_SPREAD = 60;
 export const ZONE_SIZE = 150;
 /** The route table is rebuilt every this many game hours, for traffic and parking. */
 export const ROUTE_REFRESH_HOURS = 1;
+/**
+ * Ticks before a refresh that its table is started, from the streets then,
+ * and built a slice at a time, so no one frame builds it all.
+ */
+export const ROUTE_SPREAD_TICKS = 100;
 /** Work is picked by gravity: weight falls by e every this many metres. */
 export const WORK_DISTANCE_SCALE = 900;
 export const SCHOOL_DISTANCE_SCALE = 500;

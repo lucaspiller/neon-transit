@@ -1,5 +1,6 @@
 import { TICKS_PER_SECOND } from '@neon-transit/core';
-import type { SimOutput } from '@neon-transit/sim';
+import type { City } from '@neon-transit/core';
+import type { SimOutput, TestMapName } from '@neon-transit/sim';
 import { generateCity } from '@neon-transit/citygen';
 import {
   decodeSave,
@@ -7,6 +8,7 @@ import {
   isTestMap,
   Simulation,
   TEST_MAPS,
+  setUpTestMap,
   testMapOptions,
 } from '@neon-transit/sim';
 import { FLEET_KEYS } from './fleet.ts';
@@ -21,6 +23,8 @@ const INTERVAL_MS = 1000 / 60;
 const MAX_CATCH_UP_SECONDS = 0.25;
 
 let sim: Simulation | undefined;
+/** The city `generate` made, waiting for `populate`. */
+let generated: { city: City; map: TestMapName | undefined } | undefined;
 let speed = 0;
 let owed = 0;
 let last = performance.now();
@@ -104,7 +108,6 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       scratch = undefined;
       speed = 0;
       owed = 0;
-      postOutput();
       return { city: save.city, tick: sim.tick };
     }
     case 'generate': {
@@ -114,7 +117,15 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
         throw new Error(`map=${map} must be one of ${Object.keys(TEST_MAPS).join(', ')}`);
       }
       const city = map === undefined ? generateCity(message.seed) : TEST_MAPS[map]();
-      const generateMs = performance.now() - started;
+      generated = { city, map };
+      return { city, generateMs: performance.now() - started };
+    }
+    case 'populate': {
+      if (generated === undefined) {
+        throw new Error('populate needs a generated city first');
+      }
+      const { city, map } = generated;
+      generated = undefined;
       sim = new Simulation(
         city,
         undefined,
@@ -122,11 +133,13 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
           ? { population: message.population }
           : testMapOptions(message.population, map),
       );
+      if (map !== undefined) {
+        setUpTestMap(sim, map);
+      }
       scratch = undefined;
       speed = 0;
       owed = 0;
-      postOutput();
-      return { city, tick: sim.tick, generateMs };
+      return { tick: sim.tick };
     }
     case 'advanceTo': {
       const simulation = current();
@@ -144,6 +157,8 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       return current().ridersOn(message.bus);
     case 'citizen':
       return current().citizenDetail(message.citizen) ?? null;
+    case 'building':
+      return current().buildingDetail(message.lot) ?? null;
   }
 }
 
@@ -164,13 +179,21 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
       return;
     case 'load':
     case 'generate':
+    case 'populate':
     case 'advanceTo':
     case 'save':
     case 'hash':
     case 'riders':
     case 'citizen':
+    case 'building':
       try {
         post({ type: 'result', id: message.id, value: call(message) });
+        // The first output of a new simulation comes after its city, so the
+        // page builds the city while it is made: on a busy save it builds
+        // every walker's way to their door, which takes a good part of a second.
+        if (message.type === 'load' || message.type === 'populate') {
+          postOutput();
+        }
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
         post({ type: 'failed', id: message.id, message: text });

@@ -9,14 +9,27 @@ import {
 } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
 import type { AgentStats, CityOverlayName, StopGhost, TransitDraft } from '@neon-transit/render-3d';
-import { CITY_OVERLAYS, fitShed } from '@neon-transit/render-3d';
+import {
+  CITY_OVERLAYS,
+  fitLot,
+  fitShed,
+  lotMiddle,
+  startSceneWorkers,
+} from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
 import { CityView, ground } from './city/view.ts';
 import { DebugPanel } from './city/debug-panel.ts';
 import type { CallName, Calls, FromWorker, OutputMessage, ToWorker } from './protocol.ts';
-import type { CitizenDetail, Command, DepotView, TrackPick, VehicleMode } from '@neon-transit/sim';
+import type {
+  BuildingDetail,
+  CitizenDetail,
+  Command,
+  DepotView,
+  TrackPick,
+  VehicleMode,
+} from '@neon-transit/sim';
 import {
   AgentKind,
   depotSite,
@@ -36,6 +49,8 @@ import { Desk } from './panel.ts';
 import type { PanelContext, PanelModel } from './panels.ts';
 import { busPanel, confirmFor, depotPanel, linePanel, withoutVisit } from './panels.ts';
 import { lotName, personPanel } from './person-panel.ts';
+import type { BuildingSite } from './building-panel.ts';
+import { buildingPanel, lotAt, lotShape } from './building-panel.ts';
 import type { Point, Rect } from './place.ts';
 import { rectOf } from './place.ts';
 import { installTooltips } from './tooltip.ts';
@@ -130,6 +145,8 @@ interface NeonTransitApi {
   setView(focus?: { x: number; y: number; span: number }): void;
   /** Moving agents the 3D view drew last frame; null before it's built. */
   readonly agents: AgentStats | null;
+  /** 3D only: every finer level of detail the camera wants is built; false before the city is. */
+  readonly detailSettled: boolean;
   /** Where the buses are, from the latest output, city space; mode 1 out to its line, 2 on it, 3 back. */
   readonly buses: {
     x: number;
@@ -277,7 +294,7 @@ let citySummary: CitySummary | null = null;
 let dirty = false;
 /** Kept so a view made after the output arrived (on load) can show it. */
 let lastOutput: OutputMessage | undefined;
-/** Plans the line being drawn with the sim's planner; per city. */
+/** Plans the line being drawn with the sim's planner; per city, made when first needed (draftPlanner). */
 let planner: DraftPlanner | undefined;
 /** Where the pointer last was, for the draft's pending leg. */
 let lastHover: CursorHit | undefined;
@@ -390,7 +407,9 @@ window.neonTransit = {
       mode === 'city' && city3d !== undefined && currentCity !== undefined
         ? city3d.toScreen(x, y, ground(currentCity, x, y))
         : (view?.worldToScreen(x, y) ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 });
-    clickTool({ x, y, street: snap(x, y), track: trackAt(x, y) }, shift, at);
+    const lot =
+      tools.tool === 'select' && currentCity !== undefined ? lotAt(currentCity, x, y) : undefined;
+    clickTool({ x, y, street: snap(x, y), track: trackAt(x, y), lot }, shift, at);
   },
   key(key) {
     sendCommands(tools.key(key));
@@ -419,6 +438,9 @@ window.neonTransit = {
   },
   get agents() {
     return city3d?.agents?.stats ?? null;
+  },
+  get detailSettled() {
+    return city3d?.built?.settled ?? false;
   },
   get buses() {
     const o = lastOutput;
@@ -528,6 +550,7 @@ function showTransit(output: OutputMessage): void {
 function plannedDraft(): TransitDraft | undefined {
   const draft = tools.draft();
   const stops = tools.routeStops(lastHover, pickRadius());
+  const planner = draftPlanner();
   if (draft === undefined || stops === undefined || planner === undefined) {
     return draft;
   }
@@ -588,6 +611,13 @@ let followZoom: typeof FOLLOW_CLOSE | undefined;
 const riders = new Map<number, { list: readonly Rider[]; asked: number }>();
 /** Each open person panel's citizen, as last asked, and when. */
 const people = new Map<number, { detail: CitizenDetail | undefined; asked: number }>();
+/** Each open building panel's lot, as last asked, and when; and what the page knows of it. */
+const buildings = new Map<
+  number,
+  { detail: BuildingDetail | undefined; asked: number; site: BuildingSite }
+>();
+/** A place lit from a person panel's row (home, work, where they're going), by lot. */
+let placeLit: { person: number; lot: number } | undefined;
 
 /** Everyone out and about in an output (walking, driving, waiting), for clicks; parked cars aren't people. */
 function peopleOf(output: OutputMessage): { id: number; x: number; y: number }[] {
@@ -636,6 +666,12 @@ function panelModel(panel: Panel, ctx: PanelContext): PanelModel | undefined {
         sameRef(following, panel.ref),
         (lot) => lotName(currentCity, lot),
       );
+    case 'building': {
+      const site = buildingSite(id);
+      return currentCity === undefined || site === undefined
+        ? undefined
+        : buildingPanel(ctx, currentCity, site, buildings.get(id)?.detail, panel.tab);
+    }
     case 'line': {
       const l = ctx.lines.find((x) => x.id === id);
       return l === undefined ? undefined : linePanel(ctx, l, panel.tab, panel.menu);
@@ -663,6 +699,21 @@ function showPanels(): void {
         const now = people.get(id);
         if (now !== undefined) {
           people.set(id, { ...now, detail: detail ?? undefined });
+          showPanels();
+        }
+      }, reportError);
+    }
+    const lotKnown = buildings.get(id);
+    if (
+      panel.ref.kind === 'building' &&
+      lotKnown !== undefined &&
+      performance.now() - lotKnown.asked > RIDERS_POLL
+    ) {
+      lotKnown.asked = performance.now();
+      call('building', { lot: id }).then((detail) => {
+        const now = buildings.get(id);
+        if (now !== undefined) {
+          now.detail = detail ?? undefined;
           showPanels();
         }
       }, reportError);
@@ -709,8 +760,14 @@ function panelClosed(ref: PanelRef): void {
   if (ref.kind === 'bus') {
     riders.delete(ref.id);
   }
+  if (ref.kind === 'building') {
+    buildings.delete(ref.id);
+  }
   if (ref.kind === 'person') {
     people.delete(ref.id);
+    if (placeLit?.person === ref.id) {
+      placeLit = undefined;
+    }
   }
   if (sameRef(following, ref)) {
     stopFollowing();
@@ -768,6 +825,22 @@ function panelAct(panel: Panel, act: string, arg: number | undefined, from: HTML
       const stop = output.transit.stops.find((s) => s.id === n);
       if (stop !== undefined) {
         centreOn(stop);
+      }
+      break;
+    }
+    case 'showLot': {
+      // A second click on the lit place puts it out.
+      if (placeLit?.person === id && placeLit.lot === n) {
+        placeLit = undefined;
+        break;
+      }
+      placeLit = { person: id, lot: n };
+      const at = lotCentre(n);
+      if (at !== undefined) {
+        if (sameRef(following, panel.ref)) {
+          stopFollowing();
+        }
+        centreOn(at);
       }
       break;
     }
@@ -892,6 +965,9 @@ function centreOf(ref: PanelRef): { x: number; y: number; z: number } | undefine
   if (kind === 'person') {
     return personPosition(id);
   }
+  if (kind === 'building') {
+    return lotCentre(id);
+  }
   if (kind === 'bus') {
     const at = busPosition(id);
     if (at !== undefined) {
@@ -933,6 +1009,12 @@ function personPosition(id: number): { x: number; y: number; z: number } | undef
   if (detail?.phase === Phase.ride) {
     return busPosition(detail.bus);
   }
+  if (mode === 'city' && detail?.phase !== Phase.at) {
+    const at = city3d?.agentAt(id);
+    if (at !== undefined) {
+      return { x: at[0], y: at[1], z: at[2] };
+    }
+  }
   const o = lastOutput;
   if (o !== undefined && detail?.phase !== Phase.at) {
     for (let i = 0; i < o.agentCount; i++) {
@@ -944,27 +1026,49 @@ function personPosition(id: number): { x: number; y: number; z: number } | undef
   return detail === undefined ? undefined : lotCentre(detail.lot);
 }
 
+/** What the page knows of a lot for its panel, worked out once while its panel is open. */
+function buildingSite(lot: number): BuildingSite | undefined {
+  const city = currentCity;
+  if (city === undefined || lot < 0 || lot >= city.lots.block.length) {
+    return undefined;
+  }
+  let known = buildings.get(lot);
+  if (known === undefined) {
+    const { x, y } = lotShape(city, lot);
+    const site = { lot, shape: fitLot(city, lot)?.archetype, x, y };
+    known = { detail: undefined, asked: 0, site };
+    buildings.set(lot, known);
+  }
+  return known.site;
+}
+
 /** The middle of a lot, on the ground. */
 function lotCentre(lot: number): { x: number; y: number; z: number } | undefined {
-  const city = currentCity;
-  const polygons = city?.lots.polygons;
-  if (city === undefined || polygons === undefined || lot < 0) {
-    return undefined;
+  const at = currentCity === undefined ? undefined : lotMiddle(currentCity, lot);
+  return at === undefined ? undefined : { x: at[0], y: at[1], z: at[2] };
+}
+
+/** Each frame: the front person panel's person in neon under a beam (or the bus they're on, or the building they're in), where they're going, and a place lit from it. */
+function showPersonMarks(): void {
+  if (mode !== 'city' || city3d === undefined) {
+    return;
   }
-  const from = polygons.start[lot] ?? 0;
-  const to = polygons.start[lot + 1] ?? from;
-  if (to <= from) {
-    return undefined;
+  const id = tools.selection.person;
+  const detail = id === undefined ? undefined : people.get(id)?.detail;
+  if (id === undefined) {
+    // A building in the front panel glows, with its beam.
+    city3d.setPersonMarks({ place: tools.selection.building });
+    return;
   }
-  let x = 0;
-  let y = 0;
-  for (let k = from; k < to; k++) {
-    x += polygons.x[k] ?? 0;
-    y += polygons.y[k] ?? 0;
-  }
-  x /= to - from;
-  y /= to - from;
-  return { x, y, z: ground(city, x, y) };
+  const at = personPosition(id);
+  city3d.setPersonMarks({
+    citizen: id,
+    at: at === undefined ? undefined : [at.x, at.y, at.z],
+    vehicle: detail?.phase === Phase.ride ? detail.bus : undefined,
+    here: detail?.phase === Phase.at ? detail.lot : undefined,
+    dest: detail !== undefined && detail.dest !== detail.lot ? detail.dest : undefined,
+    place: placeLit?.person === id ? placeLit.lot : undefined,
+  });
 }
 
 /** Each frame while following: keeps the bus or person in the middle, until a pan, Esc or they're gone. */
@@ -1024,8 +1128,19 @@ function pickRadius(): number {
 function useTool(px: number, py: number, shift: boolean): void {
   const hit = pick(px, py);
   if (hit !== undefined) {
-    clickTool(hit, shift, { x: px, y: py });
+    clickTool({ ...hit, lot: tools.tool === 'select' ? lotUnder(px, py, hit) : undefined }, shift, {
+      x: px,
+      y: py,
+    });
   }
+}
+
+/** The building under a click: in 3D the one the ray meets first, on the map the lot the point's in. */
+function lotUnder(px: number, py: number, hit: CursorHit): number | undefined {
+  if (mode === 'city') {
+    return city3d?.pickLot(px, py);
+  }
+  return currentCity === undefined ? undefined : lotAt(currentCity, hit.x, hit.y);
 }
 
 /** A tool click at `hit`, `at` on screen: what it opens goes beside it, and a removal asks first. */
@@ -1072,15 +1187,61 @@ function showAgents(output: OutputMessage): void {
   );
 }
 
+/**
+ * ?mark=car:12 (or walker:, bus:, tram:, stop:, by citizen, bus or stop id): an
+ * arrow over it in the 3D view, so the movement viewer's clips say which one to watch.
+ */
+const markWanted = /^(car|walker|bus|tram|stop):(\d+)$/.exec(
+  new URLSearchParams(window.location.search).get('mark') ?? '',
+);
+const markTag = document.createElement('div');
+markTag.id = 'mark';
+markTag.hidden = true;
+document.body.append(markTag);
+
+/** Metres above the ground the mark floats, by what it marks. */
+const MARK_HEIGHT: Readonly<Record<string, number>> = {
+  car: 2.5,
+  walker: 2.6,
+  bus: 4.2,
+  tram: 4.6,
+  stop: 4,
+};
+
+function showMark(): void {
+  if (markWanted === null || mode !== 'city' || city3d === undefined) {
+    markTag.hidden = true;
+    return;
+  }
+  const [, kind = '', idText = ''] = markWanted;
+  const id = Number(idText);
+  let at: { x: number; y: number; z: number } | undefined;
+  if (kind === 'car' || kind === 'walker') {
+    const p = city3d.agentAt(id);
+    at = p === undefined ? undefined : { x: p[0], y: p[1], z: p[2] };
+  } else if (kind === 'stop') {
+    at = lastOutput?.transit.stops.find((s) => s.id === id);
+  } else {
+    at = busPosition(id);
+  }
+  markTag.hidden = at === undefined;
+  if (at !== undefined) {
+    const p = city3d.toScreen(at.x, at.y, at.z + (MARK_HEIGHT[kind] ?? 3));
+    markTag.style.transform = `translate(${String(p.x)}px, ${String(p.y)}px)`;
+  }
+}
+
 let lastFrame = performance.now();
 
 function frame(now: number): void {
   const dt = Math.min(0.1, (now - lastFrame) / 1000);
   lastFrame = now;
   follow(dt);
+  showPersonMarks();
   if (mode === 'city') {
     city3d?.frame(performance.now(), dt);
     debugPanel.update(city3d, now);
+    showMark();
   } else if (dirty && view !== undefined) {
     view.render();
     dirty = false;
@@ -1123,28 +1284,63 @@ function poseFromMap(city: City): { eye: CityPoint; target: CityPoint } {
   };
 }
 
+let cityViewReady: Promise<CityView> | undefined;
+
+/** The 3D view, made and its renderer started once; it can start before there's a city. */
+async function cityView(): Promise<CityView> {
+  cityViewReady ??= (async () => {
+    const made = new CityView(canvas3d, { leftRotates: false });
+    await made.init();
+    city3d = made;
+    return made;
+  })();
+  return cityViewReady;
+}
+
+let building: { city: City; done: Promise<void> } | undefined;
+
+/**
+ * Builds the 3D city for `city`, once: start-up begins it while the worker is
+ * still making the simulation, and the switch to the city waits for it.
+ */
+async function buildCity3d(city: City): Promise<void> {
+  if (building?.city !== city) {
+    // With the view made, straight away: the scene's workers get the city
+    // before whatever the caller does next (the map view) takes the thread.
+    const made = city3d;
+    building = {
+      city,
+      done:
+        made === undefined
+          ? cityView().then(async (view3d) => buildOn(view3d, city))
+          : buildOn(made, city),
+    };
+  }
+  return building.done;
+}
+
+async function buildOn(view3d: CityView, city: City): Promise<void> {
+  view3d.setOverlay(cityOverlay(overlay));
+  await view3d.setCity(city);
+  city3dFor = city;
+  if (lastOutput !== undefined) {
+    view3d.setSim(lastOutput);
+  }
+  view3d.resize(window.innerWidth, window.innerHeight);
+  const pose = poseFromMap(city);
+  view3d.look(pose.eye, pose.target);
+  await view3d.renderer.compileAsync(view3d.scene, view3d.camera);
+  if (lastOutput !== undefined) {
+    showAgents(lastOutput);
+  }
+}
+
 async function setMode(next: Mode): Promise<void> {
   if (!MODES.includes(next)) {
     throw new Error(`Unknown mode "${next}" (known: ${MODES.join(', ')})`);
   }
   if (next === 'city' && currentCity !== undefined && city3dFor !== currentCity) {
-    if (city3d === undefined) {
-      city3d = new CityView(canvas3d, { leftRotates: false });
-      await city3d.init();
-    }
-    city3d.setOverlay(cityOverlay(overlay));
-    await city3d.setCity(currentCity);
-    city3dFor = currentCity;
-    if (lastOutput !== undefined) {
-      city3d.setSim(lastOutput);
-    }
-    city3d.resize(window.innerWidth, window.innerHeight);
-    const pose = poseFromMap(currentCity);
-    city3d.look(pose.eye, pose.target);
-    await city3d.renderer.compileAsync(city3d.scene, city3d.camera);
-    if (lastOutput !== undefined) {
-      showAgents(lastOutput);
-    }
+    await buildCity3d(currentCity);
   }
   mode = next;
   canvas.hidden = mode !== 'map';
@@ -1297,6 +1493,17 @@ function showError(message: string): void {
   errorBox.hidden = false;
 }
 
+/**
+ * The current city's planner. It takes a quarter of a second to make, so
+ * start-up leaves it till the first line or a quiet moment after.
+ */
+function draftPlanner(): DraftPlanner | undefined {
+  if (planner === undefined && currentCity !== undefined) {
+    planner = new DraftPlanner(currentCity);
+  }
+  return planner;
+}
+
 /** Builds a map view for the worker's new city. */
 function show(city: City, generateMs: number | null): void {
   citySummary = {
@@ -1311,7 +1518,7 @@ function show(city: City, generateMs: number | null): void {
   };
   currentCity = city;
   streets = new StreetIndex(city);
-  planner = new DraftPlanner(city);
+  planner = undefined;
   view?.dispose();
   view = createMapView(canvas, city, { shedFit: fitShed });
   view.setOverlay(overlay ?? 'landuse');
@@ -1332,11 +1539,26 @@ async function load(text: string): Promise<number> {
   return loaded.tick;
 }
 
-/** Generates the seed's city (or builds a test map) in the worker and shows it. */
-async function generate(seed: number, map?: string, population?: number): Promise<number> {
-  const generated = await call('generate', { seed, map, population });
-  show(generated.city, generated.generateMs);
-  return generated.tick;
+/**
+ * Generates the seed's city (or builds a test map) in the worker and shows it.
+ * With `in3d`, starts building the 3D city as soon as the city arrives,
+ * while the worker makes the simulation.
+ */
+async function generate(
+  seed: number,
+  map: string | undefined,
+  population: number | undefined,
+  in3d: boolean,
+): Promise<number> {
+  const generating = call('generate', { seed, map });
+  const populating = call('populate', { population });
+  const { city, generateMs } = await generating;
+  const built = in3d ? buildCity3d(city) : undefined;
+  show(city, generateMs);
+  const { tick: populated } = await populating;
+  // Failures surface where start-up switches to the city and waits for it.
+  built?.catch(() => undefined);
+  return populated;
 }
 
 // --- Start-up from the URL ---
@@ -1392,26 +1614,25 @@ function urlOptions(): UrlOptions {
   }
   const saveParam = params.get('save');
   const seedParam = params.get('seed');
+  // The crowd for a generated city or a test map; their own default without it.
+  const populationParam = params.get('population');
+  const population = populationParam === null ? undefined : Number(populationParam);
+  if (population !== undefined && !(Number.isInteger(population) && population >= 0)) {
+    throw new Error(`population=${String(populationParam)} must be a whole number`);
+  }
+  const crowd = population === undefined ? {} : { population };
   let source: UrlOptions['source'] = { save: saveParam ?? 'demo.json' };
   if (saveParam === null && seedParam !== null) {
     const seed = Number(seedParam);
     if (!/^\d+$/.test(seedParam) || seed > 0xffffffff) {
       throw new Error(`seed=${seedParam} must be a whole number below 2^32`);
     }
-    source = { seed };
+    source = { seed, ...crowd };
   }
   // A small hand-built map for watching traffic (TEST_MAPS in the sim).
   const mapParam = params.get('map');
   if (mapParam !== null) {
-    const populationParam = params.get('population');
-    const population = populationParam === null ? undefined : Number(populationParam);
-    if (population !== undefined && !(Number.isInteger(population) && population >= 0)) {
-      throw new Error(`population=${String(populationParam)} must be a whole number`);
-    }
-    source =
-      population === undefined
-        ? { seed: 1, map: mapParam }
-        : { seed: 1, map: mapParam, population };
+    source = { seed: 1, map: mapParam, ...crowd };
   }
   const viewParam = params.get('view');
   let focus: UrlOptions['focus'];
@@ -1447,9 +1668,15 @@ async function start(): Promise<void> {
   const options = urlOptions();
   setOverlay(options.overlay);
   focus = options.focus;
+  if (options.mode === 'city') {
+    // The renderer and the scene's threads start while the worker makes the city.
+    cityView().catch(() => undefined);
+    startSceneWorkers();
+  }
   let saveTick: number;
   if ('seed' in options.source) {
-    saveTick = await generate(options.source.seed, options.source.map, options.source.population);
+    const { seed, map, population } = options.source;
+    saveTick = await generate(seed, map, population, options.mode === 'city');
   } else {
     const { save } = options.source;
     const response = await fetch(`/saves/${encodeURIComponent(save)}`);
@@ -1472,6 +1699,12 @@ async function start(): Promise<void> {
   await nextFrame();
   document.documentElement.dataset['ready'] = 'true';
   setSpeed(options.speed);
+  // Safari may not have requestIdleCallback.
+  if ('requestIdleCallback' in window) {
+    requestIdleCallback(() => draftPlanner(), { timeout: 5000 });
+  } else {
+    setTimeout(() => draftPlanner(), 2000);
+  }
 }
 
 // --- Input ---

@@ -41,13 +41,27 @@ export interface CarOptions {
   readonly paint?: Vec3;
 }
 
-/** Car paint: mostly dark and dull, the odd colour. Repeats are weights. */
+/**
+ * Car paint, as real streets have it (greys, silver and black most, then
+ * blues and reds, the odd green, beige or orange) but kept to the style
+ * bible's dark range: no body above about 30% albedo, colours saturated but
+ * dark, so a car is a dark shape that its lights and the street's light
+ * pick out. Repeats are weights; the hex is sRGB.
+ */
 const BODY_HEX = [
-  0x1a1c20, 0x1a1c20, 0x1a1c20, 0x23262b, 0x23262b, 0x23262b, 0x2e3035, 0x2e3035, 0x14161a,
-  0x14161a, 0x3a3a3e, 0x3a3a3e, 0x4a4c50, 0x3a2422, 0x4a1a1a, 0x1e2a3a, 0x1a2a4a, 0x203024,
+  // Pale grey (the city's "white", about 30%), silver and greys.
+  0x94969a, 0x94969a, 0x8c8880, 0x7c8086, 0x7c8086, 0x60646a, 0x60646a, 0x4a4e54,
+  // Black and charcoal.
+  0x1c1e22, 0x1c1e22, 0x33363b,
+  // Blues.
+  0x284a82, 0x1d3056, 0x46668e,
+  // Reds.
+  0x8e1c1c, 0x5e1a20,
+  // The odd one out.
+  0x2a5236, 0x857456, 0x9a5418,
 ];
-/** Taxis: a dark, dirty yellow, so the roof sign does the shouting. */
-const TAXI_HEX = [0x5a4a14, 0x55440f, 0x4f4212];
+/** Taxis: a dark, worn yellow; the roof sign still does the shouting. */
+const TAXI_HEX = [0x9e7c1e, 0x92721a, 0x866818];
 
 /** Body colours a car of this type is painted, linear RGB. */
 export function carPaints(type: CarType): readonly Vec3[] {

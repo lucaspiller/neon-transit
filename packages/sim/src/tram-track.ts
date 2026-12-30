@@ -1,7 +1,9 @@
-import { cityRoads, ROAD_TYPE, stopDirected, toRoadLab } from '@neon-transit/core';
+import { cityRoads, fromRoadLab, ROAD_TYPE, stopDirected, toRoadLab } from '@neon-transit/core';
 import type { City, StreetKind } from '@neon-transit/core';
 import { laneOffset, travelDirection, types } from '@neon-transit/roadlab/network.ts';
-import { pickTrack } from '@neon-transit/roadlab/tram.ts';
+import { pickTrack, trackConnection } from '@neon-transit/roadlab/tram.ts';
+import type { Connector } from './lanes.ts';
+import { railKey, streetLanes } from './lanes.ts';
 import type { RoadType, TramLane, TramLink } from '@neon-transit/roadlab/network.ts';
 import { MinHeap } from './heap.ts';
 import type { RoadNetwork } from './network.ts';
@@ -362,6 +364,64 @@ export function trackOffsets(
     const right = laneRight(typeOf((edges[i] ?? 0) >> 1), lanes[i] ?? 0);
     out[2 * i] = right;
     out[2 * i + 1] = right;
+  }
+  return out;
+}
+
+/**
+ * The paths through junctions along the rails, as the track is drawn: by
+ * the edges and lane offsets they join (see railKey). Trams take these
+ * rather than the lanes' own, so they keep to the rails round a corner,
+ * and a tram line's route is drawn along them.
+ */
+export function railPaths(city: City, track: TrackState): Map<string, Connector> {
+  const out = new Map<string, Connector>();
+  if (track.links.length === 0) {
+    return out;
+  }
+  const lanes = streetLanes(city);
+  const { network, layout } = cityRoads(city);
+  const graph = { ...network, tramLanes: [...track.lanes], tramLinks: [...track.links] };
+  const typeOf = (e: number): RoadType => ROAD_TYPE[(city.edges.kind[e] ?? 0) as StreetKind];
+  for (const link of graph.tramLinks) {
+    const { a, b } = link;
+    if (a.lane === null || b.lane === null) {
+      continue;
+    }
+    let ends = [
+      { road: a.road, lane: a.lane },
+      { road: b.road, lane: b.lane },
+    ];
+    let rows = trackConnection(graph, layout, link).rows.map((r) => fromRoadLab(r.p));
+    // A link joins one lane's end to the next one's start, whichever end was picked first.
+    const first = rows[0] ?? { x: 0, y: 0 };
+    const d0 = laneDirected(typeOf(a.road), ends[0] ?? { road: 0, lane: 0 });
+    const right0 = laneRight(typeOf(a.road), a.lane);
+    const end = lanes.onLane(d0, lanes.laneLength(d0), right0);
+    const start = lanes.onLane(d0, 0, right0);
+    if (
+      Math.hypot(first.x - start.x, first.y - start.y) <
+      Math.hypot(first.x - end.x, first.y - end.y)
+    ) {
+      ends = ends.toReversed();
+      rows = rows.toReversed();
+    }
+    const [p, q] = ends as [{ road: number; lane: number }, { road: number; lane: number }];
+    const from = laneDirected(typeOf(p.road), p);
+    const d = laneDirected(typeOf(q.road), q);
+    const leave = laneRight(typeOf(p.road), p.lane);
+    const enter = laneRight(typeOf(q.road), q.lane);
+    out.set(
+      railKey(from, leave, d, enter),
+      lanes.railConnector(
+        from,
+        leave,
+        d,
+        enter,
+        rows.map((r) => r.x),
+        rows.map((r) => r.y),
+      ),
+    );
   }
   return out;
 }

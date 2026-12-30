@@ -46,3 +46,4 @@ dist-ssr
 /saves/motion.json
 /saves/motion-foot.json
 /saves/motion-clips.json
+*.tsbuildinfo

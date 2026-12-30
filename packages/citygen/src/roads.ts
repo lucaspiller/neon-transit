@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import type { RngState } from '@neon-transit/core';
 import { nextFloat, nextInt, nextRange, StreetKind } from '@neon-transit/core';
 import type { Centre } from './centres.ts';
@@ -226,7 +227,7 @@ export function layMajorRoads(
     for (let s = 0; s < sides; s++) {
       const a = turn + ((s + nextRange(rng, -0.2, 0.2)) / sides) * Math.PI * 2;
       const rr = r * nextRange(rng, 0.75, 1.25);
-      pts.push(c.x + Math.cos(a) * rr, c.y + Math.sin(a) * rr);
+      pts.push(c.x + PortableMath.cos(a) * rr, c.y + PortableMath.sin(a) * rr);
     }
     // Corners straight onto the graph: a square is a few short sides.
     const nodes: number[] = [];
@@ -254,8 +255,13 @@ export function layMajorRoads(
   const segments = 28;
   for (let s = 0; s <= segments; s++) {
     const a = ringTurn + (s / segments) * Math.PI * 2;
-    const r = ringRadius * (1 + 0.14 * noise(Math.cos(a) * 1.3 + 40, Math.sin(a) * 1.3 + 40));
-    ring.push(clampIn(core.x + Math.cos(a) * r, size), clampIn(core.y + Math.sin(a) * r, size));
+    const r =
+      ringRadius *
+      (1 + 0.14 * noise(PortableMath.cos(a) * 1.3 + 40, PortableMath.sin(a) * 1.3 + 40));
+    ring.push(
+      clampIn(core.x + PortableMath.cos(a) * r, size),
+      clampIn(core.y + PortableMath.sin(a) * r, size),
+    );
   }
   const smoothRing = chaikin(chaikin(ring));
   const ringNodes = drawRoad(g, f, smoothRing, {
@@ -274,7 +280,7 @@ export function layMajorRoads(
     let best = -1;
     let bestDiff = 0.35;
     for (const v of liveRing) {
-      const a = Math.atan2((g.y[v] ?? 0) - core.y, (g.x[v] ?? 0) - core.x);
+      const a = PortableMath.atan2((g.y[v] ?? 0) - core.y, (g.x[v] ?? 0) - core.x);
       const diff = Math.abs(angleDiff(a, want));
       if (diff < bestDiff && !gates.some((gt) => gt.node === v)) {
         bestDiff = diff;
@@ -284,7 +290,7 @@ export function layMajorRoads(
     if (best >= 0) {
       gates.push({
         node: best,
-        angle: Math.atan2((g.y[best] ?? 0) - core.y, (g.x[best] ?? 0) - core.x),
+        angle: PortableMath.atan2((g.y[best] ?? 0) - core.y, (g.x[best] ?? 0) - core.x),
       });
     }
   }
@@ -314,7 +320,7 @@ export function layMajorRoads(
 
   // Arterials from the nearest gate out to each later centre.
   later.forEach((c, i) => {
-    const angle = Math.atan2(c.y - core.y, c.x - core.x);
+    const angle = PortableMath.atan2(c.y - core.y, c.x - core.x);
     let gate = gates[0];
     let bestDiff = Infinity;
     for (const gt of gates) {
@@ -378,7 +384,7 @@ export function layMajorRoads(
     }
   }
   later.forEach((c, i) => {
-    const away = Math.atan2(c.y - core.y, c.x - core.x) + nextRange(rng, -0.5, 0.5);
+    const away = PortableMath.atan2(c.y - core.y, c.x - core.x) + nextRange(rng, -0.5, 0.5);
     const exit = edgePoint(c.x, c.y, away, size);
     if (Math.hypot(exit.x - c.x, exit.y - c.y) > 1100) {
       return;
@@ -437,8 +443,8 @@ function nearestOf(g: Graph, nodes: readonly number[], x: number, y: number): nu
 
 /** Where a ray from (x, y) at `angle` leaves the map, pulled 2 m inside. */
 function edgePoint(x: number, y: number, angle: number, size: number): { x: number; y: number } {
-  const dx = Math.cos(angle);
-  const dy = Math.sin(angle);
+  const dx = PortableMath.cos(angle);
+  const dy = PortableMath.sin(angle);
   let t = Infinity;
   if (dx > 1e-9) {
     t = Math.min(t, (size - 2 - x) / dx);

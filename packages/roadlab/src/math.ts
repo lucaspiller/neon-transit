@@ -10,11 +10,17 @@ export const mul = (a: Point, s: number): Point => point(a.x * s, a.y * s);
 export const dot = (a: Point, b: Point): number => a.x * b.x + a.y * b.y;
 export const cross = (a: Point, b: Point): number => a.x * b.y - a.y * b.x;
 export const length = (a: Point): number => Math.hypot(a.x, a.y);
-export const unit = (a: Point): Point => mul(a, 1 / (length(a) || 1));
+// These are hot in layout: each builds only its result, with the arithmetic of the composed
+// form (unit is mul by the inverse length, mix is a + (b - a) * t, offset adds normal * width).
+export const unit = (a: Point): Point => {
+  const k = 1 / (length(a) || 1);
+  return point(a.x * k, a.y * k);
+};
 export const normal = (a: Point): Point => point(-a.y, a.x);
-export const mix = (a: Point, b: Point, t: number): Point => add(a, mul(sub(b, a), t));
+export const mix = (a: Point, b: Point, t: number): Point =>
+  point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
 export const offset = (p: Point, direction: Point, width: number): Point =>
-  add(p, mul(normal(direction), width));
+  point(p.x + -direction.y * width, p.y + direction.x * width);
 
 export function split([a, b, c, d]: Curve, t: number): [Curve, Curve] {
   const ab = mix(a, b, t);
@@ -29,9 +35,23 @@ export function split([a, b, c, d]: Curve, t: number): [Curve, Curve] {
   ];
 }
 
-export function frame(curve: Curve, t: number): { p: Point; dir: Point } {
-  const [left, right] = split(curve, t);
-  return { p: left[3], dir: unit(sub(right[1], left[2])) };
+// The middle point and direction of split(curve, t), without building the two halves.
+export function frame([a, b, c, d]: Curve, t: number): { p: Point; dir: Point } {
+  const abx = a.x + (b.x - a.x) * t;
+  const aby = a.y + (b.y - a.y) * t;
+  const bcx = b.x + (c.x - b.x) * t;
+  const bcy = b.y + (c.y - b.y) * t;
+  const cdx = c.x + (d.x - c.x) * t;
+  const cdy = c.y + (d.y - c.y) * t;
+  const lx = abx + (bcx - abx) * t;
+  const ly = aby + (bcy - aby) * t;
+  const rx = bcx + (cdx - bcx) * t;
+  const ry = bcy + (cdy - bcy) * t;
+  const p = point(lx + (rx - lx) * t, ly + (ry - ly) * t);
+  const dx = rx - lx;
+  const dy = ry - ly;
+  const k = 1 / (Math.hypot(dx, dy) || 1);
+  return { p, dir: point(dx * k, dy * k) };
 }
 
 export interface Station {
@@ -43,22 +63,29 @@ export interface Station {
 
 // Subdivide by the control polygon, not the chord, so tight turns get sampled too.
 export function stations(curve: Curve, maxStep = 2): Station[] {
-  const rows: Station[] = [{ t: 0, s: 0, ...frame(curve, 0) }];
+  const start = frame(curve, 0);
+  const rows: Station[] = [{ t: 0, s: 0, p: start.p, dir: start.dir }];
   function walk(piece: Curve, a: number, b: number, depth: number): void {
+    const [p0, p1, p2, p3] = piece;
     if (
       depth < 14 &&
-      length(sub(piece[1], piece[0])) +
-        length(sub(piece[2], piece[1])) +
-        length(sub(piece[3], piece[2])) >
+      Math.hypot(p1.x - p0.x, p1.y - p0.y) +
+        Math.hypot(p2.x - p1.x, p2.y - p1.y) +
+        Math.hypot(p3.x - p2.x, p3.y - p2.y) >
         maxStep
     ) {
       const [left, right] = split(piece, 0.5);
       walk(left, a, (a + b) / 2, depth + 1);
       walk(right, (a + b) / 2, b, depth + 1);
     } else {
-      const f = frame(curve, b);
+      const { p, dir } = frame(curve, b);
       const previous = required(rows[rows.length - 1]);
-      rows.push({ t: b, s: previous.s + length(sub(f.p, previous.p)), ...f });
+      rows.push({
+        t: b,
+        s: previous.s + Math.hypot(p.x - previous.p.x, p.y - previous.p.y),
+        p,
+        dir,
+      });
     }
   }
   walk(curve, 0, 1, 0);
@@ -97,7 +124,8 @@ export function atDistance(curve: Curve, rows: Station[], s: number): Station {
   const t =
     before.t +
     (after.t - before.t) * Math.max(0, Math.min(1, (s - before.s) / (after.s - before.s || 1)));
-  return { s, t, ...frame(curve, t) };
+  const { p, dir } = frame(curve, t);
+  return { s, t, p, dir };
 }
 
 export function nearest(rows: Station[], p: Point): { t: number; distance: number } {

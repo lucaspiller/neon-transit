@@ -6,19 +6,23 @@ import { abs, attribute, float, floor, sin, step, time, uniform, uv, vec3 } from
 import type { Node } from 'three/webgpu';
 import {
   AdditiveBlending,
+  CanvasTexture,
   Color,
   CylinderGeometry,
   DoubleSide,
   Group,
   Mesh,
   MeshBasicNodeMaterial,
-  OctahedronGeometry,
+  Sprite,
+  SpriteNodeMaterial,
 } from 'three/webgpu';
 
-/** The picked person's pin: its half size and height over their head, metres, and colour. */
-const PIN_SIZE = 1.4;
+/** The picked person's badge: its width and height of its middle over their head, metres, and colour. */
+const PIN_SIZE = 4;
 const PIN_LIFT = 5;
-const PIN_COLOUR = 0x19e6ff;
+const PIN_COLOUR = '#19e6ff';
+/** Glow on the badge, so it blooms. */
+const PIN_GLOW = 2.5;
 /** Where they're going, and a place picked in their panel. */
 const DEST_COLOUR = 0xffb020;
 const PLACE_COLOUR = 0xff40d8;
@@ -40,51 +44,44 @@ export interface PersonMarkState {
 }
 
 /**
- * Marks for the person in the front panel: a pin spinning over their head,
- * seen through buildings; a beam of light over the lot they're going to,
- * its building glowing; and the same in pink for a place picked in their
- * panel. The glow is in the building materials (each vertex carries its
+ * Marks for the person in the front panel: a badge over their head (a
+ * ring with a lightning bolt through it), seen through buildings; a beam
+ * of light over the lot they're going to, its building glowing amber; and
+ * a place picked in their panel, its building glowing pink. The glow is in the building materials (each vertex carries its
  * lot, see HiddenLots), so it changes the materials in place: pass the
  * city's building set.
  */
 export class PersonMarks {
   readonly root = new Group();
   private readonly city: City;
-  private readonly pin: Mesh;
-  private readonly beams: { mesh: Mesh; lot: number | undefined }[];
+  private readonly pin: Sprite;
+  private readonly beam: Mesh;
   /** Lot + 1 lit in each colour; -1 is none. */
   private readonly lit = [uniform(-1), uniform(-1)];
 
   constructor(city: City, materials: Readonly<Record<MaterialName, AssetMaterial>>) {
     this.city = city;
     this.root.name = 'person-marks';
-    const geometry = new OctahedronGeometry(PIN_SIZE);
-    // Long and pointing down, like a map pin.
-    geometry.scale(1, 1, 1.8);
-    this.pin = new Mesh(
-      geometry,
-      new MeshBasicNodeMaterial({
-        color: new Color(PIN_COLOUR).multiplyScalar(2.5),
+    this.pin = new Sprite(
+      new SpriteNodeMaterial({
+        map: badgeTexture(),
+        color: new Color(PIN_GLOW, PIN_GLOW, PIN_GLOW),
         transparent: true,
-        opacity: 0.95,
         depthTest: false,
         depthWrite: false,
       }),
     );
-    this.pin.name = 'person-pin';
+    this.pin.name = 'person-badge';
     this.pin.renderOrder = 12;
     this.pin.visible = false;
     this.pin.frustumCulled = false;
     this.root.add(this.pin);
-    this.beams = [DEST_COLOUR, PLACE_COLOUR].map((colour) => {
-      const mesh = new Mesh(beamGeometry(), beamMaterial(colour));
-      mesh.name = 'person-beam';
-      mesh.renderOrder = 11;
-      mesh.visible = false;
-      mesh.frustumCulled = false;
-      this.root.add(mesh);
-      return { mesh, lot: undefined };
-    });
+    this.beam = new Mesh(beamGeometry(), beamMaterial(DEST_COLOUR));
+    this.beam.name = 'person-beam';
+    this.beam.renderOrder = 11;
+    this.beam.visible = false;
+    this.beam.frustumCulled = false;
+    this.root.add(this.beam);
     // The buildings on the marked lots glow, pulsing.
     const id = floor(attribute('lot', 'float').add(0.5));
     const pulse = sin(time.mul(3)).mul(0.35).add(0.65);
@@ -109,35 +106,33 @@ export class PersonMarks {
     this.pin.visible = p !== undefined;
     if (p !== undefined) {
       const grow = Math.max(1, far(p[0], p[1], p[2]) / PIN_REACH);
-      const now = performance.now() / 1000;
-      this.pin.scale.setScalar(grow);
-      this.pin.position.set(p[0], p[1], p[2] + (PIN_LIFT + Math.sin(now * 2.5) * 0.4) * grow);
-      this.pin.rotation.z = now * 1.5;
+      const bob = Math.sin(performance.now() / 400) * 0.3;
+      this.pin.scale.setScalar(PIN_SIZE * grow);
+      this.pin.position.set(p[0], p[1], p[2] + (PIN_LIFT + bob) * grow);
     }
-    // A place that is also where they're going shows once, in pink.
+    // A place that is also where they're going glows once, in pink.
     const dest = state.dest === state.place ? undefined : state.dest;
     [dest, state.place].forEach((lot, k) => {
-      const beam = this.beams[k];
       const lit = this.lit[k];
-      if (beam === undefined || lit === undefined) {
-        return;
-      }
-      lit.value = lot === undefined ? -1 : lot + 1;
-      const at = lot === undefined ? undefined : lotMiddle(this.city, lot);
-      beam.mesh.visible = at !== undefined;
-      if (at !== undefined) {
-        const r = Math.max(1, far(at[0], at[1], at[2]) / BEAM_REACH);
-        beam.mesh.position.set(at[0], at[1], at[2]);
-        beam.mesh.scale.set(r, r, 1);
+      if (lit !== undefined) {
+        lit.value = lot === undefined ? -1 : lot + 1;
       }
     });
+    // Only where they're going gets a beam, to find it zoomed out.
+    const at = dest === undefined ? undefined : lotMiddle(this.city, dest);
+    this.beam.visible = at !== undefined;
+    if (at !== undefined) {
+      const r = Math.max(1, far(at[0], at[1], at[2]) / BEAM_REACH);
+      this.beam.position.set(at[0], at[1], at[2]);
+      this.beam.scale.set(r, r, 1);
+    }
   }
 
   dispose(): void {
-    for (const mesh of [this.pin, ...this.beams.map((b) => b.mesh)]) {
-      mesh.geometry.dispose();
-      (mesh.material as MeshBasicNodeMaterial).dispose();
-    }
+    this.pin.material.map?.dispose();
+    this.pin.material.dispose();
+    this.beam.geometry.dispose();
+    (this.beam.material as MeshBasicNodeMaterial).dispose();
   }
 }
 
@@ -160,6 +155,65 @@ export function lotMiddle(city: City, lot: number): [number, number, number] | u
   x /= end - begin;
   y /= end - begin;
   return [x, y, Math.max(heightAt(city, x, y), WATER_SURFACE)];
+}
+
+/**
+ * The badge: a ring with a lightning bolt through it, the bolt reaching a
+ * fifth of the ring's width past it top and bottom. A dark edge round the
+ * bolt keeps it apart from the ring where they cross. Null without a page.
+ */
+function badgeTexture(): CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext('2d');
+  if (g === null) {
+    return null;
+  }
+  const c = size / 2;
+  const r = size * 0.3;
+  g.shadowColor = PIN_COLOUR;
+  g.shadowBlur = 12;
+  g.strokeStyle = PIN_COLOUR;
+  g.lineWidth = size * 0.075;
+  g.beginPath();
+  g.arc(c, c, r, 0, Math.PI * 2);
+  g.stroke();
+  // The bolt, in units of the ring's radius from the middle: 1.4 r up and down.
+  const bolt: [number, number][] = [
+    [0.42, -1.4],
+    [-0.42, 0.12],
+    [0.02, 0.12],
+    [-0.42, 1.4],
+    [0.42, -0.12],
+    [-0.02, -0.12],
+  ];
+  g.beginPath();
+  bolt.forEach(([x, y], k) => {
+    const px = c + x * r;
+    const py = c + y * r;
+    if (k === 0) {
+      g.moveTo(px, py);
+    } else {
+      g.lineTo(px, py);
+    }
+  });
+  g.closePath();
+  g.lineJoin = 'round';
+  g.shadowBlur = 0;
+  g.strokeStyle = '#04070c';
+  g.lineWidth = size * 0.04;
+  g.stroke();
+  g.shadowBlur = 12;
+  g.fillStyle = PIN_COLOUR;
+  g.fill();
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = 'srgb';
+  return texture;
 }
 
 /** An open tube standing on z = 0, BEAM_HEIGHT tall, BEAM_RADIUS wide. */

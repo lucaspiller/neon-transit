@@ -5,7 +5,7 @@ import { Group, Mesh } from 'three/webgpu';
 import { float, mix, step, uniform, vec3 } from 'three/tsl';
 import type { BuildingTile } from './buildings.ts';
 import { TILE_DETAILS } from './buildings.ts';
-import type { PackedMesh } from './pack.ts';
+import type { PackedMesh, TileMesh } from './pack.ts';
 import type { LodWorkers } from './lod.ts';
 import { DETAIL_TINT, LodUnits } from './lod.ts';
 
@@ -42,6 +42,7 @@ export class BuildingLayer {
   readonly drawables: number;
   private readonly tint = uniform(0);
   private readonly materials: Readonly<Record<MaterialName, AssetMaterial>>;
+  private readonly frontMaterials: Readonly<Record<MaterialName, AssetMaterial>>;
   private readonly geometryOf: (packed: PackedMesh) => BufferGeometry;
   private readonly units: LodUnits;
 
@@ -50,10 +51,12 @@ export class BuildingLayer {
     tiles: readonly BuildingTile[],
     cols: number,
     materials: Readonly<Record<MaterialName, AssetMaterial>>,
+    frontMaterials: Readonly<Record<MaterialName, AssetMaterial>>,
     geometryOf: (packed: PackedMesh) => BufferGeometry,
     workers?: LodWorkers,
   ) {
     this.materials = materials;
+    this.frontMaterials = frontMaterials;
     this.geometryOf = geometryOf;
     this.root.name = 'buildings';
     const names: string[] = [];
@@ -95,12 +98,15 @@ export class BuildingLayer {
   }
 
   /** One tile's meshes at one level. */
-  private group(name: string, level: number, meshes: ReadonlyMap<MaterialName, PackedMesh>): Group {
+  private group(name: string, level: number, meshes: ReadonlyMap<TileMesh, PackedMesh>): Group {
     const group = new Group();
     group.name = `${name}-${String(level)}`;
-    for (const [material, packed] of meshes) {
-      const mesh = new Mesh(this.geometryOf(packed), this.materials[material].material);
-      mesh.name = material;
+    for (const [key, packed] of meshes) {
+      const front = key.startsWith('front:');
+      const material = (front ? key.slice('front:'.length) : key) as MaterialName;
+      const set = front ? this.frontMaterials : this.materials;
+      const mesh = new Mesh(this.geometryOf(packed), set[material].material);
+      mesh.name = key;
       mesh.userData[DETAIL_KEY] = level;
       group.add(mesh);
     }

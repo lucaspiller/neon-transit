@@ -1,10 +1,11 @@
-import type { Detail, LightSpec, MaterialName } from '@neon-transit/assets';
-import { shapes, srgb } from '@neon-transit/assets';
+import type { AssetBuild, Detail, LightSpec, MaterialName } from '@neon-transit/assets';
+import { atDetail, frontage, MeshData, place, shapes, srgb } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, polygonCount } from '@neon-transit/core';
 import type { Archetype, FittedLot } from './fit.ts';
 import { buildLot, fitLot } from './fit.ts';
-import type { PackedMesh } from './pack.ts';
+import { fitFrontage } from './frontage.ts';
+import type { PackedMesh, TileMesh } from './pack.ts';
 import { BuildBatch } from './pack.ts';
 
 /** Side of a building tile in metres: one merged mesh per material per tile. */
@@ -22,7 +23,7 @@ export interface BuildingTile {
   readonly ix: number;
   readonly iy: number;
   /** Per level of TILE_DETAILS, one mesh per material. */
-  readonly levels: readonly ReadonlyMap<MaterialName, PackedMesh>[];
+  readonly levels: readonly ReadonlyMap<TileMesh, PackedMesh>[];
   /** Round the buildings, city space: min x, y, z, then max x, y, z. */
   readonly box: readonly number[];
   /** The buildings' own lights (shed door lamps and the like), city space. */
@@ -57,7 +58,7 @@ export interface TileJobs {
   readonly buildings: number;
   build(job: number): TileDone;
   /** One tile's meshes at one level, for levels built later (full, near the camera). */
-  buildAt(job: number, detail: Detail): ReadonlyMap<MaterialName, PackedMesh>;
+  buildAt(job: number, detail: Detail): ReadonlyMap<TileMesh, PackedMesh>;
 }
 
 const noneYet = (): Record<Archetype, number> => ({
@@ -101,11 +102,16 @@ export function tileJobs(city: City): TileJobs {
         high - low > 0.2
           ? shapes.extrude(fit.input.footprint, high - low + 0.6, { color: PLINTH })
           : undefined;
+      const front = fitFrontage(city, fit, high);
       details.forEach((detail, level) => {
         const batch = batches[level];
         batch?.add(buildLot(fit, detail), fit.x, fit.y, high, fit.lot);
         if (plinth !== undefined) {
           batch?.mesh('stone').add(plinth, fit.x, fit.y, low - 0.6, fit.lot);
+        }
+        if (front !== undefined) {
+          const built = atDetail(detail, () => frontage(front.input));
+          batch?.add(turned(built, front.rotation), front.x, front.y, front.z, fit.lot, true);
         }
       });
       byArchetype[fit.archetype]++;
@@ -133,8 +139,20 @@ export function tileJobs(city: City): TileJobs {
     return { tile, byArchetype };
   };
   const buildAt = (t: number, detail: Detail) =>
-    batchesAt(t, [detail])[0]?.pack() ?? new Map<MaterialName, PackedMesh>();
+    batchesAt(t, [detail])[0]?.pack() ?? new Map<TileMesh, PackedMesh>();
   return { count: cols * cols, buildings: fitted.length, build, buildAt };
+}
+
+/** A build turned `rotation` radians about z. */
+function turned(build: AssetBuild, rotation: number): AssetBuild {
+  const matrix = place(0, 0, 0, rotation);
+  const parts = new Map<MaterialName, MeshData>();
+  for (const [material, mesh] of build.parts) {
+    const copy = new MeshData();
+    copy.append(mesh, matrix);
+    parts.set(material, copy);
+  }
+  return { parts, lights: [] };
 }
 
 /** The box round some meshes: min x, y, z, then max x, y, z. */

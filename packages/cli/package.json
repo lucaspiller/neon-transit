@@ -12,6 +12,7 @@
   "dependencies": {
     "@neon-transit/citygen": "workspace:*",
     "@neon-transit/core": "workspace:*",
+    "@neon-transit/roadlab": "workspace:*",
     "@neon-transit/sim": "workspace:*"
   },
   "devDependencies": {

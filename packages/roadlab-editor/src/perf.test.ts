@@ -4,9 +4,12 @@ import { example } from '@neon-transit/roadlab/demo.ts';
 import { draw, drawGraph, layers } from '@neon-transit/roadlab/draw.ts';
 import { elevation } from '@neon-transit/roadlab/elevation.ts';
 import { layout } from '@neon-transit/roadlab/geometry.ts';
-import { point } from '@neon-transit/roadlab/math.ts';
-import { addRoad } from '@neon-transit/roadlab/network.ts';
+import { add, point, required } from '@neon-transit/roadlab/math.ts';
+import { addRoad, moveNode } from '@neon-transit/roadlab/network.ts';
 import { coatLevel, coatRegion, elevated, slab } from '@neon-transit/roadlab/roads3d.ts';
+import { hills } from '@neon-transit/roadlab/terrain.ts';
+import { GroundMesh } from '@neon-transit/roadlab/terrain3d.ts';
+import { changedAreas, ChunkedRoads } from './chunks.ts';
 import { OverlayLayer, type Scene3D } from './scene3d.ts';
 
 // Budgets for the editor's hot paths, on the example with a steep slip off the bridge. Vertex
@@ -87,11 +90,61 @@ describe('performance', { retry: 2 }, () => {
       view: { center: point(0, 0), zoom: 4, yaw: 0, pitch: 0 },
       render: () => undefined,
     } as unknown as Scene3D;
-    const overlay = new OverlayLayer(owner, 1_000_000);
-    overlay.height = elevation(graph, result).at;
     const marks = drawGraph(graph, result, 'overlay', 4, false).filter(
       (mark) => mark.kind !== 'text',
     );
-    expect(fastest(() => (overlay.marks = marks))).toBeLessThan(20);
+    // A new layer each run: a layer keeps the marks it built.
+    const build = (): OverlayLayer => {
+      const overlay = new OverlayLayer(owner, 1_000_000);
+      overlay.height = elevation(graph, result).at;
+      overlay.marks = marks;
+      return overlay;
+    };
+    const fresh = fastest(build);
+    expect(fresh).toBeLessThan(20);
+    // After moving a node, only the marks it moved are built again: the two builds of an edit,
+    // there and back, take well under the time of building everything once.
+    const overlay = build();
+    const moved = moveNode(graph, 0, add(required(graph.nodes[0]), point(4, 3)));
+    const next = layout(moved);
+    const after = drawGraph(moved, next, 'overlay', 4, false).filter(
+      (mark) => mark.kind !== 'text',
+    );
+    const [here, there] = [elevation(graph, result).at, elevation(moved, next).at];
+    const edit = fastest(() => {
+      overlay.height = here;
+      overlay.marks = marks;
+      overlay.height = there;
+      overlay.marks = after;
+    });
+    expect(edit).toBeLessThan(fresh / 2);
+  });
+
+  it('earthworks the ground again only round an edit', () => {
+    // The example on hills, its first node moved a few metres.
+    const before = { ...graph, terrain: hills() };
+    const after = moveNode(before, 0, add(required(before.nodes[0]), point(4, 3)));
+    const [first, next] = [layout(before), layout(after)];
+    const base = new ChunkedRoads();
+    base.build(before, first);
+    const was = base.areas;
+    base.build(after, next);
+    const changed = changedAreas(was, base.areas);
+    const fields = layers(next).map((level) =>
+      elevation(after, next, next.layers.size > 0 ? level : -1),
+    );
+    const paved = [...next.streets, ...next.junctions, ...next.bends, ...next.transitions].map(
+      ({ pavement }) => pavement,
+    );
+    const ground = new GroundMesh();
+    // About 3 ms against 12 ms for all of it; timed against the whole ground, as both slow down
+    // alike when the machine is busy.
+    const whole = fastest(() => {
+      ground.build(after.terrain, fields, paved);
+    });
+    const edit = fastest(() => {
+      ground.build(after.terrain, fields, paved, changed);
+    });
+    expect(edit).toBeLessThan(whole / 2);
   });
 });

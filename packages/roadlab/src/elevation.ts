@@ -281,12 +281,68 @@ export function padHeight(pad: Pad, p: Point): number {
 
 type Streets = Pick<Street, 'rows' | 'fromJunction' | 'toJunction'>[];
 
+// The last terrain seen. A city generator hands over a fresh copy of the same ground for every
+// layout: one equal to the last stands in for it, so lines worked out on it are found again.
+let lastTerrain: Terrain | undefined;
+const standIns = new WeakMap<Terrain, Terrain>();
+function sameTerrain(terrain: Terrain | undefined): Terrain | undefined {
+  const last = lastTerrain;
+  if (terrain === undefined || terrain === last) return terrain;
+  const known = standIns.get(terrain);
+  if (known !== undefined) return known;
+  if (
+    last?.x0 === terrain.x0 &&
+    last.y0 === terrain.y0 &&
+    last.spacing === terrain.spacing &&
+    last.cols === terrain.cols &&
+    last.rows === terrain.rows &&
+    last.heights.length === terrain.heights.length &&
+    last.heights.every((h, i) => Object.is(h, terrain.heights[i]))
+  ) {
+    standIns.set(terrain, last);
+    return last;
+  }
+  lastTerrain = terrain;
+  return terrain;
+}
+
+// Where a street's two ends meet a junction: the middle of the end, the edge across it, and the
+// ground there. Kept by the street's rows, which a memo keeps while the street is unchanged.
+interface Edge {
+  p: Point;
+  a: Point;
+  b: Point;
+  ground: number;
+}
+const edgeCache = new WeakMap<
+  readonly Station[],
+  { type: RoadType; terrain: Terrain; edges: [Edge, Edge] }
+>();
+function edgesOf(rows: readonly Station[], type: RoadType, terrain: Terrain): [Edge, Edge] {
+  const known = edgeCache.get(rows);
+  if (known?.type === type && known.terrain === terrain) return known.edges;
+  const half = types[type].half + verge(type);
+  const edge = ({ p, dir }: Station): Edge => {
+    const side = { x: -dir.y * half, y: dir.x * half };
+    return {
+      p,
+      a: { x: p.x - side.x, y: p.y - side.y },
+      b: { x: p.x + side.x, y: p.y + side.y },
+      ground: groundAt(terrain, p),
+    };
+  };
+  const edges: [Edge, Edge] = [edge(required(rows[0])), edge(required(rows.at(-1)))];
+  edgeCache.set(rows, { type, terrain, edges });
+  return edges;
+}
+
+export interface Planned {
+  lines: Profile[];
+  pads: Map<number, Pad>;
+}
+
 // Heights for every road and junction: the pads, then each road's line between their seams.
-function plan(
-  graph: Network,
-  samples: Station[][],
-  streets: Streets,
-): { lines: Profile[]; pads: Map<number, Pad> } {
+export function plan(graph: Network, samples: Station[][], streets: Streets): Planned {
   const lengths = samples.map((rows) => required(rows.at(-1)).s);
   // Where each road's line runs, and the ground it starts and ends on: the junction's edge
   // where it meets one, else the ground at its node.
@@ -301,26 +357,26 @@ function plan(
     nodeLevel(graph, road.b) - nodeHeight(graph, road.b),
   ]);
   const pads = new Map<number, Pad>();
-  const terrain = graph.terrain;
+  const terrain = sameTerrain(graph.terrain);
   // The seams of each junction on the ground, with the road end each one belongs to.
-  const seamsAt = new Map<number, { road: number; end: 0 | 1; seam: Seam; p: Point }[]>();
+  const seamsAt = new Map<
+    number,
+    { road: number; end: 0 | 1; seam: Seam; p: Point; ground: number }[]
+  >();
   if (terrain !== undefined) {
+    const edges = graph.roads.map((road, i) =>
+      edgesOf(required(streets[i]).rows, road.type, terrain),
+    );
     graph.roads.forEach((road, i) => {
       const street = required(streets[i]);
-      const half = types[road.type].half + verge(road.type);
+      const edge = required(edges[i]);
       for (const end of [0, 1] as const) {
         const node = end === 0 ? road.a : road.b;
         if (!(end === 0 ? street.fromJunction : street.toJunction)) continue;
         if (nodeHeight(graph, node) !== 0) continue;
-        const { p, dir } = required(end === 0 ? street.rows[0] : street.rows.at(-1));
-        const side = { x: -dir.y * half, y: dir.x * half };
-        const seam = {
-          a: { x: p.x - side.x, y: p.y - side.y },
-          b: { x: p.x + side.x, y: p.y + side.y },
-          h: 0,
-        };
+        const { p, a, b, ground } = edge[end];
         const list = seamsAt.get(node) ?? [];
-        list.push({ road: i, end, seam, p });
+        list.push({ road: i, end, seam: { a, b, h: 0 }, p, ground });
         seamsAt.set(node, list);
       }
     });
@@ -329,10 +385,10 @@ function plan(
       const level = nodeLevel(graph, node);
       // The plane through the node that best fits the ground where the streets meet it.
       let [sxx, sxy, syy, sxh, syh] = [0, 0, 0, 0, 0];
-      for (const { p } of seams) {
+      for (const { p, ground } of seams) {
         const dx = p.x - centre.x;
         const dy = p.y - centre.y;
-        const dh = groundAt(terrain, p) - level;
+        const dh = ground - level;
         sxx += dx * dx;
         sxy += dx * dy;
         syy += dy * dy;
@@ -365,13 +421,11 @@ function plan(
       const length = Math.max(1, to - from);
       const rise = Math.abs(heights[0] - heights[1]);
       const must = rise - maxGrade(road.type) * length;
-      const ground = [0, 1].map((end) => {
-        const row = required(streets[i]).rows;
-        return groundAt(terrain, required(end === 0 ? row[0] : row.at(-1)).p);
-      });
-      const climb = Math.abs(required(ground[0]) - required(ground[1])) / length;
+      const edge = required(edges[i]);
+      const climb = Math.abs(edge[0].ground - edge[1].ground) / length;
       const gentle = rise - Math.max(snapGrade(road.type), climb) * length;
       if (must <= 0 && gentle <= 0) return;
+      const ground = [edge[0].ground, edge[1].ground];
       const own = [0, 1].map((end) =>
         seamsAt.get(end === 0 ? road.a : road.b)?.find((s) => s.road === i && s.end === end),
       );
@@ -424,26 +478,32 @@ function profileLines(
   span: { from: number; to: number }[],
   ends: [number, number][],
 ): Profile[] {
-  const lengths = samples.map((rows) => required(rows.at(-1)).s);
-  const chord = graph.roads.map(
-    (road, i) =>
-      (nodeHeight(graph, road.b) - nodeHeight(graph, road.a)) / Math.max(1, required(lengths[i])),
-  );
-  const incident = graph.nodes.map((): number[] => []);
+  const chord = new Float64Array(graph.roads.length);
+  // How many roads meet at each node, and the first two.
+  const degree = new Int32Array(graph.nodes.length);
+  const firstTwo = new Int32Array(2 * graph.nodes.length);
+  const meet = (node: number, road: number): void => {
+    const k = degree[node] ?? 0;
+    if (k < 2) firstTwo[2 * node + k] = road;
+    degree[node] = k + 1;
+  };
   graph.roads.forEach((road, i) => {
-    incident[road.a]?.push(i);
-    if (road.b !== road.a) incident[road.b]?.push(i);
+    const length = required(samples[i]?.at(-1)).s;
+    chord[i] = (nodeHeight(graph, road.b) - nodeHeight(graph, road.a)) / Math.max(1, length);
+    meet(road.a, i);
+    if (road.b !== road.a) meet(road.b, i);
   });
   // The road's grade at one of its ends, measured from a to b.
   const endGrade = (road: number, node: number, junction: boolean): number => {
-    const roads = required(incident[node]);
-    const own = required(chord[road]);
-    if (roads.length === 1) return own;
-    if (junction || roads.length > 2) return 0;
-    const other = required(roads.find((i) => i !== road) ?? road);
+    const count = degree[node] ?? 0;
+    const own = chord[road] ?? 0;
+    if (count === 1) return own;
+    if (junction || count > 2) return 0;
+    const first = firstTwo[2 * node] ?? 0;
+    const other = first !== road ? first : (firstTwo[2 * node + 1] ?? 0);
     const arrives = required(graph.roads[road]).b === node;
     const leaves = required(graph.roads[other]).a === node;
-    const next = (arrives === leaves ? 1 : -1) * required(chord[other]);
+    const next = (arrives === leaves ? 1 : -1) * (chord[other] ?? 0);
     // Carry the grade through only where the climb carries on. At a crest or where a ramp meets a
     // level span the node is level, so a bridge deck between two ramps stays flat instead of
     // bulging over them. Capped as in monotone splines, so the line never overshoots its nodes.
@@ -454,49 +514,99 @@ function profileLines(
       Math.min((Math.abs(own) + Math.abs(next)) / 2, 3 * Math.min(Math.abs(own), Math.abs(next)))
     );
   };
+  // Set heights ride on the ground the road runs on.
+  const terrain = sameTerrain(graph.terrain);
   return graph.roads.map((road, i) => {
     const street = required(streets[i]);
     const { from, to } = required(span[i]);
-    const line = hermite(
-      nodeHeight(graph, road.a),
-      nodeHeight(graph, road.b),
-      endGrade(i, road.a, street.fromJunction),
-      endGrade(i, road.b, street.toJunction),
-      Math.max(1, to - from),
+    const rows = required(samples[i]);
+    const ha = nodeHeight(graph, road.a);
+    const hb = nodeHeight(graph, road.b);
+    const ga = endGrade(i, road.a, street.fromJunction);
+    const gb = endGrade(i, road.b, street.toJunction);
+    const [e0, e1] = required(ends[i]);
+    let known = lineCache.get(rows);
+    const hit = known?.find(
+      (k) =>
+        k.terrain === terrain &&
+        k.type === road.type &&
+        Object.is(k.from, from) &&
+        Object.is(k.to, to) &&
+        Object.is(k.ha, ha) &&
+        Object.is(k.hb, hb) &&
+        Object.is(k.ga, ga) &&
+        Object.is(k.gb, gb) &&
+        Object.is(k.e0, e0) &&
+        Object.is(k.e1, e1),
     );
-    // Set heights ride on the ground the road runs on.
-    const terrain = graph.terrain;
-    const ground =
-      terrain === undefined
-        ? undefined
-        : groundLine(
-            terrain,
-            required(samples[i]),
-            from,
-            Math.max(from + 1, to),
-            required(ends[i]),
-            road.type,
-          );
-    if (ground === undefined) {
-      return {
-        ...line,
-        start: from,
-        at: (s) => line.at(s - from),
-        grade: (s) => line.grade(s - from),
-        bend: (s) => line.bend(s - from),
-      };
+    if (hit !== undefined) return hit.line;
+    const made = roadLine(terrain, rows, from, to, [e0, e1], road.type, [ha, hb, ga, gb]);
+    if (known === undefined) {
+      known = [];
+      lineCache.set(rows, known);
     }
+    if (known.length >= 4) known.shift();
+    known.push({ terrain, type: road.type, from, to, ha, hb, ga, gb, e0, e1, line: made });
+    return made;
+  });
+}
+
+// A road's height line: the hermite through its set heights, on the ground it runs on.
+function roadLine(
+  terrain: Terrain | undefined,
+  rows: Station[],
+  from: number,
+  to: number,
+  ends: readonly [number, number],
+  type: RoadType,
+  [ha, hb, ga, gb]: readonly [number, number, number, number],
+): Profile {
+  const line = hermite(ha, hb, ga, gb, Math.max(1, to - from));
+  const ground =
+    terrain === undefined
+      ? undefined
+      : groundLine(terrain, rows, from, Math.max(from + 1, to), ends, type);
+  if (ground === undefined) {
     return {
       ...line,
       start: from,
-      flat: line.flat && ground.flat,
-      strained: ground.strained,
-      at: (s) => line.at(s - from) + ground.at(s),
-      grade: (s) => line.grade(s - from) + ground.grade(s),
+      at: (s) => line.at(s - from),
+      grade: (s) => line.grade(s - from),
       bend: (s) => line.bend(s - from),
     };
-  });
+  }
+  return {
+    ...line,
+    start: from,
+    flat: line.flat && ground.flat,
+    strained: ground.strained,
+    at: (s) => line.at(s - from) + ground.at(s),
+    grade: (s) => line.grade(s - from) + ground.grade(s),
+    bend: (s) => line.bend(s - from),
+  };
 }
+
+// Lines already worked out, by the samples they run along: a road whose ends, heights and
+// neighbours' grades are unchanged keeps its line, and what was found about it.
+const lineCache = new WeakMap<
+  Station[],
+  {
+    terrain: Terrain | undefined;
+    type: RoadType;
+    from: number;
+    to: number;
+    ha: number;
+    hb: number;
+    ga: number;
+    gb: number;
+    e0: number;
+    e1: number;
+    line: Profile;
+  }[]
+>();
+
+// The steepest grade and sharpest change of grade along each line, as checkGrades samples them.
+const steepness = new WeakMap<Profile, [number, number]>();
 
 export function checkGrades(
   graph: Network,
@@ -505,17 +615,24 @@ export function checkGrades(
   fail: (message: string, where: { roads: number[] }) => void = (message) => {
     throw new Error(message);
   },
+  lines: Profile[] = profiles(graph, samples, streets),
 ): void {
-  for (const [i, profile] of profiles(graph, samples, streets).entries()) {
+  for (const [i, profile] of lines.entries()) {
     if (profile.flat) continue;
     const type = required(graph.roads[i]).type;
-    let steepest = 0;
-    let sharpest = 0;
-    for (let k = 0; k <= 32; k++) {
-      const s = profile.start + (profile.length * k) / 32;
-      steepest = Math.max(steepest, Math.abs(profile.grade(s)));
-      sharpest = Math.max(sharpest, Math.abs(profile.bend(s)));
+    let found = steepness.get(profile);
+    if (found === undefined) {
+      let steepest = 0;
+      let sharpest = 0;
+      for (let k = 0; k <= 32; k++) {
+        const s = profile.start + (profile.length * k) / 32;
+        steepest = Math.max(steepest, Math.abs(profile.grade(s)));
+        sharpest = Math.max(sharpest, Math.abs(profile.bend(s)));
+      }
+      found = [steepest, sharpest];
+      steepness.set(profile, found);
     }
+    const [steepest, sharpest] = found;
     if (type === 'rail' && sharpest * railRadius > 1 + 1e-6) {
       fail(
         `Too sharp a change of grade: railways need vertical curves of ${String(railRadius)} m. Lengthen the segment or change the height less.`,
@@ -583,10 +700,27 @@ interface Surfaces {
 }
 const surfaceCache = new WeakMap<Surfaced, Surfaces>();
 
-export function surfaces(graph: Network, layout: Surfaced): Surfaces {
+// Surfaces already made, by their pavement, with what they were made from: a layout that keeps a
+// pavement (see LayoutMemo) and its heights keeps its surface.
+const madeSurfaces = new WeakMap<Point[], { from: unknown[]; surface: Surface }>();
+function surfaceOf(pavement: Point[], from: unknown[], make: () => Surface): Surface {
+  const known = madeSurfaces.get(pavement);
+  if (
+    known?.from.length === from.length &&
+    known.from.every((value, i) => Object.is(value, from[i]))
+  ) {
+    return known.surface;
+  }
+  const surface = make();
+  madeSurfaces.set(pavement, { from, surface });
+  return surface;
+}
+
+// `planned`, when given, is plan() of the same layout, already worked out.
+export function surfaces(graph: Network, layout: Surfaced, planned?: Planned): Surfaces {
   const cached = surfaceCache.get(layout);
   if (cached !== undefined) return cached;
-  const { lines, pads } = plan(graph, layout.samples, layout.streets);
+  const { lines, pads } = planned ?? plan(graph, layout.samples, layout.streets);
   const half = (road: number): number => {
     const type = required(graph.roads[road]).type;
     return types[type].half + verge(type);
@@ -594,47 +728,59 @@ export function surfaces(graph: Network, layout: Surfaced): Surfaces {
   const list: Surface[] = [
     ...layout.streets.map((street, road): Surface => {
       const line = required(lines[road]);
-      return {
-        key: roadKey(road),
+      const key = roadKey(road);
+      const limit = half(road);
+      return surfaceOf(street.pavement, [key, street.rows, limit, line], () => ({
+        key,
         pavement: street.pavement,
         rows: street.rows,
-        limit: half(road),
+        limit,
         height: line.at,
         flat: line.flat,
-      };
+      }));
     }),
     ...[...layout.bends, ...layout.transitions].map((link): Surface => {
       const [a, b] = link.ends;
       const la = required(lines[a.road]);
       const lb = required(lines[b.road]);
-      // Walking the link from a to b runs toward a's node, then away from it along b.
-      const curve = hermite(
-        la.at(a.s),
-        lb.at(b.s),
-        (a.start ? -1 : 1) * la.grade(a.s),
-        (b.start ? 1 : -1) * lb.grade(b.s),
-        Math.max(1, required(link.rows.at(-1)).s),
-      );
-      return {
-        key: nodeKey(link.node),
-        pavement: link.pavement,
-        rows: link.rows,
-        limit: Math.max(half(a.road), half(b.road)),
-        height: curve.at,
-        flat: curve.flat,
-      };
+      const key = nodeKey(link.node);
+      const from = [key, link.rows, la, lb, a.s, b.s, a.start, b.start, half(a.road), half(b.road)];
+      return surfaceOf(link.pavement, from, () => {
+        // Walking the link from a to b runs toward a's node, then away from it along b.
+        const curve = hermite(
+          la.at(a.s),
+          lb.at(b.s),
+          (a.start ? -1 : 1) * la.grade(a.s),
+          (b.start ? 1 : -1) * lb.grade(b.s),
+          Math.max(1, required(link.rows.at(-1)).s),
+        );
+        return {
+          key,
+          pavement: link.pavement,
+          rows: link.rows,
+          limit: Math.max(half(a.road), half(b.road)),
+          height: curve.at,
+          flat: curve.flat,
+        };
+      });
     }),
     ...layout.junctions.map(({ pavement, node }): Surface => {
       const pad = pads.get(node);
       const level = nodeLevel(graph, node);
-      return {
-        key: nodeKey(node),
+      const key = nodeKey(node);
+      const from: unknown[] = [key, level];
+      if (pad !== undefined) {
+        from.push(pad.centre.x, pad.centre.y, pad.level, pad.gx, pad.gy, pad.flat);
+        for (const seam of pad.seams) from.push(seam.a.x, seam.a.y, seam.b.x, seam.b.y, seam.h);
+      }
+      return surfaceOf(pavement, from, () => ({
+        key,
         pavement,
         limit: 0,
         height: () => level,
         ...(pad !== undefined && !pad.flat && { level: (p: Point) => padHeight(pad, p) }),
         flat: pad?.flat ?? true,
-      };
+      }));
     }),
   ];
   const result = { lines, list, pads };

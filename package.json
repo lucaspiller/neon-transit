@@ -21,6 +21,7 @@
     "sim": "node packages/cli/src/sim.ts",
     "bench": "node packages/cli/src/bench.ts",
     "probe": "node packages/cli/src/probe.ts",
+    "bench:roads": "node packages/cli/src/road-bench.ts",
     "new-save": "node packages/cli/src/new-save.ts",
     "citycheck": "node packages/cli/src/citycheck.ts",
     "fixtures": "node packages/cli/src/fixtures.ts",

@@ -235,6 +235,7 @@ __metadata:
   dependencies:
     "@neon-transit/citygen": "workspace:*"
     "@neon-transit/core": "workspace:*"
+    "@neon-transit/roadlab": "workspace:*"
     "@neon-transit/sim": "workspace:*"
     "@types/node": "npm:^26.0.0"
     typescript7: "npm:typescript@7.1.2"

@@ -1,5 +1,6 @@
 export * from './choice.ts';
 export * from './citizens.ts';
+export * from './citizen-detail.ts';
 export * from './bus-network.ts';
 export * from './commands.ts';
 export * from './depots.ts';

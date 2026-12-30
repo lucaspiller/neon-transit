@@ -193,16 +193,7 @@ export class Planner {
   }
 
   private shiftWindows(c: number): { start: Window; end: Window } {
-    switch (this.citizens.job[c] ?? Job.none) {
-      case Job.industry:
-        return this.citizens.shift[c] === 0
-          ? { start: RHYTHM.earlyShiftIn, end: RHYTHM.earlyShiftOut }
-          : { start: RHYTHM.lateShiftIn, end: RHYTHM.lateShiftOut };
-      case Job.school:
-        return { start: RHYTHM.schoolIn, end: RHYTHM.schoolOut };
-      default:
-        return { start: RHYTHM.officeIn, end: RHYTHM.officeOut };
-    }
+    return shiftWindows(this.citizens.job[c] ?? Job.none, this.citizens.shift[c] ?? 0);
   }
 
   /** Daily goods: one of the few shops nearest where they are. */
@@ -238,6 +229,20 @@ export class Planner {
     }
     const zone = searchCumulative(cumulative, nextFloat(this.rng));
     return zone < 0 ? -1 : pickLot(use, zone, nextFloat(this.rng));
+  }
+}
+
+/** When a job's day starts and ends: the windows people arrive in and leave in, game hours. */
+export function shiftWindows(job: number, shift: number): { start: Window; end: Window } {
+  switch (job) {
+    case Job.industry:
+      return shift === 0
+        ? { start: RHYTHM.earlyShiftIn, end: RHYTHM.earlyShiftOut }
+        : { start: RHYTHM.lateShiftIn, end: RHYTHM.lateShiftOut };
+    case Job.school:
+      return { start: RHYTHM.schoolIn, end: RHYTHM.schoolOut };
+    default:
+      return { start: RHYTHM.officeIn, end: RHYTHM.officeOut };
   }
 }
 

@@ -1,4 +1,4 @@
-import { describePinned } from './pinned-cities.ts';
+import { describePinned, GENERATED_PINNED } from './pinned-cities.ts';
 
-// Seed 48 is the slowest; the rest are in generate-more.test.ts.
-describePinned([48, 7]);
+// Two seeds in turn, so state leaking from one into the next shows up; seed 48 is the slowest.
+describePinned(GENERATED_PINNED.first);

@@ -4,7 +4,6 @@ import type { City } from '@neon-transit/core';
 import {
   cityRoads,
   fromRoadLab,
-  heightAt,
   polygonCount,
   STREET_WIDTH,
   StreetFlag,
@@ -13,6 +12,7 @@ import {
 import type { StreetKind } from '@neon-transit/core';
 import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import type { FittedLot } from './fit.ts';
+import { drawnGround } from './terrain.ts';
 import { lotRing } from './fit.ts';
 
 /**
@@ -128,6 +128,8 @@ export function fitFrontage(city: City, fit: FittedLot, floor: number): FittedFr
   let at = { x: 0, y: 0 };
   let along = { x: 1, y: 0 };
   let station = rows[0]?.p ?? { x: 0, y: 0 };
+  // Whether the door is past either end of the street, where the way square to it misses.
+  let past = false;
   for (let i = 1; i < rows.length; i++) {
     const p = rows[i - 1]?.p ?? { x: 0, y: 0 };
     const q = rows[i]?.p ?? p;
@@ -145,26 +147,27 @@ export function fitFrontage(city: City, fit: FittedLot, floor: number): FittedFr
       at = fromRoadLab(station);
       const l = Math.sqrt(span) || 1;
       along = { x: sx / l, y: -sy / l };
+      past = (i === 1 && t <= 0) || (i === rows.length - 1 && t >= 1);
     }
   }
   const field = roadField(network, layout, e);
   const road = field.at(station);
-  if (road - field.ground(station) > DECK_HEIGHT) {
+  if (past || road - field.ground(station) > DECK_HEIGHT) {
     return undefined;
   }
   // The back of the pavement on the door's side.
   const lx = -along.y;
   const ly = along.x;
-  const side = (dx - at.x) * lx + (dy - at.y) * ly >= 0 ? 1 : -1;
+  const offset = (dx - at.x) * lx + (dy - at.y) * ly;
+  const side = offset >= 0 ? 1 : -1;
   const out = STREET_WIDTH[(city.edges.kind[e] ?? 0) as StreetKind] / 2 - TUCK;
-  const ex = at.x + lx * side * out;
-  const ey = at.y + ly * side * out;
-  const length = Math.hypot(ex - dx, ey - dy);
+  // Square to the street, so the pavement's back runs straight across the frame.
+  const length = Math.abs(offset) - out;
   if (length < SHORTEST || length > LONGEST) {
     return undefined;
   }
-  const ux = (ex - dx) / length;
-  const uy = (ey - dy) / length;
+  const ux = -lx * side;
+  const uy = -ly * side;
   if (ux * nx + uy * ny < MOST_SKEW) {
     return undefined;
   }
@@ -180,7 +183,8 @@ export function fitFrontage(city: City, fit: FittedLot, floor: number): FittedFr
       return undefined;
     }
   }
-  // The frame's +x is (uy, -ux).
+  // The frame's +x is (uy, -ux). Heights of the ground as drawn, banked up to the street.
+  const drawn = drawnGround(city);
   const ground: number[] = [];
   const cross: number[] = [];
   const width = Math.max(1, room[0] + room[1]);
@@ -188,9 +192,9 @@ export function fitFrontage(city: City, fit: FittedLot, floor: number): FittedFr
     const s = Math.min(y, length);
     const cx = dx + ux * s;
     const cy = dy + uy * s;
-    ground.push(heightAt(city, cx, cy) - floor);
-    const high = heightAt(city, cx + uy * room[1], cy - ux * room[1]);
-    const low = heightAt(city, cx - uy * room[0], cy + ux * room[0]);
+    ground.push(drawn(cx, cy) - floor);
+    const high = drawn(cx + uy * room[1], cy - ux * room[1]);
+    const low = drawn(cx - uy * room[0], cy + ux * room[0]);
     cross.push((high - low) / width);
     if (s >= length) {
       break;

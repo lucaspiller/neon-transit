@@ -1,9 +1,10 @@
 import type { City } from '@neon-transit/core';
-import type { BuildingStats, BuildingTile, TileDone } from './buildings.ts';
+import type { BuildingStats, BuildingTile, TileDone, TileJobs } from './buildings.ts';
 import { tileJobs, tileStats } from './buildings.ts';
-import type { RoadBlock } from './roads.ts';
+import type { RoadBlock, RoadBlockJobs } from './roads.ts';
 import { ROAD_DETAIL, roadBlockJobs } from './roads.ts';
-import type { TerrainChunk } from './terrain.ts';
+import type { TerrainChunk, TerrainJobs } from './terrain.ts';
+import type { LodDone, LodJob } from './lod.ts';
 import { TERRAIN_STEPS, terrainJobs } from './terrain.ts';
 
 /**
@@ -37,15 +38,46 @@ export type PartDone =
   | { readonly kind: 'tile'; readonly done: TileDone }
   | { readonly kind: 'roads'; readonly block: RoadBlock | undefined };
 
-export function partJobs(city: City): PartJobs & { readonly buildings: number } {
+/**
+ * Each layer's jobs for one city, every level: what a scene worker builds
+ * from, both the parts and the finer levels after them.
+ */
+export interface LayerJobs {
+  readonly terrain: TerrainJobs;
+  readonly tiles: TileJobs;
+  /** Road blocks at a level of ROAD_DETAIL, set up when first asked for. */
+  roads(level: number): RoadBlockJobs;
+}
+
+export function layerJobs(city: City): LayerJobs {
   const terrain = terrainJobs(city);
   const tiles = tileJobs(city);
+  const roads = new Map<number, RoadBlockJobs>();
+  return {
+    terrain,
+    tiles,
+    roads(level) {
+      let jobs = roads.get(level);
+      if (jobs === undefined) {
+        const detail = ROAD_DETAIL[level];
+        if (detail === undefined) {
+          throw new Error(`No road detail level ${String(level)}`);
+        }
+        jobs = roadBlockJobs(city, detail);
+        roads.set(level, jobs);
+      }
+      return jobs;
+    },
+  };
+}
+
+export function partJobs(
+  city: City,
+  layers = layerJobs(city),
+): PartJobs & { readonly buildings: number } {
+  const { terrain, tiles } = layers;
   // Only the coarsest levels: the finer ones are built near the camera (LodWorkers).
-  const coarsest = ROAD_DETAIL[ROAD_DETAIL.length - 1];
-  if (coarsest === undefined) {
-    throw new Error('No road detail levels');
-  }
-  const roads = roadBlockJobs(city, coarsest);
+  const roads = layers.roads(ROAD_DETAIL.length - 1);
   const before = terrain.count + tiles.count;
   const build = (job: number): PartDone => {
     if (job < terrain.count) {
@@ -98,13 +130,36 @@ export function buildParts(city: City): SceneParts {
   return assemble(jobs.buildings, done);
 }
 
-/** What the page tells a worker: the city once, then a job number at a time. */
-export type ToPartWorker = { readonly city: City } | { readonly job: number };
+/** What the page tells a scene worker: the city once, then a part or a finer level at a time. */
+export type ToSceneWorker =
+  { readonly city: City } | { readonly part: number } | { readonly lod: LodJob };
 
-/** A finished job, from a worker. */
-export interface FromPartWorker {
-  readonly job: number;
-  readonly part: PartDone;
+/** A finished job, from a scene worker. */
+export type FromSceneWorker =
+  { readonly part: number; readonly done: PartDone } | { readonly lod: LodDone };
+
+/** Worker threads started before the city came, waiting for it. */
+const waiting: Worker[] = [];
+
+/**
+ * Starts the scene's worker threads before there is a city to give them, so
+ * they have loaded their code by the time it comes. A thread starts only
+ * once the page's own thread is free for a moment, so starting them early
+ * also keeps them from waiting behind whatever the page does with the city.
+ */
+export function startSceneWorkers(threads = defaultThreads()): void {
+  if (typeof Worker === 'undefined') {
+    return;
+  }
+  while (waiting.length < threads) {
+    waiting.push(newSceneWorker());
+  }
+}
+
+/** The parts, and the threads that built them: they have the city, for its finer levels. */
+export interface BuiltParts {
+  readonly parts: SceneParts;
+  readonly workers: readonly Worker[];
 }
 
 /**
@@ -115,14 +170,17 @@ export interface FromPartWorker {
 export async function buildPartsInWorkers(
   city: City,
   threads = defaultThreads(),
-): Promise<SceneParts> {
+): Promise<BuiltParts> {
   if (typeof Worker === 'undefined' || threads < 1) {
-    return buildParts(city);
+    return { parts: buildParts(city), workers: [] };
   }
-  // The workers first: they load and set up while the page counts the jobs.
-  const workers = Array.from({ length: threads }, newWorker);
+  // The workers first: they set up while the page counts the jobs.
+  const workers = waiting.splice(0, threads);
+  while (workers.length < threads) {
+    workers.push(newSceneWorker());
+  }
   for (const worker of workers) {
-    worker.postMessage({ city } satisfies ToPartWorker);
+    worker.postMessage({ city } satisfies ToSceneWorker);
   }
   const jobs = partJobs(city);
   const done: PartDone[] = [];
@@ -131,17 +189,20 @@ export async function buildPartsInWorkers(
       let next = 0;
       let finished = 0;
       const give = (worker: Worker): void => {
-        const job = jobs.order[next++];
-        if (job !== undefined) {
-          worker.postMessage({ job } satisfies ToPartWorker);
+        const part = jobs.order[next++];
+        if (part !== undefined) {
+          worker.postMessage({ part } satisfies ToSceneWorker);
         }
       };
       for (const worker of workers) {
         worker.onerror = (event) => {
           reject(new Error(`Scene worker failed: ${event.message}`));
         };
-        worker.onmessage = ({ data }: MessageEvent<FromPartWorker>) => {
-          done[data.job] = data.part;
+        worker.onmessage = ({ data }: MessageEvent<FromSceneWorker>) => {
+          if (!('part' in data)) {
+            return;
+          }
+          done[data.part] = data.done;
           finished++;
           if (finished === jobs.count) {
             resolve();
@@ -153,16 +214,22 @@ export async function buildPartsInWorkers(
         give(worker);
       }
     });
-  } finally {
+  } catch (error) {
     for (const worker of workers) {
       worker.terminate();
     }
+    throw error;
   }
-  return assemble(jobs.buildings, done);
+  for (const worker of workers) {
+    worker.onmessage = null;
+    worker.onerror = null;
+  }
+  return { parts: assemble(jobs.buildings, done), workers };
 }
 
-const newWorker = (): Worker =>
-  new Worker(new URL('./parts.worker.ts', import.meta.url), { type: 'module' });
+/** A scene worker thread: give it the city first (ToSceneWorker). */
+export const newSceneWorker = (): Worker =>
+  new Worker(new URL('./scene.worker.ts', import.meta.url), { type: 'module' });
 
 function defaultThreads(): number {
   const cores = typeof navigator === 'undefined' ? 4 : navigator.hardwareConcurrency;

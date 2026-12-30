@@ -116,7 +116,7 @@ export async function createCityScene(
 ): Promise<CityScene> {
   const started = performance.now();
   // The ground, buildings and roads take longest: other threads build them.
-  const parts = await buildPartsInWorkers(city);
+  const { parts, workers: built } = await buildPartsInWorkers(city);
   // Filled in once the lamps and buildings are placed; materials read it from the start.
   const lightTexture = new DataTexture(null, 1, 1, RGBAFormat, HalfFloatType);
   lightTexture.magFilter = LinearFilter;
@@ -138,7 +138,8 @@ export async function createCityScene(
 
   // Ground and water.
   // Each layer's finer levels, built on demand near the camera.
-  const workers = new LodWorkers(city);
+  // The threads that built the parts build the finer levels too.
+  const workers = new LodWorkers(city, built);
   owned.push(workers);
   const terrain = new TerrainLayer(parts.terrain, lit, workers);
   root.add(terrain.root);

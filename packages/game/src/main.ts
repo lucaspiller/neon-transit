@@ -9,7 +9,7 @@ import {
 } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
 import type { AgentStats, CityOverlayName, StopGhost, TransitDraft } from '@neon-transit/render-3d';
-import { CITY_OVERLAYS, fitShed } from '@neon-transit/render-3d';
+import { CITY_OVERLAYS, fitShed, startSceneWorkers } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
@@ -1514,8 +1514,9 @@ async function start(): Promise<void> {
   setOverlay(options.overlay);
   focus = options.focus;
   if (options.mode === 'city') {
-    // The renderer starts while the worker makes the city.
+    // The renderer and the scene's threads start while the worker makes the city.
     cityView().catch(() => undefined);
+    startSceneWorkers();
   }
   let saveTick: number;
   if ('seed' in options.source) {

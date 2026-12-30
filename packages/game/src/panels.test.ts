@@ -185,6 +185,10 @@ describe('panels', () => {
     ]);
     expect(model?.status).toBe('12 / 60 on board');
     expect(list(model?.body ?? []).map((r) => r.title)).toEqual(['To Stop 1', 'To Stop 3']);
+    // Each opens the rider's person panel.
+    expect(
+      list(model?.body ?? []).map((r) => `${r.open?.act ?? ''}${String(r.open?.arg)}`),
+    ).toEqual(['openPerson4', 'openPerson9']);
     expect(busPanel(ctx(), 99, 'info', false, [])).toBeUndefined();
   });
 

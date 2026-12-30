@@ -109,8 +109,8 @@ export type Block =
 export interface PanelModel {
   /** Which thing it shows, e.g. "line:2": a new key resets the panel (tab, popover). */
   readonly key: string;
-  /** Prefix for element ids: line, depot or bus. */
-  readonly kind: 'line' | 'depot' | 'bus';
+  /** Prefix for element ids: line, depot, bus or person. */
+  readonly kind: 'line' | 'depot' | 'bus' | 'person';
   readonly title: string;
   readonly swatch?: string | undefined;
   readonly status: string;
@@ -807,6 +807,7 @@ export function busPanel(
         rows: [...riders]
           .sort((a, b) => a.boardedTick - b.boardedTick)
           .map((r) => ({
+            open: { act: 'openPerson', arg: r.citizen, tip: 'Open their panel' },
             title: `To ${stopName(r.alight)}`,
             figures: [
               {

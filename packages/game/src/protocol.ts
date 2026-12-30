@@ -1,5 +1,5 @@
 import type { City } from '@neon-transit/core';
-import type { Command, SimOutput } from '@neon-transit/sim';
+import type { CitizenDetail, Command, SimOutput } from '@neon-transit/sim';
 
 /**
  * Messages between the page and the simulation worker. Calls carry an id and
@@ -26,6 +26,8 @@ export interface Calls {
     args: { bus: number };
     result: { citizen: number; alight: number; boardedTick: number }[];
   };
+  /** A citizen, for their panel; null for no such citizen. */
+  citizen: { args: { citizen: number }; result: CitizenDetail | null };
 }
 
 export type CallName = keyof Calls;

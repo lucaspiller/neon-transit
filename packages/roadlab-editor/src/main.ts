@@ -48,10 +48,9 @@ import {
   step as heightStep,
 } from '@neon-transit/roadlab/elevation.ts';
 import { railDirections } from '@neon-transit/roadlab/rail.ts';
-import { RoadMeshes } from '@neon-transit/roadlab/roads3d.ts';
 import { GroundMesh } from '@neon-transit/roadlab/terrain3d.ts';
-import { Scene3D } from './scene3d.ts';
-import { boxOf, changedAreas, ChunkedRoads, meets, roadCoats } from './chunks.ts';
+import { Ghost, Scene3D } from './scene3d.ts';
+import { boxOf, changedAreas, ChunkedRoads, meets, surfacesOf } from './chunks.ts';
 import type { Box } from './chunks.ts';
 import { cityRequest, loadCity } from './city.ts';
 import { groundAt, hills } from '@neon-transit/roadlab/terrain.ts';
@@ -72,16 +71,13 @@ const scene = new Scene3D(map);
 // Roads are meshes from the geometry, built chunk by chunk; the editing overlays are drawn on top.
 const base = new ChunkedRoads();
 scene.scene.add(base.group);
-// During a node drag, the surfaces the node reshapes; the base shows the rest.
-const roads = new RoadMeshes();
-scene.scene.add(roads.group);
+// During a node drag, the surfaces the node reshapes as the drag would leave them, drawn flat
+// over the roads as they were: the real meshes are built when the node is let go.
+const ghost = new Ghost(scene);
 const earth = new GroundMesh();
 scene.scene.add(earth.group);
 const ink = scene.layer(10);
 const topology = scene.layer(1_000_000);
-// During a node drag, the graph marks the drag doesn't move, drawn once; `topology` has the rest.
-const still = scene.layer(999_000);
-let stillFor: { move: Move; zoom: number; layer: Layer; mode: Mode } | undefined;
 const overlay = scene.layer(2_000_000);
 // The rule breaks the network already has, outlined above the roads.
 const alerts = scene.layer(1_500_000);
@@ -177,15 +173,7 @@ function problemBox(g: Network, problem: Problem): Box {
  */
 function checked(next: Network): { layout: Layout; problems: Problem[] } {
   const built = tolerant(next);
-  const known = problems.map((problem) => ({
-    message: problem.message,
-    box: problemBox(graph, problem),
-  }));
-  const added = built.problems.find((problem) => {
-    const box = problemBox(next, problem);
-    const near = { minX: box.minX - 2, maxX: box.maxX + 2, minY: box.minY - 2, maxY: box.maxY + 2 };
-    return !known.some((old) => old.message === problem.message && meets(old.box, near));
-  });
+  const added = addedProblem(next, built.problems);
   if (added !== undefined) {
     throw added.clearance === true
       ? new RoadClearanceError(added.message)
@@ -193,47 +181,34 @@ function checked(next: Network): { layout: Layout; problems: Problem[] } {
   }
   return built;
 }
+// The first of an edited network's problems the network didn't already have.
+function addedProblem(next: Network, found: readonly Problem[]): Problem | undefined {
+  const known = problems.map((problem) => ({
+    message: problem.message,
+    box: problemBox(graph, problem),
+  }));
+  return found.find((problem) => {
+    const box = problemBox(next, problem);
+    const near = { minX: box.minX - 2, maxX: box.maxX + 2, minY: box.minY - 2, maxY: box.maxY + 2 };
+    return !known.some((old) => old.message === problem.message && meets(old.box, near));
+  });
+}
 const build = (next: Network): Layout => checked(next).layout;
 
 function paintGraph(): void {
   if (layer === 'lanes' || layer === 'tracks') {
     // Junctions sit in the lowest layer; the default field would lift them onto a bridge above.
-    const visible = moving?.draft ?? { graph, layout: result };
-    const lift = elevation(visible.graph, visible.layout, visible.layout.layers.size > 0 ? 0 : -1);
+    const lift = elevation(graph, result, result.layers.size > 0 ? 0 : -1);
     topology.height = lift.raised ? lift.at : undefined;
     topology.marks = lanePlan === undefined ? [] : drawLaneLinks(lanePlan, zoom, selectedLane);
     return;
   }
-  const draft = moving?.draft;
-  const around = draft === undefined ? undefined : moving?.around;
-  const same =
-    stillFor !== undefined &&
-    stillFor.move === moving &&
-    stillFor.zoom === zoom &&
-    stillFor.layer === layer &&
-    stillFor.mode === mode;
-  if (moving === undefined || around === undefined) {
-    if (stillFor !== undefined) still.marks = [];
-    stillFor = undefined;
-  } else if (!same) {
-    still.height = topology.height;
-    const keep = (key: string): boolean => !around.has(key);
-    still.marks = drawGraph(graph, result, layer, zoom, mode === 'move', moving.id, keep);
-    stillFor = { move: moving, zoom, layer, mode };
-  }
-  topology.marks = drawGraph(
-    draft?.graph ?? graph,
-    draft?.layout ?? result,
-    layer,
-    zoom,
-    mode === 'move',
-    moving?.id,
-    around === undefined ? undefined : (key) => around.has(key),
-  );
+  // A node drag leaves the marks as they were; its ghost shows where the node goes.
+  topology.marks = drawGraph(graph, result, layer, zoom, mode === 'move', moving?.id);
 }
 
-// What the drag meshes and the ground were last built for.
-let built: { graph: Network; layout: Layout; around: Set<string> | undefined } | undefined;
+// What the ground was last built for.
+let built: Layout | undefined;
 // The road chunks the ground was last earthworked to, by signature (see ChunkedRoads.areas).
 let groundAreas: ReadonlyMap<string, Box> | undefined;
 
@@ -255,57 +230,43 @@ function movedSurfaces(g: Network, id: number): Set<string> {
   }
   return keys;
 }
-// The roads and ground; the graph and problem marks on them are left to the caller.
+// The roads and ground; the graph and problem marks on them are left to the caller. A node drag
+// leaves them as they are and draws its ghost over them.
 function paintRoads(): void {
-  const draft = moving?.draft;
-  const visibleGraph = draft?.graph ?? graph;
-  const visible = draft?.layout ?? result;
   lanePlan =
     layer === 'lanes'
-      ? laneLinks(visibleGraph, visible)
+      ? laneLinks(graph, result)
       : layer === 'tracks'
-        ? trackLinks(visibleGraph, visible)
+        ? trackLinks(graph, result)
         : undefined;
-  const lift = elevation(visibleGraph, visible);
+  const lift = elevation(graph, result);
   // The road meshes take a while to build on a big network: switching tools or road types, which
   // changes no road, keeps the ones there are, and an edit rebuilds only the chunks it changed.
-  const hidden = layer === 'graph';
-  base.group.visible = roads.group.visible = !hidden;
-  const around = draft === undefined ? undefined : moving?.around;
-  if (around === undefined) {
-    base.build(graph, result);
-  } else {
-    base.build(graph, result, (key) => !around.has(key), around);
-  }
-  if (built?.graph !== visibleGraph || built.layout !== visible || built.around !== around) {
-    built = { graph: visibleGraph, layout: visible, around };
-    // The ground is earthworked to the roads: slow on a big map, so not on every drag frame.
-    if (around === undefined) {
-      // Only round the road chunks that changed since it was last built.
-      const was = visible === result ? groundAreas : undefined;
-      earth.build(
-        visibleGraph.terrain,
-        levels(visible).map((level) =>
-          elevation(visibleGraph, visible, visible.layers.size > 0 ? level : -1),
-        ),
-        [...visible.streets, ...visible.junctions, ...visible.bends, ...visible.transitions].map(
-          ({ pavement }) => pavement,
-        ),
-        was === undefined ? undefined : changedAreas(was, base.areas),
-      );
-      groundAreas = visible === result ? base.areas : undefined;
-      scene.grid = visibleGraph.terrain === undefined;
-    }
-    roads.build(around === undefined ? [] : roadCoats(visibleGraph, visible, around));
+  base.group.visible = layer !== 'graph';
+  base.build(graph, result);
+  if (built !== result) {
+    built = result;
+    // The ground is earthworked to the roads: slow on a big map, so only round the road chunks
+    // that changed since it was last built.
+    earth.build(
+      graph.terrain,
+      levels(result).map((level) => elevation(graph, result, result.layers.size > 0 ? level : -1)),
+      [...result.streets, ...result.junctions, ...result.bends, ...result.transitions].map(
+        ({ pavement }) => pavement,
+      ),
+      groundAreas === undefined ? undefined : changedAreas(groundAreas, base.areas),
+    );
+    groundAreas = base.areas;
+    scene.grid = graph.terrain === undefined;
   }
   ink.height = topology.height = overlay.height = alerts.height = lift.raised ? lift.at : undefined;
-  ink.marks = layer === 'graph' ? drawTrams(visibleGraph, visible) : [];
+  ink.marks = layer === 'graph' ? drawTrams(graph, result) : [];
   listProblems();
   counts.textContent = [
     count(graph.roads.length, 'segment'),
     count(graph.nodes.length, 'node'),
-    count(visible.junctions.length, 'junction'),
-    ...(visible.crossings.length > 0 ? [count(visible.crossings.length, 'level crossing')] : []),
+    count(result.junctions.length, 'junction'),
+    ...(result.crossings.length > 0 ? [count(result.crossings.length, 'level crossing')] : []),
     ...(problems.length > 0 ? [count(problems.length, 'rule break')] : []),
     ...(graph.tramLanes.length > 0
       ? [count(graph.tramLanes.length, 'tram lane'), count(graph.tramLinks.length, 'track link')]
@@ -406,7 +367,7 @@ function focusProblem(i: number): void {
 }
 
 function refresh(): void {
-  roads.fade = base.fade = isInspector() ? 0.24 : 0;
+  base.fade = isInspector() ? 0.24 : 0;
   paintRoads();
   map.classList.toggle('moving', mode === 'move' && !isInspector());
   map.classList.toggle('lane-view', isInspector());
@@ -1015,6 +976,7 @@ function cancel(): void {
   if (moving !== undefined) {
     moving = undefined;
     map.classList.remove('moving-node');
+    ghost.hide();
     paintRoads();
     paintGraph();
     paintProblems();
@@ -1184,15 +1146,31 @@ function flushMove(move: Move): void {
   delete move.pending;
   const position = add(toWorld(p, nodeLevel(graph, move.id)), move.anchor);
   try {
+    // Laid out every frame, to tell whether the node may go there, but drawn as a ghost: the
+    // real meshes wait for the node to be let go.
     const next = moveNode(graph, move.id, position);
-    move.draft = { graph: next, layout: checked(next).layout };
+    const { layout: draft, problems: found } = tolerant(next);
+    const added = addedProblem(next, found);
     move.around ??= movedSurfaces(graph, move.id);
-    delete move.rejected;
-    message = undefined;
-    paintRoads();
-    paintGraph();
-    paintProblems();
+    const lift = elevation(graph, result);
+    ghost.show(
+      surfacesOf(draft, move.around),
+      lift.raised ? lift.at : () => 0,
+      { at: position, h: nodeLevel(next, move.id), radius: 8 / zoom },
+      added !== undefined,
+    );
+    if (added !== undefined) {
+      move.rejected = position;
+      message = { text: added.message, error: true };
+    } else {
+      const first = move.draft === undefined;
+      move.draft = { graph: next, layout: draft };
+      delete move.rejected;
+      message = undefined;
+      if (first) paintProblems();
+    }
   } catch (error) {
+    ghost.hide();
     move.rejected = position;
     message = {
       text: error instanceof Error ? error.message : 'That position does not fit.',
@@ -1208,6 +1186,7 @@ function finishMove(): void {
   const draft = move.draft;
   moving = undefined;
   map.classList.remove('moving-node');
+  ghost.hide();
   if (move.rejected !== undefined || draft === undefined) {
     paintRoads();
     paintGraph();

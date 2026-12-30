@@ -266,6 +266,106 @@ export class OverlayLayer {
   }
 }
 
+// Writes a buffer into a geometry's attribute, growing it only when it runs out of room, so a
+// layer redrawn every frame keeps its buffers.
+function write(geometry: THREE.BufferGeometry, values: readonly number[]): void {
+  let attribute = geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (attribute === undefined || attribute.array.length < values.length) {
+    attribute = new THREE.BufferAttribute(new Float32Array(Math.max(3072, values.length * 2)), 3);
+    attribute.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('position', attribute);
+  }
+  attribute.array.set(values);
+  attribute.clearUpdateRanges();
+  attribute.addUpdateRange(0, values.length);
+  attribute.needsUpdate = true;
+  geometry.setDrawRange(0, values.length / 3);
+}
+
+// A drag's surfaces as it would leave them, drawn flat over the roads: a translucent fill (the
+// asphalt over the pavement reads darker) and outlines, red where the drag isn't allowed. Cheap
+// enough for every pointer move: no meshes or materials made, only the buffers written.
+export class Ghost {
+  private readonly fill = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0.28,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      forceSinglePass: true,
+    }),
+  );
+  private readonly edges = new THREE.LineSegments(
+    new THREE.BufferGeometry(),
+    new THREE.LineBasicMaterial({ transparent: true, opacity: 0.9, depthTest: false }),
+  );
+  private readonly owner: Scene3D;
+
+  constructor(owner: Scene3D) {
+    this.owner = owner;
+    for (const part of [this.fill, this.edges]) {
+      part.frustumCulled = false;
+      part.visible = false;
+      // Over the roads and the marks on them.
+      part.renderOrder = 1_900_000;
+      owner.scene.add(part);
+    }
+  }
+
+  // The surfaces, and the node being dragged as a disc of `radius` at height `h`.
+  show(
+    surfaces: readonly { asphalt: Point[]; pavement: Point[] }[],
+    height: (p: Point) => number,
+    node: { at: Point; h: number; radius: number },
+    rejected: boolean,
+  ): void {
+    const triangles: number[] = [];
+    const lines: number[] = [];
+    const lift = overlayLift + overlayDepth;
+    const disc = Array.from({ length: 24 }, (_, i) => ({
+      x: node.at.x + node.radius * Math.cos((i / 24) * 2 * Math.PI),
+      y: node.at.y + node.radius * Math.sin((i / 24) * 2 * Math.PI),
+    }));
+    const outlines = surfaces.flatMap(({ pavement, asphalt }) => [pavement, asphalt]);
+    // The disc twice, so it reads stronger than the surfaces under it.
+    for (const [k, outline] of [...outlines, disc, disc].entries()) {
+      if (outline.length < 3) continue;
+      const own = k < outlines.length;
+      const ys = outline.map((p) => (own ? height(p) : node.h) + lift);
+      const faces = THREE.ShapeUtils.triangulateShape(
+        outline.map(({ x, y }) => new THREE.Vector2(x, y)),
+        [],
+      );
+      for (const face of faces) {
+        for (const i of face) {
+          const p = outline[i];
+          if (p !== undefined) triangles.push(p.x, ys[i] ?? lift, p.y);
+        }
+      }
+      for (const [i, p] of outline.entries()) {
+        const j = (i + 1) % outline.length;
+        const q = outline[j] ?? p;
+        lines.push(p.x, ys[i] ?? lift, p.y, q.x, ys[j] ?? lift, q.y);
+      }
+    }
+    write(this.fill.geometry, triangles);
+    write(this.edges.geometry, lines);
+    const color = rejected ? '#ff6b57' : '#8fe3ff';
+    this.fill.material.color.set(color);
+    this.edges.material.color.set(color);
+    this.fill.visible = this.edges.visible = true;
+    this.owner.render();
+  }
+
+  hide(): void {
+    if (!this.fill.visible) return;
+    this.fill.visible = this.edges.visible = false;
+    this.owner.render();
+  }
+}
+
 function geo(positions: number[]): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));

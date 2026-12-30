@@ -9,7 +9,7 @@ import {
   surfaces,
 } from '@neon-transit/roadlab/elevation.ts';
 import type { Elevation, Surface } from '@neon-transit/roadlab/elevation.ts';
-import type { Layout } from '@neon-transit/roadlab/geometry.ts';
+import type { Layout, Surface as Paved } from '@neon-transit/roadlab/geometry.ts';
 import type { Point, Station } from '@neon-transit/roadlab/math.ts';
 import type { Network } from '@neon-transit/roadlab/network.ts';
 import { RoadMeshes } from '@neon-transit/roadlab/roads3d.ts';
@@ -167,24 +167,19 @@ function tramsFor(g: Network): Trams {
   return found;
 }
 
-// The coats of the surfaces `keys` names, chunk by chunk: for the few a node drag reshapes. A drag
-// lays out the network afresh every frame, so only these surfaces are put in chunks, not all.
-export function roadCoats(
-  g: Network,
-  l: Layout,
-  keys: ReadonlySet<string>,
-): { coats: Coat[]; height: Elevation }[] {
+// The surfaces `keys` names (road and node keys, as elevation gives them), as a layout has them.
+export function surfacesOf(l: Layout, keys: ReadonlySet<string>): Paved[] {
   const { junctions, bends, transitions } = indexFor(l);
-  const found = new Map<string, Chunk>();
+  const found: Paved[] = [];
   for (const key of keys) {
     const road = key.startsWith('road:') ? Number(key.slice(5)) : undefined;
     const surface =
       road === undefined
         ? (junctions.get(key) ?? bends.get(key) ?? transitions.get(key))
         : l.streets[road];
-    if (surface !== undefined) put(found, key, surface.pavement);
+    if (surface !== undefined) found.push(surface);
   }
-  return [...found.values()].flatMap((chunk) => chunkCoats(g, l, chunk, () => true));
+  return found;
 }
 
 // A 53-bit hash of numbers, rounded to the centimetre.

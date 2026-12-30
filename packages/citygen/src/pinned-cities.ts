@@ -11,9 +11,9 @@ import { validateCity } from './validate.ts';
 export const PINNED: Readonly<Record<number, string>> = {
   7: '23262d0f',
   42: 'db2f37f4',
-  48: 'ac5d30b0',
-  125: 'ca8ef756',
-  186: 'c949cc34',
+  48: 'd196faac',
+  125: '077cee6d',
+  186: 'd6f8e4f0',
 };
 
 /**

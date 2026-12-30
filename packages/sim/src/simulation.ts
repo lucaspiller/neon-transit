@@ -2691,7 +2691,7 @@ export class Simulation {
         break;
       }
     }
-    if (search === undefined || search.dist.length !== driveTime.length) {
+    if (search?.dist.length !== driveTime.length) {
       search = { dist: new Float64Array(driveTime.length), heap: new MinHeap() };
     }
     search.dist.fill(Infinity);

@@ -2,7 +2,7 @@ import { PACE_SPREAD } from './sim-shared.ts';
 import { SECONDS_PER_TICK, TICKS_PER_SECOND } from '@neon-transit/core';
 import { CitizenFlag, Phase } from './citizens.ts';
 import { Half } from './crossings.ts';
-import { KERB_LOOK, CAR_BODY } from './tuning.ts';
+import { CAR_BODY, KERB_LOOK } from './tuning.ts';
 import { walkState } from './walk-routes.ts';
 import { hash } from './waiting.ts';
 import { KERB_EPSILON } from './sim-output.ts';

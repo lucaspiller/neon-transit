@@ -36,7 +36,7 @@ interface Inside {
 }
 
 function grid(): Inside {
-  return new Simulation(TEST_MAPS.grid(), undefined, testMapOptions()) as unknown as Inside;
+  return new Simulation(TEST_MAPS.grid(), undefined, testMapOptions());
 }
 
 describe('jams clear', () => {

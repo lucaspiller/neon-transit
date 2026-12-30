@@ -67,7 +67,6 @@ export default defineConfig(
       'packages/roadlab/src/geometry.ts',
       'packages/sim/src/bus-network.ts',
       'packages/sim/src/lanes.ts',
-      'packages/sim/src/traffic.ts',
     ],
     rules: { 'max-lines': 'off' },
   },

@@ -1,15 +1,12 @@
 import type { StreetKind } from '@neon-transit/core';
-import { nearestOnPavement } from './sim-shared.ts';
-import { pathBetween } from './sim-shared.ts';
-import { sharedWalking } from './sim-shared.ts';
-import type { DrawPath } from './sim-shared.ts';
-import type { Walking } from './sim-shared.ts';
-import { PAVEMENT_CENTRE, StreetFlag, PortableMath } from '@neon-transit/core';
+import { nearestOnPavement, pathBetween, sharedWalking } from './sim-shared.ts';
+import type { DrawPath, Walking } from './sim-shared.ts';
+import { PAVEMENT_CENTRE, PortableMath, StreetFlag } from '@neon-transit/core';
 import { CitizenFlag, Mode, Phase } from './citizens.ts';
 import type { RouteTable } from './router.ts';
-import { WALK_SPEED, NEAR_WALK } from './tuning.ts';
+import { NEAR_WALK, WALK_SPEED } from './tuning.ts';
 import type { NearTree } from './walk-routes.ts';
-import { nearDist, nearNext, walkState, WalkTrees } from './walk-routes.ts';
+import { WalkTrees, nearDist, nearNext, walkState } from './walk-routes.ts';
 import { Walkways } from './walkways.ts';
 import type { Simulation } from './simulation.ts';
 

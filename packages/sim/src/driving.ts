@@ -1,17 +1,19 @@
-import { segmentDistance } from './sim-shared.ts';
-import { CARS_NEAR_SLACK } from './sim-shared.ts';
-import { seconds } from './sim-shared.ts';
-import { MIN_BACK_IN } from './sim-shared.ts';
-import { PULL_IN_BRAKE } from './sim-shared.ts';
-import { PASSED_GOAL } from './sim-shared.ts';
-import { AIM_REACH } from './sim-shared.ts';
-import { AIM_CACHE_BYTES } from './sim-shared.ts';
+import {
+  AIM_CACHE_BYTES,
+  AIM_REACH,
+  CARS_NEAR_SLACK,
+  MIN_BACK_IN,
+  PASSED_GOAL,
+  PULL_IN_BRAKE,
+  seconds,
+  segmentDistance,
+} from './sim-shared.ts';
 import type { AimSearch } from './sim-shared.ts';
 import {
+  PortableMath,
   SECONDS_PER_TICK,
   TICKS_PER_HOUR,
   TICKS_PER_SECOND,
-  PortableMath,
 } from '@neon-transit/core';
 import { CitizenFlag, Phase } from './citizens.ts';
 import { MinHeap } from './heap.ts';
@@ -19,25 +21,25 @@ import { Space } from './parking.ts';
 import type { Connector } from './lanes.ts';
 import { MAX_AHEAD, PICK_LANE, SHORT_STREET, VehicleKind } from './traffic.ts';
 import {
-  CREEP_SPEED,
+  CAR_BODY,
   CAR_WALK,
-  PARK_NEAR,
-  PULL_SECONDS,
-  PULL_OUT_LENGTH,
-  PARK_PAST,
-  REVERSE_SECONDS,
-  SIT_SECONDS,
-  PARK_WAIT,
-  PARK_SEARCH,
+  CREEP_SPEED,
   DRIVE_MEMORY_HOURS,
   DRIVE_SAMPLE_WEIGHT,
   GIVE_UP_WAIT,
+  PARK_NEAR,
+  PARK_PAST,
+  PARK_SEARCH,
+  PARK_WAIT,
+  PULL_OUT_LENGTH,
+  PULL_SECONDS,
+  REVERSE_SECONDS,
+  SIT_SECONDS,
   STOPPED_SPEED,
   YARD_LOOK,
-  CAR_BODY,
 } from './tuning.ts';
 import { walkState } from './walk-routes.ts';
-import { clampLane, DRIVEWAY_TURN, smooth } from './sim-output.ts';
+import { DRIVEWAY_TURN, clampLane, smooth } from './sim-output.ts';
 import type { Simulation } from './simulation.ts';
 
 /** Citizens driving and parking: finding a way, joining traffic, looking for and pulling into a space, pulling out. */

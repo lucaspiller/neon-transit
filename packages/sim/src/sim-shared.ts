@@ -1,8 +1,7 @@
 import type { City } from '@neon-transit/core';
 import { TICKS_PER_SECOND } from '@neon-transit/core';
 import type { MinHeap } from './heap.ts';
-import type { NearTree } from './walk-routes.ts';
-import type { WalkTrees } from './walk-routes.ts';
+import type { NearTree, WalkTrees } from './walk-routes.ts';
 import type { Walkways } from './walkways.ts';
 
 /**

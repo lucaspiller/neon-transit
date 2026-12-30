@@ -1,6 +1,4 @@
-import { DRIVEWAY_RETRY } from './sim-shared.ts';
-import { segmentDistance } from './sim-shared.ts';
-import { seconds } from './sim-shared.ts';
+import { DRIVEWAY_RETRY, seconds, segmentDistance } from './sim-shared.ts';
 import { nextFloat } from '@neon-transit/core';
 import { directWalkSeconds, journeyCosts, modeShares } from './choice.ts';
 import { Activity, CitizenFlag, Mode, Phase } from './citizens.ts';

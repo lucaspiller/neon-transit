@@ -1,10 +1,10 @@
 import type { City, RngState } from '@neon-transit/core';
 import {
-  createRng,
   Hasher,
+  PortableMath,
   SECONDS_PER_TICK,
   TICKS_PER_HOUR,
-  PortableMath,
+  createRng,
 } from '@neon-transit/core';
 import type { TransitHost } from './bus-network.ts';
 import { BusNetwork } from './bus-network.ts';
@@ -14,7 +14,7 @@ import type { BuildingDetail } from './building-detail.ts';
 import { buildingDetail } from './building-detail.ts';
 import { citizenDetail } from './citizen-detail.ts';
 import type { Citizens } from './citizens.ts';
-import { CITIZEN_FIELD_NAMES, CitizenFlag, copyCitizens, Phase, populate } from './citizens.ts';
+import { CITIZEN_FIELD_NAMES, CitizenFlag, Phase, copyCitizens, populate } from './citizens.ts';
 import type { Command, StampedCommand } from './commands.ts';
 import { commandNumbers } from './commands.ts';
 import { Crossings } from './crossings.ts';
@@ -25,24 +25,24 @@ import { Planner } from './planner.ts';
 import { CarPlans, type CarPlansSnapshot } from './car-plans.ts';
 import { RouteRefresh } from './route-refresh.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
-import { buildRouteTable, RouteBuild } from './router.ts';
+import { RouteBuild, buildRouteTable } from './router.ts';
 import { Traffic } from './traffic.ts';
 import type { TransitSnapshot } from './transit.ts';
 import { emptyTransit } from './transit.ts';
 import {
+  CAR_BODY,
   DEFAULT_POPULATION,
   DEMAND_HALF_LIFE_HOURS,
+  DRIVE_MEMORY_HOURS,
+  INITIAL_PARKED_SHARE,
+  JAMMED_SPEED_SHARE,
   KERB_PATIENCE,
   PULL_OUT_LENGTH,
   QUEUE_DELAY,
-  DRIVE_MEMORY_HOURS,
-  STOPPED_SPEED,
-  INITIAL_PARKED_SHARE,
-  CAR_BODY,
-  JAMMED_SPEED_SHARE,
   ROUTE_REFRESH_HOURS,
   SIGNAL_DELAY,
   START_MONEY,
+  STOPPED_SPEED,
 } from './tuning.ts';
 import type { WalkTrees } from './walk-routes.ts';
 import type { Walkways } from './walkways.ts';

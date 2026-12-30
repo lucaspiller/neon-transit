@@ -11,6 +11,7 @@ import {
   TICKS_PER_DAY,
   TICKS_PER_HOUR,
   TICKS_PER_SECOND,
+  PortableMath,
 } from '@neon-transit/core';
 import type { Citizens } from './citizens.ts';
 import type { Body, Crossings } from './crossings.ts';
@@ -518,7 +519,11 @@ export class BusNetwork {
       // Search outwards: depotSite only looks within DEPOT_SNAP of the point.
       for (let k = 0; k < 8 && site === undefined; k++) {
         const a = (k / 8) * 2 * Math.PI;
-        site = depotSite(this.host.city, x + Math.cos(a) * r * 60, y + Math.sin(a) * r * 60);
+        site = depotSite(
+          this.host.city,
+          x + PortableMath.cos(a) * r * 60,
+          y + PortableMath.sin(a) * r * 60,
+        );
       }
     }
     const id = site === undefined ? -1 : this.nextDepotId++;
@@ -1346,8 +1351,8 @@ export class BusNetwork {
       this.host.carsNear(
         place.x,
         place.y,
-        place.x - Math.cos(place.heading) * back,
-        place.y - Math.sin(place.heading) * back,
+        place.x - PortableMath.cos(place.heading) * back,
+        place.y - PortableMath.sin(place.heading) * back,
         2.5,
       )
     );
@@ -3354,10 +3359,13 @@ export class BusNetwork {
         out.busZ[k] = shed.z + (place.z - shed.z) * e;
         const dx = place.x - shed.x;
         const dy = place.y - shed.y;
-        const across = yard > 0 ? Math.atan2(dy, dx) : Math.atan2(-dy, -dx);
+        const across = yard > 0 ? PortableMath.atan2(dy, dx) : PortableMath.atan2(-dy, -dx);
         // Turning into (or out of) the lane over the last stretch by the kerb, not all at once.
         const g = Math.min(Math.max((e - 0.6) / 0.4, 0), 1);
-        const turn = Math.atan2(Math.sin(place.heading - across), Math.cos(place.heading - across));
+        const turn = PortableMath.atan2(
+          PortableMath.sin(place.heading - across),
+          PortableMath.cos(place.heading - across),
+        );
         out.busHeading[k] = across + turn * g * g * (3 - 2 * g);
       }
       out.busDwelling[k] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
@@ -3543,7 +3551,7 @@ export class BusNetwork {
       out.tramCars[o] = (front.x + rear.x) / 2;
       out.tramCars[o + 1] = (front.y + rear.y) / 2;
       out.tramCars[o + 2] = (front.z + rear.z) / 2;
-      out.tramCars[o + 3] = Math.atan2(front.y - rear.y, front.x - rear.x);
+      out.tramCars[o + 3] = PortableMath.atan2(front.y - rear.y, front.x - rear.x);
     }
   }
 

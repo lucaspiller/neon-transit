@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import { StreetFlag } from '@neon-transit/core';
 import { MAX_ARMS } from '@neon-transit/roadlab/arms.ts';
 import type { Fields } from './fields.ts';
@@ -226,7 +227,7 @@ function dropSliverAngles(g: Graph, keep: (e: number) => boolean): number {
     }
     const angle = (e: number): number => {
       const o = g.other(e, n);
-      return Math.atan2((g.y[o] ?? 0) - (g.y[n] ?? 0), (g.x[o] ?? 0) - (g.x[n] ?? 0));
+      return PortableMath.atan2((g.y[o] ?? 0) - (g.y[n] ?? 0), (g.x[o] ?? 0) - (g.x[n] ?? 0));
     };
     const sorted = [...edges].sort((p, q) => angle(p) - angle(q));
     for (let i = 0; i < sorted.length; i++) {

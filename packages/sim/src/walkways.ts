@@ -1,5 +1,11 @@
 import type { City, StreetKind } from '@neon-transit/core';
-import { cityRoads, PAVEMENT_CENTRE, StreetFlag, surfaceAt } from '@neon-transit/core';
+import {
+  cityRoads,
+  PAVEMENT_CENTRE,
+  StreetFlag,
+  surfaceAt,
+  PortableMath,
+} from '@neon-transit/core';
 import { pathWidth } from '@neon-transit/roadlab/network.ts';
 import { end as zebraEnd, zebras } from '@neon-transit/roadlab/zebras.ts';
 import type { StreetLanes } from './lanes.ts';
@@ -479,7 +485,7 @@ export class Walkways {
     const { x, y } = this.city.nodes;
     const e = d >> 1;
     const [a, b] = (d & 1) === 0 ? [from[e] ?? 0, to[e] ?? 0] : [to[e] ?? 0, from[e] ?? 0];
-    return Math.atan2((y[b] ?? 0) - (y[a] ?? 0), (x[b] ?? 0) - (x[a] ?? 0));
+    return PortableMath.atan2((y[b] ?? 0) - (y[a] ?? 0), (x[b] ?? 0) - (x[a] ?? 0));
   }
 }
 

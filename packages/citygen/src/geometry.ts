@@ -1,4 +1,5 @@
 /** Small 2D geometry helpers. Polygons are flat [x0, y0, x1, y1, ...] arrays. */
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 
 export type Ring = number[];
 
@@ -202,7 +203,7 @@ export function minAngle(ring: Ring): number {
       continue;
     }
     const cos = Math.min(Math.max((ax * bx + ay * by) / (la * lb), -1), 1);
-    best = Math.min(best, Math.acos(cos));
+    best = Math.min(best, PortableMath.acos(cos));
   }
   return best;
 }

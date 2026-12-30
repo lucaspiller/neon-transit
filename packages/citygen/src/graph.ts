@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import { projectToSegment, segmentIntersection } from './geometry.ts';
 
 /**
@@ -289,7 +290,7 @@ export class Graph {
       const ey = (this.y[m] ?? 0) - (this.y[n] ?? 0);
       const el = Math.hypot(ex, ey) || 1;
       const cos = Math.min(Math.max((dx * ex + dy * ey) / (len * el), -1), 1);
-      best = Math.min(best, Math.acos(cos));
+      best = Math.min(best, PortableMath.acos(cos));
     }
     return best;
   }

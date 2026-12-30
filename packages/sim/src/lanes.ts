@@ -1,5 +1,5 @@
 import type { City } from '@neon-transit/core';
-import { cityRoads, LANE_CHANGE, laneAt } from '@neon-transit/core';
+import { cityRoads, LANE_CHANGE, laneAt, PortableMath } from '@neon-transit/core';
 import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
 import { priorities } from '@neon-transit/roadlab/priority.ts';
 import { isReservationLane, laneOffset, types } from '@neon-transit/roadlab/network.ts';
@@ -777,7 +777,7 @@ export class StreetLanes {
       y: -ry,
       dx,
       dy,
-      heading: Math.atan2(dy, dx),
+      heading: PortableMath.atan2(dy, dx),
       edge: e,
       t: length > 0 ? Math.min(Math.max(s / length, 0), 1) : 0,
     };
@@ -831,7 +831,7 @@ export class StreetLanes {
     const b = this.onLane(d, 0, enter);
     const { x, y, s } = this.turnPath(a, b, this.waiting(from, leave));
     const length = snap(s.at(-1) ?? 0);
-    const bend = Math.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
+    const bend = PortableMath.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
     const junction = this.tailOf[from ^ 1] ?? 0;
     const slot = this.junctionSlots[junction] ?? 0;
     this.junctionSlots[junction] = slot + 1;
@@ -887,7 +887,7 @@ export class StreetLanes {
     const pieces = px.slice(1).map((x, i) => line(px[i] ?? 0, py[i] ?? 0, x, py[i + 1] ?? 0));
     const { x, y, s } = sampled(pieces);
     const length = snap(s.at(-1) ?? 0);
-    const bend = Math.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
+    const bend = PortableMath.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
     const junction = this.tailOf[from ^ 1] ?? 0;
     const slot = this.junctionSlots[junction] ?? 0;
     this.junctionSlots[junction] = slot + 1;
@@ -1107,12 +1107,12 @@ export class StreetLanes {
         ),
       ]);
     }
-    const theta = Math.acos(cos);
+    const theta = PortableMath.acos(cos);
     const most = Math.min(t, u);
     const build = (tangent: number): ((f: number) => [number, number])[] => {
       // The arc's ends, `tangent` metres either side of the meeting point, and its handles.
-      const r = tangent / Math.tan(theta / 2);
-      const h = (4 / 3) * Math.tan(theta / 4) * r;
+      const r = tangent / PortableMath.tan(theta / 2);
+      const h = (4 / 3) * PortableMath.tan(theta / 4) * r;
       const p1x = a.x + a.dx * (t - tangent);
       const p1y = a.y + a.dy * (t - tangent);
       const p2x = b.x - b.dx * (u - tangent);
@@ -1261,7 +1261,7 @@ export class StreetLanes {
       y: lerp(y[lo] ?? 0, y[hi] ?? 0, f),
       dx: hx / norm,
       dy: hy / norm,
-      heading: Math.atan2(hy, hx),
+      heading: PortableMath.atan2(hy, hx),
       edge: d >> 1,
       t: (d & 1) === 0 ? 0 : 1,
     };
@@ -1307,7 +1307,7 @@ export class StreetLanes {
           y: (front.y + back.y) / 2,
           dx: dx / n,
           dy: dy / n,
-          heading: Math.atan2(dy, dx),
+          heading: PortableMath.atan2(dy, dx),
         };
       }
     }
@@ -1351,12 +1351,12 @@ export class StreetLanes {
     }
     // Sideways metres per metre on, from the slope of the easing; right of travel turns clockwise.
     const slope = ((rightTo - rightFrom) * 6 * f * (1 - f)) / span;
-    const turn = -Math.atan(slope);
-    const cos = Math.cos(turn);
-    const sin = Math.sin(turn);
+    const turn = -PortableMath.atan(slope);
+    const cos = PortableMath.cos(turn);
+    const sin = PortableMath.sin(turn);
     const dx = place.dx * cos - place.dy * sin;
     const dy = place.dx * sin + place.dy * cos;
-    return { ...place, dx, dy, heading: Math.atan2(dy, dx) };
+    return { ...place, dx, dy, heading: PortableMath.atan2(dy, dx) };
   }
 
   private turnKey(d: number, n: number): number {

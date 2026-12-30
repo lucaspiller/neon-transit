@@ -1,3 +1,4 @@
+import { PortableMath } from './portable-math.ts';
 import type { Layout } from './geometry.ts';
 import {
   add,
@@ -170,8 +171,8 @@ function trackFillet(a: Station, b: Station): Station[] | undefined {
   const approach = cross(delta, b.dir) / det;
   const departure = cross(a.dir, delta) / det;
   const trim = Math.min(approach, departure);
-  const turn = Math.atan2(Math.abs(det), dot(a.dir, b.dir));
-  const radius = trim / Math.tan(turn / 2);
+  const turn = PortableMath.atan2(Math.abs(det), dot(a.dir, b.dir));
+  const radius = trim / PortableMath.tan(turn / 2);
   if (radius < trackBendRadius) {
     return undefined;
   }
@@ -179,7 +180,7 @@ function trackFillet(a: Station, b: Station): Station[] | undefined {
   const after = departure - trim;
   const start = add(a.p, mul(a.dir, before));
   const end = sub(b.p, mul(b.dir, after));
-  const h = ((4 * radius) / 3) * Math.tan(turn / 4);
+  const h = ((4 * radius) / 3) * PortableMath.tan(turn / 4);
   const curve: Curve = [start, add(start, mul(a.dir, h)), sub(end, mul(b.dir, h)), end];
   if (!hasBendRadius(curve, trackBendRadius)) {
     return undefined;

@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import type { RngState } from '@neon-transit/core';
 import { nextFloat, nextRange, sampleGrid, SEA_LEVEL } from '@neon-transit/core';
 import type { Noise2 } from './noise.ts';
@@ -44,7 +45,9 @@ export function generateTerrain(rng: RngState, size: number, samples: number): T
       const hillMask = Math.max(0, fbm(noise, u * 0.7 + 40, v * 0.7 - 13, 3) + 0.15);
       const hills = ridged(noise, u * 1.3 + 7, v * 1.3 + 3, 4) * 110 * hillMask * ridginess;
       const tilted =
-        (((x - size / 2) * Math.cos(tiltAngle) + (y - size / 2) * Math.sin(tiltAngle)) / size) *
+        (((x - size / 2) * PortableMath.cos(tiltAngle) +
+          (y - size / 2) * PortableMath.sin(tiltAngle)) /
+          size) *
         tilt;
       heights[j * samples + i] = Math.max(4, (rolling + hills + tilted) * relief + 8);
     }
@@ -52,8 +55,8 @@ export function generateTerrain(rng: RngState, size: number, samples: number): T
 
   // The sea comes in from one side; a river (if any) runs to it.
   const seaAngle = nextRange(rng, 0, Math.PI * 2);
-  const seaNx = Math.cos(seaAngle);
-  const seaNy = Math.sin(seaAngle);
+  const seaNx = PortableMath.cos(seaAngle);
+  const seaNy = PortableMath.sin(seaAngle);
   const coastOffset = size * nextRange(rng, 0.12, 0.32);
   let river: number[] = [];
   if (water !== 'coast') {
@@ -102,8 +105,8 @@ function traceRiver(
   // Entry on one edge, exit on the opposite one (toward the sea if there is one).
   const angle = seaAngle ?? nextRange(rng, 0, Math.PI * 2);
   const edgePoint = (a: number, spread: number): [number, number] => {
-    const dx = Math.cos(a);
-    const dy = Math.sin(a);
+    const dx = PortableMath.cos(a);
+    const dy = PortableMath.sin(a);
     const scale = 0.5 / Math.max(Math.abs(dx), Math.abs(dy));
     const px = 0.5 + dx * scale - dy * spread;
     const py = 0.5 + dy * scale + dx * spread;

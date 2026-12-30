@@ -1,3 +1,4 @@
+import { PortableMath } from './portable-math.ts';
 import type { Point } from './math.ts';
 
 // The ground: heights on a square grid, read between samples by bilinear interpolation. A city
@@ -48,7 +49,8 @@ export function hills(size = 1200, spacing = 5): Terrain {
       const x = i * spacing - half;
       const y = j * spacing - half;
       let h = 12 + x * 0.008 - y * 0.006;
-      for (const b of bumps) h += b.h * Math.exp(-((x - b.x) ** 2 + (y - b.y) ** 2) / (b.r * b.r));
+      for (const b of bumps)
+        h += b.h * PortableMath.exp(-((x - b.x) ** 2 + (y - b.y) ** 2) / (b.r * b.r));
       // A valley running north-east, 12 m deep with slopes around 25%.
       const across = (x - 0.6 * y - 120) / Math.hypot(1, 0.6);
       h -= 12 / (1 + (across / 22) ** 4);

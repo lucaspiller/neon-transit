@@ -11,6 +11,7 @@ import {
   SECONDS_PER_TICK,
   TICKS_PER_HOUR,
   TICKS_PER_SECOND,
+  PortableMath,
 } from '@neon-transit/core';
 import type {
   BusOutput,
@@ -208,18 +209,18 @@ function easedCurve(
   // An S turns its most at S_PEAK of the way, then in more sharply: the nose clears the car in front.
   const shape = (t: number): number =>
     bends === 1
-      ? (1 - Math.cos(Math.PI * t)) / 2
+      ? (1 - PortableMath.cos(Math.PI * t)) / 2
       : t < S_PEAK
-        ? (1 - Math.cos((Math.PI * t) / S_PEAK)) / 2
-        : (1 + Math.cos((Math.PI * (t - S_PEAK)) / (1 - S_PEAK))) / 2;
+        ? (1 - PortableMath.cos((Math.PI * t) / S_PEAK)) / 2
+        : (1 + PortableMath.cos((Math.PI * (t - S_PEAK)) / (1 - S_PEAK))) / 2;
   const walk = (most: number, upTo: number): { x: number; y: number } => {
     let x = 0;
     let y = 0;
     const n = Math.max(1, Math.round(STEPS * upTo));
     for (let i = 0; i < n; i++) {
       const h = most * shape(((i + 0.5) / n) * upTo);
-      x += Math.cos(h) / n;
-      y += Math.sin(h) / n;
+      x += PortableMath.cos(h) / n;
+      y += PortableMath.sin(h) / n;
     }
     return { x: x * upTo, y: y * upTo };
   };
@@ -355,7 +356,7 @@ function alongLeg(leg: readonly number[], t: number): { x: number; y: number; he
       return {
         x: (leg[k - 2] ?? 0) + dx * f,
         y: (leg[k - 1] ?? 0) + dy * f,
-        heading: Math.atan2(dy, dx),
+        heading: PortableMath.atan2(dy, dx),
       };
     }
     left -= span;
@@ -1110,7 +1111,10 @@ export class Simulation {
         heading =
           phase === Phase.doorOut
             ? placed.heading
-            : Math.atan2(-Math.sin(placed.heading), -Math.cos(placed.heading));
+            : PortableMath.atan2(
+                -PortableMath.sin(placed.heading),
+                -PortableMath.cos(placed.heading),
+              );
         // Blended, so someone off a bus right by where they're going walks there from its door.
         ({ x, y } = spots.walking(c, x, y, now, true));
         z = groundAt(this.city, x, y);
@@ -1445,13 +1449,13 @@ export class Simulation {
         // Pulling out, `park` falling as it rolls on PULL_OUT_LENGTH metres.
         ahead = 0;
         out = w * smooth(f);
-        turn = -Math.atan((w * 6 * f * (1 - f)) / PULL_OUT_LENGTH);
+        turn = -PortableMath.atan((w * 6 * f * (1 - f)) / PULL_OUT_LENGTH);
       }
       const axle = lanes.onLane(e, (ctz.along[c] ?? 0) - REAR_AXLE + ahead, lane + side * out);
       // Turning towards the kerb is turning right: clockwise for traffic on the right.
       const angle = -side * turn;
-      const cos = Math.cos(angle);
-      const sin = Math.sin(angle);
+      const cos = PortableMath.cos(angle);
+      const sin = PortableMath.sin(angle);
       const dx = axle.dx * cos - axle.dy * sin;
       const dy = axle.dx * sin + axle.dy * cos;
       return {
@@ -1460,7 +1464,7 @@ export class Simulation {
         y: axle.y + dy * REAR_AXLE,
         dx,
         dy,
-        heading: Math.atan2(dy, dx),
+        heading: PortableMath.atan2(dy, dx),
       };
     }
     return this.placeRanked(
@@ -1694,7 +1698,10 @@ export class Simulation {
       let firstCross = cross.length;
       let lastCross = -1;
       for (let k = 1; k < x.length; k++) {
-        heading[k] = Math.atan2((y[k] ?? 0) - (y[k - 1] ?? 0), (x[k] ?? 0) - (x[k - 1] ?? 0));
+        heading[k] = PortableMath.atan2(
+          (y[k] ?? 0) - (y[k - 1] ?? 0),
+          (x[k] ?? 0) - (x[k - 1] ?? 0),
+        );
         if ((cross[k] ?? -1) >= 0) {
           firstCross = Math.min(firstCross, k);
           lastCross = k;
@@ -2097,8 +2104,8 @@ export class Simulation {
       // Where it is, and where it will be over the next few seconds at its speed.
       const ahead = (ctz.speed[c] ?? 0) * YARD_LOOK;
       for (let k = 0; k <= 4; k++) {
-        const x = place.x + (Math.cos(place.heading) * ahead * k) / 4;
-        const y = place.y + (Math.sin(place.heading) * ahead * k) / 4;
+        const x = place.x + (PortableMath.cos(place.heading) * ahead * k) / 4;
+        const y = place.y + (PortableMath.sin(place.heading) * ahead * k) / 4;
         if (segmentDistance(x, y, ax, ay, bx, by) < reach) {
           return true;
         }
@@ -2199,7 +2206,7 @@ export class Simulation {
           ? formula
           : formula +
             Math.max(0, (this.driveSeconds[d] ?? 0) - formula) *
-              Math.exp(-(this.tickNow - left) / memory);
+              PortableMath.exp(-(this.tickNow - left) / memory);
       driveTime[d] = Math.max(formula, seen, longest[d] ?? 0);
     }
     // Drivers circling for a space (none free by the door), by the zone they're bound for.
@@ -3617,7 +3624,7 @@ export class Simulation {
       last < 0
         ? 0
         : (1 - DRIVE_SAMPLE_WEIGHT) *
-          Math.exp(-(this.tickNow - last) / (DRIVE_MEMORY_HOURS * TICKS_PER_HOUR));
+          PortableMath.exp(-(this.tickNow - last) / (DRIVE_MEMORY_HOURS * TICKS_PER_HOUR));
     this.driveSeconds[d] = keep * (this.driveSeconds[d] ?? 0) + (1 - keep) * took;
     this.driveLeft[d] = this.tickNow;
   }

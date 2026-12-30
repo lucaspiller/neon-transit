@@ -1,3 +1,4 @@
+import { PortableMath } from './portable-math.ts';
 import {
   checkGrades,
   clearance,
@@ -332,7 +333,7 @@ function planNode(shapes: Shape[], starts: boolean[], hash: number, key: number[
       id,
       start,
       dir,
-      angle: Math.atan2(dir.y, dir.x),
+      angle: PortableMath.atan2(dir.y, dir.x),
       half: types[shape.type].half,
       type: shape.type,
       trim: 0,
@@ -373,7 +374,7 @@ function planNode(shapes: Shape[], starts: boolean[], hash: number, key: number[
   if (list.length === 2) {
     plan.partner[a.id] = b.id;
     plan.partner[b.id] = a.id;
-    const turn = Math.acos(Math.max(-1, Math.min(1, -dot(a.dir, b.dir))));
+    const turn = PortableMath.acos(Math.max(-1, Math.min(1, -dot(a.dir, b.dir))));
     if (b.type !== type) {
       if (turn > Math.PI / 6 + 1e-8) {
         fail(
@@ -387,8 +388,13 @@ function planNode(shapes: Shape[], starts: boolean[], hash: number, key: number[
       if (turn > 1e-5) {
         // Round the corner on the centreline, then sweep the whole road over it.
         const bendRadius = type === 'rail' ? 10 : roadBendRadius(type);
-        a.trim = b.trim = bendRadius * Math.tan(turn / 2);
-        plan.bend = { a: a.id, b: b.id, type, handle: ((4 * bendRadius) / 3) * Math.tan(turn / 4) };
+        a.trim = b.trim = bendRadius * PortableMath.tan(turn / 2);
+        plan.bend = {
+          a: a.id,
+          b: b.id,
+          type,
+          handle: ((4 * bendRadius) / 3) * PortableMath.tan(turn / 4),
+        };
       }
       return done();
     }
@@ -408,10 +414,10 @@ function planNode(shapes: Shape[], starts: boolean[], hash: number, key: number[
       // Intersect the facing kerb rays, then advance by the fillet tangent length.
       const diff = sub(mul(normal(b.dir), -b.half), mul(normal(a.dir), a.half));
       const sin = cross(a.dir, b.dir);
-      const advance = radius / Math.tan(gap / 2);
+      const advance = radius / PortableMath.tan(gap / 2);
       from = Math.max(2, cross(diff, b.dir) / sin + advance);
       to = Math.max(2, cross(diff, a.dir) / sin + advance);
-      handle = ((4 * radius) / 3) * Math.tan((Math.PI - gap) / 4);
+      handle = ((4 * radius) / 3) * PortableMath.tan((Math.PI - gap) / 4);
       outerHandle = (handle * (radius - sidewalk)) / radius;
     }
     a.trim = Math.max(a.trim, from);

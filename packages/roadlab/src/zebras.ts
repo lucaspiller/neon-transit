@@ -1,3 +1,4 @@
+import { PortableMath } from './portable-math.ts';
 import type { Layout } from './geometry.ts';
 import { atDistance, dot, offset, required } from './math.ts';
 import type { Point } from './math.ts';
@@ -202,7 +203,7 @@ export function zebras(graph: Network, layout: Layout): Zebras {
         const row = r.a === node ? required(rows[0]) : required(rows.at(-1));
         return r.a === node ? row.dir : { x: -row.dir.x, y: -row.dir.y };
       };
-      return Math.acos(Math.max(-1, Math.min(1, -dot(away(into.road), away(out.road)))));
+      return PortableMath.acos(Math.max(-1, Math.min(1, -dot(away(into.road), away(out.road)))));
     }
     function midBlock(i: number): void {
       const node = required(steps[i]).to;

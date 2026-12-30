@@ -1,3 +1,4 @@
+import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import type { City } from '@neon-transit/core';
 import { StreetFlag } from '@neon-transit/core';
 import type { Ring } from './geometry.ts';
@@ -33,7 +34,10 @@ export function findFaces(nodes: City['nodes'], edges: City['edges']): Face[] {
   const angle = (h: number): number => {
     const a = tail(h);
     const b = head(h);
-    return Math.atan2((nodes.y[b] ?? 0) - (nodes.y[a] ?? 0), (nodes.x[b] ?? 0) - (nodes.x[a] ?? 0));
+    return PortableMath.atan2(
+      (nodes.y[b] ?? 0) - (nodes.y[a] ?? 0),
+      (nodes.x[b] ?? 0) - (nodes.x[a] ?? 0),
+    );
   };
   const position = new Int32Array(edgeCount * 2);
   for (const list of out) {

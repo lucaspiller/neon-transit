@@ -562,6 +562,8 @@ export class Simulation {
   private routes: RouteTable;
   private nextRouteTick: number;
   private rebuildNow = false;
+  /** The transit network version the kerb parking was last closed for (see closeStopKerbs). */
+  private kerbsFor = -1;
   private readonly stats: SimStats;
   private readonly pending: StampedCommand[];
   private readonly wakes = new MinHeap(1024);
@@ -682,6 +684,7 @@ export class Simulation {
       this.transitHost(),
       snapshot?.transit ?? emptyTransit(START_MONEY),
     );
+    this.closeStopKerbs();
     this.routes = this.build(this.routeInputs);
     this.routesBuilt++;
     this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
@@ -791,6 +794,9 @@ export class Simulation {
     }
     this.move();
     this.transit.step();
+    if (this.transit.networkVersion !== this.kerbsFor) {
+      this.closeStopKerbs();
+    }
     if (this.tickNow % DEMAND_DECAY_EVERY === 0) {
       for (let z = 0; z < this.zones.count; z++) {
         this.demandOut[z] = (this.demandOut[z] ?? 0) * DEMAND_DECAY;
@@ -1843,6 +1849,12 @@ export class Simulation {
     if (this.transit.apply(command)) {
       this.rebuildNow = true;
     }
+  }
+
+  /** Closes kerb parking at every stop, for its build-out, and opens it where a stop has gone. */
+  private closeStopKerbs(): void {
+    this.kerbsFor = this.transit.networkVersion;
+    this.parking.close(this.transit.kerbStretches());
   }
 
   /** What the bus network sees of the simulation. */

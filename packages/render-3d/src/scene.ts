@@ -1,3 +1,5 @@
+import type { BuildOut } from './build-outs.ts';
+import { BuildOutLayer } from './build-outs.ts';
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
@@ -64,6 +66,8 @@ export interface CityScene {
   /** Wires the detail tint into the building materials: call after anything else that changes them. */
   paintDetail(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
   setDetailTint(on: boolean): void;
+  /** The stops' build-outs: the pavement out over the parking strip, in the road coats' materials. */
+  setBuildOuts(outs: readonly BuildOut[]): void;
   dispose(): void;
 }
 
@@ -168,6 +172,11 @@ export async function createCityScene(
   triangles += roads.triangles;
   drawables += roads.drawables;
 
+  // Stops' build-outs, over the roads: set by the game as stops change.
+  const buildOuts = new BuildOutLayer(city, lit);
+  root.add(buildOuts.root);
+  owned.push(buildOuts);
+
   // Buildings, one mesh per material per tile, a level of detail per tile.
   const pools: Pool[] = [];
   const { buildings } = parts;
@@ -254,6 +263,9 @@ export async function createCityScene(
       buildingLayer.detailTint = on;
       roads.detailTint = on;
       lampLayer.detailTint = on;
+    },
+    setBuildOuts(outs) {
+      buildOuts.set(outs);
     },
     setSeeThrough(on) {
       for (const name of MATERIALS) {

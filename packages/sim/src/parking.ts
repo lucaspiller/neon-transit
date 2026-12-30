@@ -18,7 +18,16 @@ export const Space = {
   claimed: 2,
   /** Kept for a car in traffic: one pulling in, or one still in it with the driver in, pulling out. Drawn as that car. */
   held: 3,
+  /** At a stop's build-out: no car, and none may park. */
+  closed: 4,
 } as const;
+
+/** A stretch of kerb closed to parking: metres into directed edge `d`'s lane, from and to. */
+export interface KerbStretch {
+  readonly d: number;
+  readonly from: number;
+  readonly to: number;
+}
 
 /** Metres from a car's middle to where its driver gets in, past the kerb side of the car. */
 const DOOR_SIDE = 1.6;
@@ -47,7 +56,9 @@ export class Parking {
   readonly state: Uint8Array;
   /** Per space: the look of the car in it (see SimOutput.agentLook), kept as it's driven off and parked again. */
   readonly look: Int32Array;
-  /** Per street edge (both kerbs): spaces, and spaces not empty. */
+  /** Per space: 1 where a stop's build-out is (see close). */
+  readonly closedAt: Uint8Array;
+  /** Per street edge (both kerbs): spaces not closed, and spaces with a car. */
   readonly spacesOn: Int32Array;
   readonly takenOn: Int32Array;
   /** Spaces by their door's cell (CSR over cells, row by row), for near(). */
@@ -128,6 +139,7 @@ export class Parking {
     this.doorX = new Float64Array(n);
     this.doorY = new Float64Array(n);
     this.state = new Uint8Array(n);
+    this.closedAt = new Uint8Array(n);
     this.look = Int32Array.from({ length: n }, (_, i) => i);
     this.spacesOn = new Int32Array(m);
     this.takenOn = new Int32Array(m);
@@ -224,13 +236,47 @@ export class Parking {
     return -1;
   }
 
-  /** Puts space i in `state`, keeping the counts. */
+  /**
+   * Puts space i in `state`, keeping the counts. A space at a build-out
+   * left empty, or with a car left in it (one held before the stop came),
+   * is closed: the car goes, as those parked there did.
+   */
   set(i: number, state: number): void {
     const was = this.state[i] ?? Space.empty;
+    const left = state === Space.empty || state === Space.parked;
+    const now = left && this.closedAt[i] === 1 ? Space.closed : state;
     const e = (this.edge[i] ?? 0) >> 1;
-    this.takenOn[e] =
-      (this.takenOn[e] ?? 0) + (state !== Space.empty ? 1 : 0) - (was !== Space.empty ? 1 : 0);
-    this.state[i] = state;
+    const car = (s: number): number => (s === Space.empty || s === Space.closed ? 0 : 1);
+    const shut = (s: number): number => (s === Space.closed ? 1 : 0);
+    this.takenOn[e] = (this.takenOn[e] ?? 0) + car(now) - car(was);
+    this.spacesOn[e] = (this.spacesOn[e] ?? 0) - shut(now) + shut(was);
+    this.state[i] = now;
+  }
+
+  /**
+   * Closes the spaces touching `stretches` (the stops' build-outs) and opens
+   * the rest again. A parked car in one goes; one someone is walking to or
+   * driving in or out of stays until it leaves.
+   */
+  close(stretches: readonly KerbStretch[]): void {
+    const shut = new Uint8Array(this.count);
+    for (const { d, from, to } of stretches) {
+      for (let i = this.start[d] ?? 0; i < (this.start[d + 1] ?? 0); i++) {
+        const a = this.along[i] ?? 0;
+        if (a + KERB_PER_CAR / 2 > from && a - KERB_PER_CAR / 2 < to) {
+          shut[i] = 1;
+        }
+      }
+    }
+    for (let i = 0; i < this.count; i++) {
+      this.closedAt[i] = shut[i] ?? 0;
+      const state = this.state[i] ?? Space.empty;
+      if (shut[i] === 1 && (state === Space.empty || state === Space.parked)) {
+        this.set(i, Space.closed);
+      } else if (shut[i] === 0 && state === Space.closed) {
+        this.set(i, Space.empty);
+      }
+    }
   }
 
   /** Every space as `states` has it (a save's). */

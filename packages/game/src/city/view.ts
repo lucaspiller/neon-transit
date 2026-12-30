@@ -265,6 +265,13 @@ export class CityView {
   setSim(state: OverlayState & TransitFrame): void {
     this.current?.overlay.setSim(state);
     this.current?.transit.set(state, performance.now());
+    this.current?.built.setBuildOuts(
+      state.transit.stops.flatMap((stop) =>
+        stop.buildOut === null || stop.buildOut === undefined
+          ? []
+          : [{ edge: stop.edge, side: stop.side, ...stop.buildOut }],
+      ),
+    );
     this.current?.cleared.set((state.transit.depots ?? []).map((d) => d.lot));
   }
 

@@ -7,6 +7,8 @@ export { lampPools, placeLamps } from './lamps.ts';
 export type { CityScene, CitySceneStats } from './scene.ts';
 export { createCityScene } from './scene.ts';
 export { startSceneWorkers } from './parts.ts';
+export type { BuildOut } from './build-outs.ts';
+export { buildOutMeshes } from './build-outs.ts';
 export { addSkyGlow } from './atmosphere.ts';
 export type { SkyGlow } from './atmosphere.ts';
 export type { AgentFrame, AgentStats } from './agents.ts';

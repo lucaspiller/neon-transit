@@ -1,5 +1,15 @@
-import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
-import { bus, busStop, srgb, toGeometry, tramCar, tramJoint } from '@neon-transit/assets';
+import type { AssetBuild, AssetMaterial, MaterialName, MeshData } from '@neon-transit/assets';
+import {
+  bus,
+  busHazards,
+  busStop,
+  HAZARD_OFF,
+  srgb,
+  toGeometry,
+  tramCar,
+  tramHazards,
+  tramJoint,
+} from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, polygonRange, WATER_SURFACE } from '@neon-transit/core';
 import { routeLine, streetLanes } from '@neon-transit/sim';
@@ -12,6 +22,7 @@ import {
   DoubleSide,
   DynamicDrawUsage,
   Group,
+  InstancedBufferAttribute,
   InstancedMesh,
   Matrix4,
   Mesh,
@@ -22,8 +33,18 @@ import {
   RingGeometry,
   Vector3,
 } from 'three/webgpu';
-import { abs, attribute, float, fract, mix, oneMinus, smoothstep, time, uniform } from 'three/tsl';
-import type { InstancedBufferAttribute } from 'three/webgpu';
+import {
+  abs,
+  attribute,
+  float,
+  fract,
+  mix,
+  oneMinus,
+  smoothstep,
+  step,
+  time,
+  uniform,
+} from 'three/tsl';
 import type { CarLights } from './carlight.ts';
 import { carLightGeometry } from './carlight.ts';
 import type { Triangles } from './depot-shed.ts';
@@ -97,6 +118,8 @@ export interface TransitFrame {
   readonly busLine: Int32Array;
   /** 1 for a tram; buses when missing. */
   readonly busTram?: Uint8Array | undefined;
+  /** 1 while standing at a stop: hazard lights on. */
+  readonly busDwelling?: Uint8Array | undefined;
   /**
    * Per vehicle, its cars as x, y, z, heading each (the sim's tramCars):
    * a tram is drawn car by car so it bends at its joints.
@@ -207,6 +230,9 @@ const NO_LINE = 0x8a8fa3;
 /** The shed's lit trim, and its door light idle and with a bus in the doorway. */
 const SHED_GLOW = 1.4;
 const DOOR_IDLE = 0.8;
+/** Hazard lights: blinks a second, and how much brighter than off they are when lit. */
+const HAZARD_HZ = 1.4;
+const HAZARD_ON = 3 / HAZARD_OFF;
 const DOOR_BUSY = 2.6;
 /** A bus this near the door, metres, is in the doorway. */
 const DOORWAY = 9;
@@ -222,6 +248,8 @@ interface Glide {
   th: number;
   line: number;
   seen: number;
+  /** Standing at a stop, hazard lights on. */
+  hazard: boolean;
   /** A tram's cars, from and to (x, y, z, heading each); undefined for a bus. */
   cf?: Float32Array;
   ct?: Float32Array;
@@ -233,6 +261,8 @@ interface Fleet {
   readonly capacity: number;
   /** A tram fleet's: per kind of car (front, middle, rear), its meshes, sharing a matrix buffer. */
   readonly cars?: readonly InstancedMesh[][];
+  /** Per vehicle slot, 1 with its hazard lights on: one per hazard lamp mesh (a bus's, a tram's cabs). */
+  readonly hazards: readonly InstancedBufferAttribute[];
 }
 
 export class TransitLayer {
@@ -263,6 +293,7 @@ export class TransitLayer {
   private ghostLot: number | undefined;
   private readonly signs = new Group();
   private readonly depotMaterial: MeshBasicNodeMaterial;
+  private readonly hazardMaterial = hazardMaterial();
   private readonly signMaterial: SpriteNodeMaterial;
   private readonly signMarked: SpriteNodeMaterial;
   private readonly poleMaterial: MeshBasicNodeMaterial;
@@ -522,6 +553,9 @@ export class TransitLayer {
         continue;
       }
       used.set(key, slot + 1);
+      for (const hazard of fleet.hazards) {
+        hazard.array[slot] = g.hazard ? 1 : 0;
+      }
       if (g.ct !== undefined && fleet.cars !== undefined) {
         this.placeTram(g, fleet.cars, slot, alpha);
         continue;
@@ -535,6 +569,9 @@ export class TransitLayer {
     }
     for (const [line, fleet] of this.fleets) {
       const count = used.get(line) ?? 0;
+      for (const hazard of fleet.hazards) {
+        hazard.needsUpdate = true;
+      }
       const kinds = fleet.cars ?? [fleet.meshes];
       kinds.forEach((meshes, kind) => {
         const per = fleet.cars === undefined ? 1 : (TRAM_PER_KIND[kind] ?? 1);
@@ -623,6 +660,7 @@ export class TransitLayer {
       mesh.geometry.dispose();
     }
     const capacity = Math.max(4, Math.ceil(needed * 1.5));
+    const hazards: InstancedBufferAttribute[] = [];
     const cars = TRAM_KINDS.map((end, kind) => {
       const count = capacity * (TRAM_PER_KIND[kind] ?? 1);
       const build =
@@ -649,6 +687,12 @@ export class TransitLayer {
       if (first !== undefined && end !== 'joint') {
         meshes.push(this.shadowFor(TRAM_CAR_LENGTH, TRAM_WIDTH, first.instanceMatrix, count));
       }
+      if (first !== undefined && (end === 'front' || end === 'rear')) {
+        const lamps = this.hazardsFor(tramHazards(TRAM_CAR_LENGTH, end), first, count);
+        lamps.name = `tram-${String(line)}-${end}-hazard`;
+        meshes.push(lamps);
+        hazards.push(lamps.geometry.getAttribute('hazard') as InstancedBufferAttribute);
+      }
       if (
         this.carLights !== undefined &&
         first !== undefined &&
@@ -668,7 +712,7 @@ export class TransitLayer {
       }
       return meshes;
     });
-    const fleet: Fleet = { meshes: cars.flat(), capacity, cars };
+    const fleet: Fleet = { meshes: cars.flat(), capacity, cars, hazards };
     this.fleets.set(key, fleet);
     return fleet;
   }
@@ -682,6 +726,7 @@ export class TransitLayer {
     this.setDepotGhost(undefined);
     for (const thing of [
       this.depotMaterial,
+      this.hazardMaterial,
       this.signMaterial,
       this.signMarked,
       this.poleMaterial,
@@ -1126,8 +1171,13 @@ export class TransitLayer {
       this.root.add(instanced);
     }
     const first = meshes[0];
+    const hazards: InstancedBufferAttribute[] = [];
     if (first !== undefined) {
       meshes.push(this.shadowFor(BUS_LENGTH, BUS_WIDTH, first.instanceMatrix, capacity));
+      const lamps = this.hazardsFor(busHazards(BUS_LENGTH), first, capacity);
+      lamps.name = `bus-${String(line)}-hazard`;
+      meshes.push(lamps);
+      hazards.push(lamps.geometry.getAttribute('hazard') as InstancedBufferAttribute);
     }
     if (this.carLights !== undefined && first !== undefined) {
       // Headlights and taillights on the road, moving with the bus.
@@ -1143,9 +1193,21 @@ export class TransitLayer {
       meshes.push(splats);
       this.lights.add(splats);
     }
-    const fleet = { meshes, capacity };
+    const fleet = { meshes, capacity, hazards };
     this.fleets.set(line, fleet);
     return fleet;
+  }
+
+  /** A fleet's hazard lamps, moving with `first` (sharing its matrices), each instance lit by its `hazard`. */
+  private hazardsFor(lamps: MeshData, first: InstancedMesh, capacity: number): InstancedMesh {
+    const geometry = toGeometry(lamps);
+    geometry.setAttribute('hazard', new InstancedBufferAttribute(new Float32Array(capacity), 1));
+    const mesh = new InstancedMesh(geometry, this.hazardMaterial, capacity);
+    mesh.instanceMatrix = first.instanceMatrix;
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+    this.root.add(mesh);
+    return mesh;
   }
 
   private setBuses(frame: TransitFrame, now: number): void {
@@ -1193,6 +1255,7 @@ export class TransitLayer {
       const z = (frame.busZ[i] ?? 0) + STREET_LIFT;
       const h = frame.busHeading[i] ?? 0;
       const line = frame.busLine[i] ?? -1;
+      const hazard = frame.busDwelling?.[i] === 1;
       const cars = tram(i)
         ? frame.tramCars?.slice(4 * TRAM_CARS * i, 4 * TRAM_CARS * (i + 1))
         : undefined;
@@ -1227,7 +1290,7 @@ export class TransitLayer {
         g.fh += angleTo(g.fh, g.th) * alpha;
         // A bus standing at a stop keeps facing the way it was.
         const moved = Math.hypot(x - g.tx, y - g.ty) > 0.05;
-        Object.assign(g, { tx: x, ty: y, tz: z, th: moved ? h : g.th, seen: stamp });
+        Object.assign(g, { tx: x, ty: y, tz: z, th: moved ? h : g.th, seen: stamp, hazard });
       } else {
         this.glides.set(id, {
           fx: x,
@@ -1240,6 +1303,7 @@ export class TransitLayer {
           th: h,
           line,
           seen: stamp,
+          hazard,
           ...(cars !== undefined && { cf: cars, ct: cars }),
         });
       }
@@ -1429,4 +1493,18 @@ function lerp(a: number, b: number, t: number): number {
 /** The signed turn from angle a to angle b, the short way round. */
 function angleTo(a: number, b: number): number {
   return Math.atan2(Math.sin(b - a), Math.cos(b - a));
+}
+
+/** Hazard lamps: their dim amber, all blinking together on the vehicles that have them on. */
+function hazardMaterial(): MeshBasicNodeMaterial {
+  const blink = step(0.5, fract(time.mul(HAZARD_HZ)));
+  const material = new MeshBasicNodeMaterial();
+  material.colorNode = attribute('color', 'vec3').mul(
+    float(1).add(
+      attribute('hazard', 'float')
+        .mul(blink)
+        .mul(HAZARD_ON - 1),
+    ),
+  );
+  return material;
 }

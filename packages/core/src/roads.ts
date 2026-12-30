@@ -1,8 +1,10 @@
 import { roadField } from '@neon-transit/roadlab/elevation.ts';
-import { layout } from '@neon-transit/roadlab/geometry.ts';
+import { layout, roadBendRadius } from '@neon-transit/roadlab/geometry.ts';
 import type { Layout, Problem } from '@neon-transit/roadlab/geometry.ts';
 import type { Point } from '@neon-transit/roadlab/math.ts';
-import type { Network, Road } from '@neon-transit/roadlab/network.ts';
+import { types, verge } from '@neon-transit/roadlab/network.ts';
+import type { Network, Node, Road, RoadType } from '@neon-transit/roadlab/network.ts';
+import { groundAt } from '@neon-transit/roadlab/terrain.ts';
 import type { Terrain as RoadTerrain } from '@neon-transit/roadlab/terrain.ts';
 import type { City, StreetKind } from './city.ts';
 import { ROAD_TYPE, SEA_LEVEL, StreetFlag } from './city.ts';
@@ -34,7 +36,14 @@ export function roadTerrain(terrain: City['terrain'], size: number): RoadTerrain
   return { x0: 0, y0: -size, spacing, cols: samples, rows: samples, heights: out };
 }
 
-/** Street nodes and edges, in whatever arrays hold them, as a Road Lab network. */
+/**
+ * Street nodes and edges, in whatever arrays hold them, as a Road Lab network.
+ *
+ * Paths are a network of their own in Road Lab: one doesn't join the streets at their node but
+ * stops on the pavement, so the streets are laid out as if it weren't there. Each end of a path
+ * at a node with streets gets a node of its own, appended after the street nodes, where the path
+ * leaves the pavement (see pathEnd), raised or lowered to the street's level at the node.
+ */
 export function streetNetwork(
   nodes: { readonly x: ArrayLike<number>; readonly y: ArrayLike<number> },
   edges: {
@@ -45,21 +54,142 @@ export function streetNetwork(
   },
   terrain: RoadTerrain | undefined,
 ): Network {
-  const points = Array.from(nodes.x, (x, i) => toRoadLab(x, nodes.y[i] ?? 0));
-  const roads = Array.from(edges.from, (a, e): Road => {
+  const points: Node[] = Array.from(nodes.x, (x, i) => toRoadLab(x, nodes.y[i] ?? 0));
+  const isPath = (e: number): boolean => ((edges.flags?.[e] ?? 0) & StreetFlag.path) !== 0;
+  // Per node, the streets meeting there: the way each leaves, and how far its pavement reaches.
+  const streetsAt = points.map((): { dir: Point; reach: number; type: RoadType }[] => []);
+  for (let e = 0; e < edges.from.length; e++) {
+    if (isPath(e)) continue;
+    const type = ROAD_TYPE[(edges.kind[e] ?? 0) as StreetKind];
+    const a = edges.from[e] ?? 0;
     const b = edges.to[e] ?? 0;
+    for (const [at, other] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      const dir = unitBetween(points[at], points[other]);
+      if (dir !== undefined) {
+        streetsAt[at]?.push({ dir, reach: types[type].half + verge(type), type });
+      }
+    }
+  }
+  const endOf = (at: number, other: number): number => {
+    const streets = streetsAt[at] ?? [];
+    const p = points[at];
+    const dir = unitBetween(p, points[other]);
+    if (streets.length === 0 || p === undefined || dir === undefined) return at;
+    const span = Math.hypot((points[other]?.x ?? 0) - p.x, (points[other]?.y ?? 0) - p.y);
+    const off = pathEnd(dir, streets);
+    const scale = Math.min(
+      1,
+      (PATH_SETBACK_SHARE * span) / Math.max(1e-9, Math.hypot(off.x, off.y)),
+    );
+    const end = { x: p.x + off.x * scale, y: p.y + off.y * scale };
+    const h = terrain === undefined ? 0 : groundAt(terrain, p) - groundAt(terrain, end);
+    points.push(h === 0 ? end : { ...end, h });
+    return points.length - 1;
+  };
+  const roads = Array.from(edges.from, (from, e): Road => {
+    let a = from;
+    let b = edges.to[e] ?? 0;
+    if (isPath(e)) {
+      [a, b] = [endOf(a, b), endOf(b, a)];
+    }
     const p = points[a] ?? { x: 0, y: 0 };
     const q = points[b] ?? { x: 0, y: 0 };
     const third = { x: (q.x - p.x) / 3, y: (q.y - p.y) / 3 };
     return {
       a,
       b,
-      type: ROAD_TYPE[(edges.kind[e] ?? 0) as StreetKind],
-      curve: [p, { x: p.x + third.x, y: p.y + third.y }, { x: q.x - third.x, y: q.y - third.y }, q],
+      type: isPath(e) ? 'path' : ROAD_TYPE[(edges.kind[e] ?? 0) as StreetKind],
+      curve: [
+        { x: p.x, y: p.y },
+        { x: p.x + third.x, y: p.y + third.y },
+        { x: q.x - third.x, y: q.y - third.y },
+        { x: q.x, y: q.y },
+      ],
       ...(((edges.flags?.[e] ?? 0) & StreetFlag.bridge) !== 0 && { bridge: true }),
     };
   });
   return { nodes: points, roads, tramLanes: [], tramLinks: [], ...(terrain && { terrain }) };
+}
+
+/** A path stops a little inside the pavement it meets, so the two overlap rather than leave a gap. */
+const PATH_OVERLAP = 1;
+/** A path keeps at least this share of its length, however wide the streets at its ends. */
+const PATH_SETBACK_SHARE = 0.4;
+/** Metres past a node that a street going straight on into another keeps most of its width. */
+const TAPER_REACH = 3;
+/** Sines below this count as this: a path nearly along a street stops at a sensible distance. */
+const MIN_SINE = 0.35;
+
+/**
+ * Where a path leaving a node along `dir` meets the pavement of the streets there, from the node.
+ * Each street covers a strip `reach` either side of its line; the path stops where it leaves them. Where two
+ * streets alike make a bend, Road Lab rounds it and the lines move in to the curve: a path off
+ * its outside (anywhere but between the two) starts on the outer pavement at the curve's middle,
+ * the nearest to the node, since heading away it might never reach the curve.
+ */
+function pathEnd(
+  dir: Point,
+  streets: readonly { dir: Point; reach: number; type: RoadType }[],
+): Point {
+  // The curve's middle, from the node: in along the bisector (see layout's bends).
+  let shift = { x: 0, y: 0 };
+  const [a, b] = streets;
+  if (streets.length === 2 && a !== undefined && a.type === b?.type) {
+    const turn = Math.acos(Math.max(-1, Math.min(1, -(a.dir.x * b.dir.x + a.dir.y * b.dir.y))));
+    const inward = unitBetween({ x: 0, y: 0 }, { x: a.dir.x + b.dir.x, y: a.dir.y + b.dir.y });
+    if (inward !== undefined && turn > 1e-5 && turn < Math.PI - Math.PI / 12) {
+      const by = roadBendRadius(a.type) * (1 / Math.cos(turn / 2) - 1);
+      shift = { x: inward.x * by, y: inward.y * by };
+      // Outside the wedge between the streets: off the curve's outside.
+      if (dir.x * inward.x + dir.y * inward.y < Math.cos((Math.PI - turn) / 2)) {
+        const out = by - (a.reach - PATH_OVERLAP);
+        return { x: inward.x * out, y: inward.y * out };
+      }
+    }
+  }
+  const straightOn =
+    a !== undefined &&
+    b !== undefined &&
+    streets.length === 2 &&
+    a.dir.x * b.dir.x + a.dir.y * b.dir.y < -Math.cos(Math.PI / 6);
+  let out = 0;
+  for (const street of streets) {
+    const cos = dir.x * street.dir.x + dir.y * street.dir.y;
+    const cross = street.dir.x * dir.y - street.dir.y * dir.x;
+    const sin = Math.max(MIN_SINE, Math.abs(cross));
+    // Where the node sits across the street's line, the way the path heads across it.
+    const off = (street.dir.x * -shift.y - street.dir.y * -shift.x) * (cross < 0 ? -1 : 1);
+    const across = (street.reach - off) / sin;
+    // Behind the path a street's pavement stops about a verge past the node, or a little further
+    // where it goes straight on into another (a transition, which tapers over 6 m either side).
+    const behind = Math.min(across, (straightOn ? TAPER_REACH : verge('street')) / -cos);
+    out = Math.max(out, cos >= 0 ? across : behind);
+  }
+  // Out through more than half a turn between two streets, the corner rounds the back of the
+  // node with their pavements, about as far out as the narrower's reaches.
+  if (streets.length >= 2) {
+    const angle = (p: Point): number => Math.atan2(p.y, p.x);
+    const ccw = (from: Point): number =>
+      (((angle(from) - angle(dir)) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    // The nearest street either way round from the path.
+    const byTurn = streets.map((street) => ({ street, turn: ccw(street.dir) }));
+    const next = byTurn.reduce((p, q) => (q.turn < p.turn ? q : p));
+    const last = byTurn.reduce((p, q) => (q.turn > p.turn ? q : p));
+    if (next.turn + 2 * Math.PI - last.turn > Math.PI) {
+      out = Math.max(out, Math.min(next.street.reach, last.street.reach));
+    }
+  }
+  const s = Math.max(0, out - PATH_OVERLAP);
+  return { x: dir.x * s, y: dir.y * s };
+}
+
+function unitBetween(p: Point | undefined, q: Point | undefined): Point | undefined {
+  if (p === undefined || q === undefined) return undefined;
+  const d = Math.hypot(q.x - p.x, q.y - p.y);
+  return d > 0 ? { x: (q.x - p.x) / d, y: (q.y - p.y) / d } : undefined;
 }
 
 export function cityNetwork(city: City): Network {

@@ -93,7 +93,7 @@ describe('journey costs', () => {
       [675, 660],
     ];
     const edges: TinyEdge[] = [
-      { from: 0, to: 1, flags: StreetFlag.stairs },
+      { from: 0, to: 1, flags: StreetFlag.path },
       { from: 0, to: 2 },
       { from: 2, to: 3 },
       { from: 3, to: 1 },

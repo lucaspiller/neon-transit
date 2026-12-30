@@ -3,8 +3,8 @@
 exports[`generator output is pinned, so an accidental change shows up 1`] = `
 {
   "bus": "ede81db4",
-  "car": "c109723d",
-  "car-high": "e445a483",
+  "car": "9fe57fad",
+  "car-high": "d0e56bd7",
   "car-low": "d5ca2f9a",
   "car-lowest": "264d7ccf",
   "house": "9b5f17bb",

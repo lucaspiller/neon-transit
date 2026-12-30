@@ -99,7 +99,7 @@ export const STOPPED_SPEED = 0.5;
  */
 export const JUNCTION_ROOM = 1.5;
 /** Seconds of gap a driver giving way needs before the vehicle with priority gets there. */
-export const GIVE_WAY_GAP = 3 / MOVEMENT_SPEED;
+export const GIVE_WAY_GAP = 2.4 / MOVEMENT_SPEED;
 /** A vehicle looks at the junction ahead from this far before it must start braking for it, metres. */
 export const JUNCTION_LOOK = 15;
 
@@ -184,7 +184,7 @@ export const NEAR_WALK = 500 / WALK_SPEED;
  * on after this long anyway (MATSim's "stuck time"). Without it, rings of
  * full segments round a block lock each other for good.
  */
-export const STUCK_PUSH = 10;
+export const STUCK_PUSH = 6;
 /** A driver counts as waiting (towards GIVE_UP_WAIT) while slower than this, m/s. */
 export const CREEP_SPEED = 1.5;
 /**
@@ -330,8 +330,12 @@ export const BUS_MIN_CLIMB_SHARE = 0.4;
 export const BUS_CAR_EQUIVALENT = 2;
 /** Seconds a bus stands at a stop to open and close its doors... */
 export const DWELL_BASE = 4 / MOVEMENT_SPEED;
-/** ...plus this per passenger getting on or off. */
+/** ...plus this per passenger getting on or off through each door: they use all of them at once. */
 export const DWELL_PER_PASSENGER = 1.2 / MOVEMENT_SPEED;
+/** Doors a bus has; a tram has one per car (TRAM_CARS). */
+export const BUS_DOORS = 2;
+/** Seconds after a bus or tram pulls up before the first passenger steps off (within DWELL_BASE). */
+export const DOOR_OPEN = 1;
 /**
  * Buses left alone bunch up: the one behind a late bus finds fewer people
  * and catches it. A bus closer than this share of an even spacing behind
@@ -381,6 +385,12 @@ export const DEFAULT_PROFILE = [1, 1.5, 2, 3] as const;
 export const MIN_DISPATCH_SHARE = 0.25;
 /** Seconds a bus takes to drive between the depot shed and the street, each way. */
 export const YARD_SECONDS = 8;
+/** Seconds a bus or tram crossing its yard waits for cars on its way before going anyway. */
+export const YARD_WAIT_MAX = 180;
+/** Seconds ahead a bus or tram about to cross its yard looks for cars coming. */
+export const YARD_LOOK = 3;
+/** Metres beyond a bus or tram's length, either side of its yard's mouth, that cars keep clear while it crosses. */
+export const YARD_MOUTH = 2;
 /** Buses a new depot holds. */
 export const DEPOT_SPACES = 20;
 /** A depot site's price: this plus DEPOT_ACCESS_COST × the lot's accessibility (0 to 1). */
@@ -481,10 +491,10 @@ export const PARK_NEAR = 60;
 export const PULL_SECONDS = 2.5;
 /** Metres a car rolls on pulling out from the kerb into the lane: it moves over only as it goes. */
 export const PULL_OUT_LENGTH = 9;
-/** Metres past its space a car parking stops to back in from: level with the car in front. */
-export const PARK_PAST = 6;
+/** Metres past its space a car parking stops to back in from: a little past the car in front, room to swing in. */
+export const PARK_PAST = 8;
 /** Seconds to back into a space. */
-export const REVERSE_SECONDS = 6;
+export const REVERSE_SECONDS = 7;
 /** Seconds a driver sits in the car, lights on, after getting in and before getting out. */
 export const SIT_SECONDS = 2;
 /** Seconds a car stopped by its space waits for the lane behind to clear to back in, before trying further on. */

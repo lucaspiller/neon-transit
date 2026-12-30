@@ -71,8 +71,11 @@ function pavementCentre(type: RoadType): number {
 export const StreetFlag = {
   /** Crosses water on its own level; ends on land at both ends. */
   bridge: 1,
-  /** Steps: walking only. */
-  stairs: 2,
+  /**
+   * A pedestrian path, often steps up a slope: walking only, across its whole width. No cars
+   * drive or park on it; Road Lab lays it out as its 'path' type, all pavement.
+   */
+  path: 2,
   /** Too narrow for articulated buses. */
   narrow: 4,
 } as const;

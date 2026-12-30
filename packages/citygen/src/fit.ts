@@ -45,6 +45,7 @@ export function fitRoadLab(
         from: live.map((e) => g.a[e] ?? 0),
         to: live.map((e) => g.b[e] ?? 0),
         kind: live.map((e) => g.kind[e] ?? 0),
+        flags: live.map((e) => g.flags[e] ?? 0),
       },
       ground,
     );

@@ -1,7 +1,7 @@
 import type { Layout } from './geometry.ts';
 import { cross, dot, frame, mul, required } from './math.ts';
 import type { Point } from './math.ts';
-import { carriageHalf, types } from './network.ts';
+import { carriageHalf, carries, types } from './network.ts';
 import type { Network, RoadType } from './network.ts';
 
 // Who gives way at a junction. One road runs through as the priority road (a diamond on its
@@ -46,6 +46,7 @@ export interface Timing {
 // How much a road outranks another. Parking streets and one-way roads sit in the middle.
 const rank: Record<RoadType, number> = {
   rail: -1,
+  path: -1,
   slip: 0,
   lane: 0,
   street: 1,
@@ -82,7 +83,7 @@ export function priorities(graph: Network, layout: Layout): JunctionPriority[] {
   const found = layout.junctions.flatMap((junction): JunctionPriority[] => {
     const arms = junction.arms.flatMap(({ road, start }) => {
       const r = required(graph.roads[road]);
-      if (r.type === 'rail') return [];
+      if (!carries(r.type)) return [];
       const heading = mul(frame(r.curve, start ? 0 : 1).dir, start ? 1 : -1);
       return [{ road, start, heading, rank: rank[r.type] }];
     });
@@ -160,7 +161,7 @@ function spaceSignals(graph: Network, layout: Layout, found: JunctionPriority[])
   const byNode = new Map(found.map((j) => [j.node, j]));
   const roadsAt = graph.nodes.map((): number[] => []);
   graph.roads.forEach((road, id) => {
-    if (road.type === 'rail') return;
+    if (!carries(road.type)) return;
     roadsAt[road.a]?.push(id);
     roadsAt[road.b]?.push(id);
   });
@@ -265,6 +266,7 @@ export function choose(arms: { heading: Point; rank: number }[]): [number, numbe
 // count it: cars per hour on each incoming lane at peak.
 const demand: Record<RoadType, number> = {
   rail: 0,
+  path: 0,
   lane: 80,
   slip: 200,
   street: 250,

@@ -162,6 +162,8 @@ declare global {
 }
 
 const SPEEDS = [0, 1, 2, 4];
+/** Slow motion, from the URL only (the movement viewer uses it). */
+const SLOW_SPEEDS = [0.25, 0.5];
 /** How close, metres, the cursor has to be for a street to count as under it. */
 const SNAP_RADIUS = 15;
 /** Movement, CSS pixels, that turns a click into a drag. */
@@ -1109,7 +1111,11 @@ function poseFromMap(city: City): { eye: CityPoint; target: CityPoint } {
   const h = window.innerHeight;
   const centre = view?.screenToWorld(w / 2, h / 2) ?? { x: city.size / 2, y: city.size / 2 };
   const left = view?.screenToWorld(0, h / 2) ?? { x: 0, y: 0 };
-  const span = Math.min(Math.max(2 * Math.abs(centre.x - left.x), 150), city.size);
+  // With view= in the URL, as close as it says (the movement viewer's clips).
+  const span =
+    focus === undefined
+      ? Math.min(Math.max(2 * Math.abs(centre.x - left.x), 150), city.size)
+      : focus.span;
   const g = ground(city, centre.x, centre.y);
   return {
     eye: [centre.x - span * 0.25, centre.y - span * 0.6, g + span * 0.6],
@@ -1363,8 +1369,8 @@ function urlOptions(): UrlOptions {
   const timeParam = params.get('time');
   const speedParam = params.get('speed') ?? '1';
   const speedValue = Number(speedParam);
-  if (!SPEEDS.includes(speedValue)) {
-    throw new Error(`speed=${speedParam} must be one of ${SPEEDS.join(', ')}`);
+  if (!SPEEDS.includes(speedValue) && !SLOW_SPEEDS.includes(speedValue)) {
+    throw new Error(`speed=${speedParam} must be one of ${[...SLOW_SPEEDS, ...SPEEDS].join(', ')}`);
   }
   let target = (saveTick: number): number => saveTick;
   if (tickParam !== null) {

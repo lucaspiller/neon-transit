@@ -278,7 +278,7 @@ export function keepMainComponent(g: Graph): void {
       const n = stack.pop() ?? 0;
       size++;
       for (const e of g.adj[n] ?? []) {
-        if ((g.flags[e] ?? 0) & StreetFlag.stairs) {
+        if ((g.flags[e] ?? 0) & StreetFlag.path) {
           continue;
         }
         const o = g.other(e, n);

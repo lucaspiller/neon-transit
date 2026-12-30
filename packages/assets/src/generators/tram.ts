@@ -8,6 +8,8 @@ import { box, cylinder, extrude } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 import { LINE_COLORS } from './bus.ts';
+import type { MeshData } from '../kit/mesh.ts';
+import { hazardLamps } from './hazards.ts';
 
 /** Which end of the tram a car is: a cab at the front, at the back, or neither. */
 export type TramEnd = 'front' | 'rear' | 'middle';
@@ -246,4 +248,10 @@ export function tram(options: TramOptions): AssetBuild {
     b.include(joint, place(first - (c + 0.5) * spacing, 0, 0));
   }
   return b.build();
+}
+
+/** A tram cab's hazard lights, at its cab end: `end` as tramCar's (see hazardLamps). */
+export function tramHazards(length: number, end: TramEnd): MeshData {
+  const ends: (1 | -1)[] = end === 'front' ? [1] : end === 'rear' ? [-1] : [];
+  return hazardLamps(length / 2 + 0.005, WIDTH, CLEARANCE, ends);
 }

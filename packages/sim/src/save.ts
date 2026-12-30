@@ -252,7 +252,7 @@ function withParking(sim: SimSnapshot): SimSnapshot {
   };
 }
 
-/** Version 12 keeps where each driver last looked for a space: nobody has looked yet. */
+/** Version 12 keeps where each driver last looked for a space: everyone looks again. */
 function withLooked(sim: SimSnapshot): SimSnapshot {
   return {
     ...sim,

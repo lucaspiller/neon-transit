@@ -22,7 +22,13 @@ export type CarDetail = (typeof CAR_DETAILS)[number];
  * What each lamp is, in the glow paint's facade.x, so the 3D view can light
  * brake lights and blink indicators per car. 0 is a plain light (a taxi sign).
  */
-export const CarLamp = { head: 1, tail: 2, indicatorLeft: 3, indicatorRight: 4 } as const;
+export const CarLamp = {
+  head: 1,
+  tail: 2,
+  indicatorLeft: 3,
+  indicatorRight: 4,
+  reverse: 5,
+} as const;
 
 export interface CarOptions {
   /** Picked from the seed when not given. */
@@ -54,6 +60,9 @@ const TAILLIGHT = 0xff2a1c;
 /** Indicators are off (dim glass) here; the 3D view's car shader blinks them. */
 const INDICATOR = 0xffa020;
 const INDICATOR_OFF = 0.15;
+/** Reversing lights, off (dim glass) here; the 3D view's car shader lights them while backing up. */
+const REVERSE = 0xffffff;
+const REVERSE_OFF = 0.12;
 const TAXI_SIGN = 0xffc23a;
 
 /** How likely a body type is, out of the total. */
@@ -316,6 +325,21 @@ export function car(seed: number, options: CarOptions = {}): AssetBuild {
         lamp(parts.glow, x + 0.005, side * (frontW - 0.08), frontZ, 0.12, 0.08, off, role, 1);
         lamp(parts.glow, -x - 0.005, side * (backW - 0.08), backZ, 0.12, 0.08, off, role, -1);
       }
+      // Reversing lights: just under the tail lights, inboard.
+      const reverse = light(REVERSE, REVERSE_OFF);
+      for (const side of [-1, 1]) {
+        lamp(
+          parts.glow,
+          -x - 0.008,
+          side * (backW - 0.55),
+          backZ - 0.13,
+          0.2,
+          0.07,
+          reverse,
+          CarLamp.reverse,
+          -1,
+        );
+      }
     }
   }
 
@@ -468,7 +492,12 @@ function loftBody(
       } else if (kind === 'top') {
         onGlass = screen || (glassRoof && bothCabin);
       }
-      const centre: Vec3 = [(xa + xc) / 2, 0, zMid];
+      // Inside the body here: halfway up it (a fixed height is above a low bonnet's nose, flipping it).
+      const centre: Vec3 = [
+        (xa + xc) / 2,
+        0,
+        (a.bottom + c.bottom + Math.max(a.roof, a.belt) + Math.max(c.roof, c.belt)) / 4,
+      ];
       face(
         onGlass ? parts.glass : parts.paint,
         [

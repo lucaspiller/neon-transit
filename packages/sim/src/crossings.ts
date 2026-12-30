@@ -45,18 +45,33 @@ export class Crossings {
   private readonly kerb: Int32Array;
   /** Per arm: vehicles on it, or committed to it. */
   private readonly driving: Int32Array;
+  /** Per arm: claimed by a driver who has waited its turn (claim), carried into the next tick. */
+  readonly claims: Uint8Array;
 
   constructor(lanes: StreetLanes) {
     this.lanes = lanes;
     this.walkers = new Int32Array(4 * lanes.edgeCount);
     this.kerb = new Int32Array(4 * lanes.edgeCount);
     this.driving = new Int32Array(2 * lanes.edgeCount);
+    this.claims = new Uint8Array(2 * lanes.edgeCount);
   }
 
   clear(): void {
     this.walkers.fill(0);
     this.kerb.fill(0);
-    this.driving.fill(0);
+    // Last tick's claims hold till the drivers making them say so again (walkers move before vehicles).
+    for (let arm = 0; arm < this.claims.length; arm++) {
+      this.driving[arm] = this.claims[arm] ?? 0;
+    }
+    this.claims.fill(0);
+  }
+
+  /** A driver who has waited its turn takes arm's crossing: no more walkers step out, this tick or next. */
+  claim(arm: number): void {
+    if ((this.claims[arm] ?? 0) === 0) {
+      this.claims[arm] = 1;
+      this.drive(arm);
+    }
   }
 
   /** Adds (`by` 1) or takes away (-1) a walker's hold, `4 * arm + halves`; 0 holds nothing. */

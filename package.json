@@ -25,6 +25,7 @@
     "bench:roads": "node packages/cli/src/road-bench.ts",
     "walkcheck": "node packages/cli/src/walkcheck.ts",
     "new-save": "node packages/cli/src/new-save.ts",
+    "motion-clips": "node packages/cli/src/motion-clips.ts",
     "citycheck": "node packages/cli/src/citycheck.ts",
     "fixtures": "node packages/cli/src/fixtures.ts",
     "golden": "node packages/shot/src/golden.ts",

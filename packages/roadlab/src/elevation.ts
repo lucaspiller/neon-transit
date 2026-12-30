@@ -20,7 +20,9 @@ const minimumSpan = 24; // Pier spacing along a raised road.
 
 // Railway grade changes: the least radius of their vertical curves, in metres.
 export const railRadius = 800;
-export const maxGrade = (type: RoadType): number => (type === 'rail' ? 0.035 : 0.2);
+// Paths are steps where they need to be: any grade a walker can climb.
+export const maxGrade = (type: RoadType): number =>
+  type === 'rail' ? 0.035 : type === 'path' ? 1 : 0.2;
 // The steepest ground a road follows. Steeper than this it keeps this grade and leaves the ground,
 // over a valley on a bridge. Well under the limit, so a road on a hillside has grade to spare for
 // the height changes a builder asks for, and reads as a road rather than a roller coaster.

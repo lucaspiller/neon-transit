@@ -1,9 +1,10 @@
 // The asset viewer: one generated asset on a wet patch of ground at night
 // (or on dry asphalt by day, with ?day=1), in the real renderer. `yarn shot asset` drives it through window.assetPage;
 // people open /asset.html?asset=tenement&seed=3 and orbit with the mouse.
-// With ?grid=1 (or g) it draws every detail level at night, by day and in
-// one debug view side by side, all from the same camera; with ?real=1 (or
-// v) each level is lit from the distance the city starts drawing it at.
+// By default it draws every detail level at night, by day and in one debug
+// view side by side, all from the same camera (?grid=0, or g, for the asset
+// alone); with ?real=1 (or v) each level is lit from the distance the city
+// starts drawing it at.
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import {
   AssetBuilder,
@@ -694,7 +695,8 @@ async function start(): Promise<void> {
   };
   const asset = params.get('asset');
   if (asset !== null || !scripted) {
-    const grid = params.get('grid') === '1';
+    // The grid unless asked for one asset (?grid=0): every level side by side is the usual look.
+    const grid = params.get('grid') !== '0';
     const view = (params.get('view') ?? (grid ? 'wireframe' : 'beauty')) as View;
     await show({
       asset: asset ?? 'tenement',

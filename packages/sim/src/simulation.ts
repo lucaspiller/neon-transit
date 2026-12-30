@@ -22,6 +22,7 @@ import type {
   VehiclePlace,
 } from './bus-network.ts';
 import { BusNetwork } from './bus-network.ts';
+import { type Drawn, Doorways } from './boarding.ts';
 import { directWalkSeconds, journeyCosts, modeShares, parkingPenalty } from './choice.ts';
 import type { CitizenDetail } from './citizen-detail.ts';
 import { citizenDetail } from './citizen-detail.ts';
@@ -47,7 +48,7 @@ import { Planner } from './planner.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
 import { buildRouteTable } from './router.ts';
 import { changeSpan, MAX_AHEAD, PICK_LANE, SHORT_STREET, Traffic, VehicleKind } from './traffic.ts';
-import type { TransitSnapshot } from './transit.ts';
+import type { StopState, TransitSnapshot } from './transit.ts';
 import { coverageGrid, emptyTransit } from './transit.ts';
 import {
   DEFAULT_POPULATION,
@@ -70,6 +71,7 @@ import {
   DRIVE_SAMPLE_WEIGHT,
   GIVE_UP_WAIT,
   STOPPED_SPEED,
+  YARD_LOOK,
   ZONE_SIZE,
   INITIAL_PARKED_SHARE,
   KERB_LOOK,
@@ -79,9 +81,11 @@ import {
   ROUTE_REFRESH_HOURS,
   SIGNAL_DELAY,
   START_MONEY,
+  TRAM_BODY,
 } from './tuning.ts';
 import type { NearTree } from './walk-routes.ts';
 import { nearDist, nearNext, walkState, WalkTrees } from './walk-routes.ts';
+import { hash, kerbKey, stopKey, walkLine, type WaitPlace, WaitSpots } from './waiting.ts';
 import { Walkways } from './walkways.ts';
 import { Zones } from './zones.ts';
 
@@ -113,6 +117,12 @@ export interface SimSnapshot {
   readonly spaces?: Uint8Array;
   /** Per kerb parking space: the look of the car in it (Parking.look). */
   readonly spaceLooks?: Int32Array;
+  /** Per arm: crossings drivers claimed last tick (Crossings.claims). Old saves have none. */
+  readonly claims?: Uint8Array;
+  /** Per directed edge: cars on it, counted for route costs. Old saves count them again. */
+  readonly load?: Int32Array;
+  /** SimOptions.walkCost it was started with. Old saves: 1. */
+  readonly walkCost?: number;
   /** Per street edge: 1 when closed to vehicles. */
   readonly closed: Uint8Array;
   /** Per zone: recent trip starts and destinations, decaying. */
@@ -138,9 +148,9 @@ export interface SimSnapshot {
  */
 export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4, parkedCar: 5 } as const;
 
-/** A car's lights as SimOutput.agentSignal packs them: brake lights, and the indicator (Turn: 1 left, -1 right). */
-export function signalBits(brake: boolean, indicator: number): number {
-  return (brake ? 1 : 0) | (indicator > 0 ? 2 : indicator < 0 ? 4 : 0);
+/** A car's lights as SimOutput.agentSignal packs them: brake lights, the indicator (Turn: 1 left, -1 right) and reversing lights. */
+export function signalBits(brake: boolean, indicator: number, reverse = false): number {
+  return (brake ? 1 : 0) | (indicator > 0 ? 2 : indicator < 0 ? 4 : 0) | (reverse ? 8 : 0);
 }
 
 /** Braking harder than this, m/s², shows the brake lights. */
@@ -154,14 +164,75 @@ function smooth(f: number): number {
   return f * f * (3 - 2 * f);
 }
 
+/** Share of the way into a space a car backing in is turned out most: past half, so the second turn, swinging its nose in, is the sharper. */
+const S_PEAK = 0.75;
+
+/** Metres from a car's middle back to its rear axle, which follows the way it turns. */
+const REAR_AXLE = 1.4;
+
+/**
+ * The way a car's back axle goes to get `span` metres on and `w` metres over,
+ * `u` (0 to 1) of the way along it, with the steering eased in and out: the
+ * heading goes 0 to its most and back (`bends` 2: an S, as backing into a
+ * space) or 0 to its most (`bends` 1: a turn off, as into a driveway).
+ * `along` and `over` are metres gone on and over, `turn` the heading off
+ * straight, radians (towards the side it goes over to; an S turns back).
+ */
+function easedCurve(
+  span: number,
+  w: number,
+  u: number,
+  bends: 1 | 2,
+): { along: number; over: number; turn: number } {
+  const STEPS = 32;
+  // An S turns its most at S_PEAK of the way, then in more sharply: the nose clears the car in front.
+  const shape = (t: number): number =>
+    bends === 1
+      ? (1 - Math.cos(Math.PI * t)) / 2
+      : t < S_PEAK
+        ? (1 - Math.cos((Math.PI * t) / S_PEAK)) / 2
+        : (1 + Math.cos((Math.PI * (t - S_PEAK)) / (1 - S_PEAK))) / 2;
+  const walk = (most: number, upTo: number): { x: number; y: number } => {
+    let x = 0;
+    let y = 0;
+    const n = Math.max(1, Math.round(STEPS * upTo));
+    for (let i = 0; i < n; i++) {
+      const h = most * shape(((i + 0.5) / n) * upTo);
+      x += Math.cos(h) / n;
+      y += Math.sin(h) / n;
+    }
+    return { x: x * upTo, y: y * upTo };
+  };
+  // The most it turns: whatever gets the right share over for the distance on.
+  let lo = 0;
+  let hi = bends === 2 ? Math.PI / 2 : Math.PI * 0.75;
+  for (let k = 0; k < 24; k++) {
+    const mid = (lo + hi) / 2;
+    const end = walk(mid, 1);
+    if (end.y / end.x < w / span) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const most = (lo + hi) / 2;
+  const length = span / walk(most, 1).x;
+  const at = walk(most, u);
+  return { along: at.x * length, over: at.y * length, turn: most * shape(u) };
+}
+
+/** Metres past its space, at least, a car stops to back in from. */
+const MIN_BACK_IN = 3;
 /** Seconds someone waits by the driveway for another car to come out of it first. */
 const DRIVEWAY_RETRY = 5;
 /** Metres before its space a car pulling in starts indicating. */
 const PULL_IN_SIGNAL = 30;
-/** Metres a car turning off into a driveway rolls on as it turns. */
+/** Metres a car turning off into a driveway rolls on as it turns: it stops that far short of it to turn in. */
 const DRIVEWAY_TURN = 5;
 /** m/s² a driver plans on braking at to pull in to a space ahead. */
 const PULL_IN_BRAKE = 2;
+/** How much faster or slower than WALK_SPEED someone walks, at most: each their own pace. */
+const PACE_SPREAD = 0.15;
 /** A car held up this long counts as stuck (drawn so, and in the counts). */
 const STUCK_TICKS = 5 * TICKS_PER_SECOND;
 
@@ -183,7 +254,7 @@ export interface SimOutput extends BusOutput, FleetOutput {
   readonly agentZ: Float32Array;
   /** Travel direction in radians, atan2(dy, dx); 0 for someone waiting at a node. */
   readonly agentHeading: Float32Array;
-  /** Cars: bit 0 brake lights; bits 1 and 2 the indicator, left and right (see signalBits). */
+  /** Cars: bit 0 brake lights; bits 1 and 2 the indicator, left and right; bit 3 reversing (see signalBits). */
   readonly agentSignal: Uint8Array;
   /** Per agent: a car's look (picks its model and colour), the same car keeping it parked and driven. */
   readonly agentLook: Int32Array;
@@ -272,6 +343,72 @@ function alongLeg(leg: readonly number[], t: number): { x: number; y: number; he
   return { x: leg[0] ?? 0, y: leg[1] ?? 0, heading: 0 };
 }
 
+/** Radians a drawn path turns by, at most, and still counts as going straight on. */
+const STRAIGHT_TURN = 0.3;
+/** Metres before a corner, a crossing or the end of their path a walker is back on the drawn line. */
+const LINE_FADE = 4;
+
+/**
+ * Metres from `u` metres along drawn path `path` (on its segment k) to the
+ * nearest end of the straight bit of pavement it is on, up to LINE_FADE:
+ * where a walker can keep to a line of their own without cutting a corner
+ * or stepping off the kerb.
+ */
+function straightReach(path: DrawPath, k: number, u: number): number {
+  const last = path.at.length - 1;
+  if ((path.cross[k] ?? -1) >= 0) {
+    return 0;
+  }
+  const heading = (j: number): number =>
+    Math.atan2((path.y[j] ?? 0) - (path.y[j - 1] ?? 0), (path.x[j] ?? 0) - (path.x[j - 1] ?? 0));
+  const long = (j: number): boolean => (path.at[j] ?? 0) - (path.at[j - 1] ?? 0) > 0.05;
+  // Against their own segment, so the many small turns of a rounded corner add up.
+  const bends = (a: number, b: number): boolean => {
+    const d = Math.abs(heading(a) - heading(b));
+    return Math.min(d, 2 * Math.PI - d) > STRAIGHT_TURN;
+  };
+  // Back to where it stops being straight (or the start), then on ahead the same way.
+  let back = k;
+  for (let j = k - 1; j >= 1 && u - (path.at[j] ?? 0) < LINE_FADE; j--) {
+    if (!long(j)) {
+      continue;
+    }
+    if ((path.cross[j] ?? -1) >= 0 || bends(j, k)) {
+      break;
+    }
+    back = j;
+  }
+  let ahead = k;
+  for (let j = k + 1; j <= last && (path.at[j - 1] ?? 0) - u < LINE_FADE; j++) {
+    if (!long(j)) {
+      continue;
+    }
+    if ((path.cross[j] ?? -1) >= 0 || bends(j, k)) {
+      break;
+    }
+    ahead = j;
+  }
+  const from = path.at[back - 1] ?? 0;
+  const to = path.at[ahead] ?? 0;
+  return Math.min(u - from, to - u, LINE_FADE);
+}
+
+/** Where the road is by segment k of drawn path `path`: as for roadFirst, 0 between crossings. */
+function roadSide(path: DrawPath, k: number): number {
+  let before = false;
+  let after = false;
+  for (let j = 1; j < path.cross.length; j++) {
+    if ((path.cross[j] ?? -1) >= 0) {
+      if (j <= k) {
+        before = true;
+      } else {
+        after = true;
+      }
+    }
+  }
+  return !before ? path.roadFirst : !after ? path.roadLast : 0;
+}
+
 /** The point a share `t` of the way along drawn path `path`. */
 function pathPoint(path: DrawPath, t: number): { x: number; y: number } {
   const last = path.at.length - 1;
@@ -334,6 +471,15 @@ function pathBetween(path: DrawPath, t0: number, t1: number, leg: number[]): voi
   leg.push(b.x, b.y);
 }
 
+/** Metres a crowd at a stop keeps clear of the junctions at its street's ends, and may always spread either way. */
+const STOP_JUNCTION_CLEAR = 6;
+const STOP_CROWD_MIN = 1.6;
+/** Metres back from a stop a crowd may spread: beside where a tram (the longest) stands, as it pulls up with its nose at the stop. */
+const STOP_CROWD_BACK = TRAM_BODY.back;
+/** Metres a crowd at a zebra's kerb may spread along it: toward the junction, and away. */
+const KERB_TOWARD_JUNCTION = 0.8;
+const KERB_CROWD_REACH = 20;
+
 /**
  * Walking's pavements, crossings and trees, which depend only on the city
  * (walk times never change in a run). Every simulation of the same City
@@ -361,6 +507,12 @@ interface DrawPath {
   readonly at: Float64Array;
   /** Per point: the arm crossed on the way to it, -1 for none (see Walkways). */
   readonly cross: Int32Array;
+  /**
+   * Where the road is, before its first crossing and after its last: +1 on
+   * the left of the way along, -1 on the right, 0 not known (no street after).
+   */
+  readonly roadFirst: number;
+  readonly roadLast: number;
 }
 
 /** Slack in metres when matching a walker's spot on their path to a kerb. */
@@ -377,6 +529,7 @@ export class Simulation {
   private readonly parking: Parking;
   /** Per driveway (see Parking): cars in it setting off (driving, CitizenFlag.driveway); one at a time. Rebuilt from the citizens. */
   private drivewayBusy: Uint8Array;
+  /** Per street edge: 1 when closed to vehicles. */
   private readonly closed: Uint8Array;
   /** Drawing only: per node, how far back from it things stop. */
   private kerb: Float64Array | undefined;
@@ -402,6 +555,10 @@ export class Simulation {
   private readonly wakes = new MinHeap(1024);
   /** Who has each pedestrian crossing; counts rebuilt every tick. */
   private readonly crossings: Crossings;
+  /** Where people waiting are drawn (drawing only; not saved). */
+  private readonly waitSpots = new WaitSpots();
+  /** Where those getting on and off buses are drawn (drawing only, not saved). */
+  private readonly doorways = new Doorways();
   private readonly traffic: Traffic;
   /** Per citizen: their car's slot in traffic this tick, -1 for none. */
   private carSlot: Int32Array;
@@ -497,6 +654,7 @@ export class Simulation {
         this.parking.look.set(snapshot.spaceLooks?.subarray(0, this.parking.count) ?? []);
       }
       this.closed = Uint8Array.from(snapshot.closed);
+      this.crossings.claims.set(snapshot.claims?.subarray(0, this.crossings.claims.length) ?? []);
       this.demandOut = Float32Array.from(snapshot.demandOut);
       this.demandIn = Float32Array.from(snapshot.demandIn);
       this.stats = { ...snapshot.stats };
@@ -514,7 +672,7 @@ export class Simulation {
     this.routes = this.build(this.routeInputs);
     this.routesBuilt++;
     this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
-    this.walkCost = options.walkCost ?? 1;
+    this.walkCost = options.walkCost ?? snapshot?.walkCost ?? 1;
     this.carSlot = new Int32Array(this.citizens.count).fill(-1);
     this.drivewayBusy = new Uint8Array(this.parking.driveway.length);
     for (let c = 0; c < this.citizens.count; c++) {
@@ -547,13 +705,15 @@ export class Simulation {
         ctz.wake[c] = Math.max(ctz.wake[c] ?? 0, 1);
       }
     }
+    if (snapshot?.load !== undefined) {
+      this.load.set(snapshot.load.subarray(0, this.load.length));
+    }
     for (let c = 0; c < ctz.count; c++) {
       const phase = ctz.phase[c];
       if (phase === Phase.drive) {
         const e = ctz.edge[c] ?? -1;
-        // Not one still sitting at the kerb: it counts from when it pulls out (see kerbStep).
-        const atKerb = (ctz.park[c] ?? 0) >= 1 && (ctz.goal[c] ?? 0) === 0;
-        if (e >= 0 && !atKerb) {
+        // Not yet out of its kerb space: not counted till it pulls out (see kerbStep).
+        if (e >= 0 && snapshot?.load === undefined && (ctz.park[c] ?? 0) < 1) {
           this.load[e] = (this.load[e] ?? 0) + 1;
         }
       } else if (phase !== Phase.walk && phase !== Phase.ride) {
@@ -655,6 +815,9 @@ export class Simulation {
       parked: Int32Array.from(this.parking.takenOn),
       spaces: Uint8Array.from(this.parking.state),
       spaceLooks: Int32Array.from(this.parking.look),
+      claims: Uint8Array.from(this.crossings.claims),
+      load: Int32Array.from(this.load),
+      walkCost: this.walkCost,
       closed: Uint8Array.from(this.closed),
       demandOut: Float32Array.from(this.demandOut),
       demandIn: Float32Array.from(this.demandIn),
@@ -691,6 +854,7 @@ export class Simulation {
       h.bytes(this.citizens[name]);
     }
     h.bytes(this.parking.state)
+      .bytes(this.crossings.claims)
       .bytes(this.closed)
       .bytes(this.load)
       .bytes(this.demandOut)
@@ -791,18 +955,67 @@ export class Simulation {
     const onEdge: number[] = [];
     const drawEdge = new Int32Array(agentX.length);
     const drawAlong = new Float64Array(agentX.length);
+    const spots = this.waitSpots;
+    spots.fit(ctz.count);
+    const fleet = this.transit.busOutput();
+    const doorways = this.doorways;
+    doorways.frame(ctz.count, fleet);
+    const now = this.tickNow * SECONDS_PER_TICK;
     let n = 0;
     for (let c = 0; c < ctz.count; c++) {
       const phase = ctz.phase[c];
-      if (phase === Phase.at || phase === Phase.ride) {
+      let boarding: Drawn | undefined;
+      if (phase === Phase.ride) {
+        // Still drawn walking up to the door while they're on their way, even once through it.
+        boarding = doorways.boarding(
+          c,
+          ctz.bus[c] ?? -1,
+          (ctz.wake[c] ?? -1) * SECONDS_PER_TICK,
+          now,
+          spots.last(c, now),
+        );
+        if (boarding === undefined) {
+          doorways.aboard(c, ctz.bus[c] ?? -1);
+          spots.walking(c, 0, 0, now, false);
+          continue;
+        }
+      } else if (
+        phase === Phase.walk &&
+        ((ctz.flags[c] ?? 0) & CitizenFlag.alighting) !== 0 &&
+        (ctz.wake[c] ?? 0) > this.tickNow
+      ) {
+        doorways.aboard(c, ctz.bus[c] ?? -1);
+        continue;
+      } else if (phase === Phase.wait && (ctz.legStart[c] ?? 0) > this.tickNow) {
+        // Changing lines: not off the last one yet.
+        continue;
+      } else {
+        const step = doorways.off(c);
+        if (step !== undefined) {
+          spots.stepOff(c, step.x, step.y, now, step.ox, step.oy);
+        }
+      }
+      if (phase === Phase.at) {
+        spots.walking(c, 0, 0, now, false);
         continue;
       }
       let x: number;
       let y: number;
       let z: number;
       let heading = 0;
-      if (phase === Phase.wait) {
-        ({ x, y, z } = this.placeWaiting(c));
+      if (boarding !== undefined) {
+        spots.walking(c, 0, 0, now, false);
+        ({ x, y, heading } = boarding);
+        z = groundAt(this.city, x, y);
+      } else if (phase === Phase.wait) {
+        const place = this.waitingPlace(c);
+        if (place === undefined) {
+          x = 0;
+          y = 0;
+        } else {
+          ({ x, y } = spots.place(c, stopKey(ctz.stop[c] ?? 0), place, false, now));
+        }
+        z = groundAt(this.city, x, y);
       } else if (phase === Phase.doorOut || phase === Phase.doorIn) {
         const leg = this.doorLeg(c);
         const start = ctz.legStart[c] ?? 0;
@@ -812,18 +1025,25 @@ export class Simulation {
         const placed = alongLeg(leg, phase === Phase.doorOut ? t : 1 - t);
         x = placed.x;
         y = placed.y;
-        z = groundAt(this.city, x, y);
         heading =
           phase === Phase.doorOut
             ? placed.heading
             : Math.atan2(-Math.sin(placed.heading), -Math.cos(placed.heading));
+        // Blended, so someone off a bus right by where they're going walks there from its door.
+        ({ x, y } = spots.walking(c, x, y, now, true));
+        z = groundAt(this.city, x, y);
       } else {
         const e = ctz.edge[c] ?? -1;
         if (e < 0) {
           // A tick at the street before the first segment or the last door leg.
-          ({ x, y } = this.cornerToward(ctz.node[c] ?? 0, ctz.dest[c] ?? 0));
+          const corner = this.cornerToward(ctz.node[c] ?? 0, ctz.dest[c] ?? 0);
+          // Blended, so someone just off a bus walks there from its door.
+          ({ x, y } = spots.walking(c, corner.x, corner.y, now, true));
           z = groundAt(this.city, x, y);
         } else {
+          if (phase === Phase.drive) {
+            spots.walking(c, 0, 0, now, false);
+          }
           // Placed below, once cars on the same segment are spaced out.
           onEdge.push(n);
           drawEdge[n] = e;
@@ -844,7 +1064,7 @@ export class Simulation {
       agentId[n] = c;
       agentLook[n] = ctz.car[c] ?? c;
       agentKind[n] =
-        phase === Phase.wait
+        phase === Phase.wait && boarding === undefined
           ? AgentKind.waiting
           : phase !== Phase.drive
             ? AgentKind.walker
@@ -876,15 +1096,16 @@ export class Simulation {
         agentSignal[i] = signalBits((ctz.speed[c] ?? 0) < STOPPED_SPEED, 0);
       }
       // Parking: indicating towards the kerb from a little before, then brakes on in the space.
-      // Setting off: brakes on settling in, then indicating out into the lane.
+      // Backing in: reversing lights too. Setting off: indicating out from the moment the driver is in.
       const goal = ctz.goal[c] ?? 0;
       const park = ctz.park[c] ?? 0;
-      if (goal > 0 && park >= 1 && (ctz.space[c] ?? 0) > 0) {
+      const space = (ctz.space[c] ?? 0) > 0;
+      if (goal > 0 && park >= 1 && space) {
         agentSignal[i] = signalBits(true, 0);
       } else if (goal > 0 && goal - (ctz.along[c] ?? 0) < PULL_IN_SIGNAL) {
-        agentSignal[i] = signalBits(true, Turn.right);
+        agentSignal[i] = signalBits(true, Turn.right, park > 0 && space);
       } else if (goal === 0 && park >= 1 && (ctz.wait[c] ?? 0) * SECONDS_PER_TICK < SIT_SECONDS) {
-        agentSignal[i] = signalBits(true, 0);
+        agentSignal[i] = signalBits(true, Turn.left);
       } else if (goal === 0 && park > 0) {
         agentSignal[i] = signalBits(false, Turn.left);
       }
@@ -910,12 +1131,24 @@ export class Simulation {
       const a0 = path.at[k - 1] ?? 0;
       const span = (path.at[k] ?? a0) - a0;
       const f = span > 0 ? Math.min(Math.max((u - a0) / span, 0), 1) : 0;
-      const x = x0 + (x1 - x0) * f;
-      const y = y0 + (y1 - y0) * f;
+      // Off the drawn line by their own line, away from the road.
+      const road = roadSide(path, k);
+      const line =
+        span > 0 && road !== 0
+          ? (-road * walkLine(agentId[i] ?? 0, now) * straightReach(path, k, u)) / LINE_FADE / span
+          : 0;
+      const x = x0 + (x1 - x0) * f - (y1 - y0) * line;
+      const y = y0 + (y1 - y0) * f + (x1 - x0) * line;
       const z0 = path.z[k - 1] ?? Number.NaN;
       const z1 = path.z[k] ?? Number.NaN;
-      agentX[i] = x;
-      agentY[i] = y;
+      const c = agentId[i] ?? 0;
+      const kerb = this.kerbPlace(c, path, u);
+      const drawn =
+        kerb === undefined
+          ? spots.walking(c, x, y, now, true)
+          : spots.place(c, kerbKey(kerb.over), kerb.place, true, now);
+      agentX[i] = drawn.x;
+      agentY[i] = drawn.y;
       agentZ[i] =
         Number.isNaN(z0) || Number.isNaN(z1)
           ? Number.isNaN(z0) && Number.isNaN(z1)
@@ -1002,7 +1235,7 @@ export class Simulation {
         previous?.coverage,
       ),
       counts: this.counts(),
-      ...this.transit.busOutput(),
+      ...fleet,
       transit,
       stopWaiting: this.transit.waiting(previous?.stopWaiting),
       ...this.transit.fleetOutput(),
@@ -1041,30 +1274,48 @@ export class Simulation {
       const over = lanes.pulledIn(e) - lane;
       const goal = ctz.goal[c] ?? 0;
       const f = Math.min(park, 1);
-      let share: number;
-      let slope: number;
+      const side = Math.sign(over);
+      const w = Math.abs(over);
+      // The back axle follows the way it takes and the car faces along it, as a real one does,
+      // so it never slides sideways. `ahead`: metres of lane the axle has gone on; `out`: metres
+      // over towards the kerb; `turn`: radians off the lane's heading, towards the kerb if over > 0.
+      let ahead: number;
+      let out: number;
+      let turn: number;
       if (goal > 0 && (ctz.space[c] ?? 0) > 0) {
-        // Backing in: the back swings in first, then it straightens up.
-        const u = smooth(f);
+        // Backing in: an S from level with the car in front to in the space.
         const span = goal - (this.parking.along[(ctz.space[c] ?? 0) - 1] ?? 0);
-        share = smooth(u);
-        slope = span > 0 ? -(over * 6 * u * (1 - u)) / span : 0;
+        const arc = easedCurve(Math.max(span, 0.1), w, smooth(f), 2);
+        ahead = goal - (ctz.along[c] ?? 0) - arc.along;
+        out = arc.over;
+        turn = -arc.turn;
       } else if (goal > 0) {
-        // Turning off into a driveway.
-        share = smooth(f);
-        slope = (over * 6 * f * (1 - f)) / DRIVEWAY_TURN;
+        // Turning off into a driveway, rolling on DRIVEWAY_TURN metres as it goes over.
+        const arc = easedCurve(DRIVEWAY_TURN, w, smooth(f), 1);
+        ahead = arc.along;
+        out = arc.over;
+        turn = arc.turn;
       } else {
-        // Pulling out, `park` falling as it rolls on.
-        share = smooth(f);
-        slope = -(over * 6 * f * (1 - f)) / PULL_OUT_LENGTH;
+        // Pulling out, `park` falling as it rolls on PULL_OUT_LENGTH metres.
+        ahead = 0;
+        out = w * smooth(f);
+        turn = -Math.atan((w * 6 * f * (1 - f)) / PULL_OUT_LENGTH);
       }
-      const place = lanes.onLane(e, ctz.along[c] ?? 0, lane + over * share);
-      const turn = -Math.atan(slope);
-      const cos = Math.cos(turn);
-      const sin = Math.sin(turn);
-      const dx = place.dx * cos - place.dy * sin;
-      const dy = place.dx * sin + place.dy * cos;
-      return { ...place, dx, dy, heading: Math.atan2(dy, dx) };
+      const axle = lanes.onLane(e, (ctz.along[c] ?? 0) - REAR_AXLE + ahead, lane + side * out);
+      // Turning towards the kerb is turning right: clockwise for traffic on the right.
+      const angle = -side * turn;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const dx = axle.dx * cos - axle.dy * sin;
+      const dy = axle.dx * sin + axle.dy * cos;
+      return {
+        ...axle,
+        x: axle.x + dx * REAR_AXLE,
+        y: axle.y + dy * REAR_AXLE,
+        dx,
+        dy,
+        heading: Math.atan2(dy, dx),
+      };
     }
     return this.placeRanked(
       ctz.from[c] ?? -1,
@@ -1116,12 +1367,12 @@ export class Simulation {
     return surfaceAt(this.city, place.edge, place.t, place.x, place.y);
   }
 
-  /** Someone waiting at a stop: on a pavement by it, spread along the kerb so a crowd reads as one. */
-  private placeWaiting(c: number): { x: number; y: number; z: number } {
+  /** Where someone waiting at a stop stands: on the pavement by it, the crowd along the kerb. */
+  private waitingPlace(c: number): WaitPlace | undefined {
     const net = this.network;
     const stop = this.transit.stopById(this.citizens.stop[c] ?? -1);
     if (stop === undefined) {
-      return { x: 0, y: 0, z: 0 };
+      return undefined;
     }
     const d = 2 * stop.edge;
     const a = net.tail[d] ?? 0;
@@ -1131,14 +1382,81 @@ export class Simulation {
     const dx = net.x(b) - ax;
     const dy = net.y(b) - ay;
     const len = Math.hypot(dx, dy) || 1;
-    // (-dy, dx) is left of from → to; a stop's side is 1 on the right kerb.
-    const side = -stop.side * PAVEMENT_CENTRE[(this.city.edges.kind[stop.edge] ?? 0) as StreetKind];
-    // Up to 6 m either side of the stop, by citizen.
-    const spread = ((Math.imul(c, 0x9e3779b1) >>> 0) / 0x100000000 - 0.5) * 12;
-    const t = Math.min(Math.max(stop.t + spread / len, 0), 1);
-    const x = ax + dx * t - (dy / len) * side;
-    const y = ay + dy * t + (dx / len) * side;
-    return { x, y, z: groundAt(this.city, x, y) };
+    const ux = dx / len;
+    const uy = dy / len;
+    // (uy, -ux) is right of a → b, and a stop's side is 1 on the right kerb: the road is back the other way.
+    const centre = PAVEMENT_CENTRE[(this.city.edges.kind[stop.edge] ?? 0) as StreetKind];
+    const at = stop.t * len;
+    // Beside where a bus or tram stands, back from the stop the way it comes (-u on the right
+    // kerb, +u on the left), and clear of the junctions at either end.
+    const back =
+      stop.side === 1 ? Math.min(STOP_CROWD_BACK, at - STOP_JUNCTION_CLEAR) : STOP_CROWD_MIN;
+    const ahead =
+      stop.side === 1 ? STOP_CROWD_MIN : Math.min(STOP_CROWD_BACK, len - at - STOP_JUNCTION_CLEAR);
+    return {
+      x: ax + ux * at + uy * stop.side * centre,
+      y: ay + uy * at - ux * stop.side * centre,
+      ux,
+      uy,
+      wx: -uy * stop.side,
+      wy: ux * stop.side,
+      uMin: Math.min(-STOP_CROWD_MIN, -back),
+      uMax: Math.max(STOP_CROWD_MIN, ahead),
+    };
+  }
+
+  /**
+   * Where walker c, drawn `u` metres along drawn path `path`, waits at a
+   * zebra's kerb, and which; none when they're not held at one.
+   */
+  private kerbPlace(
+    c: number,
+    path: DrawPath,
+    u: number,
+  ): { over: number; place: WaitPlace } | undefined {
+    const ctz = this.citizens;
+    if (((ctz.flags[c] ?? 0) & CitizenFlag.atKerb) === 0) {
+      return undefined;
+    }
+    for (let k = 1; k < path.at.length; k++) {
+      const over = path.cross[k] ?? -1;
+      if (over < 0 || Math.abs((path.at[k - 1] ?? 0) - u) > KERB_EPSILON + 0.01) {
+        continue;
+      }
+      const x = path.x[k - 1] ?? 0;
+      const y = path.y[k - 1] ?? 0;
+      let wx = (path.x[k] ?? x) - x;
+      let wy = (path.y[k] ?? y) - y;
+      const wl = Math.hypot(wx, wy);
+      if (wl < 1e-6) {
+        return undefined;
+      }
+      wx /= wl;
+      wy /= wl;
+      // Along the kerb, away from the junction the arm leaves.
+      const net = this.network;
+      const d = over >> 1;
+      const node = net.tail[d] ?? 0;
+      const ox = x - net.x(node);
+      const oy = y - net.y(node);
+      const across = ox * wx + oy * wy;
+      let ux = ox - wx * across;
+      let uy = oy - wy * across;
+      const out = Math.hypot(ux, uy);
+      if (out < 0.1) {
+        ux = -wy;
+        uy = wx;
+      } else {
+        ux /= out;
+        uy /= out;
+      }
+      const reach = Math.min(KERB_CROWD_REACH, net.lengthOf(d) / 2 - out);
+      return {
+        over,
+        place: { x, y, ux, uy, wx, wy, uMin: -KERB_TOWARD_JUNCTION, uMax: Math.max(0, reach) },
+      };
+    }
+    return undefined;
   }
 
   /** Walking trees, kept across route rebuilds. */
@@ -1208,6 +1526,9 @@ export class Simulation {
         z: Float64Array.from(walk.z),
         at,
         cross: Int32Array.from(walk.cross),
+        // Side +1 is the pavement right of the segment, so the road is on its left.
+        roadFirst: side,
+        roadLast: nextSide,
       };
       // Door-leg paths depend on the lot too: keep only the street ones.
       if (next >= 0) {
@@ -1478,7 +1799,7 @@ export class Simulation {
       const { from, to, kind, flags } = this.city.edges;
       const kerb = new Float64Array(this.network.nodeCount);
       for (let e = 0; e < from.length; e++) {
-        if (((flags[e] ?? 0) & StreetFlag.stairs) !== 0) {
+        if (((flags[e] ?? 0) & StreetFlag.path) !== 0) {
           continue;
         }
         const pavement = PAVEMENT_CENTRE[(kind[e] ?? 0) as StreetKind];
@@ -1536,10 +1857,59 @@ export class Simulation {
       schedule: (c, tick) => {
         this.schedule(c, tick);
       },
+      carsNear: (ax, ay, bx, by, r) => this.carsNear(ax, ay, bx, by, r),
       walkOn: (c, node) => {
         this.walkOn(c, node);
       },
+      walkFrom: (c, stop, off) => {
+        this.walkFrom(c, stop, off);
+      },
     };
+  }
+
+  /** Whether a driving car's centre is, or within YARD_LOOK seconds will be, within r metres (plus its half length) of the stretch from (ax, ay) to (bx, by). */
+  private carsNear(ax: number, ay: number, bx: number, by: number, r: number): boolean {
+    const ctz = this.citizens;
+    const reach = r + CAR_BODY.front;
+    for (let c = 0; c < ctz.count; c++) {
+      if (ctz.phase[c] !== Phase.drive || (this.carSlot[c] ?? -1) < 0) {
+        continue;
+      }
+      const place = this.placeCar(c);
+      // Where it is, and where it will be over the next few seconds at its speed.
+      const ahead = (ctz.speed[c] ?? 0) * YARD_LOOK;
+      for (let k = 0; k <= 4; k++) {
+        const x = place.x + (Math.cos(place.heading) * ahead * k) / 4;
+        const y = place.y + (Math.sin(place.heading) * ahead * k) / 4;
+        if (segmentDistance(x, y, ax, ay, bx, by) < reach) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Someone off a bus at a stop: on the pavement there, headed for the
+   * stop's node (where the route table has them walk on from), stepping out
+   * of the door at tick `off`.
+   */
+  private walkFrom(c: number, stop: StopState, off: number): void {
+    const ctz = this.citizens;
+    const net = this.network;
+    const bus = ctz.bus[c] ?? -1;
+    // The stop's node is the nearer end: back along 2e (to its tail) or on along it.
+    const back = stop.t < 0.5;
+    const d = 2 * stop.edge + (back ? 1 : 0);
+    this.walkOn(c, net.head[d] ?? 0);
+    ctz.edge[c] = d;
+    ctz.along[c] = (back ? 1 - stop.t : stop.t) * net.lengthOf(d);
+    ctz.side[c] = back ? -stop.side : stop.side;
+    if (off > this.tickNow) {
+      ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.alighting;
+      ctz.bus[c] = bus;
+      ctz.wake[c] = off;
+    }
   }
 
   /** Someone leaving the bus network on foot from a street node, for their destination. */
@@ -1835,9 +2205,8 @@ export class Simulation {
   private reachDoor(c: number): void {
     const ctz = this.citizens;
     this.holdCrossing(c, 0);
-    // Keeps the edge and puts them level with the door on it, where the door leg is drawn from.
-    const e = ctz.edge[c] ?? 0;
-    ctz.along[c] = Math.min(this.doorAlong(c, e, ctz.side[c] ?? 1), this.network.lengthOf(e));
+    // Keeps the edge and where they are on it, where the door leg is drawn from: along the
+    // pavement to in front of the door (someone off a bus there may be past it), then in.
     ctz.phase[c] = Phase.doorIn;
     ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.frontDoor;
     ctz.legStart[c] = this.tickNow;
@@ -2085,7 +2454,8 @@ export class Simulation {
             (ctz.along[c] ?? 0) - CAR_BODY.back > at - CAR_BODY.back - 1 &&
             (ctz.laneTo[c] ?? -1) === kerbLane
           ) {
-            traffic.keepAt(e, kerbLane, at, CAR_BODY);
+            // Firm once it is backing in: one that got close anyway stops as short as it can.
+            traffic.keepAt(e, kerbLane, at, CAR_BODY, (ctz.park[c] ?? 0) > 0);
           }
           if ((ctz.park[c] ?? 0) > 0) {
             continue; // Out of the lane's queue, backing in.
@@ -2492,8 +2862,17 @@ export class Simulation {
     let e = ctz.edge[c] ?? -1;
     let along = ctz.along[c] ?? 0;
     let side = ctz.side[c] ?? 1;
+    if (((ctz.flags[c] ?? 0) & CitizenFlag.alighting) !== 0) {
+      if ((ctz.wake[c] ?? 0) > this.tickNow) {
+        return; // Still on the bus, waiting their turn at the door.
+      }
+      ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.alighting;
+      ctz.bus[c] = -1;
+    }
     if (e >= 0) {
-      const to = along + (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * SECONDS_PER_TICK;
+      // Their own pace, from who they are (so nothing to save): most near the middle.
+      const pace = 1 + PACE_SPREAD * (hash(c, 20) + hash(c, 21) - 1);
+      const to = along + (net.lengthOf(e) / (net.walkTime[e] ?? 1)) * pace * SECONDS_PER_TICK;
       along = this.crossStep(c, e, along, to);
       if (along >= this.doorAlong(c, e, side)) {
         this.reachDoor(c);
@@ -2681,12 +3060,17 @@ export class Simulation {
     const ly = this.zones.lotY[dest] ?? 0;
     const v = ctz.speed[c] ?? 0;
     const ahead = (ctz.along[c] ?? 0) + (v * v) / (2 * PULL_IN_BRAKE) + CAR_BODY.front + 2;
+    const reach = this.network.lanes.laneLength(e) - CAR_BODY.front - 0.5;
     const aim = (ctz.aim[c] ?? 0) - 1;
     let best = -1;
     let bestWalk = aim >= 0 ? Infinity : last ? CAR_WALK : PARK_NEAR;
     for (let i = p.start[e] ?? 0; i < (p.start[e + 1] ?? 0); i++) {
-      const goal = this.parkGoal(i);
-      if (p.state[i] !== Space.empty || goal < 0 || goal < ahead) {
+      // Room to stop past it and back in, short of the junction.
+      if (
+        p.state[i] !== Space.empty ||
+        (p.along[i] ?? 0) + PARK_PAST < ahead ||
+        (p.along[i] ?? 0) + MIN_BACK_IN > reach
+      ) {
         continue;
       }
       const walk = Math.hypot((p.doorX[i] ?? 0) - lx, (p.doorY[i] ?? 0) - ly);
@@ -2698,14 +3082,17 @@ export class Simulation {
     if (best >= 0) {
       p.set(best, Space.held);
       ctz.space[c] = best + 1;
-      ctz.goal[c] = this.parkGoal(best);
+      // Level with the car in front, but no further than it can get before the junction.
+      ctz.goal[c] = Math.min((p.along[best] ?? 0) + PARK_PAST, reach);
       return;
     }
     if (((ctz.flags[c] ?? 0) & CitizenFlag.anyKerb) !== 0) {
-      const at = this.parking.drivewayAhead(e, ahead);
-      if (at >= 0 && at <= this.crossings.gate(e, CAR_BODY)) {
+      // Stops DRIVEWAY_TURN short of it, and rolls on that far turning in.
+      const at = this.parking.drivewayAhead(e, ahead + DRIVEWAY_TURN);
+      // Only one it can turn into short of the junction.
+      if (at >= 0 && at <= reach) {
         ctz.space[c] = 0;
-        ctz.goal[c] = at;
+        ctz.goal[c] = at - DRIVEWAY_TURN;
       } else {
         this.aimForSpace(c, e);
       }
@@ -2716,15 +3103,15 @@ export class Simulation {
   }
 
   /**
-   * Where a car stops to back into kerb space i: PARK_PAST beyond it, but
-   * no further than the stop line (a space by a big junction's mouth), and
-   * -1 when the stop line leaves no room to get past it at all: a goal the
-   * car can't reach would hold it and the queue behind for good.
+   * Where a car stops to back into kerb space i, as lookForSpace has it:
+   * PARK_PAST beyond it but short of the junction, and -1 with no room to
+   * back in short of it: a goal the car can't reach would hold it and the
+   * queue behind for good.
    */
   private parkGoal(i: number): number {
     const at = this.parking.along[i] ?? 0;
-    const goal = Math.min(at + PARK_PAST, this.crossings.gate(this.parking.edge[i] ?? 0, CAR_BODY));
-    return goal >= at + CAR_BODY.front ? goal : -1;
+    const reach = this.network.lanes.laneLength(this.parking.edge[i] ?? 0) - CAR_BODY.front - 0.5;
+    return at + MIN_BACK_IN > reach ? -1 : Math.min(at + PARK_PAST, reach);
   }
 
   /**
@@ -2839,7 +3226,7 @@ export class Simulation {
     const net = this.network;
     if ((this.zones.frontState[dest] ?? -1) >= 0 && (net.walkTime[e] ?? Infinity) !== Infinity) {
       // Out onto the pavement by the car, and along the pavements to the door.
-      const along = space >= 0 ? (p.along[space] ?? 0) : (ctz.along[c] ?? 0);
+      const along = space >= 0 ? (p.along[space] ?? 0) : (ctz.along[c] ?? 0) + DRIVEWAY_TURN;
       ctz.space[c] = 0;
       ctz.flags[c] = (ctz.flags[c] ?? 0) & ~(CitizenFlag.byCar | CitizenFlag.anyKerb);
       ctz.phase[c] = Phase.walk;
@@ -2908,6 +3295,8 @@ export class Simulation {
     ctz.park[c] = 1 - 1e-3;
     ctz.wait[c] = 0;
     ctz.edgeTick[c] = this.tickNow;
+    // A new trip: looks for a space along this street too, if it ends here.
+    ctz.looked[c] = 0;
     this.load[e] = (this.load[e] ?? 0) + 1;
   }
 
@@ -2948,6 +3337,7 @@ export class Simulation {
     ctz.laneTo[c] = lane;
     ctz.laneShift[c] = 0;
     ctz.wait[c] = 0;
+    ctz.looked[c] = 0;
   }
 
   /** The path citizen c's car takes through the junction onto the street it's on. */

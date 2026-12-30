@@ -1,6 +1,6 @@
 import { required } from './math.ts';
 import type { Point, Station } from './math.ts';
-import { types, verge } from './network.ts';
+import { carries, types, verge } from './network.ts';
 import type { Network, RoadType } from './network.ts';
 
 /**
@@ -413,11 +413,11 @@ export function checkSpacing(
   let maxRoom = 0;
   for (let id = 0; id < count; id++) {
     const road = required(roads[id]);
-    // Railways and raised roads aren't checked, but still set how far the search looks.
+    // Railways, paths and raised roads aren't checked, but still set how far the search looks.
     maxReach = Math.max(maxReach, reach(road.type));
     maxRoom = Math.max(maxRoom, roomBeside(road.type));
     const raised = (graph.nodes[road.a]?.h ?? 0) !== 0 || (graph.nodes[road.b]?.h ?? 0) !== 0;
-    if (road.type === 'rail' || raised) {
+    if (!carries(road.type) || raised) {
       lineOf.push(undefined);
       continue;
     }

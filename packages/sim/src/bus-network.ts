@@ -3,6 +3,8 @@ import { MAX_AHEAD, NO_LANE, PICK_LANE, SHORT_STREET, VehicleKind } from './traf
 import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
   cityRoads,
+  heightAt,
+  SEA_LEVEL,
   SECONDS_PER_TICK,
   PAVEMENT_CENTRE,
   stopDirected,
@@ -81,6 +83,8 @@ import {
   DUE_DETOUR,
   DWELL_BASE,
   DWELL_PER_PASSENGER,
+  BUS_DOORS,
+  DOOR_OPEN,
   LINE_COLOURS,
   MAX_HEADWAY,
   MIN_DISPATCH_SHARE,
@@ -93,6 +97,9 @@ import {
   WORN_RIDE_PENALTY,
   WORN_SPEED_SHARE,
   YARD_SECONDS,
+  YARD_WAIT_MAX,
+  YARD_MOUTH,
+  CAR_DRIVE,
   MAX_FARE,
   MAX_STOP_WAIT,
   STOP_COST,
@@ -105,6 +112,7 @@ import {
   TRAM_CAR_SPACING,
   TRAM_BODY,
   TRAM_CARS,
+  WALK_SPEED,
   TRAM_COST,
   TRAM_HOURLY_COST,
   TRAM_TOP_SPEED,
@@ -150,10 +158,14 @@ export interface TransitHost {
     along: number,
     front: number,
   ): VehiclePlace;
+  /** Whether a car is within r metres of the stretch from (ax, ay) to (bx, by). */
+  carsNear(ax: number, ay: number, bx: number, by: number, r: number): boolean;
   /** Wake a citizen at a tick (they're also woken early only if rescheduled). */
   schedule(c: number, tick: number): void;
   /** Send a citizen walking from a street node to their destination. */
   walkOn(c: number, node: number): void;
+  /** Send a citizen off a bus at a stop, walking from the kerb there, once they're out of the door at tick `off`. */
+  walkFrom(c: number, stop: StopState, off: number): void;
 }
 
 export interface VehiclePlace {
@@ -1174,11 +1186,166 @@ export class BusNetwork {
     return [(net.x(a) + net.x(b)) / 2, (net.y(a) + net.y(b)) / 2];
   }
 
-  /** Where buses park: the depot lot's centre, at the height of the street it fronts. */
+  /**
+   * Cars in every lane of the street i's yard opens onto, and trams on their
+   * own track, stop short of the yard's mouth while it crosses (see
+   * Traffic.keepAt). While it only waits to set off, a car already in the
+   * mouth drives on out of it: else they would wait on each other.
+   */
+  private keepYardClear(i: number, traffic: Traffic): void {
+    const d = this.edgeOf(i);
+    if (d < 0) {
+      return;
+    }
+    const lanes = this.host.network.lanes;
+    const along = this.buses.along[i] ?? 0;
+    const body = this.body(i);
+    const reach = Math.max(body.front, body.back) + YARD_MOUTH;
+    const mouth = { front: reach, back: reach };
+    const firm = Math.abs(this.buses.yard[i] ?? 0) < seconds(YARD_SECONDS);
+    for (const [arm, at] of [
+      [d, along],
+      [d ^ 1, lanes.laneLength(d) - along],
+    ] as const) {
+      for (let rank = 0; rank < lanes.lanes(arm); rank++) {
+        traffic.keepAt(arm, rank, at, mouth, firm);
+      }
+      // One waiting at the kerb to turn in already stands on the street: trams either way stop short of
+      // where it will sweep across, else one could stop at the kerb on the other track in its way.
+      if (firm || (this.buses.yard[i] ?? 0) < 0) {
+        traffic.keepTrack(arm, at, mouth);
+      }
+    }
+  }
+
+  /**
+   * Whether a car stands or drives on what is left of vehicle i's way across
+   * its yard, or another of its depot's vehicles is still crossing it: one at
+   * a time, so two trams setting off together don't sweep their back cars
+   * through each other as they turn opposite ways.
+   */
+  private yardBlocked(i: number): boolean {
+    const b = this.buses;
+    const depot = this.depots.find((d) => d.id === b.depot[i]);
+    if (depot === undefined) {
+      return false;
+    }
+    if (this.yardTaken(i, true)) {
+      return true;
+    }
+    const shed = this.shed(depot);
+    const place = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
+    // The whole stretch from the shed to its place on the street, whichever way it's going,
+    // and on the street the length of its body behind that place.
+    const back = this.body(i).back;
+    return (
+      this.host.carsNear(shed.x, shed.y, place.x, place.y, 2.5) ||
+      this.host.carsNear(
+        place.x,
+        place.y,
+        place.x - Math.cos(place.heading) * back,
+        place.y - Math.sin(place.heading) * back,
+        2.5,
+      )
+    );
+  }
+
+  /**
+   * Whether vehicle i's way across its yard is taken, however long it has
+   * waited: by another of its depot's vehicles part way across, or, on its
+   * way `out`, by a tram on the street in the yard's mouth (one coming in
+   * already stands on the street, and trams behind it wait on it).
+   */
+  private yardTaken(i: number, out: boolean): boolean {
+    const b = this.buses;
+    for (let j = 0; j < b.count; j++) {
+      if (j !== i && b.depot[j] === b.depot[i] && this.inYard(j)) {
+        return true;
+      }
+    }
+    return out && this.tramAtMouth(i);
+  }
+
+  /**
+   * Whether a tram out on the street is passing the mouth of vehicle i's
+   * yard, either way along it, its body within reach of where i comes out
+   * or close enough that it couldn't stop short: on its own track it can't
+   * stop for one once it's part way past. One waiting at the kerb to turn
+   * in stands on the street too.
+   */
+  private tramAtMouth(i: number): boolean {
+    const b = this.buses;
+    const d = this.edgeOf(i);
+    if (d < 0) {
+      return false;
+    }
+    const length = this.host.network.lanes.laneLength(d);
+    const at = b.along[i] ?? 0;
+    const reach = Math.max(this.body(i).front, this.body(i).back) + YARD_MOUTH;
+    const waitingIn = (b.yard[i] ?? 0) < 0;
+    const depot = this.depots.find((x) => x.id === b.depot[i]);
+    const shed = depot === undefined ? undefined : this.shed(depot);
+    for (let j = 0; j < b.count; j++) {
+      const yard = b.yard[j] ?? 0;
+      // In the yard on the way out isn't on the street; nor is one part way in.
+      if (j === i || !this.isTram(j) || yard > 0 || (yard < 0 && yard !== -seconds(YARD_SECONDS))) {
+        continue;
+      }
+      // Of two waiting at the kerb to turn in, the one nearer the shed goes first: it doesn't cross the
+      // other's track, which the far one would sweep across its nose.
+      if (
+        waitingIn &&
+        yard < 0 &&
+        shed !== undefined &&
+        this.toShed(j, shed) > this.toShed(i, shed)
+      ) {
+        continue;
+      }
+      const e = this.edgeOf(j);
+      if (e !== d && e !== (d ^ 1)) {
+        continue;
+      }
+      // Along its own way: from as far back as the stretch kept clear once i sets off (see keepYardClear),
+      // which it would be inside of already and so drive on through.
+      const mouth = e === d ? at : length - at;
+      const nose = b.along[j] ?? 0;
+      if (nose > mouth - 2 * reach - CAR_DRIVE.gap && nose - TRAM_BODY.back < mouth + reach) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Straight-line metres from vehicle i's place on the street to a shed. */
+  private toShed(i: number, shed: { x: number; y: number }): number {
+    const b = this.buses;
+    const p = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
+    return Math.hypot(p.x - shed.x, p.y - shed.y);
+  }
+
+  /**
+   * Whether vehicle j is part way across its yard, or out of it with its back
+   * still trailing across (as placeCars draws it). Not one waiting in the shed
+   * or at the kerb to set off.
+   */
+  private inYard(j: number): boolean {
+    const b = this.buses;
+    const yard = b.yard[j] ?? 0;
+    if (yard !== 0) {
+      return Math.abs(yard) < seconds(YARD_SECONDS);
+    }
+    const trip = b.mode[j] === BusMode.out ? this.trips.get(b.id[j] ?? -1) : undefined;
+    if (trip === undefined) {
+      return false;
+    }
+    const join = this.host.network.lanes.alongOf(trip.edges[0] ?? 0, 0.5);
+    const { seg, along } = this.backFrom(j, this.body(j).back);
+    return seg === 0 && along < join;
+  }
+
+  /** Where buses park: the depot lot's centre, on the ground there. */
   private shed(depot: DepotState): { x: number; y: number; z: number } {
     const lots = this.host.city.lots.polygons;
-    const net = this.host.network;
-    const heights = this.host.city.nodes.z;
     let x = 0;
     let y = 0;
     const a = lots.start[depot.lot] ?? 0;
@@ -1188,12 +1355,9 @@ export class BusNetwork {
       y += lots.y[k] ?? 0;
     }
     const corners = Math.max(e - a, 1);
-    const ends = [net.tail[2 * depot.edge] ?? 0, net.head[2 * depot.edge] ?? 0];
-    return {
-      x: x / corners,
-      y: y / corners,
-      z: ((heights[ends[0] ?? 0] ?? 0) + (heights[ends[1] ?? 0] ?? 0)) / 2,
-    };
+    x /= corners;
+    y /= corners;
+    return { x, y, z: Math.max(heightAt(this.host.city, x, y), SEA_LEVEL) };
   }
 
   private freeTime(mode: VehicleMode = 'bus'): (d: number) => number {
@@ -1631,6 +1795,11 @@ export class BusNetwork {
     const net = this.host.network;
     const along = b.along[i] ?? 0;
     const yard = b.yard[i] ?? 0;
+    if (yard >= seconds(YARD_SECONDS)) {
+      // Not yet set off from the shed: it stays there. Turned round, it would be put out on the street to come back in.
+      this.park(i);
+      return;
+    }
     if (yard > 0) {
       // Still in the yard on the way out: turn round and drive back in.
       const id = b.id[i] ?? -1;
@@ -1684,8 +1853,9 @@ export class BusNetwork {
 
   /** At the gate on the way back: off the street and across the yard into the shed. */
   private pullIn(i: number): void {
-    // It keeps its place on the street until parked, like one pulling out.
+    // It keeps its place on the street until parked, like one pulling out; time queued on the street isn't time waited at the yard.
     this.buses.yard[i] = -seconds(YARD_SECONDS);
+    this.buses.wait[i] = 0;
   }
 
   /** Into the depot: off the road, on no line, servicing from now. */
@@ -1846,7 +2016,11 @@ export class BusNetwork {
     const lanes = net.lanes;
     const spec = traffic.spec;
     for (let i = 0; i < b.count; i++) {
-      if (b.mode[i] === BusMode.depot || (b.yard[i] ?? 0) !== 0) {
+      if ((b.yard[i] ?? 0) !== 0 && b.mode[i] !== BusMode.depot) {
+        this.keepYardClear(i, traffic);
+        continue;
+      }
+      if (b.mode[i] === BusMode.depot) {
         continue;
       }
       const way = this.wayOf(i);
@@ -2117,6 +2291,21 @@ export class BusNetwork {
     const yard = b.yard[i] ?? 0;
     if (yard !== 0) {
       this.statsNow.emptySeconds += SECONDS_PER_TICK;
+      // Waits for the cars on the rest of its way across the yard, as a driver pulling out would.
+      // Decided once, at the shed or the kerb: once across the lanes it goes on, and cars stop for it.
+      const starting = Math.abs(yard) === seconds(YARD_SECONDS);
+      if (
+        starting &&
+        (this.yardTaken(i, yard > 0) ||
+          ((b.wait[i] ?? 0) < seconds(YARD_WAIT_MAX) && this.yardBlocked(i)))
+      ) {
+        b.wait[i] = (b.wait[i] ?? 0) + 1;
+        return;
+      }
+      if (starting) {
+        // Waiting here wasn't being stuck in traffic: it doesn't make it pushy on the street.
+        b.wait[i] = 0;
+      }
       b.yard[i] = yard > 0 ? yard - 1 : yard + 1;
       if (yard === -1) {
         this.park(i);
@@ -2290,10 +2479,16 @@ export class BusNetwork {
     let moved = 0;
     const onBoard = this.riders.get(busId) ?? [];
     const staying: number[] = [];
+    // One through each door every DWELL_PER_PASSENGER, those getting off first.
+    const doorCount = this.isTram(i) ? TRAM_CARS : BUS_DOORS;
+    const turn = (k: number): number =>
+      host.tick + seconds(DOOR_OPEN + DWELL_PER_PASSENGER * Math.floor(k / doorCount));
+    const through = (moved: number): number =>
+      DWELL_BASE + DWELL_PER_PASSENGER * Math.ceil(moved / doorCount);
     for (const c of onBoard) {
       if (ctz.alight[c] === stopId) {
+        this.alight(c, stopId, turn(moved));
         moved++;
-        this.alight(c, stopId);
       } else {
         staying.push(c);
       }
@@ -2301,24 +2496,38 @@ export class BusNetwork {
     if (this.goesIn(i, line, v)) {
       // Everyone off here: they wait on for the line (or walk), and the bus heads in.
       for (const c of staying) {
+        this.alight(c, stopId, turn(moved));
         moved++;
-        this.alight(c, stopId);
       }
       this.riders.delete(busId);
       b.load[i] = 0;
-      b.dwell[i] = moved > 0 ? seconds(DWELL_BASE + DWELL_PER_PASSENGER * moved) : 0;
+      b.dwell[i] = moved > 0 ? seconds(through(moved)) : 0;
       this.goBack(i);
       return;
     }
     const queue = this.queues.get(stopId) ?? [];
     const capacity = this.capacityOf(i);
     const left: number[] = [];
+    // Waiting starts at the street's end nearest the stop: someone who got there only just now
+    // is still on their way down to it, and too far off to get on.
+    const stop = this.stopById(stopId);
+    const walkOver =
+      stop === undefined
+        ? 0
+        : seconds(
+            (Math.min(stop.t, 1 - stop.t) * host.network.lengthOf(2 * stop.edge)) / WALK_SPEED,
+          );
     for (const c of queue) {
-      if (ctz.line[c] === line.id && staying.length < capacity) {
-        moved++;
+      if (
+        ctz.line[c] === line.id &&
+        staying.length < capacity &&
+        (ctz.legStart[c] ?? 0) + walkOver <= host.tick
+      ) {
         ctz.phase[c] = Phase.ride;
         ctz.bus[c] = busId;
-        ctz.wake[c] = -1;
+        // When they're through the door (they're drawn walking up to it till then).
+        ctz.wake[c] = turn(moved);
+        moved++;
         insertSorted(staying, c, () => 0);
         ctz.legStart[c] = this.host.tick;
         this.moneyNow += line.fare;
@@ -2342,7 +2551,7 @@ export class BusNetwork {
     this.setList(this.queues, stopId, left);
     this.setList(this.riders, busId, staying);
     b.load[i] = staying.length;
-    const doors = moved > 0 ? DWELL_BASE + DWELL_PER_PASSENGER * moved : 0;
+    const doors = moved > 0 ? through(moved) : 0;
     const dwell = Math.max(doors, this.holdFor(i, line));
     b.dwell[i] = dwell > 0 ? seconds(dwell) : 0;
     b.visit[i] = (v + 1) % K;
@@ -2389,45 +2598,49 @@ export class BusNetwork {
     return short > 0 ? Math.min(short / (0.6 * BUS_TOP_SPEED), BUS_HOLD_MAX) : 0;
   }
 
-  /** Off the bus at a stop: change to another line if the route table says so, else walk on. */
-  private alight(c: number, stopId: number): void {
+  /** Rider c off at a stop, out of the door at tick `off`: to walk to a nearby stop for a change, wait there for their next line, or walk on. */
+  private alight(c: number, stopId: number, off: number): void {
     const host = this.host;
     const ctz = host.citizens;
-    const node = this.stopNodeOf(stopId);
-    ctz.bus[c] = -1;
-    ctz.node[c] = node;
-    if (this.changeAt(c, stopId)) {
+    const stop = this.stopById(stopId);
+    ctz.node[c] = stop === undefined ? 0 : stopNode(host.network, stop);
+    const change = this.changeTo(c, stopId);
+    if (change < 0 && this.waitAt(c, stopId, off)) {
+      ctz.bus[c] = -1;
       return;
     }
-    if (!this.waitAt(c, stopId)) {
-      host.walkOn(c, node);
+    if (stop === undefined) {
+      host.walkOn(c, ctz.node[c] ?? 0);
+    } else {
+      host.walkFrom(c, stop, off);
+    }
+    if (change >= 0) {
+      // Off to a nearby stop to board there, the way someone walks to their first stop.
+      ctz.stop[c] = change;
+      ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.toStop;
     }
   }
 
   /**
-   * Off the bus at a stop: if the route table says the best way on is to
-   * walk to a nearby stop and board there, set off for it, the way someone
-   * walks to their first stop. Once there they board or walk on; they
-   * never change again on foot.
+   * Off the bus at a stop: the id of a nearby stop to walk to and board at,
+   * when the route table says that's the best way on, else -1. Once there
+   * they board or walk on; they never change again on foot.
    */
-  private changeAt(c: number, stopId: number): boolean {
+  private changeTo(c: number, stopId: number): number {
     const host = this.host;
     const ctz = host.citizens;
     const T = host.routes.transit;
     const s = this.tableIndex(stopId);
     if (s < 0) {
-      return false;
+      return -1;
     }
     const row = (host.zones.lotZone[ctz.dest[c] ?? 0] ?? 0) * T.stops + s;
     const to = T.changeStop[row] ?? -1;
     const cost = T.changeCost[row] ?? Infinity;
     if (to < 0 || cost >= (T.rideCost[row] ?? Infinity) || cost >= (T.walkCost[row] ?? Infinity)) {
-      return false;
+      return -1;
     }
-    host.walkOn(c, ctz.node[c] ?? 0);
-    ctz.stop[c] = T.stopIds[to] ?? -1;
-    ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.toStop;
-    return true;
+    return T.stopIds[to] ?? -1;
   }
 
   // --- Passengers ---
@@ -2508,7 +2721,7 @@ export class BusNetwork {
   }
 
   /** Starts waiting at a stop for the line the route table says to board; false if riding on doesn't beat walking. */
-  private waitAt(c: number, stopId: number): boolean {
+  private waitAt(c: number, stopId: number, from = this.host.tick): boolean {
     const host = this.host;
     const ctz = host.citizens;
     const T = host.routes.transit;
@@ -2533,9 +2746,9 @@ export class BusNetwork {
     ctz.stop[c] = stopId;
     ctz.line[c] = line;
     ctz.alight[c] = T.stopIds[alight] ?? -1;
-    ctz.legStart[c] = host.tick;
+    ctz.legStart[c] = from;
     this.enqueue(c, stopId);
-    host.schedule(c, host.tick + seconds(MAX_STOP_WAIT));
+    host.schedule(c, from + seconds(MAX_STOP_WAIT));
     return true;
   }
 
@@ -2619,11 +2832,6 @@ export class BusNetwork {
 
   private lineById(id: number): LineState | undefined {
     return this.lines.find((l) => l.id === id);
-  }
-
-  private stopNodeOf(stopId: number): number {
-    const stop = this.stops.find((s) => s.id === stopId);
-    return stop === undefined ? 0 : stopNode(this.host.network, stop);
   }
 
   stopById(id: number): StopState | undefined {
@@ -2976,7 +3184,11 @@ export class BusNetwork {
         out.busZ[k] = shed.z + (place.z - shed.z) * e;
         const dx = place.x - shed.x;
         const dy = place.y - shed.y;
-        out.busHeading[k] = yard > 0 ? Math.atan2(dy, dx) : Math.atan2(-dy, -dx);
+        const across = yard > 0 ? Math.atan2(dy, dx) : Math.atan2(-dy, -dx);
+        // Turning into (or out of) the lane over the last stretch by the kerb, not all at once.
+        const g = Math.min(Math.max((e - 0.6) / 0.4, 0), 1);
+        const turn = Math.atan2(Math.sin(place.heading - across), Math.cos(place.heading - across));
+        out.busHeading[k] = across + turn * g * g * (3 - 2 * g);
       }
       out.busDwelling[k] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
       if (out.busTram[k] === 1) {
@@ -3047,6 +3259,12 @@ export class BusNetwork {
    * through the junction and onto the segment before when it has to.
    */
   private behind(i: number, back: number): VehiclePlace {
+    const { seg, along } = this.backFrom(i, back);
+    return this.placeOn(i, seg, along);
+  }
+
+  /** Segment and metres into it `back` metres behind vehicle i along its way; before its first segment, `along` goes below 0. */
+  private backFrom(i: number, back: number): { seg: number; along: number } {
     const b = this.buses;
     const net = this.host.network;
     let seg = b.seg[i] ?? 0;
@@ -3074,23 +3292,65 @@ export class BusNetwork {
       along += into + net.lanes.laneLength(edges[prev] ?? 0);
       seg = prev;
     }
-    return this.placeOn(i, seg, along);
+    return { seg, along };
   }
 
-  /** Each car of tram i (out slot k): its middle, between its own two ends, so the cars bend at the joints. */
+  /**
+   * Each car of tram i (out slot k): its middle, between its own two ends, so
+   * the cars bend at the joints. The cars follow the way the tram goes: along
+   * the track, and across its yard on the straight between the shed and the
+   * gate, so a tram part way out of its depot (or in) trails back into the
+   * yard rather than swinging out over the lanes.
+   */
   private placeCars(i: number, k: number, out: BusOutput): void {
+    const b = this.buses;
     const head = { x: out.busX[k] ?? 0, y: out.busY[k] ?? 0, z: out.busZ[k] ?? 0 };
-    const heading = out.busHeading[k] ?? 0;
-    const inYard = (this.buses.yard[i] ?? 0) !== 0;
-    // Across the yard the tram is straight, behind its nose.
-    const at = (metres: number): { x: number; y: number; z: number } =>
-      inYard || metres <= 0
-        ? {
-            x: head.x - Math.cos(heading) * metres,
-            y: head.y - Math.sin(heading) * metres,
-            z: head.z,
-          }
-        : this.behind(i, metres);
+    const yard = b.yard[i] ?? 0;
+    const depot = this.depots.find((d) => d.id === b.depot[i]);
+    const trip = b.mode[i] === BusMode.out ? this.trips.get(b.id[i] ?? -1) : undefined;
+    const shed = depot === undefined ? undefined : this.shed(depot);
+    /** `metres` from point `p` towards point `q`, and on past it in a straight line. */
+    const towards = (
+      p: { x: number; y: number; z: number },
+      q: { x: number; y: number; z: number },
+      metres: number,
+    ): { x: number; y: number; z: number } => {
+      const span = Math.max(Math.hypot(q.x - p.x, q.y - p.y), 1e-6);
+      const f = metres / span;
+      return {
+        x: p.x + (q.x - p.x) * f,
+        y: p.y + (q.y - p.y) * f,
+        z: p.z + (q.z - p.z) * Math.min(f, 1),
+      };
+    };
+    let at: (metres: number) => { x: number; y: number; z: number };
+    if (shed !== undefined && yard > 0) {
+      // Pulling out: the nose part way from the shed to the gate, the rest behind it towards (and in) the shed.
+      const gate = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
+      at = (metres) => towards(head, shed, metres);
+      if (Math.hypot(head.x - shed.x, head.y - shed.y) < 1e-3) {
+        // Still in the shed: lined up the way it will go.
+        at = (metres) => towards(head, gate, -metres);
+      }
+    } else if (shed !== undefined && yard < 0) {
+      // Pulling in: the nose across the yard, the rest behind it back to the gate and along the street.
+      const gate = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
+      const crossed = Math.hypot(head.x - gate.x, head.y - gate.y);
+      at = (metres) =>
+        metres <= crossed ? towards(head, gate, metres) : this.behind(i, metres - crossed);
+    } else if (shed !== undefined && trip !== undefined && depot !== undefined) {
+      // Out of the yard and off to its line: what hasn't reached the street yet is still crossing the yard.
+      const join = this.host.network.lanes.alongOf(trip.edges[0] ?? 0, 0.5);
+      const gate = this.placeOn(i, 0, join);
+      at = (metres) => {
+        const { seg, along } = this.backFrom(i, metres);
+        return seg === 0 && along < join
+          ? towards(gate, shed, join - along)
+          : this.placeOn(i, seg, along);
+      };
+    } else {
+      at = (metres) => (metres <= 0 ? head : this.behind(i, metres));
+    }
     for (let c = 0; c < TRAM_CARS; c++) {
       const front = at(c * TRAM_CAR_SPACING);
       const rear = at(c * TRAM_CAR_SPACING + TRAM_CAR_LENGTH);

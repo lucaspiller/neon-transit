@@ -49,7 +49,8 @@ const radius = 4;
 const tau = 2 * Math.PI;
 const insideBendRoom = (type: RoadType): number =>
   types[type].lanes >= 6 ? 10 : types[type].lanes >= 4 ? 7 : 2.5;
-const roadBendRadius = (type: RoadType): number =>
+/** Radius of a bend's centre line on a road of this type. */
+export const roadBendRadius = (type: RoadType): number =>
   types[type].half + verge(type) + insideBendRoom(type);
 interface Arm {
   id: number;
@@ -190,6 +191,10 @@ export function sweep(rows: Station[], type: RoadType, capStart = false, capEnd 
     if (capEnd) {
       edge[edge.length - 1] = add(required(edge.at(-1)), mul(required(rows.at(-1)).dir, border));
     }
+  }
+  if (type === 'path') {
+    // All pavement: no carriageway, so no kerbs either.
+    return { kerbs: [], asphalt: [], pavement: ring(left, right) };
   }
   const l = side(-half);
   const r = side(half);
@@ -1035,6 +1040,10 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
     }
     near.sort((p, q) => p - q);
     for (const j of near) {
+      // A path ends on the pavement of the street it leads to.
+      if ((kinds[i] === 'path') !== (kinds[j] === 'path')) {
+        continue;
+      }
       // One passing over the other: a bridge, not a crossing, once there is headroom.
       if (lifted.length > 0) {
         const gap = separation(required(lifted[i]), required(lifted[j]));

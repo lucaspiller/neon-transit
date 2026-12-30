@@ -2392,9 +2392,38 @@ export class BusNetwork {
     const node = this.stopNodeOf(stopId);
     ctz.bus[c] = -1;
     ctz.node[c] = node;
+    if (this.changeAt(c, stopId)) {
+      return;
+    }
     if (!this.waitAt(c, stopId)) {
       host.walkOn(c, node);
     }
+  }
+
+  /**
+   * Off the bus at a stop: if the route table says the best way on is to
+   * walk to a nearby stop and board there, set off for it, the way someone
+   * walks to their first stop. Once there they board or walk on; they
+   * never change again on foot.
+   */
+  private changeAt(c: number, stopId: number): boolean {
+    const host = this.host;
+    const ctz = host.citizens;
+    const T = host.routes.transit;
+    const s = this.tableIndex(stopId);
+    if (s < 0) {
+      return false;
+    }
+    const row = (host.zones.lotZone[ctz.dest[c] ?? 0] ?? 0) * T.stops + s;
+    const to = T.changeStop[row] ?? -1;
+    const cost = T.changeCost[row] ?? Infinity;
+    if (to < 0 || cost >= (T.rideCost[row] ?? Infinity) || cost >= (T.walkCost[row] ?? Infinity)) {
+      return false;
+    }
+    host.walkOn(c, ctz.node[c] ?? 0);
+    ctz.stop[c] = T.stopIds[to] ?? -1;
+    ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.toStop;
+    return true;
   }
 
   // --- Passengers ---
@@ -2672,6 +2701,8 @@ export class BusNetwork {
     return {
       stopIds: Int32Array.from(this.stops, (s) => s.id),
       stopNode: Int32Array.from(this.stops, (s) => stopNode(net, s)),
+      stopX: Float64Array.from(this.stops, (s) => net.lanes.centre(s.edge, s.t).x),
+      stopY: Float64Array.from(this.stops, (s) => net.lanes.centre(s.edge, s.t).y),
       lines,
     };
   }

@@ -1,4 +1,5 @@
 import type { City } from '@neon-transit/core';
+import type { TerrainGrid } from './parks/site.ts';
 import { cityRoads } from '@neon-transit/core';
 import { layers } from '@neon-transit/roadlab/draw.ts';
 import { elevation } from '@neon-transit/roadlab/elevation.ts';
@@ -88,6 +89,20 @@ function cityEarthworks(city: City): Earthworks {
   const works = { terrain, fields, paved, cols, rows, x0: terrain.x0, spacing };
   earthworksCache.set(city, works);
   return works;
+}
+
+/**
+ * Where the terrain mesh's vertices are, at every level: for laying things on
+ * its own triangles. Cheap: no earthworks are worked out for it.
+ */
+export function terrainGrid(city: City): TerrainGrid {
+  const terrain = cityRoads(city).network.terrain;
+  if (terrain === undefined) {
+    throw new Error('The city network has no terrain');
+  }
+  const { cols } = groundSize(terrain);
+  const spacing = (terrain.spacing * (terrain.cols - 1)) / (cols - 1);
+  return { x0: terrain.x0, y0: 0, spacing, steps: TERRAIN_STEPS };
 }
 
 /**

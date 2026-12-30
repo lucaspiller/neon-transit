@@ -9,7 +9,7 @@ import {
   SEA_LEVEL,
 } from '@neon-transit/core';
 import type { ParkSite } from './parks/site.ts';
-import { earthworkedGround } from './terrain.ts';
+import { earthworkedGround, terrainGrid } from './terrain.ts';
 
 /**
  * The ground of every park and square block, ready for the park generator:
@@ -83,6 +83,7 @@ function findSites(city: City): ParkSite[] {
     return [];
   }
   const surfaces = roadSurfaces(city);
+  const grid = terrainGrid(city);
   const out: ParkSite[] = [];
   for (const block of blocks) {
     const face = blockRing(city, block);
@@ -97,6 +98,7 @@ function findSites(city: City): ParkSite[] {
       seed: parkSeed(city, block),
       ring,
       heightAt: lazyGround(city, ring),
+      terrain: grid,
       ...(entrances.length > 0 ? { entrances } : {}),
     });
   }

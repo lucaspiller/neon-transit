@@ -96,6 +96,16 @@ describe('park sites', () => {
       }
     }
     expect(compared).toBeGreaterThan(100);
+    // And on its grid: the finest chunk's vertices are where the site's grid says.
+    const grid = site.terrain;
+    const first = jobs.chunk(0, 0).positions;
+    expect(grid).toBeDefined();
+    expect(Math.abs((((first[0] ?? 0) - (grid?.x0 ?? 0)) / (grid?.spacing ?? 1)) % 1)).toBeLessThan(
+      1e-6,
+    );
+    expect(Math.abs((((first[1] ?? 0) - (grid?.y0 ?? 0)) / (grid?.spacing ?? 1)) % 1)).toBeLessThan(
+      1e-6,
+    );
   }, 30_000);
 });
 

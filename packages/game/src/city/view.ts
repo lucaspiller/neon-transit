@@ -6,6 +6,7 @@ import type {
   CityScene,
   DepotGhost,
   OverlayState,
+  PersonMarkState,
   SkyGlow,
   StopGhost,
   TransitDraft,
@@ -21,6 +22,7 @@ import {
   groundTop,
   HiddenLots,
   lightVehicles,
+  PersonMarks,
   rayToGround,
   tintBuildings,
   TransitLayer,
@@ -83,6 +85,7 @@ export class CityView {
         overlay: CityOverlay;
         transit: TransitLayer;
         cleared: HiddenLots;
+        marks: PersonMarks;
         top: number;
       }
     | undefined;
@@ -189,6 +192,7 @@ export class CityView {
     this.current?.agents.dispose();
     this.current?.overlay.dispose();
     this.current?.transit.dispose();
+    this.current?.marks.dispose();
     this.current?.built.dispose();
     const materials = createMaterials();
     // Off means not built at all, so it costs exactly what it did before car lights.
@@ -205,14 +209,15 @@ export class CityView {
     built.paintDetail(materials);
     // Depots stand where a building was.
     const cleared = new HiddenLots(materials);
+    const marks = new PersonMarks(city, materials);
     overlay.set(this.overlayName);
     const transit = new TransitLayer(city, moving, carLights);
     transit.setDraft(this.draft);
     transit.setSelection(this.selection);
-    built.root.add(agents.root, overlay.ribbons, transit.root);
+    built.root.add(agents.root, overlay.ribbons, transit.root, marks.root);
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
-    this.current = { city, built, agents, overlay, transit, cleared, top: groundTop(city) };
+    this.current = { city, built, agents, overlay, transit, cleared, marks, top: groundTop(city) };
     this.numbers.setCity(city);
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
@@ -277,6 +282,11 @@ export class CityView {
   /** The lot the Depot tool would take under the cursor, if any. */
   setDepotGhost(ghost: DepotGhost | undefined): void {
     this.current?.transit.setDepotGhost(ghost);
+  }
+
+  /** The front person panel's marks: a pin over them, a beam over where they're going and a place picked. */
+  setPersonMarks(state: PersonMarkState): void {
+    this.current?.marks.set(state, this.eye());
   }
 
   setSelection(selection: TransitSelection): void {

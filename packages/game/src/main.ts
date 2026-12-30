@@ -9,7 +9,7 @@ import {
 } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
 import type { AgentStats, CityOverlayName, StopGhost, TransitDraft } from '@neon-transit/render-3d';
-import { CITY_OVERLAYS, fitShed } from '@neon-transit/render-3d';
+import { CITY_OVERLAYS, fitShed, lotMiddle } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import { createMapView, MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
@@ -588,6 +588,8 @@ let followZoom: typeof FOLLOW_CLOSE | undefined;
 const riders = new Map<number, { list: readonly Rider[]; asked: number }>();
 /** Each open person panel's citizen, as last asked, and when. */
 const people = new Map<number, { detail: CitizenDetail | undefined; asked: number }>();
+/** A place lit from a person panel's row (home, work, where they're going), by lot. */
+let placeLit: { person: number; lot: number } | undefined;
 
 /** Everyone out and about in an output (walking, driving, waiting), for clicks; parked cars aren't people. */
 function peopleOf(output: OutputMessage): { id: number; x: number; y: number }[] {
@@ -711,6 +713,9 @@ function panelClosed(ref: PanelRef): void {
   }
   if (ref.kind === 'person') {
     people.delete(ref.id);
+    if (placeLit?.person === ref.id) {
+      placeLit = undefined;
+    }
   }
   if (sameRef(following, ref)) {
     stopFollowing();
@@ -768,6 +773,22 @@ function panelAct(panel: Panel, act: string, arg: number | undefined, from: HTML
       const stop = output.transit.stops.find((s) => s.id === n);
       if (stop !== undefined) {
         centreOn(stop);
+      }
+      break;
+    }
+    case 'showLot': {
+      // A second click on the lit place puts it out.
+      if (placeLit?.person === id && placeLit.lot === n) {
+        placeLit = undefined;
+        break;
+      }
+      placeLit = { person: id, lot: n };
+      const at = lotCentre(n);
+      if (at !== undefined) {
+        if (sameRef(following, panel.ref)) {
+          stopFollowing();
+        }
+        centreOn(at);
       }
       break;
     }
@@ -933,6 +954,12 @@ function personPosition(id: number): { x: number; y: number; z: number } | undef
   if (detail?.phase === Phase.ride) {
     return busPosition(detail.bus);
   }
+  if (mode === 'city' && detail?.phase !== Phase.at) {
+    const at = city3d?.agentAt(id);
+    if (at !== undefined) {
+      return { x: at[0], y: at[1], z: at[2] };
+    }
+  }
   const o = lastOutput;
   if (o !== undefined && detail?.phase !== Phase.at) {
     for (let i = 0; i < o.agentCount; i++) {
@@ -946,25 +973,27 @@ function personPosition(id: number): { x: number; y: number; z: number } | undef
 
 /** The middle of a lot, on the ground. */
 function lotCentre(lot: number): { x: number; y: number; z: number } | undefined {
-  const city = currentCity;
-  const polygons = city?.lots.polygons;
-  if (city === undefined || polygons === undefined || lot < 0) {
-    return undefined;
+  const at = currentCity === undefined ? undefined : lotMiddle(currentCity, lot);
+  return at === undefined ? undefined : { x: at[0], y: at[1], z: at[2] };
+}
+
+/** Each frame: the front person panel's pin, where they're going, and a place lit from it. */
+function showPersonMarks(): void {
+  if (mode !== 'city' || city3d === undefined) {
+    return;
   }
-  const from = polygons.start[lot] ?? 0;
-  const to = polygons.start[lot + 1] ?? from;
-  if (to <= from) {
-    return undefined;
+  const id = tools.selection.person;
+  const detail = id === undefined ? undefined : people.get(id)?.detail;
+  if (id === undefined) {
+    city3d.setPersonMarks({});
+    return;
   }
-  let x = 0;
-  let y = 0;
-  for (let k = from; k < to; k++) {
-    x += polygons.x[k] ?? 0;
-    y += polygons.y[k] ?? 0;
-  }
-  x /= to - from;
-  y /= to - from;
-  return { x, y, z: ground(city, x, y) };
+  const at = personPosition(id);
+  city3d.setPersonMarks({
+    person: at === undefined ? undefined : [at.x, at.y, at.z],
+    dest: detail !== undefined && detail.dest !== detail.lot ? detail.dest : undefined,
+    place: placeLit?.person === id ? placeLit.lot : undefined,
+  });
 }
 
 /** Each frame while following: keeps the bus or person in the middle, until a pan, Esc or they're gone. */
@@ -1122,6 +1151,7 @@ function frame(now: number): void {
   const dt = Math.min(0.1, (now - lastFrame) / 1000);
   lastFrame = now;
   follow(dt);
+  showPersonMarks();
   if (mode === 'city') {
     city3d?.frame(performance.now(), dt);
     debugPanel.update(city3d, now);

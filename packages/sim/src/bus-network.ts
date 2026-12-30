@@ -99,6 +99,7 @@ import {
   YARD_SECONDS,
   YARD_WAIT_MAX,
   YARD_MOUTH,
+  CAR_DRIVE,
   MAX_FARE,
   MAX_STOP_WAIT,
   STOP_COST,
@@ -1189,8 +1190,7 @@ export class BusNetwork {
    * Cars in every lane of the street i's yard opens onto, and trams on their
    * own track, stop short of the yard's mouth while it crosses (see
    * Traffic.keepAt). While it only waits to set off, a car already in the
-   * mouth drives on out of it, and trams are held back only by its body on
-   * the street: else they would wait on each other.
+   * mouth drives on out of it: else they would wait on each other.
    */
   private keepYardClear(i: number, traffic: Traffic): void {
     const d = this.edgeOf(i);
@@ -1210,13 +1210,11 @@ export class BusNetwork {
       for (let rank = 0; rank < lanes.lanes(arm); rank++) {
         traffic.keepAt(arm, rank, at, mouth, firm);
       }
-      if (firm) {
+      // One waiting at the kerb to turn in already stands on the street: trams either way stop short of
+      // where it will sweep across, else one could stop at the kerb on the other track in its way.
+      if (firm || (this.buses.yard[i] ?? 0) < 0) {
         traffic.keepTrack(arm, at, mouth);
       }
-    }
-    // One waiting at the kerb to turn in stands on the street: trams behind it on its track stop short of it.
-    if (!firm && (this.buses.yard[i] ?? 0) < 0) {
-      traffic.keepTrack(d, along, { front: 0, back: body.back });
     }
   }
 
@@ -1232,12 +1230,7 @@ export class BusNetwork {
     if (depot === undefined) {
       return false;
     }
-    for (let j = 0; j < b.count; j++) {
-      if (j !== i && b.depot[j] === depot.id && this.inYard(j)) {
-        return true;
-      }
-    }
-    if (this.tramAtMouth(i)) {
+    if (this.yardTaken(i, true)) {
       return true;
     }
     const shed = this.shed(depot);
@@ -1258,9 +1251,27 @@ export class BusNetwork {
   }
 
   /**
+   * Whether vehicle i's way across its yard is taken, however long it has
+   * waited: by another of its depot's vehicles part way across, or, on its
+   * way `out`, by a tram on the street in the yard's mouth (one coming in
+   * already stands on the street, and trams behind it wait on it).
+   */
+  private yardTaken(i: number, out: boolean): boolean {
+    const b = this.buses;
+    for (let j = 0; j < b.count; j++) {
+      if (j !== i && b.depot[j] === b.depot[i] && this.inYard(j)) {
+        return true;
+      }
+    }
+    return out && this.tramAtMouth(i);
+  }
+
+  /**
    * Whether a tram out on the street is passing the mouth of vehicle i's
-   * yard, either way along it, its body within reach of where i comes out:
-   * on its own track it can't stop for one already part way past.
+   * yard, either way along it, its body within reach of where i comes out
+   * or close enough that it couldn't stop short: on its own track it can't
+   * stop for one once it's part way past. One waiting at the kerb to turn
+   * in stands on the street too.
    */
   private tramAtMouth(i: number): boolean {
     const b = this.buses;
@@ -1271,21 +1282,45 @@ export class BusNetwork {
     const length = this.host.network.lanes.laneLength(d);
     const at = b.along[i] ?? 0;
     const reach = Math.max(this.body(i).front, this.body(i).back) + YARD_MOUTH;
+    const waitingIn = (b.yard[i] ?? 0) < 0;
+    const depot = this.depots.find((x) => x.id === b.depot[i]);
+    const shed = depot === undefined ? undefined : this.shed(depot);
     for (let j = 0; j < b.count; j++) {
-      if (j === i || (b.yard[j] ?? 0) !== 0 || !this.isTram(j)) {
+      const yard = b.yard[j] ?? 0;
+      // In the yard on the way out isn't on the street; nor is one part way in.
+      if (j === i || !this.isTram(j) || yard > 0 || (yard < 0 && yard !== -seconds(YARD_SECONDS))) {
+        continue;
+      }
+      // Of two waiting at the kerb to turn in, the one nearer the shed goes first: it doesn't cross the
+      // other's track, which the far one would sweep across its nose.
+      if (
+        waitingIn &&
+        yard < 0 &&
+        shed !== undefined &&
+        this.toShed(j, shed) > this.toShed(i, shed)
+      ) {
         continue;
       }
       const e = this.edgeOf(j);
       if (e !== d && e !== (d ^ 1)) {
         continue;
       }
-      const nose = e === d ? (b.along[j] ?? 0) : length - (b.along[j] ?? 0);
-      const tail = e === d ? nose - TRAM_BODY.back : nose + TRAM_BODY.back;
-      if (Math.max(nose, tail) > at - reach && Math.min(nose, tail) < at + reach) {
+      // Along its own way: from as far back as the stretch kept clear once i sets off (see keepYardClear),
+      // which it would be inside of already and so drive on through.
+      const mouth = e === d ? at : length - at;
+      const nose = b.along[j] ?? 0;
+      if (nose > mouth - 2 * reach - CAR_DRIVE.gap && nose - TRAM_BODY.back < mouth + reach) {
         return true;
       }
     }
     return false;
+  }
+
+  /** Straight-line metres from vehicle i's place on the street to a shed. */
+  private toShed(i: number, shed: { x: number; y: number }): number {
+    const b = this.buses;
+    const p = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
+    return Math.hypot(p.x - shed.x, p.y - shed.y);
   }
 
   /**
@@ -1760,6 +1795,11 @@ export class BusNetwork {
     const net = this.host.network;
     const along = b.along[i] ?? 0;
     const yard = b.yard[i] ?? 0;
+    if (yard >= seconds(YARD_SECONDS)) {
+      // Not yet set off from the shed: it stays there. Turned round, it would be put out on the street to come back in.
+      this.park(i);
+      return;
+    }
     if (yard > 0) {
       // Still in the yard on the way out: turn round and drive back in.
       const id = b.id[i] ?? -1;
@@ -2254,7 +2294,11 @@ export class BusNetwork {
       // Waits for the cars on the rest of its way across the yard, as a driver pulling out would.
       // Decided once, at the shed or the kerb: once across the lanes it goes on, and cars stop for it.
       const starting = Math.abs(yard) === seconds(YARD_SECONDS);
-      if (starting && (b.wait[i] ?? 0) < seconds(YARD_WAIT_MAX) && this.yardBlocked(i)) {
+      if (
+        starting &&
+        (this.yardTaken(i, yard > 0) ||
+          ((b.wait[i] ?? 0) < seconds(YARD_WAIT_MAX) && this.yardBlocked(i)))
+      ) {
         b.wait[i] = (b.wait[i] ?? 0) + 1;
         return;
       }

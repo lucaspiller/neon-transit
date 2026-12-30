@@ -296,38 +296,25 @@ export class Traffic {
     this.nextLane[s] = p.nextLane;
     this.connector[s] = p.connector;
     this.fromConnector[s] = p.fromConnector;
-    // The lanes to be in on each street ahead, from the last back: on a
-    // street too short to move over on, those that lead into the right lane of the next.
-    let want = ALL;
-    if (p.next >= 0 && !p.fixed) {
-      for (let k = p.afterCount - 1; k >= 0; k--) {
-        const a = k > 0 ? (p.after[k - 1] ?? -1) : p.next;
-        const b = p.after[k] ?? -1;
-        const leave = this.leaveMask(a, b);
-        const through = this.throughMask(a, b, leave, want);
-        want = through !== 0 ? through : leave;
-      }
+    let mask: number;
+    let want: number;
+    if (p.fixed || p.next < 0) {
+      mask = ALL;
+      want = p.nextMask !== 0 ? p.nextMask : ALL;
+    } else if (p.mask !== 0 && p.nextMask !== 0) {
+      mask = p.mask;
+      want = p.nextMask;
+    } else {
+      const found = this.routeMasks(d, p.next, p.after, p.afterCount);
+      mask = p.mask !== 0 ? p.mask : found;
+      want = p.nextMask !== 0 ? p.nextMask : this.routeWant;
     }
-    let mask = p.fixed || p.next < 0 ? ALL : p.mask !== 0 ? p.mask : this.leaveMask(d, p.next);
     if (mask === 0) {
       // No lane links onto next (a bus line's turn Road Lab has none for): any lane goes.
       mask = ALL;
     }
-    if (
-      !p.fixed &&
-      p.mask === 0 &&
-      p.next >= 0 &&
-      want !== ALL &&
-      lanes.laneLength(p.next) < SHORT_STREET
-    ) {
-      // Too short a street next to move over on: be in a lane for what comes after it already.
-      const through = this.throughMask(d, p.next, mask, want);
-      if (through !== 0) {
-        mask = through;
-      }
-    }
     this.mask[s] = mask;
-    this.nextMask[s] = p.nextMask !== 0 ? p.nextMask : want;
+    this.nextMask[s] = want;
     this.stop[s] = p.stop;
     this.waited[s] = p.waited;
     this.dest[s] = p.dest;
@@ -358,6 +345,40 @@ export class Traffic {
     this.shift[s] = laneTo === lane ? 0 : p.shift;
     this.want[s] = 0;
     return s;
+  }
+
+  /** What routeMasks found for the lanes to be in on next. */
+  routeWant: number = ALL;
+
+  /**
+   * The lanes of d to be in for going on to next and then `after`; the
+   * lanes to be in on next go in routeWant. Depends only on the way ahead,
+   * so an owner can keep it until that changes (spec.mask and nextMask).
+   */
+  routeMasks(d: number, next: number, after: ArrayLike<number>, afterCount: number): number {
+    // The lanes to be in on each street ahead, from the last back: on a
+    // street too short to move over on, those that lead into the right lane of the next.
+    let want = ALL;
+    for (let k = afterCount - 1; k >= 0; k--) {
+      const a = k > 0 ? (after[k - 1] ?? -1) : next;
+      const b = after[k] ?? -1;
+      const leave = this.leaveMask(a, b);
+      const through = this.throughMask(a, b, leave, want);
+      want = through !== 0 ? through : leave;
+    }
+    this.routeWant = want;
+    let mask = this.leaveMask(d, next);
+    if (mask === 0) {
+      mask = ALL;
+    }
+    if (want !== ALL && this.lanes.laneLength(next) < SHORT_STREET) {
+      // Too short a street next to move over on: be in a lane for what comes after it already.
+      const through = this.throughMask(d, next, mask, want);
+      if (through !== 0) {
+        mask = through;
+      }
+    }
+    return mask;
   }
 
   /** Sorts the vehicles added into their lanes. Call once, after every add. */
@@ -1254,15 +1275,7 @@ export class Traffic {
 
   /** Bit mask of the ranks of d that lane links take onto n; every lane when none do. */
   private leaveMask(d: number, n: number): number {
-    const links = this.lanes.links(d, n);
-    if (links.length === 0) {
-      return ALL;
-    }
-    let mask = 0;
-    for (let k = 0; k < links.length; k += 2) {
-      mask |= 1 << (links[k] ?? 0);
-    }
-    return mask;
+    return this.lanes.leaveMask(d, n);
   }
 
   /** The ranks in `mask` of d with a lane link onto n into a rank in `after`; ALL in, ALL out. */

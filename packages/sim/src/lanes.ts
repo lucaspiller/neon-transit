@@ -126,6 +126,8 @@ export class StreetLanes {
   private readonly tailOf: Int32Array;
   private readonly turnLinks: Int32Array[];
   private readonly turnKindOf: Int8Array;
+  /** Per turn slot: lanes.leaveMask's answer. */
+  private readonly turnLeave: Int32Array;
   private readonly turnRank: Connector[][];
   /** Connectors by rank for turns with no lane link (back the way it came, a dead end). */
   private readonly looseConnectors = new Map<number, Connector>();
@@ -312,13 +314,25 @@ export class StreetLanes {
     }
     this.turnLinks = new Array<Int32Array>(slots).fill(NO_LINKS);
     this.turnKindOf = new Int8Array(slots);
+    this.turnLeave = new Int32Array(slots).fill(-1);
     this.turnRank = Array.from({ length: slots }, () => []);
     for (const [key, list] of this.turns) {
       const d = Math.floor(key / (2 * m));
       const t = this.turnIndex(d, key % (2 * m));
       this.turnLinks[t] = list;
       this.turnKindOf[t] = this.turnKinds.get(key) ?? Turn.straight;
+      let mask = 0;
+      for (let k = 0; k < list.length; k += 2) {
+        mask |= 1 << (list[k] ?? 0);
+      }
+      this.turnLeave[t] = list.length === 0 ? -1 : mask;
     }
+  }
+
+  /** Bit mask of the ranks of d that lane links take onto n; -1 (every lane) when none do. */
+  leaveMask(d: number, n: number): number {
+    const t = this.turnIndex(d, n);
+    return t < 0 ? -1 : (this.turnLeave[t] ?? -1);
   }
 
   /** The index of the turn from d onto n in the turn* arrays; -1 when n doesn't leave where d arrives. */

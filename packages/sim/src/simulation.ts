@@ -245,6 +245,9 @@ export class Simulation {
   private wayNext: Int32Array;
   private wayCount: Uint8Array;
   private wayAfter: Int32Array;
+  /** And the lanes to be in for it, on this edge and the next (Traffic.routeMasks). */
+  private wayMask: Int32Array;
+  private wayWant: Int32Array;
   /** How many times the route table has been built, so findWay knows its answers are stale. */
   private routesBuilt = 0;
   /**
@@ -326,6 +329,8 @@ export class Simulation {
     this.wayNext = new Int32Array(this.citizens.count);
     this.wayCount = new Uint8Array(this.citizens.count);
     this.wayAfter = new Int32Array(this.citizens.count * MAX_AHEAD);
+    this.wayMask = new Int32Array(this.citizens.count);
+    this.wayWant = new Int32Array(this.citizens.count);
     this.moving = new Int32Array(this.citizens.count);
     this.kerbShare = new Float64Array(this.citizens.count);
     this.planner = new Planner(this.citizens, this.zones, this.rng, () => this.routes);
@@ -1437,6 +1442,13 @@ export class Simulation {
     this.wayRoutes[c] = this.routesBuilt;
     this.wayNext[c] = next;
     this.wayCount[c] = count;
+    if (next >= 0) {
+      this.wayMask[c] = this.traffic.routeMasks(e, next, this.wayAfter.subarray(c * MAX_AHEAD), count);
+      this.wayWant[c] = this.traffic.routeWant;
+    } else {
+      this.wayMask[c] = 0;
+      this.wayWant[c] = 0;
+    }
   }
 
   /** Citizen c's car into traffic; returns its slot. */
@@ -1474,8 +1486,8 @@ export class Simulation {
     spec.nextLane = PICK_LANE;
     spec.connector = 0;
     spec.fromConnector = 0;
-    spec.mask = 0;
-    spec.nextMask = 0;
+    spec.mask = this.wayMask[c] ?? 0;
+    spec.nextMask = this.wayWant[c] ?? 0;
     spec.stop = Infinity;
     spec.waited = (ctz.wait[c] ?? 0) * SECONDS_PER_TICK;
     spec.reroute = true;

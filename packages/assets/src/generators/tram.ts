@@ -87,9 +87,9 @@ export function tramCarModel(options: TramCarOptions): VehicleModel {
   const cabFront = end === 'front';
   const cabRear = end === 'rear';
 
-  // A doorway through each car towards one end, clear of the bogie under the middle:
-  // by the driver in a cab car.
-  const doorX = (cabFront ? 1 : cabRear ? -1 : random.pick([-1, 1])) * (half - 1.7);
+  // A doorway through the middle of each car, where the sim's walkers board
+  // (boarding.ts); the bogie under it is low enough to stay under the floor.
+  const doorX = 0;
   const doorways: Doorway[] = [
     {
       x: doorX,

@@ -14,7 +14,7 @@ import { hash } from './waiting.ts';
 const BUS_HALF_WIDTH = 2.55 / 2;
 const TRAM_HALF_WIDTH = 2.65 / 2;
 /** A bus's doors, metres ahead of its middle: the drawn bus (render-3d's, seed 11) has two. A tram has one in the middle of each car. */
-const BUS_DOORS = [4.4, -0.6] as const;
+const BUS_DOOR_AHEAD = [4.4, -0.6] as const;
 /** Metres out from the side: a door's step, and from it the front of the crowd waiting to get on. */
 const STEP_OUT = 0.3;
 const QUEUE_OUT = 1;
@@ -23,11 +23,13 @@ const CROWD = 0.6;
 const FAN = 1.1;
 /** Seconds stepping up through the door. */
 const STEP_IN = 0.5;
+/** Metres further a door seems for each person already headed to it: enough to send a crowd standing by one door down to the others. */
+const QUEUE_METRES = 2;
 /** Metres a second they walk up to the door, unless they must hurry to be on before it shuts. */
 const WALK = 1.3;
 
 /** A door: its step, and the way out from the side (unit). */
-interface Door {
+export interface Door {
   x: number;
   y: number;
   ox: number;
@@ -45,6 +47,8 @@ export class Doorways {
   private readonly doors = new Map<number, Door[]>();
   /** Per bus id: how many have stepped off it, to share them out between the doors. */
   private readonly turns = new Map<number, number>();
+  /** Per bus id: how many have headed for each of its doors to get on. */
+  private readonly queues = new Map<number, number[]>();
   /** Per citizen: the bus they were last seen on or getting on (-1 none), its door and where and when they set off to it. */
   private bus = new Int32Array(0);
   private door = new Int8Array(0);
@@ -96,7 +100,7 @@ export class Doorways {
           door(t[o] ?? 0, t[o + 1] ?? 0, t[o + 3] ?? 0, TRAM_HALF_WIDTH, 0);
         }
       } else {
-        for (const ahead of BUS_DOORS) {
+        for (const ahead of BUS_DOOR_AHEAD) {
           door(out.busX[k] ?? 0, out.busY[k] ?? 0, out.busHeading[k] ?? 0, BUS_HALF_WIDTH, ahead);
         }
       }
@@ -105,6 +109,11 @@ export class Doorways {
     for (const id of this.turns.keys()) {
       if (!this.doors.has(id)) {
         this.turns.delete(id);
+      }
+    }
+    for (const id of this.queues.keys()) {
+      if (!this.doors.has(id)) {
+        this.queues.delete(id);
       }
     }
   }
@@ -121,10 +130,10 @@ export class Doorways {
 
   /**
    * Citizen c, just off the bus they were on: the step of the door they
-   * come out of (the next in turn), or undefined when they weren't on one
-   * that is standing at a stop.
+   * come out of (the next in turn) and the way out from the side, or
+   * undefined when they weren't on one that is standing at a stop.
    */
-  off(c: number): { x: number; y: number } | undefined {
+  off(c: number): Door | undefined {
     const bus = this.bus[c] ?? -1;
     if (bus < 0) {
       return undefined;
@@ -137,7 +146,7 @@ export class Doorways {
     const turn = this.turns.get(bus) ?? 0;
     this.turns.set(bus, turn + 1);
     const door = doors[turn % doors.length];
-    return door === undefined ? undefined : { x: door.x, y: door.y };
+    return door;
   }
 
   /**
@@ -161,17 +170,21 @@ export class Doorways {
     if (this.bus[c] !== bus) {
       // Just got on: off to the door nearest them.
       this.bus[c] = bus;
+      // The nearest door, counting the people already headed for each as a little further.
+      const queued = this.queues.get(bus) ?? doors.map(() => 0);
+      this.queues.set(bus, queued);
       let pick = 0;
-      if (from !== undefined) {
-        let best = Infinity;
-        doors.forEach((d, i) => {
-          const metres = Math.hypot(d.x - from.x, d.y - from.y);
-          if (metres < best) {
-            best = metres;
-            pick = i;
-          }
-        });
-      }
+      let best = Infinity;
+      doors.forEach((d, i) => {
+        const metres =
+          (from === undefined ? 0 : Math.hypot(d.x - from.x, d.y - from.y)) +
+          (queued[i] ?? 0) * QUEUE_METRES;
+        if (metres < best) {
+          best = metres;
+          pick = i;
+        }
+      });
+      queued[pick] = (queued[pick] ?? 0) + 1;
       const door = doors[pick];
       this.door[c] = pick;
       this.fromX[c] = from?.x ?? (door === undefined ? 0 : door.x + door.ox * QUEUE_OUT);

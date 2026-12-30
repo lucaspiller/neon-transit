@@ -940,7 +940,7 @@ export class Simulation {
       } else {
         const step = doorways.off(c);
         if (step !== undefined) {
-          spots.stepOff(c, step.x, step.y, now);
+          spots.stepOff(c, step.x, step.y, now, step.ox, step.oy);
         }
       }
       if (phase === Phase.at) {

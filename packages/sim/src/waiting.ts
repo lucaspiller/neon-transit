@@ -114,6 +114,9 @@ export class WaitSpots {
   private offX = new Float32Array(0);
   private offY = new Float32Array(0);
   private offT = new Float64Array(0);
+  /** Per citizen: the way they go first when they set off (unit; 0, 0 for straight there). */
+  private offUX = new Float32Array(0);
+  private offUY = new Float32Array(0);
   /** Per place: who is on each spot (-1 none). */
   private readonly taken = new Map<number, Int32Array>();
 
@@ -143,6 +146,8 @@ export class WaitSpots {
     this.offX = grow(this.offX, (k) => new Float32Array(k));
     this.offY = grow(this.offY, (k) => new Float32Array(k));
     this.offT = grow(this.offT, (k) => new Float64Array(k));
+    this.offUX = grow(this.offUX, (k) => new Float32Array(k));
+    this.offUY = grow(this.offUY, (k) => new Float32Array(k));
   }
 
   /**
@@ -213,7 +218,7 @@ export class WaitSpots {
       this.lastT[c] = -Infinity;
       return { x, y };
     }
-    return this.drawn(c, x, y, now, 0, 0);
+    return this.drawn(c, x, y, now, this.offUX[c] ?? 0, this.offUY[c] ?? 0);
   }
 
   /** Where c was last drawn, unless it was too long ago to go on from. */
@@ -223,13 +228,19 @@ export class WaitSpots {
       : { x: this.lastX[c] ?? 0, y: this.lastY[c] ?? 0 };
   }
 
-  /** Citizen c steps down at (x, y), off a bus: they walk on (or over to a spot) from there. */
-  stepOff(c: number, x: number, y: number, now: number): void {
+  /**
+   * Citizen c steps down at (x, y), off a bus: they walk on (or over to a
+   * spot) from there, first out the way (ox, oy), away from the bus to the
+   * pavement, and only then along it.
+   */
+  stepOff(c: number, x: number, y: number, now: number, ox: number, oy: number): void {
     this.release(c);
     this.lastX[c] = x;
     this.lastY[c] = y;
     this.lastT[c] = now;
     this.startOff(c, now);
+    this.offUX[c] = ox;
+    this.offUY[c] = oy;
   }
 
   /** Lets go of c's spot. */
@@ -312,6 +323,8 @@ export class WaitSpots {
     this.offX[c] = this.lastX[c] ?? 0;
     this.offY[c] = this.lastY[c] ?? 0;
     this.offT[c] = Number.NaN;
+    this.offUX[c] = 0;
+    this.offUY[c] = 0;
   }
 
   /**

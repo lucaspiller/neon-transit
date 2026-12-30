@@ -83,6 +83,7 @@ import {
   DUE_DETOUR,
   DWELL_BASE,
   DWELL_PER_PASSENGER,
+  BUS_DOORS,
   DOOR_OPEN,
   LINE_COLOURS,
   MAX_HEADWAY,
@@ -2355,8 +2356,12 @@ export class BusNetwork {
     let moved = 0;
     const onBoard = this.riders.get(busId) ?? [];
     const staying: number[] = [];
-    // One through the doors every DWELL_PER_PASSENGER, those getting off first.
-    const turn = (k: number): number => host.tick + seconds(DOOR_OPEN + DWELL_PER_PASSENGER * k);
+    // One through each door every DWELL_PER_PASSENGER, those getting off first.
+    const doorCount = this.isTram(i) ? TRAM_CARS : BUS_DOORS;
+    const turn = (k: number): number =>
+      host.tick + seconds(DOOR_OPEN + DWELL_PER_PASSENGER * Math.floor(k / doorCount));
+    const through = (moved: number): number =>
+      DWELL_BASE + DWELL_PER_PASSENGER * Math.ceil(moved / doorCount);
     for (const c of onBoard) {
       if (ctz.alight[c] === stopId) {
         this.alight(c, stopId, turn(moved));
@@ -2373,7 +2378,7 @@ export class BusNetwork {
       }
       this.riders.delete(busId);
       b.load[i] = 0;
-      b.dwell[i] = moved > 0 ? seconds(DWELL_BASE + DWELL_PER_PASSENGER * moved) : 0;
+      b.dwell[i] = moved > 0 ? seconds(through(moved)) : 0;
       this.goBack(i);
       return;
     }
@@ -2406,7 +2411,7 @@ export class BusNetwork {
     this.setList(this.queues, stopId, left);
     this.setList(this.riders, busId, staying);
     b.load[i] = staying.length;
-    const doors = moved > 0 ? DWELL_BASE + DWELL_PER_PASSENGER * moved : 0;
+    const doors = moved > 0 ? through(moved) : 0;
     const dwell = Math.max(doors, this.holdFor(i, line));
     b.dwell[i] = dwell > 0 ? seconds(dwell) : 0;
     b.visit[i] = (v + 1) % K;

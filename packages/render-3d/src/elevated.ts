@@ -306,7 +306,7 @@ export function createElevatedLine(city: City, options: ElevatedOptions): Elevat
   addParts(outside, outsideMaterials, 'shell');
   addParts(inside, insideMaterials, 'station');
   addParts(furniture, outsideMaterials, 'street');
-  const glassMesh = glassLayer(glass);
+  const glassMesh = glassLayer(glass, warmth);
   if (glassMesh !== undefined) {
     root.add(glassMesh);
     owned.push(glassMesh.geometry, glassMesh.material as Material);
@@ -558,14 +558,14 @@ function metroCar(build: AssetBuild): AssetBuild {
 }
 
 /** The glass parts as one additive, two-sided, unlit mesh in their vertex colours. */
-function glassLayer(glass: Parts): Mesh | undefined {
+function glassLayer(glass: Parts, warmth: UniformNode<'float', number>): Mesh | undefined {
   const mesh = glass.meshes.get('glow');
   if (mesh === undefined || mesh.vertexCount === 0) {
     return undefined;
   }
   const geometry = toGeometry(mesh);
   const material = new MeshBasicNodeMaterial();
-  material.colorNode = attribute('color', 'vec3');
+  material.colorNode = attribute('color', 'vec3').mul(warmth);
   material.blending = AdditiveBlending;
   material.transparent = true;
   material.depthWrite = false;

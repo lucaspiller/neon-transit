@@ -401,6 +401,7 @@ function focusProblem(i: number): void {
     zoom = Math.max(zoom, 3);
   }
   listProblems();
+  markedZoom = undefined;
   view();
 }
 
@@ -424,15 +425,39 @@ function refresh(): void {
     b.setAttribute('aria-pressed', String(b.dataset['type'] === type));
   });
   byId('terrain').setAttribute('aria-pressed', String(graph.terrain !== undefined));
+  markedZoom = undefined;
   view();
+}
+
+// The zoom the graph and problem marks were last drawn at, or undefined to draw them at the next
+// view. Panning and turning the view leave them as they are; zooming changes them, as they are
+// sized for the screen.
+let markedZoom: number | undefined;
+let settle: ReturnType<typeof setTimeout> | undefined;
+function paintMarks(): void {
+  clearTimeout(settle);
+  paintGraph();
+  paintProblems();
+  markedZoom = zoom;
 }
 
 function view(): void {
   scene.view.center = center;
   scene.view.zoom = zoom;
   ink.rezoom();
-  paintGraph();
-  paintProblems();
+  if (zoom !== markedZoom) {
+    // The marks take a while to draw on a big network: a small step, like a trackpad's, waits
+    // until zooming stops.
+    if (markedZoom === undefined || Math.abs(Math.log(zoom / markedZoom)) > Math.log(1.25)) {
+      paintMarks();
+    } else {
+      clearTimeout(settle);
+      settle = setTimeout(() => {
+        paintMarks();
+        scene.render();
+      }, 150);
+    }
+  }
   preview();
   scene.render();
 }

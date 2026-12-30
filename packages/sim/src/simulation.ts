@@ -42,13 +42,17 @@ import { RoadNetwork } from './network.ts';
 import { Planner } from './planner.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
 import { buildRouteTable } from './router.ts';
+import { changeSpan, MAX_AHEAD, PICK_LANE, SHORT_STREET, Traffic, VehicleKind } from './traffic.ts';
 import type { TransitSnapshot } from './transit.ts';
 import { coverageGrid, emptyTransit } from './transit.ts';
 import {
   DEFAULT_POPULATION,
   DEMAND_HALF_LIFE_HOURS,
+  CREEP_SPEED,
+  KERB_PATIENCE,
+  QUEUE_DELAY,
   GIVE_UP_WAIT,
-  STUCK_PUSH,
+  STOPPED_SPEED,
   ZONE_SIZE,
   INITIAL_PARKED_SHARE,
   KERB_LOOK,
@@ -103,6 +107,16 @@ export interface SimSnapshot {
 /** Kinds of moving thing in SimOutput.agentKind. People on a bus aren't agents: they're in busLoad. */
 export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4 } as const;
 
+/** A car's lights as SimOutput.agentSignal packs them: brake lights, and the indicator (Turn: 1 left, -1 right). */
+export function signalBits(brake: boolean, indicator: number): number {
+  return (brake ? 1 : 0) | (indicator > 0 ? 2 : indicator < 0 ? 4 : 0);
+}
+
+/** Braking harder than this, m/s², shows the brake lights. */
+const BRAKE_ACCEL = 1;
+/** A car held up this long counts as stuck (drawn so, and in the counts). */
+const STUCK_TICKS = 5 * TICKS_PER_SECOND;
+
 /** What the views read: flat arrays, one per field. */
 export interface SimOutput extends BusOutput, FleetOutput {
   readonly tick: number;
@@ -121,6 +135,8 @@ export interface SimOutput extends BusOutput, FleetOutput {
   readonly agentZ: Float32Array;
   /** Travel direction in radians, atan2(dy, dx); 0 for someone waiting at a node. */
   readonly agentHeading: Float32Array;
+  /** Cars: bit 0 brake lights; bits 1 and 2 the indicator, left and right (see signalBits). */
+  readonly agentSignal: Uint8Array;
   /** Per street edge (both kerbs together): cars parked there. */
   readonly parkedPerEdge: Uint16Array;
   /** Per street edge: the fuller direction's vehicles over capacity, 0 to 1; -1 when closed. */
@@ -166,10 +182,6 @@ export interface SimOptions {
 const DEMAND_DECAY_EVERY = 25;
 const DEMAND_DECAY = 0.5 ** (DEMAND_DECAY_EVERY / (DEMAND_HALF_LIFE_HOURS * TICKS_PER_HOUR));
 
-/** Drawn cars keep this far apart, nose to nose: a car and a gap... */
-const CAR_SPACING = 6.5;
-/** ...squeezed to this before a queue runs back into the junction behind (squeezing more past its node). */
-const MIN_CAR_SPACING = 5;
 
 /** The ground or the sea surface, the same as the 3D view's streets and doors. */
 function groundAt(city: City, x: number, y: number): number {
@@ -218,6 +230,9 @@ export class Simulation {
   private readonly wakes = new MinHeap(1024);
   /** Who has each pedestrian crossing; counts rebuilt every tick. */
   private readonly crossings: Crossings;
+  private readonly traffic: Traffic;
+  /** Per citizen: their car's slot in traffic this tick, -1 for none. */
+  private carSlot: Int32Array;
   /**
    * Per citizen, derived: the segment walked and the share along it where
    * the next kerb is (Infinity past the last), so a walker far from one
@@ -236,6 +251,7 @@ export class Simulation {
     const edges = this.network.edgeCount;
     this.load = new Int32Array(2 * edges);
     this.crossings = new Crossings(this.network.lanes);
+    this.traffic = new Traffic(this.network, this.crossings);
     if (snapshot === undefined) {
       this.tickNow = 0;
       this.rng = createRng(city.seed);
@@ -288,6 +304,7 @@ export class Simulation {
     );
     this.routes = this.build(this.routeInputs);
     this.kerbEdge = new Int32Array(this.citizens.count).fill(-1);
+    this.carSlot = new Int32Array(this.citizens.count).fill(-1);
     this.kerbShare = new Float64Array(this.citizens.count);
     this.planner = new Planner(this.citizens, this.zones, this.rng, () => this.routes);
     const ctz = this.citizens;
@@ -455,7 +472,7 @@ export class Simulation {
           break;
         case Phase.drive:
           driving++;
-          if ((ctz.wait[c] ?? 0) > 0) {
+          if ((ctz.wait[c] ?? 0) >= STUCK_TICKS) {
             stuck++;
           }
           break;
@@ -503,6 +520,7 @@ export class Simulation {
     const agentId = fits ? previous.agentId : new Int32Array(agentX.length);
     const agentZ = fits ? previous.agentZ : new Float32Array(agentX.length);
     const agentHeading = fits ? previous.agentHeading : new Float32Array(agentX.length);
+    const agentSignal = fits ? previous.agentSignal : new Uint8Array(agentX.length);
     // Agents on a segment, with the segment and the share of it behind them
     // (then, once placed on their drawn path, metres along that path).
     const onEdge: number[] = [];
@@ -565,83 +583,39 @@ export class Simulation {
       agentY[n] = y;
       agentZ[n] = z;
       agentHeading[n] = heading;
+      agentSignal[n] = 0;
       agentId[n] = c;
       agentKind[n] =
         phase === Phase.wait
           ? AgentKind.waiting
           : phase !== Phase.drive
             ? AgentKind.walker
-            : (ctz.wait[c] ?? 0) > 0
+            : (ctz.wait[c] ?? 0) >= STUCK_TICKS
               ? AgentKind.stuckCar
               : AgentKind.car;
       n++;
     }
 
-    // Cars drive Road Lab's lanes: metres into the lane from the sim, each
-    // in the lane it leaves the street by (its file), through junctions on
-    // the connector from the lane it came in on.
-    const cars = onEdge.filter((i) => agentKind[i] !== AgentKind.walker);
-    const lanes = net.lanes;
-    const drawFile = new Uint8Array(agentX.length);
-    const enterOf = new Float64Array(agentX.length);
-    const exitOf = new Float64Array(agentX.length);
-    for (const i of cars) {
-      const c = agentId[i] ?? 0;
-      const e = drawEdge[i] ?? 0;
-      const from = ctz.from[c] ?? -1;
-      const next = this.nextDrive(c, e);
-      const leave = next < 0 ? lanes.lanes(e) - 1 : lanes.turn(e, next, c).leave;
-      drawFile[i] = leave;
-      exitOf[i] = lanes.right(e, leave);
-      enterOf[i] = from >= 0 && from !== e ? this.carTurn(c, from, e).enter : lanes.kerb(e);
-    }
-    // Cars queue nose to tail instead of sharing a spot, each file on its
-    // own; a file too long for the lane squeezes, then runs back through
-    // the junction behind. Drawing only: the model counts cars, not places.
-    cars.sort(
-      (p, q) =>
-        (drawEdge[p] ?? 0) - (drawEdge[q] ?? 0) ||
-        (drawFile[p] ?? 0) - (drawFile[q] ?? 0) ||
-        (drawAlong[q] ?? 0) - (drawAlong[p] ?? 0) ||
-        (agentId[p] ?? 0) - (agentId[q] ?? 0),
-    );
-    for (let first = 0; first < cars.length;) {
-      const head = cars[first] ?? 0;
-      let last = first + 1;
-      while (
-        last < cars.length &&
-        drawEdge[cars[last] ?? 0] === drawEdge[head] &&
-        drawFile[cars[last] ?? 0] === drawFile[head]
-      ) {
-        last++;
+    // Cars are drawn where traffic has them: in their lane, part way over to
+    // the next when moving over, through junctions on the connector.
+    for (const i of onEdge) {
+      if (agentKind[i] === AgentKind.walker) {
+        continue;
       }
-      const front = drawAlong[head] ?? 0;
-      const behind = last - first - 1;
-      const gap = behind > 0 ? Math.min(CAR_SPACING, Math.max(MIN_CAR_SPACING, front / behind)) : 0;
-      for (let k = first + 1; k < last; k++) {
-        const i = cars[k] ?? 0;
-        const behindPrev = (drawAlong[cars[k - 1] ?? 0] ?? 0) - gap;
-        if ((drawAlong[i] ?? 0) > behindPrev) {
-          // Queued: nose to tail, but never standing on a crossing.
-          const c = agentId[i] ?? 0;
-          const e = drawEdge[i] ?? 0;
-          const from = ctz.from[c] ?? -1;
-          const connector = from >= 0 && from !== e ? this.carConnector(c, from, e).length : 0;
-          drawAlong[i] = this.crossings.clearOf(from, e, behindPrev, connector, CAR_BODY);
-        }
-      }
-      first = last;
-    }
-    for (const i of cars) {
       const c = agentId[i] ?? 0;
-      const e = drawEdge[i] ?? 0;
-      const from = ctz.from[c] ?? -1;
-      const leave = from >= 0 && from !== e ? this.carTurn(c, from, e).leave : 0;
-      const place = lanes.place(from, leave, e, enterOf[i] ?? 0, exitOf[i] ?? 0, drawAlong[i] ?? 0);
+      const place = this.placeCar(c);
       agentX[i] = place.x;
       agentY[i] = place.y;
       agentZ[i] = this.laneZ(place);
       agentHeading[i] = place.heading;
+      const slot = this.carSlot[c] ?? -1;
+      if (slot >= 0 && this.traffic.owner[slot] === c) {
+        const t = this.traffic;
+        const brake = (t.outAccel[slot] ?? 0) < -BRAKE_ACCEL || (t.outSpeed[slot] ?? 0) < STOPPED_SPEED;
+        agentSignal[i] = signalBits(brake, t.outIndicator[slot] ?? 0);
+      } else {
+        agentSignal[i] = signalBits((ctz.speed[c] ?? 0) < STOPPED_SPEED, 0);
+      }
     }
 
     // Walkers go along a pavement, and through a node round its corners and over its crossings to
@@ -717,6 +691,7 @@ export class Simulation {
       agentId,
       agentZ,
       agentHeading,
+      agentSignal,
       parkedPerEdge,
       edgeLoad,
       zoneCols: zones.cols,
@@ -758,19 +733,35 @@ export class Simulation {
     return { x: place.x, y: place.y, z: this.laneZ(place), heading: place.heading };
   }
 
+  /** Where citizen c's car is, as traffic has it (see output). */
+  private placeCar(c: number): LanePlace {
+    const ctz = this.citizens;
+    const lanes = this.network.lanes;
+    const e = ctz.edge[c] ?? 0;
+    const from = ctz.from[c] ?? -1;
+    const along = ctz.along[c] ?? 0;
+    const count = lanes.lanes(e);
+    const lane = clampLane(ctz.lane[c] ?? -1, count);
+    const laneTo = clampLane(ctz.laneTo[c] ?? -1, count);
+    const enter = lanes.right(e, lane);
+    const leave = from >= 0 ? lanes.right(from, ctz.fromLane[c] ?? 0) : 0;
+    const room = lanes.laneLength(e) - CAR_BODY.front - along;
+    return lanes.placeShift(
+      from,
+      leave,
+      e,
+      enter,
+      enter,
+      lanes.right(e, laneTo),
+      ctz.laneShift[c] ?? 0,
+      changeSpan(ctz.speed[c] ?? 0, room),
+      along,
+    );
+  }
+
   /** Height of the street under a spot on a lane, as the 3D view draws it (cuttings, embankments, bridges). */
   private laneZ(place: LanePlace): number {
     return surfaceAt(this.city, place.edge, place.t, place.x, place.y);
-  }
-
-  /** The directed edge citizen c drives on after d, or -1 at their destination's node. */
-  private nextDrive(c: number, d: number): number {
-    const net = this.network;
-    const b = net.head[d] ?? 0;
-    const dz = this.zones.lotZone[this.citizens.dest[c] ?? 0] ?? 0;
-    return this.zones.nodeZone[b] === dz
-      ? -1
-      : (this.routes.nextDrive[dz * net.nodeCount + b] ?? -1);
   }
 
   /** Someone waiting at a stop: on a pavement by it, spread along the kerb so a crowd reads as one. */
@@ -989,12 +980,23 @@ export class Simulation {
   private captureRouteInputs(): RouteInputs {
     const net = this.network;
     const driveTime = new Float32Array(2 * net.edgeCount);
+    // The queue on each street now: drivers standing in it hold up whoever comes next.
+    const standing = new Float32Array(driveTime.length);
+    const ctz = this.citizens;
+    for (let c = 0; c < ctz.count; c++) {
+      const e = ctz.edge[c] ?? -1;
+      if (ctz.phase[c] === Phase.drive && e >= 0 && (ctz.speed[c] ?? 0) < STOPPED_SPEED) {
+        standing[e] = (standing[e] ?? 0) + 1;
+      }
+    }
     for (let d = 0; d < driveTime.length; d++) {
       const speed = this.carSpeedOn(d);
       driveTime[d] =
         speed === 0 || this.closed[d >> 1] === 1
           ? Infinity
-          : net.lengthOf(d) / speed + (net.signal[net.head[d] ?? 0] === 1 ? SIGNAL_DELAY : 0);
+          : net.lengthOf(d) / speed +
+            (net.signal[net.head[d] ?? 0] === 1 ? SIGNAL_DELAY : 0) +
+            ((standing[d] ?? 0) * QUEUE_DELAY) / Math.max(1, net.lanes.lanes(d));
     }
     const parkingPenaltyByZone = new Float32Array(this.zones.count);
     for (let z = 0; z < this.zones.count; z++) {
@@ -1189,10 +1191,31 @@ export class Simulation {
 
   private move(): void {
     const ctz = this.citizens;
-    // Start somewhere new each tick, so no one always loses the race for
-    // the last space on a segment.
     const n = ctz.count;
     this.countCrossings();
+    // Every vehicle on a street into traffic, which moves them all; then each takes up where it got to.
+    const traffic = this.traffic;
+    traffic.begin(this.tickNow);
+    traffic.useRoutes(this.routeInputs.driveTime, this.routes.driveFrom);
+    this.carSlot.fill(-1);
+    for (let c = 0; c < n; c++) {
+      if (ctz.phase[c] !== Phase.drive) {
+        continue;
+      }
+      if ((ctz.edge[c] ?? -1) >= 0) {
+        this.carSlot[c] = this.addCar(c);
+      } else if ((ctz.wait[c] ?? 0) * SECONDS_PER_TICK >= KERB_PATIENCE) {
+        const next = this.routeOn(c, ctz.node[c] ?? 0);
+        if (next >= 0) {
+          traffic.keepFor(next, Math.max(0, this.network.lanes.lanes(next) - 1), CAR_BODY);
+        }
+      }
+    }
+    this.transit.addTraffic(traffic);
+    traffic.index();
+    traffic.run();
+    // Start somewhere new each tick, so no one always loses the race for
+    // the last space on a segment.
     const first = n > 0 ? (this.tickNow * 7919) % n : 0;
     for (let i = 0; i < n; i++) {
       const c = first + i < n ? first + i : first + i - n;
@@ -1205,6 +1228,64 @@ export class Simulation {
     }
   }
 
+  /** Citizen c's car into traffic; returns its slot. */
+  private addCar(c: number): number {
+    const ctz = this.citizens;
+    const net = this.network;
+    const e = ctz.edge[c] ?? 0;
+    const spec = this.traffic.spec;
+    const next = this.routeOn(c, net.head[e] ?? 0);
+    spec.owner = c;
+    spec.dest = this.zones.lotZone[ctz.dest[c] ?? 0] ?? -1;
+    spec.kind = VehicleKind.car;
+    spec.edge = e;
+    spec.along = ctz.along[c] ?? 0;
+    spec.speed = ctz.speed[c] ?? 0;
+    spec.lane = ctz.lane[c] ?? -1;
+    spec.laneTo = ctz.laneTo[c] ?? -1;
+    spec.shift = ctz.laneShift[c] ?? 0;
+    spec.from = ctz.from[c] ?? -1;
+    spec.fromLane = ctz.fromLane[c] ?? 0;
+    spec.body = CAR_BODY;
+    spec.top = Infinity;
+    spec.next = next;
+    // The way on past it, through any streets too short to move over on.
+    let count = 0;
+    let at = next;
+    while (at >= 0 && count < MAX_AHEAD) {
+      const after = this.routeOn(c, net.head[at] ?? 0);
+      if (after < 0) {
+        break;
+      }
+      spec.after[count++] = after;
+      if (net.lanes.laneLength(after) >= SHORT_STREET) {
+        break;
+      }
+      at = after;
+    }
+    spec.afterCount = count;
+    spec.nextLane = PICK_LANE;
+    spec.connector = 0;
+    spec.fromConnector = 0;
+    spec.mask = 0;
+    spec.nextMask = 0;
+    spec.stop = Infinity;
+    spec.waited = (ctz.wait[c] ?? 0) * SECONDS_PER_TICK;
+    spec.reroute = true;
+    spec.keepRight = false;
+    spec.fixed = false;
+    return this.traffic.add();
+  }
+
+  /** The directed edge citizen c drives on from node `at`, or -1 there (their destination's zone) or with no way on. */
+  private routeOn(c: number, at: number): number {
+    const dz = this.zones.lotZone[this.citizens.dest[c] ?? 0] ?? 0;
+    if (this.zones.nodeZone[at] === dz) {
+      return -1;
+    }
+    return this.routes.nextDrive[dz * this.network.nodeCount + at] ?? -1;
+  }
+
   /** Rebuilds who stands at, walks over and drives over each crossing from where everyone is. */
   private countCrossings(): void {
     const ctz = this.citizens;
@@ -1214,12 +1295,15 @@ export class Simulation {
       const phase = ctz.phase[c];
       if (phase === Phase.walk) {
         x.hold(ctz.crossing[c] ?? 0, 1);
+        if (((ctz.flags[c] ?? 0) & CitizenFlag.atKerb) !== 0) {
+          x.holdKerb(ctz.crossing[c] ?? 0, 1);
+        }
       } else if (phase === Phase.drive) {
         const e = ctz.edge[c] ?? -1;
         const from = ctz.from[c] ?? -1;
         const along = ctz.along[c] ?? 0;
         if (e >= 0 && from >= 0 && from !== e && x.near(from, e, along, CAR_BODY)) {
-          x.occupy(from, e, along, this.carConnector(c, from, e).length, CAR_BODY);
+          x.occupy(from, e, along, this.carConnector(c).length, CAR_BODY);
         }
       }
     }
@@ -1250,6 +1334,7 @@ export class Simulation {
         return from;
       }
       ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.atKerb;
+      this.crossings.holdKerb(held, -1);
     }
     const path = this.drawPath(c, e);
     const total = path.at[path.at.length - 1] ?? 0;
@@ -1282,6 +1367,7 @@ export class Simulation {
         if (start >= u0 - KERB_EPSILON) {
           this.holdCrossing(c, 4 * arm + (Half.in | Half.out));
           ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.atKerb;
+          this.crossings.holdKerb(ctz.crossing[c] ?? 0, 1);
           ctz.hold[c] = Math.round(KERB_LOOK * TICKS_PER_SECOND);
           return (start / total) * length;
         }
@@ -1302,11 +1388,12 @@ export class Simulation {
       return;
     }
     this.crossings.hold(was, -1);
-    this.crossings.hold(hold, 1);
-    ctz.crossing[c] = hold;
-    if (hold === 0) {
+    if (((ctz.flags[c] ?? 0) & CitizenFlag.atKerb) !== 0) {
+      this.crossings.holdKerb(was, -1);
       ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.atKerb;
     }
+    this.crossings.hold(hold, 1);
+    ctz.crossing[c] = hold;
   }
 
   private walkStep(c: number): void {
@@ -1354,110 +1441,107 @@ export class Simulation {
   private driveStep(c: number): void {
     const ctz = this.citizens;
     const net = this.network;
-    const hold = ctz.hold[c] ?? 0;
-    if (hold > 0) {
-      ctz.hold[c] = hold - 1;
+    const e = ctz.edge[c] ?? -1;
+    if (e < 0) {
+      this.pullOut(c);
       return;
     }
-    const dz = this.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
-    const e = ctz.edge[c] ?? -1;
-    let at: number;
-    if (e >= 0) {
-      // To the stop line, the car's front at it; crossings, signals and full streets hold cars there.
-      const gate = this.crossings.gate(e, CAR_BODY);
-      let along = ctz.along[c] ?? 0;
-      if (along < gate) {
-        along += this.carSpeedOn(e) * SECONDS_PER_TICK;
-        // Through a junction, waiting short of the crossing on the street turned into.
-        const wait = this.crossings.waitAt(e, CAR_BODY);
-        const before = ctz.along[c] ?? 0;
-        if (before <= wait && along > wait && this.crossings.blockedOut(e)) {
-          ctz.along[c] = wait;
-          return;
-        }
-        if (along > wait && before <= wait) {
-          this.crossings.drive(e);
-        }
-        if (along < gate) {
-          ctz.along[c] = along;
-          return;
-        }
-        ctz.along[c] = gate;
+    const slot = this.carSlot[c] ?? -1;
+    if (slot < 0) {
+      return;
+    }
+    const t = this.traffic;
+    const to = t.outEdge[slot] ?? e;
+    ctz.along[c] = t.outAlong[slot] ?? 0;
+    const speed = t.outSpeed[slot] ?? 0;
+    ctz.speed[c] = speed;
+    ctz.lane[c] = t.outLane[slot] ?? -1;
+    ctz.laneTo[c] = t.outLaneTo[slot] ?? -1;
+    ctz.laneShift[c] = t.outShift[slot] ?? 0;
+    const waited = speed < CREEP_SPEED ? (ctz.wait[c] ?? 0) + 1 : 0;
+    ctz.wait[c] = waited;
+    if (to !== e) {
+      // Through a junction.
+      this.leaveEdge(e);
+      this.load[to] = (this.load[to] ?? 0) + 1;
+      ctz.edge[c] = to;
+      ctz.from[c] = t.outFrom[slot] ?? e;
+      ctz.fromLane[c] = t.outFromLane[slot] ?? 0;
+      if (((ctz.flags[c] ?? 0) & CitizenFlag.ditching) !== 0) {
+        this.giveUp(c, to, net.head[e] ?? 0);
       }
-      at = net.head[e] ?? 0;
-      const flags = ctz.flags[c] ?? 0;
-      if (
-        net.signal[at] === 1 &&
-        this.zones.nodeZone[at] !== dz &&
-        (flags & CitizenFlag.signalServed) === 0
-      ) {
-        ctz.flags[c] = flags | CitizenFlag.signalServed;
-        ctz.hold[c] = Math.round(SIGNAL_DELAY * TICKS_PER_SECOND);
+      return;
+    }
+    if ((ctz.along[c] ?? 0) >= this.crossings.gate(e, CAR_BODY)) {
+      // The end of the street with nowhere on: there, or no way on from here.
+      const at = net.head[e] ?? 0;
+      if (this.routeOn(c, at) < 0) {
+        const dz = this.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
+        if (this.zones.nodeZone[at] === dz) {
+          this.leaveEdge(e);
+          ctz.node[c] = at;
+          this.reachZoneNode(c);
+        } else {
+          this.giveUp(c, e, at, true);
+        }
         return;
       }
-    } else {
-      at = ctz.node[c] ?? 0;
     }
+    if (waited * SECONDS_PER_TICK >= GIVE_UP_WAIT && waited % TICKS_PER_SECOND === 0) {
+      // Nowhere to park and still stuck long after: gone anyway, so it can't hold the street for good.
+      this.giveUp(c, e, net.head[e] ?? 0, waited * SECONDS_PER_TICK >= 2 * GIVE_UP_WAIT);
+    }
+  }
+
+  /** Citizen c starts driving from the kerb at their node, onto the first street of the way, once there's room. */
+  private pullOut(c: number): void {
+    const ctz = this.citizens;
+    const net = this.network;
+    const at = ctz.node[c] ?? 0;
+    const dz = this.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
     if (this.zones.nodeZone[at] === dz) {
-      this.leaveEdge(e);
       ctz.node[c] = at;
       this.reachZoneNode(c);
       return;
     }
-    if (((ctz.flags[c] ?? 0) & CitizenFlag.ditching) !== 0 && this.giveUp(c, e, at)) {
-      return;
-    }
-    const next = this.routes.nextDrive[dz * net.nodeCount + at] ?? -1;
+    const next = this.routeOn(c, at);
     if (next < 0) {
-      this.giveUp(c, e, at, true);
+      this.giveUp(c, -1, at, true);
       return;
     }
-    // Giving way to walkers at or on the crossing at the stop line, and to those on
-    // the one ahead when there is no room to wait for them inside the junction.
-    const x = this.crossings;
-    if (x.blockedIn(e)) {
-      return;
-    }
-    const connector = e >= 0 ? this.carConnector(c, e, next).length : 0;
-    const start = e >= 0 ? -connector - (net.lanes.laneLength(e) - (ctz.along[c] ?? 0)) : 0;
-    if (e >= 0 && !x.waitsInside(next, start, CAR_BODY) && x.blockedOut(next)) {
-      return;
-    }
-    let waited = 0;
-    if ((this.load[next] ?? 0) >= (net.capacity[next] ?? 0)) {
-      waited = (ctz.wait[c] ?? 0) + 1;
+    const lanes = net.lanes;
+    const lane = Math.max(0, lanes.lanes(next) - 1);
+    if (!this.traffic.pullOut(next, lane, CAR_BODY)) {
+      const waited = (ctz.wait[c] ?? 0) + 1;
       ctz.wait[c] = waited;
-      if (waited * SECONDS_PER_TICK >= GIVE_UP_WAIT && this.giveUp(c, e, at)) {
-        return;
+      if (waited * SECONDS_PER_TICK >= GIVE_UP_WAIT && waited % TICKS_PER_SECOND === 0) {
+        this.giveUp(c, -1, at);
       }
-      if (waited % seconds(STUCK_PUSH) !== 0) {
-        return;
-      }
+      return;
     }
-    this.leaveEdge(e);
     this.load[next] = (this.load[next] ?? 0) + 1;
-    if (e >= 0) {
-      x.occupy(e, next, start, connector, CAR_BODY);
-    }
     ctz.edge[c] = next;
-    ctz.from[c] = e;
-    // Through the junction first: the rest of the lane and the connector count down to the new lane's start.
-    ctz.along[c] = start;
-    ctz.wait[c] = waited;
-    ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.signalServed;
+    ctz.from[c] = -1;
+    ctz.fromLane[c] = 0;
+    ctz.along[c] = 0;
+    ctz.speed[c] = 0;
+    ctz.lane[c] = lane;
+    ctz.laneTo[c] = lane;
+    ctz.laneShift[c] = 0;
+    ctz.wait[c] = 0;
   }
 
-  /** The lanes citizen c drives from directed edge d onto n, metres right of travel (lanes.ts). */
-  private carTurn(c: number, d: number, n: number): { leave: number; enter: number } {
+  /** The path citizen c's car takes through the junction onto the street it's on. */
+  private carConnector(c: number): Connector {
+    const ctz = this.citizens;
     const lanes = this.network.lanes;
-    const turn = lanes.turn(d, n, c);
-    return { leave: lanes.right(d, turn.leave), enter: lanes.right(n, turn.enter) };
-  }
-
-  /** The path citizen c's car takes through the node from directed edge d onto n. */
-  private carConnector(c: number, d: number, n: number): Connector {
-    const turn = this.carTurn(c, d, n);
-    return this.network.lanes.connector(d, turn.leave, n, turn.enter);
+    const e = ctz.edge[c] ?? 0;
+    return lanes.connectorByRank(
+      ctz.from[c] ?? -1,
+      ctz.fromLane[c] ?? 0,
+      e,
+      clampLane(ctz.lane[c] ?? -1, lanes.lanes(e)),
+    );
   }
 
   private leaveEdge(e: number): void {
@@ -1492,6 +1576,11 @@ export class Simulation {
     this.arrive(c);
     return true;
   }
+}
+
+/** A lane rank within a street's `count` lanes; the kerb lane for one not picked yet. */
+function clampLane(rank: number, count: number): number {
+  return rank < 0 || rank >= count ? Math.max(0, count - 1) : rank;
 }
 
 function seconds(s: number): number {

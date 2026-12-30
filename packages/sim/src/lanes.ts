@@ -37,11 +37,16 @@ export interface LanePlace {
 export interface Connector {
   /** Metres. */
   readonly length: number;
+  /** Radians it turns through, end to end (0 straight on). */
+  readonly bend: number;
   /** Points in city space, and metres from the start to each. */
   readonly x: Float64Array;
   readonly y: Float64Array;
   readonly s: Float64Array;
 }
+
+/** Which way a lane link turns, as indicators show it: 1 left, -1 right, 0 straight on. */
+export const Turn = { left: 1, straight: 0, right: -1 } as const;
 
 /** Lanes by rank, 0 the inside one: which a vehicle leaves an edge in, and which it enters the next in. */
 export interface LaneTurn {
@@ -59,6 +64,7 @@ const PLAIN_CROSSING = 2;
 const CONNECTOR_STEPS = 12;
 const NO_CONNECTOR: Connector = {
   length: 0,
+  bend: 0,
   x: new Float64Array(0),
   y: new Float64Array(0),
   s: new Float64Array(0),
@@ -106,7 +112,12 @@ export class StreetLanes {
   private readonly rankRight: Float64Array;
   /** Per (directed edge in, directed edge out): the lane links between them, as leave, enter pairs. */
   private readonly turns = new Map<number, Int32Array>();
+  /** Per (directed edge in, directed edge out): which way it turns (Turn). */
+  private readonly turnKinds = new Map<number, number>();
   private readonly connectors = new Map<string, Connector>();
+  private readonly rankConnectors = new Map<number, Connector>();
+  /** Lanes over all directed edges: lane keys run from 0 to this (see key). */
+  readonly laneCount: number;
 
   constructor(city: City) {
     const { network, layout } = cityRoads(city);
@@ -207,8 +218,14 @@ export class StreetLanes {
         const list = pairs.get(key) ?? [];
         list.push(port.rank, move.to.rank);
         pairs.set(key, list);
+        // Road Lab draws y down, so its left is the city's right.
+        this.turnKinds.set(
+          key,
+          move.turn === 'straight' ? Turn.straight : move.turn === 'left' ? Turn.right : Turn.left,
+        );
       }
     }
+    this.laneCount = this.rankRight.length;
     for (const [key, list] of pairs) {
       this.turns.set(key, Int32Array.from(list));
     }
@@ -217,6 +234,46 @@ export class StreetLanes {
   /** Car lanes each way on directed edge d. */
   lanes(d: number): number {
     return Math.max(0, (this.rankStart[d + 1] ?? 0) - (this.rankStart[d] ?? 0));
+  }
+
+  /** A number for lane `rank` of directed edge d, from 0 to laneCount, the same for every vehicle. */
+  key(d: number, rank: number): number {
+    return (this.rankStart[d] ?? 0) + rank;
+  }
+
+  /** The lane of directed edge d nearest `right` metres right of travel; -1 when none is within half a lane. */
+  rankOf(d: number, right: number): number {
+    const first = this.rankStart[d] ?? 0;
+    const count = this.lanes(d);
+    let best = -1;
+    let bestGap = 1.6;
+    for (let r = 0; r < count; r++) {
+      const gap = Math.abs((this.rankRight[first + r] ?? 0) - right);
+      if (gap < bestGap) {
+        bestGap = gap;
+        best = r;
+      }
+    }
+    return best;
+  }
+
+  /** Which way going from directed edge d onto n turns (Turn); straight on with no link. */
+  turnKind(d: number, n: number): number {
+    return this.turnKinds.get(this.turnKey(d, n)) ?? Turn.straight;
+  }
+
+  /** The path through the node from lane `leave` of `from` to lane `enter` of d, by rank (see connector). */
+  connectorByRank(from: number, leave: number, d: number, enter: number): Connector {
+    if (from < 0 || from === d) {
+      return NO_CONNECTOR;
+    }
+    const key = (this.turnKey(from, d) * 16 + leave) * 16 + enter;
+    let connector = this.rankConnectors.get(key);
+    if (connector === undefined) {
+      connector = this.connector(from, this.right(from, leave), d, this.right(d, enter));
+      this.rankConnectors.set(key, connector);
+    }
+    return connector;
   }
 
   /** Metres right of travel of lane `rank` (0 the inside one) on directed edge d; clamped to its lanes. */
@@ -407,7 +464,13 @@ export class StreetLanes {
         s[i] = (s[i - 1] ?? 0) + Math.sqrt(dx * dx + dy * dy);
       }
     }
-    const connector = { length: snap(s[CONNECTOR_STEPS] ?? 0), x, y, s };
+    const connector = {
+      length: snap(s[CONNECTOR_STEPS] ?? 0),
+      bend: Math.acos(cos),
+      x,
+      y,
+      s,
+    };
     this.connectors.set(key, connector);
     return connector;
   }
@@ -469,6 +532,42 @@ export class StreetLanes {
     }
     const length = this.laneLength(d);
     return this.onLane(d, along, laneAt(enter, exit, along, length));
+  }
+
+  /**
+   * Where a vehicle is `along` metres into directed edge d, as place, but
+   * across the lane moving from `rightFrom` to `rightTo` metres right of
+   * travel, `shift` of the way (0 to 1, eased), over a lane change
+   * `span` metres long: turned along the way it steers across.
+   */
+  placeShift(
+    from: number,
+    leave: number,
+    d: number,
+    enter: number,
+    rightFrom: number,
+    rightTo: number,
+    shift: number,
+    span: number,
+    along: number,
+  ): LanePlace {
+    if (along < 0 && from >= 0 && from !== d) {
+      return this.place(from, leave, d, enter, enter, along);
+    }
+    const f = Math.min(Math.max(shift, 0), 1);
+    const eased = f * f * (3 - 2 * f);
+    const place = this.onLane(d, along, rightFrom + (rightTo - rightFrom) * eased);
+    if (rightFrom === rightTo || span <= 0) {
+      return place;
+    }
+    // Sideways metres per metre on, from the slope of the easing; right of travel turns clockwise.
+    const slope = ((rightTo - rightFrom) * 6 * f * (1 - f)) / span;
+    const turn = -Math.atan(slope);
+    const cos = Math.cos(turn);
+    const sin = Math.sin(turn);
+    const dx = place.dx * cos - place.dy * sin;
+    const dy = place.dx * sin + place.dy * cos;
+    return { ...place, dx, dy, heading: Math.atan2(dy, dx) };
   }
 
   private turnKey(d: number, n: number): number {

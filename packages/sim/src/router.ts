@@ -31,6 +31,8 @@ export interface RouteTable {
   readonly nextWalk: readonly Int32Array[];
   /** Next directed edge toward each zone's node: destination × nodes + node; -1 at the node or when unreachable. */
   readonly nextDrive: Int32Array;
+  /** Seconds of driving to each zone's node from each node, same layout as nextDrive; Infinity when unreachable. */
+  readonly driveFrom: Float32Array;
   readonly parkingPenalty: Float32Array;
   /** Walk → bus → walk journeys, with the stop-level choices. */
   readonly transit: TransitTable;
@@ -51,6 +53,7 @@ export function buildRouteTable(
   const drive = new Float32Array(Z * Z);
   const nextWalk: Int32Array[] = [];
   const nextDrive = new Int32Array(Z * N);
+  const driveFrom = new Float32Array(Z * N);
   const dist = new Float64Array(N);
   const heap = new MinHeap(N);
   for (let dz = 0; dz < Z; dz++) {
@@ -65,6 +68,7 @@ export function buildRouteTable(
       egress[dz * S + s] = tree.dist[transit.stopNode[s] ?? 0] ?? Infinity;
     }
     towards(network, target, inputs.driveTime, dist, nextDrive, offset, heap);
+    driveFrom.set(dist, offset);
     for (let oz = 0; oz < Z; oz++) {
       drive[oz * Z + dz] = dist[zones.node[oz] ?? 0] ?? Infinity;
     }
@@ -76,6 +80,7 @@ export function buildRouteTable(
     drive,
     nextWalk,
     nextDrive,
+    driveFrom,
     parkingPenalty: Float32Array.from(inputs.parkingPenalty),
     transit: buildTransitTable(walking, zones, transit, egress),
   };

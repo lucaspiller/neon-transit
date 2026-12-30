@@ -41,17 +41,21 @@ export class Crossings {
   private readonly lanes: StreetLanes;
   /** Per arm and half (2 * arm + 0 for in, + 1 for out): walkers holding it. */
   private readonly walkers: Int32Array;
+  /** The same, of those still at the kerb looking (counted in `walkers` too). */
+  private readonly kerb: Int32Array;
   /** Per arm: vehicles on it, or committed to it. */
   private readonly driving: Int32Array;
 
   constructor(lanes: StreetLanes) {
     this.lanes = lanes;
     this.walkers = new Int32Array(4 * lanes.edgeCount);
+    this.kerb = new Int32Array(4 * lanes.edgeCount);
     this.driving = new Int32Array(2 * lanes.edgeCount);
   }
 
   clear(): void {
     this.walkers.fill(0);
+    this.kerb.fill(0);
     this.driving.fill(0);
   }
 
@@ -66,6 +70,20 @@ export class Crossings {
     }
     if ((hold & Half.out) !== 0) {
       this.walkers[at + 1] = (this.walkers[at + 1] ?? 0) + by;
+    }
+  }
+
+  /** As hold, for walkers still at the kerb looking (who hold it too). */
+  holdKerb(hold: number, by: number): void {
+    if (hold <= 0) {
+      return;
+    }
+    const at = 2 * (hold >> 2);
+    if ((hold & Half.in) !== 0) {
+      this.kerb[at] = (this.kerb[at] ?? 0) + by;
+    }
+    if ((hold & Half.out) !== 0) {
+      this.kerb[at + 1] = (this.kerb[at + 1] ?? 0) + by;
     }
   }
 
@@ -90,14 +108,29 @@ export class Crossings {
     return along < wait && wait < this.gate(n, body);
   }
 
-  /** Whether walkers hold the half of arm d ^ 1 a vehicle leaving d crosses. */
-  blockedIn(d: number): boolean {
-    return d >= 0 && (this.walkers[2 * (d ^ 1)] ?? 0) > 0;
+  /** Metres into n's lane past which a vehicle's back is clear of n's crossing (negative when it's in the junction). */
+  clearAfter(n: number): number {
+    const lanes = this.lanes;
+    return (lanes.crossFar[n] ?? 0) + ZEBRA_STOP_GAP - (lanes.laneFromNode[n] ?? 0);
   }
 
-  /** Whether walkers hold the half of arm n a vehicle going onto n crosses. */
-  blockedOut(n: number): boolean {
-    return (this.walkers[2 * n + 1] ?? 0) > 0;
+  /**
+   * Whether walkers hold the half of arm d ^ 1 a vehicle leaving d crosses.
+   * A driver who has waited long enough (`firm`) goes on past those still
+   * at the kerb, who then wait for it.
+   */
+  blockedIn(d: number, firm = false): boolean {
+    if (d < 0) {
+      return false;
+    }
+    const at = 2 * (d ^ 1);
+    return (this.walkers[at] ?? 0) - (firm ? (this.kerb[at] ?? 0) : 0) > 0;
+  }
+
+  /** Whether walkers hold the half of arm n a vehicle going onto n crosses (`firm` as blockedIn). */
+  blockedOut(n: number, firm = false): boolean {
+    const at = 2 * n + 1;
+    return (this.walkers[at] ?? 0) - (firm ? (this.kerb[at] ?? 0) : 0) > 0;
   }
 
   /** A vehicle is on or committed to arm `arm` from now. */
@@ -181,6 +214,11 @@ export class Crossings {
       out = (lanes.laneFromNode[arm] ?? 0) - clear - connector;
     }
     return out;
+  }
+
+  /** Whether a vehicle is on or committed to arm's crossing. */
+  driven(arm: number): boolean {
+    return (this.driving[arm] ?? 0) > 0;
   }
 
   /** Whether a walker at arm's kerb may step out: no vehicle is on it or committed to it. */

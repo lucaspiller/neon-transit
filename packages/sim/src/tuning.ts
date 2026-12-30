@@ -44,6 +44,114 @@ export const JAM_SPACING = 7.5;
 export const JAMMED_SPEED_SHARE = 0.35;
 /** Fixed wait at a signalled junction, for every vehicle entering it (signals cycle faster too). */
 export const SIGNAL_DELAY = 5 / MOVEMENT_SPEED;
+
+// --- Driving (see traffic.ts) ---
+
+/**
+ * How a kind of vehicle drives, for the Intelligent Driver Model. Real-world
+ * values, sped up like everything else: at MOVEMENT_SPEED times the speed,
+ * times shrink by that factor and accelerations grow by its square, so a
+ * car pulling away looks like a real one played fast.
+ */
+export interface DriveStyle {
+  /** Comfortable acceleration and braking, m/s². */
+  readonly accel: number;
+  readonly brake: number;
+  /** The hardest it will brake, m/s². */
+  readonly hardBrake: number;
+  /** Metres kept to the vehicle ahead when stopped. */
+  readonly gap: number;
+  /** Seconds kept to the vehicle ahead when moving. */
+  readonly headway: number;
+}
+const SPED = MOVEMENT_SPEED * MOVEMENT_SPEED;
+export const CAR_DRIVE: DriveStyle = {
+  accel: 3 * SPED,
+  brake: 3 * SPED,
+  hardBrake: 8 * SPED,
+  gap: 1.5,
+  headway: 0.8 / MOVEMENT_SPEED,
+};
+export const BUS_DRIVE: DriveStyle = {
+  accel: 1.2 * SPED,
+  brake: 1.8 * SPED,
+  hardBrake: 6 * SPED,
+  gap: 2.5,
+  headway: 1.5 / MOVEMENT_SPEED,
+};
+export const TRAM_DRIVE: DriveStyle = {
+  accel: 1 * SPED,
+  brake: 1.3 * SPED,
+  hardBrake: 3 * SPED,
+  gap: 3,
+  headway: 1.8 / MOVEMENT_SPEED,
+};
+/** Sideways acceleration drivers take a corner at, m/s²: sets the speed through a turn. */
+export const TURN_LATERAL = 2.5 * SPED;
+/** Slowest a vehicle takes any turn, m/s. */
+export const TURN_MIN_SPEED = 3 * MOVEMENT_SPEED;
+/** Below this, m/s, a vehicle counts as stopped (brake lights, waiting, stuck). */
+export const STOPPED_SPEED = 0.5;
+/**
+ * A vehicle goes through a junction only if the lane it turns into has
+ * this much room behind the last vehicle, beyond its own length, so it
+ * never stops across the junction.
+ */
+export const JUNCTION_ROOM = 1.5;
+/** Seconds of gap a driver giving way needs before the vehicle with priority gets there. */
+export const GIVE_WAY_GAP = 3 / MOVEMENT_SPEED;
+/** A vehicle looks at the junction ahead from this far before it must start braking for it, metres. */
+export const JUNCTION_LOOK = 15;
+
+// --- Lane changes (see traffic.ts) ---
+
+/** Seconds a lane change takes at speed, and the shortest stretch of road one takes, metres. */
+export const LANE_CHANGE_TIME = 3 / MOVEMENT_SPEED;
+export const LANE_CHANGE_MIN = 9;
+/** Gap a lane changer leaves in front and behind, metres: comfortable, and when it must. */
+export const LANE_CHANGE_GAP = 2.5;
+export const LANE_CHANGE_TIGHT_GAP = 1;
+/** Braking a lane change may ask of the driver behind in the new lane, m/s²: when free to choose, and when it must. */
+export const LANE_CHANGE_SAFE = 1.5 * SPED;
+export const LANE_CHANGE_URGENT = 4 * SPED;
+/** A driver that must change lanes starts looking this far before the end of the street, metres. */
+export const LANE_CHANGE_LOOK = 120;
+/** A driver letting someone in brakes at most this hard for them, m/s². */
+export const COURTESY_BRAKE = 2 * SPED;
+/** ...for a signalling driver at most this far ahead, metres. */
+export const COURTESY_REACH = 30;
+/**
+ * A driver stuck in the wrong lane at the end of the street this long gives
+ * up the turn and takes one its lane allows; the route finds a way on from there.
+ */
+export const WRONG_LANE_WAIT = 4 / MOVEMENT_SPEED;
+/**
+ * A driver held at a zebra this many seconds goes on past walkers still
+ * at the kerb looking (who then wait for it), so a busy pavement can't
+ * hold a street up forever. Walkers already on the zebra always go first.
+ */
+export const ZEBRA_PATIENCE = 4 / MOVEMENT_SPEED;
+/**
+ * A driver held this many seconds for room on the street it wants goes
+ * another way its lane leads that has room, and finds a new way on from
+ * there, as drivers do to get round a jam (and so rings of full streets
+ * round a block don't lock for good).
+ */
+export const JAM_DETOUR = 8 / MOVEMENT_SPEED;
+/** Seconds a route counts for each driver standing in a lane queue ahead (a jam costs time beyond its slow speed). */
+export const QUEUE_DELAY = 3 / MOVEMENT_SPEED;
+/** A detour is taken only if the way on from it is at most this many times as long as the way it wanted, plus DETOUR_EXTRA seconds. */
+export const DETOUR_STRETCH = 1.3;
+export const DETOUR_EXTRA = 20 / MOVEMENT_SPEED;
+/**
+ * A driver waiting this many seconds at the kerb to pull out gets let in:
+ * drivers coming along leave a gap at the start of the street for it.
+ */
+export const KERB_PATIENCE = 3 / MOVEMENT_SPEED;
+/** Overtake a stopped bus or tram from this far behind it, metres. */
+export const OVERTAKE_REACH = 35;
+/** Indicators come on this far before a turn, metres. */
+export const INDICATE_REACH = 40;
 /** How far a vehicle reaches ahead of and behind where it is placed, metres (see crossings.ts). */
 export const CAR_BODY = { front: 2.3, back: 2.3 } as const;
 export const BUS_BODY = { front: 6, back: 6 } as const;
@@ -63,6 +171,8 @@ export const NO_ZEBRA_TIME = 600;
  * full segments round a block lock each other for good.
  */
 export const STUCK_PUSH = 10;
+/** A driver counts as waiting (towards GIVE_UP_WAIT) while slower than this, m/s. */
+export const CREEP_SPEED = 1.5;
 /**
  * A driver held this long in a row (squeezing on doesn't reset it, a clean
  * move does) abandons the car and finishes the trip off the map.

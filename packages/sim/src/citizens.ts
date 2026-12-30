@@ -108,6 +108,18 @@ export const CITIZEN_FIELDS = {
   along: Float64Array,
   /** Driving: the directed edge they came off onto `edge`, or -1 from the kerb. */
   from: Int32Array,
+  /** Driving: metres a second. */
+  speed: Float32Array,
+  /**
+   * Driving: the lane they're in on `edge` by rank (0 the inside one; -1 not
+   * picked yet), the lane they're moving over to (the same when not), and
+   * how far over they are, 0 to 1 (see traffic.ts).
+   */
+  lane: Int8Array,
+  laneTo: Int8Array,
+  laneShift: Float32Array,
+  /** Driving: the lane they left `from` by, by rank. */
+  fromLane: Int8Array,
   /** Ticks waited to get onto a full segment. */
   wait: Int32Array,
   /** Driving: ticks left at a signal. Walking: ticks left looking at the kerb before crossing. */

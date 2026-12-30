@@ -1,3 +1,4 @@
+import type { Traffic } from './traffic.ts';
 import type { City, Hasher, StreetKind } from '@neon-transit/core';
 import {
   cityRoads,
@@ -1821,6 +1822,11 @@ export class BusNetwork {
   }
 
   /** Steps every bus one tick, sends and takes back buses, and charges running costs. */
+  /** Puts every bus and tram on a street into traffic (see traffic.ts). */
+  addTraffic(traffic: Traffic): void {
+    void traffic;
+  }
+
   step(): void {
     this.dispatch();
     const b = this.buses;

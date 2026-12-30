@@ -372,8 +372,9 @@ export class WetRoads {
           color: Vec3Node,
           reach: Float,
           focus: Float,
-          // Lobe length along the view, and where the streaks start; see the callers.
+          // Lobe length along the view and width across it, and where the streaks start.
           lobeAlong: Float,
+          lobeAcross: Float,
           streakSeed?: Float,
         ): Vec3Node => {
           const toC = C.sub(X);
@@ -415,13 +416,13 @@ export class WetRoads {
           const emit = pow(clamp(dot(S, L.negate()), 0, 1), focus);
           const H = normalize(L.add(V));
           const ht = dot(H, T).div(lobeAlong);
-          const hb = dot(H, B).div(ab);
+          const hb = dot(H, B).div(lobeAcross);
           const hn = dot(H, N);
           const k = ht.mul(ht).add(hb.mul(hb)).add(hn.mul(hn));
-          const lobe = float(1).div(lobeAlong.mul(ab).mul(Math.PI).mul(k.mul(k)));
+          const lobe = float(1).div(lobeAlong.mul(lobeAcross).mul(Math.PI).mul(k.mul(k)));
           // The rectangle widens the lobe: keep its energy (Karis' representative point).
           const size = hw.add(hh).div(dist.mul(2));
-          const norm = lobeAlong.mul(ab).div(lobeAlong.add(size).mul(ab.add(size)));
+          const norm = lobeAlong.mul(lobeAcross).div(lobeAlong.add(size).mul(lobeAcross.add(size)));
           const VoH = clamp(dot(V, H), 0, 1);
           const F = float(F0).add(float(1 - F0).mul(pow(float(1).sub(VoH), 5)));
           const LoH = max(dot(L, H), 0.1);
@@ -443,7 +444,7 @@ export class WetRoads {
             const b = textureLoad(sourceB, at2);
             const c = textureLoad(sourceC, at2);
             If(length(a.xz.sub(X.xz)).lessThan(a.w), () => {
-              total.addAssign(shine(a.xyz, b.xyz, b.w, c.w, c.rgb, a.w, float(1), at));
+              total.addAssign(shine(a.xyz, b.xyz, b.w, c.w, c.rgb, a.w, float(1), at, ab));
             });
           });
         };
@@ -459,9 +460,13 @@ export class WetRoads {
         // their real height, shining forward or back. A grazing eye sees each as a long streak
         // towards it; a high one a short glow at its mirror point, mostly under the car's own
         // body, with only a little peeking out ahead of the heads and behind the tails. Never a
-        // plume down the screen. A shorter lobe than the static sources': a car's lamps sit
-        // under a metre up, so the street lamps' long one would still run them out from under it.
-        const carAlong = ab.mul(CAR_STRETCH);
+        // plume down the screen. From high up a shorter lobe than the static sources': a car's
+        // lamps sit under a metre up, so the street lamps' long one would still run them out from
+        // under it. Near the road a longer, narrower one than theirs: thin streaks towards the
+        // eye that fade along their length, not a round pool at the bumper.
+        const low = smoothstep(CAR_LOW_FROM, CAR_LOW_TO, V.y);
+        const carAlong = ab.mul(mix(float(CAR_STRETCH_LOW), float(CAR_STRETCH), low));
+        const carAcross = ab.mul(mix(float(CAR_ACROSS_LOW), float(1), low));
         const cars = vec3(0, 0, 0).toVar();
         Loop(moving.count, ({ i }) => {
           const p = moving.cars.element(i.mul(2)) as unknown as Node<'vec4'>;
@@ -491,6 +496,7 @@ export class WetRoads {
                 float(CAR_REACH),
                 float(focus),
                 carAlong,
+                carAcross,
                 seed.add(offset),
               );
             const back = centre.sub(half);
@@ -526,8 +532,16 @@ export class WetRoads {
 
 /** How far from a car its lamps' reflections can reach, metres. */
 const CAR_REACH = 21;
-/** How much longer a car lamp's glossy lobe runs along the view than across it (STRETCH's). */
+/**
+ * How much longer a car lamp's glossy lobe runs along the view than across it (as STRETCH),
+ * from high up and from near the road, and how much narrower than a street lamp's it is near
+ * the road. Between them by the view's elevation, sine from CAR_LOW_FROM to CAR_LOW_TO.
+ */
 const CAR_STRETCH = 2.5;
+const CAR_STRETCH_LOW = 22;
+const CAR_ACROSS_LOW = 0.35;
+const CAR_LOW_FROM = 0.25;
+const CAR_LOW_TO = 0.6;
 /** Lamps apart; each lamp's half width and height; their height above the road, metres. */
 const LAMP_APART = 1.3;
 const LAMP_HALF_WIDTH = 0.14;

@@ -21,8 +21,11 @@ export interface TileSource {
   readonly name: string;
   /** How many things it has in tile `t` (row by row, `cols` across), for stats and to know a tile isn't empty. */
   count(t: number): number;
-  /** Adds tile `t`'s things to `batch`, at `detail`. */
-  add(t: number, detail: Detail, batch: BuildBatch): void;
+  /**
+   * Adds tile `t`'s things to `batch`, at `detail`. They draw with the
+   * frontages, solid when the buildings are see-through.
+   */
+  add(t: number, detail: Detail, batch: Pick<BuildBatch, 'add'>): void;
 }
 
 /** Every source for a city's tiles, `size` metres a side and `cols` across. */

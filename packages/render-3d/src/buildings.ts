@@ -129,7 +129,12 @@ export function tileJobs(city: City): TileJobs {
       details.forEach((detail, level) => {
         const batch = batches[level];
         if (batch !== undefined) {
-          source.add(t, detail, batch);
+          // Into the frontages' set: ground and trees stay solid when the buildings go see-through.
+          source.add(t, detail, {
+            add: (build, x, y, z, lot) => {
+              batch.add(build, x, y, z, lot, true);
+            },
+          });
         }
       });
     }

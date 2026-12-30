@@ -50,11 +50,16 @@ describe('frontages', () => {
 
   test('only the nearer tile levels draw them', () => {
     const jobs = tileJobs(city);
-    const keys = (detail: 'full' | 'medium' | 'low' | 'lowest'): string[] =>
-      Array.from({ length: jobs.count }, (_, t) => [...jobs.buildAt(t, detail).keys()]).flat();
-    expect(keys('full').some((key) => key.startsWith('front:'))).toBe(true);
-    expect(keys('medium').some((key) => key.startsWith('front:'))).toBe(true);
-    expect(keys('low').some((key) => key.startsWith('front:'))).toBe(false);
-    expect(keys('lowest').some((key) => key.startsWith('front:'))).toBe(false);
+    // Frontages are on lots; parks and trees share their solid set, on none.
+    const onLots = (detail: 'full' | 'medium' | 'low' | 'lowest'): boolean =>
+      Array.from({ length: jobs.count }, (_, t) => [...jobs.buildAt(t, detail)])
+        .flat()
+        .some(
+          ([key, mesh]) => key.startsWith('front:') && (mesh.lots?.some((lot) => lot > 0) ?? false),
+        );
+    expect(onLots('full')).toBe(true);
+    expect(onLots('medium')).toBe(true);
+    expect(onLots('low')).toBe(false);
+    expect(onLots('lowest')).toBe(false);
   });
 });

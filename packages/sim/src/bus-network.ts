@@ -111,6 +111,7 @@ import {
   TRAM_CAR_SPACING,
   TRAM_BODY,
   TRAM_CARS,
+  WALK_SPEED,
   TRAM_COST,
   TRAM_HOURLY_COST,
   TRAM_TOP_SPEED,
@@ -2385,8 +2386,21 @@ export class BusNetwork {
     const queue = this.queues.get(stopId) ?? [];
     const capacity = this.capacityOf(i);
     const left: number[] = [];
+    // Waiting starts at the street's end nearest the stop: someone who got there only just now
+    // is still on their way down to it, and too far off to get on.
+    const stop = this.stopById(stopId);
+    const walkOver =
+      stop === undefined
+        ? 0
+        : seconds(
+            (Math.min(stop.t, 1 - stop.t) * host.network.lengthOf(2 * stop.edge)) / WALK_SPEED,
+          );
     for (const c of queue) {
-      if (ctz.line[c] === line.id && staying.length < capacity) {
+      if (
+        ctz.line[c] === line.id &&
+        staying.length < capacity &&
+        (ctz.legStart[c] ?? 0) + walkOver <= host.tick
+      ) {
         ctz.phase[c] = Phase.ride;
         ctz.bus[c] = busId;
         // When they're through the door (they're drawn walking up to it till then).

@@ -11,12 +11,14 @@ import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatClock, parseTimeOfDay, TICKS_PER_HOUR, TICKS_PER_SECOND } from '@neon-transit/core';
-import type { Command, SimOptions } from '@neon-transit/sim';
+import type { SimOptions } from '@neon-transit/sim';
 import {
   AgentKind,
   CitizenFlag,
   decodeSave,
   encodeSave,
+  GRID_FOOT_LINES,
+  GRID_LINES,
   Phase,
   Simulation,
   TEST_MAPS,
@@ -42,7 +44,7 @@ function simFingerprint(): string {
 const USAGE = 'yarn motion-clips [--population N] [--until HH:MM]';
 const SAVES = fileURLToPath(new URL('../../../saves/', import.meta.url));
 const SAVE_NAME = 'motion.json';
-/** The same, with walking costing what it does in a real city and the CROSS line besides: more walk and ride, for the clips on foot. */
+/** The same, with walking costing what it does in a real city and GRID_FOOT_LINES: more walk and ride, for the clips on foot. */
 const FOOT_SAVE_NAME = 'motion-foot.json';
 const START_HOUR = 6;
 /** Examples kept of each kind, at different places. */
@@ -52,30 +54,6 @@ const APART = 60;
 /** Most other moving cars within NEAR metres of an example, so it isn't lost in a queue. */
 const BUSY = 5;
 const NEAR = 20;
-/** A bus line along the avenue and the north street, its depot by the avenue. */
-const BUS: Command[] = [
-  { type: 'placeStop', x: 170, y: 250, side: 1 },
-  { type: 'placeStop', x: 475, y: 100, side: -1 },
-  { type: 'placeStop', x: 175, y: 100, side: -1 },
-  { type: 'placeDepot', x: 157, y: 218 },
-  { type: 'createLine', stops: [0, 1, 2] },
-  { type: 'buyBuses', depot: 0, count: 6 },
-  // Often at the morning peak, seldom after: spare buses go back to the depot at 10:00, out again at 16:00.
-  { type: 'setLineHeadway', line: 0, headway: 90, periods: [90, 400, 400, 400] },
-];
-/** A tram loop over the avenue, the boulevard and two streets, its depot by the boulevard. */
-const TRAM: Command[] = [
-  { type: 'linkTrack', from: { road: 5, lane: 2, t: 1 }, to: { road: 17, lane: 3, t: 0 } },
-  { type: 'linkTrack', from: { road: 17, lane: 3, t: 1 }, to: { road: 9, lane: 0, t: 1 } },
-  { type: 'linkTrack', from: { road: 9, lane: 0, t: 0 }, to: { road: 15, lane: 0, t: 1 } },
-  { type: 'linkTrack', from: { road: 15, lane: 0, t: 0 }, to: { road: 5, lane: 2, t: 0 } },
-  { type: 'placeStop', x: 475, y: 250, side: 1 },
-  { type: 'placeStop', x: 475, y: 400, side: -1 },
-  { type: 'placeDepot', x: 518, y: 307, mode: 'tram' },
-  { type: 'createLine', stops: [3, 4], mode: 'tram' },
-  { type: 'buyBuses', depot: 1, count: 3 },
-  { type: 'setLineHeadway', line: 1, headway: 45, periods: [45, 400, 400, 400] },
-];
 /** Fewest people waiting at a stop, and getting on or off at a call, worth a clip of them. */
 const CROWD = 4;
 const RIDERS = 12;
@@ -86,45 +64,6 @@ const NEAR_FOOT = 12;
 const KERB_SIDE = 3;
 /** Seconds between looks for busy pavements and crowds at stops. */
 const LOOK_EVERY = 5;
-/**
- * For the clips on foot, a bus line besides: across the grid from the homes
- * in the west to the offices in the east and back, so buses fill and empty
- * at the morning and evening peaks.
- */
-const CROSS: Command[] = [
-  ...[175, 250, 325, 400, 475].map((x, k): Command => ({
-    type: 'placeStop',
-    x,
-    y: 100 + 75 * k,
-    side: 1,
-  })),
-  ...[400, 325, 250].map((x): Command => ({ type: 'placeStop', x, y: x - 75, side: -1 })),
-  { type: 'buyBuses', depot: 0, count: 4 },
-  { type: 'createLine', stops: [5, 6, 7, 8, 9, 10, 11, 12] },
-  { type: 'setLineHeadway', line: 2, headway: 150 },
-  // And the tram loop stretched west past the homes: on along the avenue and
-  // back along the south street, with a stop on each and a line round it all.
-  ...(
-    [
-      [9, 0, 0, 8, 0, 1],
-      [8, 0, 0, 7, 0, 1],
-      [7, 0, 0, 6, 0, 1],
-      [6, 0, 0, 11, 0, 1],
-      [11, 0, 0, 3, 2, 0],
-      [3, 2, 1, 4, 2, 0],
-      [4, 2, 1, 5, 2, 0],
-    ] as const
-  ).map(([road, lane, t, toRoad, toLane, toT]): Command => ({
-    type: 'linkTrack',
-    from: { road, lane, t },
-    to: { road: toRoad, lane: toLane, t: toT },
-  })),
-  { type: 'placeStop', x: 220, y: 250, side: 1 },
-  { type: 'placeStop', x: 175, y: 400, side: -1 },
-  { type: 'createLine', stops: [13, 3, 4, 14], mode: 'tram' },
-  { type: 'buyBuses', depot: 1, count: 3 },
-  { type: 'setLineHeadway', line: 3, headway: 90 },
-];
 /** Seconds after the save before anything counts, so every clip has its lead-in. */
 const SETTLE = 15;
 
@@ -287,7 +226,7 @@ async function find(
   const wanted = (Object.keys(KINDS) as Kind[]).filter((k) => 'foot' in KINDS[k] === foot);
   const setup = new Simulation(TEST_MAPS.grid(), undefined, options);
   setup.runUntil(Math.round(START_HOUR * TICKS_PER_HOUR));
-  for (const command of [...BUS, ...TRAM, ...(foot ? CROSS : [])]) {
+  for (const command of foot ? GRID_FOOT_LINES : GRID_LINES) {
     setup.enqueue({ tick: setup.tick, command });
   }
   setup.step();

@@ -6,6 +6,7 @@
  * into the simulation, and none of it is saved (after a load, the crowd
  * sorts itself out again).
  */
+import { WALK_SPEED } from './tuning.ts';
 
 /** Metres between neighbours along the pavement, and from the middle of it to each row. */
 const SPACING = 0.9;
@@ -25,6 +26,21 @@ const STROLL_CHANCE = 0.3;
 const STROLL_REACH = 2.5;
 /** Metres a second they walk getting to (or off) a spot; seconds after which a last drawn spot is stale. */
 const STEP_SPEED = 1.1;
+/**
+ * Metres a second someone off a bus or tram makes up the way from its door
+ * to where the simulation has them (all at the stop), on top of walking:
+ * quicker than stepping off a spot, as a tram's back door can be most of its
+ * length from there, but not so quick they seem to run.
+ */
+const OFF_SPEED = 1.3;
+/**
+ * When where someone is headed jumps by more than this (metres, and metres a
+ * second since they were last drawn), as when they go from their own line
+ * on the pavement to a door leg drawn down its middle, they ease over from
+ * where they are instead of jumping with it.
+ */
+const JUMP = 0.05;
+const JUMP_SPEED = 2 * WALK_SPEED;
 const STALE_SECONDS = 1.5;
 
 /** Spots round a place: along the pavement (+ away from the junction at a kerb) and toward the road. */
@@ -117,6 +133,11 @@ export class WaitSpots {
   /** Per citizen: the way they go first when they set off (unit; 0, 0 for straight there). */
   private offUX = new Float32Array(0);
   private offUY = new Float32Array(0);
+  /** Per citizen: metres a second they make up the way from where they set off. */
+  private offV = new Float32Array(0);
+  /** Per citizen: where they were last headed. */
+  private toX = new Float32Array(0);
+  private toY = new Float32Array(0);
   /** Per place: who is on each spot (-1 none). */
   private readonly taken = new Map<number, Int32Array>();
 
@@ -148,6 +169,9 @@ export class WaitSpots {
     this.offT = grow(this.offT, (k) => new Float64Array(k));
     this.offUX = grow(this.offUX, (k) => new Float32Array(k));
     this.offUY = grow(this.offUY, (k) => new Float32Array(k));
+    this.offV = grow(this.offV, (k) => new Float32Array(k));
+    this.toX = grow(this.toX, (k) => new Float32Array(k));
+    this.toY = grow(this.toY, (k) => new Float32Array(k));
   }
 
   /**
@@ -178,6 +202,8 @@ export class WaitSpots {
       this.key[c] = key;
       this.fidget[c] = fidget;
       this.take(c, key, spots, fits, now, at, -1);
+      // Just come up: over to their spot at a walk (it may be some way down the street).
+      this.offV[c] = WALK_SPEED;
     } else if (this.fidget[c] !== fidget) {
       this.fidget[c] = fidget;
       if (hash(c, 3 * fidget) < STROLL_CHANCE) {
@@ -241,6 +267,7 @@ export class WaitSpots {
     this.startOff(c, now);
     this.offUX[c] = ox;
     this.offUY[c] = oy;
+    this.offV[c] = OFF_SPEED;
   }
 
   /** Lets go of c's spot. */
@@ -325,6 +352,7 @@ export class WaitSpots {
     this.offT[c] = Number.NaN;
     this.offUX[c] = 0;
     this.offUY[c] = 0;
+    this.offV[c] = STEP_SPEED;
   }
 
   /**
@@ -342,6 +370,24 @@ export class WaitSpots {
     uy: number,
   ): { x: number; y: number } {
     let t0 = this.offT[c] ?? -Infinity;
+    const since = now - (this.lastT[c] ?? -Infinity);
+    if (
+      !Number.isNaN(t0) &&
+      since <= STALE_SECONDS &&
+      Math.hypot(x - (this.toX[c] ?? 0), y - (this.toY[c] ?? 0)) > JUMP + since * JUMP_SPEED
+    ) {
+      // Where they're headed jumped: on from where they are, not with it.
+      if (t0 === -Infinity) {
+        this.offUX[c] = 0;
+        this.offUY[c] = 0;
+        this.offV[c] = STEP_SPEED;
+      }
+      this.offX[c] = this.lastX[c] ?? 0;
+      this.offY[c] = this.lastY[c] ?? 0;
+      t0 = Number.NaN;
+    }
+    this.toX[c] = x;
+    this.toY[c] = y;
     if (Number.isNaN(t0)) {
       // Just set off: from the point stored, as an offset from here.
       this.offX[c] = (this.offX[c] ?? 0) - x;
@@ -361,7 +407,7 @@ export class WaitSpots {
       const av = straight ? oy / Math.max(metres, 1e-9) : uy;
       const ou = straight ? metres : ox * au + oy * av;
       const ov = straight ? 0 : -ox * uy + oy * ux;
-      const left = Math.abs(ou) + Math.abs(ov) - (now - t0) * STEP_SPEED;
+      const left = Math.abs(ou) + Math.abs(ov) - (now - t0) * (this.offV[c] ?? STEP_SPEED);
       if (left > 0) {
         const cu = left > Math.abs(ov) ? Math.sign(ou) * (left - Math.abs(ov)) : 0;
         const cv = left > Math.abs(ov) ? ov : Math.sign(ov) * left;

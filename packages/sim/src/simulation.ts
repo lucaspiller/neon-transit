@@ -77,6 +77,7 @@ import {
   ROUTE_REFRESH_HOURS,
   SIGNAL_DELAY,
   START_MONEY,
+  TRAM_BODY,
 } from './tuning.ts';
 import type { NearTree } from './walk-routes.ts';
 import { nearDist, nearNext, walkState, WalkTrees } from './walk-routes.ts';
@@ -458,6 +459,8 @@ function pathBetween(path: DrawPath, t0: number, t1: number, leg: number[]): voi
 /** Metres a crowd at a stop keeps clear of the junctions at its street's ends, and may always spread either way. */
 const STOP_JUNCTION_CLEAR = 6;
 const STOP_CROWD_MIN = 1.6;
+/** Metres back from a stop a crowd may spread: beside where a tram (the longest) stands, as it pulls up with its nose at the stop. */
+const STOP_CROWD_BACK = TRAM_BODY.back;
 /** Metres a crowd at a zebra's kerb may spread along it: toward the junction, and away. */
 const KERB_TOWARD_JUNCTION = 0.8;
 const KERB_CROWD_REACH = 20;
@@ -911,17 +914,14 @@ export class Simulation {
       const phase = ctz.phase[c];
       let boarding: Drawn | undefined;
       if (phase === Phase.ride) {
-        const wake = ctz.wake[c] ?? -1;
-        boarding =
-          wake > this.tickNow
-            ? doorways.boarding(
-                c,
-                ctz.bus[c] ?? -1,
-                wake * SECONDS_PER_TICK,
-                now,
-                spots.last(c, now),
-              )
-            : undefined;
+        // Still drawn walking up to the door while they're on their way, even once through it.
+        boarding = doorways.boarding(
+          c,
+          ctz.bus[c] ?? -1,
+          (ctz.wake[c] ?? -1) * SECONDS_PER_TICK,
+          now,
+          spots.last(c, now),
+        );
         if (boarding === undefined) {
           doorways.aboard(c, ctz.bus[c] ?? -1);
           spots.walking(c, 0, 0, now, false);
@@ -973,19 +973,21 @@ export class Simulation {
         const placed = alongLeg(leg, phase === Phase.doorOut ? t : 1 - t);
         x = placed.x;
         y = placed.y;
-        z = groundAt(this.city, x, y);
         heading =
           phase === Phase.doorOut
             ? placed.heading
             : Math.atan2(-Math.sin(placed.heading), -Math.cos(placed.heading));
-        spots.walking(c, x, y, now, false);
+        // Blended, so someone off a bus right by where they're going walks there from its door.
+        ({ x, y } = spots.walking(c, x, y, now, true));
+        z = groundAt(this.city, x, y);
       } else {
         const e = ctz.edge[c] ?? -1;
         if (e < 0) {
           // A tick at the street before the first segment or the last door leg.
-          ({ x, y } = this.cornerToward(ctz.node[c] ?? 0, ctz.dest[c] ?? 0));
+          const corner = this.cornerToward(ctz.node[c] ?? 0, ctz.dest[c] ?? 0);
+          // Blended, so someone just off a bus walks there from its door.
+          ({ x, y } = spots.walking(c, corner.x, corner.y, now, true));
           z = groundAt(this.city, x, y);
-          spots.walking(c, x, y, now, false);
         } else {
           if (phase === Phase.drive) {
             spots.walking(c, 0, 0, now, false);
@@ -1333,7 +1335,12 @@ export class Simulation {
     // (uy, -ux) is right of a → b, and a stop's side is 1 on the right kerb: the road is back the other way.
     const centre = PAVEMENT_CENTRE[(this.city.edges.kind[stop.edge] ?? 0) as StreetKind];
     const at = stop.t * len;
-    // Clear of the junctions at either end.
+    // Beside where a bus or tram stands, back from the stop the way it comes (-u on the right
+    // kerb, +u on the left), and clear of the junctions at either end.
+    const back =
+      stop.side === 1 ? Math.min(STOP_CROWD_BACK, at - STOP_JUNCTION_CLEAR) : STOP_CROWD_MIN;
+    const ahead =
+      stop.side === 1 ? STOP_CROWD_MIN : Math.min(STOP_CROWD_BACK, len - at - STOP_JUNCTION_CLEAR);
     return {
       x: ax + ux * at + uy * stop.side * centre,
       y: ay + uy * at - ux * stop.side * centre,
@@ -1341,8 +1348,8 @@ export class Simulation {
       uy,
       wx: -uy * stop.side,
       wy: ux * stop.side,
-      uMin: Math.min(-STOP_CROWD_MIN, -(at - STOP_JUNCTION_CLEAR)),
-      uMax: Math.max(STOP_CROWD_MIN, len - at - STOP_JUNCTION_CLEAR),
+      uMin: Math.min(-STOP_CROWD_MIN, -back),
+      uMax: Math.max(STOP_CROWD_MIN, ahead),
     };
   }
 
@@ -2120,9 +2127,8 @@ export class Simulation {
   private reachDoor(c: number): void {
     const ctz = this.citizens;
     this.holdCrossing(c, 0);
-    // Keeps the edge and puts them level with the door on it, where the door leg is drawn from.
-    const e = ctz.edge[c] ?? 0;
-    ctz.along[c] = Math.min(this.doorAlong(c, e, ctz.side[c] ?? 1), this.network.lengthOf(e));
+    // Keeps the edge and where they are on it, where the door leg is drawn from: along the
+    // pavement to in front of the door (someone off a bus there may be past it), then in.
     ctz.phase[c] = Phase.doorIn;
     ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.frontDoor;
     ctz.legStart[c] = this.tickNow;

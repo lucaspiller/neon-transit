@@ -224,6 +224,31 @@ function easedCurve(
     }
     return { x: x * upTo, y: y * upTo };
   };
+  // The most it turns, and the metres per unit of walk: the dear part, and the same all the way along.
+  const key = `${String(bends)} ${String(span)} ${String(w)}`;
+  let fit = easedFits.get(key);
+  if (fit === undefined) {
+    fit = fitEased(span, w, bends, walk);
+    if (easedFits.size >= EASED_FITS_KEPT) {
+      easedFits.clear();
+    }
+    easedFits.set(key, fit);
+  }
+  const at = walk(fit.most, u);
+  return { along: at.x * fit.length, over: at.y * fit.length, turn: fit.most * shape(u) };
+}
+
+/** easedCurve's fits by bends, span and w: a car pulling in or out keeps one all the way. */
+const easedFits = new Map<string, { most: number; length: number }>();
+const EASED_FITS_KEPT = 4096;
+
+/** The most an eased curve turns to get `w` over in `span` on, and its metres per unit of `walk`. */
+function fitEased(
+  span: number,
+  w: number,
+  bends: 1 | 2,
+  walk: (most: number, upTo: number) => { x: number; y: number },
+): { most: number; length: number } {
   // The most it turns: whatever gets the right share over for the distance on.
   let lo = 0;
   let hi = bends === 2 ? Math.PI / 2 : Math.PI * 0.75;
@@ -237,9 +262,7 @@ function easedCurve(
     }
   }
   const most = (lo + hi) / 2;
-  const length = span / walk(most, 1).x;
-  const at = walk(most, u);
-  return { along: at.x * length, over: at.y * length, turn: most * shape(u) };
+  return { most, length: span / walk(most, 1).x };
 }
 
 /** Metres past its space, at least, a car stops to back in from. */
@@ -569,6 +592,8 @@ export class Simulation {
    * side and destination it was for, good while the route table it came
    * from stands. Saves finding the next segment again every frame.
    */
+  /** Per citizen, the point of its draw path it was last drawn short of (see output). */
+  private walkHint = new Int32Array(0);
   private pathMemo: {
     routes: RouteTable | undefined;
     edge: Int32Array;
@@ -1210,10 +1235,23 @@ export class Simulation {
       const path = this.drawPath(agentId[i] ?? 0, drawEdge[i] ?? 0);
       const last = path.at.length - 1;
       const u = (drawAlong[i] ?? 0) * (path.at[last] ?? 0);
-      // The first point from 1 at least u along (the last if none), halving:
-      // paths round corners in many short steps.
+      // The first point from 1 at least u along (the last if none). Walkers go forward, so on from
+      // where they were last drawn when that's still behind u; else halving: paths round corners
+      // in many short steps.
+      const c = agentId[i] ?? 0;
+      if (c >= this.walkHint.length) {
+        this.walkHint = new Int32Array(Math.max(ctz.count, c + 1));
+      }
       let k = 1;
       let hi = last;
+      const hint = this.walkHint[c] ?? 0;
+      if (hint >= 1 && hint <= last && (path.at[hint - 1] ?? 0) < u) {
+        k = hint;
+        while (k < last && (path.at[k] ?? 0) < u) {
+          k++;
+        }
+        hi = k;
+      }
       while (k < hi) {
         const mid = (k + hi) >> 1;
         if ((path.at[mid] ?? 0) < u) {
@@ -1222,6 +1260,7 @@ export class Simulation {
           hi = mid;
         }
       }
+      this.walkHint[c] = k;
       const x0 = path.x[k - 1] ?? 0;
       const y0 = path.y[k - 1] ?? 0;
       const x1 = path.x[k] ?? x0;
@@ -1239,7 +1278,6 @@ export class Simulation {
       const y = y0 + (y1 - y0) * f + (x1 - x0) * line;
       const z0 = path.z[k - 1] ?? Number.NaN;
       const z1 = path.z[k] ?? Number.NaN;
-      const c = agentId[i] ?? 0;
       const kerb = this.kerbPlace(c, path, u);
       const drawn =
         kerb === undefined

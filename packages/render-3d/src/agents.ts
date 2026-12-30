@@ -1,10 +1,12 @@
 import type { AssetMaterial, CarDetail, CarType, MaterialName, Vec3 } from '@neon-transit/assets';
 import {
-  car,
+  boundsOf,
   CAR_DETAILS,
   CarLamp,
-  carPaints,
+  carModel,
+  carModelPaints,
   findGenerator,
+  nightPaint,
   shapes,
   srgb,
   toGeometry,
@@ -164,6 +166,8 @@ export class AgentLayer {
   /** Per car model, per detail level. */
   private readonly carBatches: CarBatch[][] = [];
   private readonly carPalettes: (readonly Vec3[])[] = [];
+  /** Per car model: its length over CAR_BODY_LENGTH, to size its blob shadow. */
+  private readonly carShadowScale: number[] = [];
   private readonly clock = uniform(0);
   /** 1 paints every car its detail level's colour (DETAIL_TINT), lit up. */
   private readonly tint = uniform(0);
@@ -234,7 +238,9 @@ export class AgentLayer {
       });
       if (batches.length === CAR_DETAILS.length) {
         this.carBatches.push(batches);
-        this.carPalettes.push(carPaints(type));
+        this.carPalettes.push(carModelPaints(type));
+        const { min, max } = boundsOf(carModel(type, 'lowest', v + 1));
+        this.carShadowScale.push((max[0] - min[0]) / CAR_BODY_LENGTH);
       }
     });
     this.owned.push(glow, paint);
@@ -294,7 +300,7 @@ export class AgentLayer {
     carLights: CarLights | undefined,
   ): CarBatch | undefined {
     // White paint: each car's colour comes from its instance colour.
-    const build = car(v + 1, { type, detail, paint: [1, 1, 1] });
+    const build = carModel(type, detail, v + 1, [1, 1, 1]);
     const meshes: InstancedMesh[] = [];
     const lamps: InstancedMesh[] = [];
     let shared: InstancedBufferAttribute | undefined;
@@ -469,7 +475,8 @@ export class AgentLayer {
         }
         writeMatrix(batch.matrices.array, n, x, y, z, Math.cos(h), Math.sin(h));
         if (this.dayOn && shadows < shadowRoom) {
-          writeMatrix(shadowArray, shadows++, x, y, z, Math.cos(h), Math.sin(h));
+          const k = this.carShadowScale[v] ?? 1;
+          writeMatrix(shadowArray, shadows++, x, y, z, k * Math.cos(h), k * Math.sin(h));
         }
         this.writeLooks(batch, v, level, n, id);
         carCounts[slot] = n + 1;
@@ -800,12 +807,13 @@ function carPaint(
   tint: Node<'float'>,
 ): MeshStandardNodeMaterial {
   const color = base.nodes.color.mul(attribute('carPaint', 'vec3'));
+  const night = nightPaint(color);
   const material = new MeshStandardNodeMaterial();
-  material.colorNode = color;
+  material.colorNode = night.color;
   material.roughnessNode = base.nodes.roughness;
   material.metalnessNode = base.nodes.metalness;
-  const emissive =
-    cars === undefined ? base.nodes.emissive : carLit(base.nodes.emissive, color, cars);
+  const own = base.nodes.emissive.add(night.emissive);
+  const emissive = cars === undefined ? own : carLit(own, night.color, cars);
   // The debug tint glows, so the levels read at night too.
   material.emissiveNode = mix(emissive, attribute('carPaint', 'vec3').mul(0.6), tint);
   return material;

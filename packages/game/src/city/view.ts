@@ -1,4 +1,4 @@
-import { createMaterials } from '@neon-transit/assets';
+import { carReflectionLevel, createMaterials } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, SEA_LEVEL } from '@neon-transit/core';
 import type {
@@ -232,6 +232,7 @@ export class CityView {
     for (const light of this.nightLights) {
       light.visible = !on;
     }
+    carReflectionLevel.value = on ? 1 : 0.3;
     this.glow.setDay(on);
     this.current?.built.setDay(on);
     if (this.current !== undefined) {

@@ -1,11 +1,31 @@
 import type { AssetBuild, MaterialName } from './kit/build.ts';
 import { place } from './kit/build.ts';
+import type { Vec3 } from './kit/mesh.ts';
 import { MeshData } from './kit/mesh.ts';
 import { atDetail, DETAIL_FROM, DETAILS } from './kit/detail.ts';
 import { fittedGenerator } from './generators/building.ts';
 import { bus } from './generators/bus.ts';
 import { frontage, FRONTAGE_STYLES, sampleFrontage } from './generators/frontage.ts';
-import { car, CAR_DETAILS, CAR_TYPES } from './generators/car.ts';
+import type { CarDetail, CarType } from './generators/car.ts';
+import { car, CAR_DETAILS, CAR_TYPES, carPaints } from './generators/car.ts';
+import { ambulance } from './generators/ambulance.ts';
+import { kroner, kronerPaints } from './generators/kroner.ts';
+import { kronerTaxi, kronerTaxiPaints } from './generators/kronerTaxi.ts';
+import { nordwerk, nordwerkPaints } from './generators/nordwerk.ts';
+import { vektor, vektorPaints } from './generators/vektor.ts';
+import { vektorVan, vektorVanPaints } from './generators/vektorVan.ts';
+import { recovery } from './generators/recovery.ts';
+import { refuse } from './generators/refuse.ts';
+import { policeCar } from './generators/policeCar.ts';
+import { cementMixer } from './generators/cementMixer.ts';
+import { reeferTruck } from './generators/reeferTruck.ts';
+import { articulatedLorry } from './generators/articulatedLorry.ts';
+import { utilityVan } from './generators/utilityVan.ts';
+import { parcelVan } from './generators/parcelVan.ts';
+import { fireEngine } from './generators/fireEngine.ts';
+import { truck, TRUCK_LAYOUTS } from './generators/truck.ts';
+import { BRAND_BOARD_DETAILS, brandBoard } from './generators/brandBoard.ts';
+import { sfera, sferaPaints } from './generators/sfera.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
 import { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
@@ -56,14 +76,50 @@ export function detailsOf(generator: AssetGenerator): readonly (string | undefin
   return generator.details ?? [undefined];
 }
 
+/**
+ * The city's car of a body type: the brand drawn for it, else the generic
+ * car. With `paint`, the body is that colour (the city paints white and
+ * tints each car); without, the model's own seeded colour.
+ */
+const CAR_BRANDS: Partial<
+  Record<
+    CarType,
+    {
+      readonly build: (detail: CarDetail, seed: number, paint?: Vec3) => AssetBuild;
+      readonly paints: () => readonly Vec3[];
+    }
+  >
+> = {
+  hatch: { build: vektor, paints: vektorPaints },
+  saloon: { build: kroner, paints: kronerPaints },
+  estate: { build: nordwerk, paints: nordwerkPaints },
+  pod: { build: sfera, paints: sferaPaints },
+  van: { build: vektorVan, paints: vektorVanPaints },
+  taxi: { build: kronerTaxi, paints: kronerTaxiPaints },
+};
+
+export function carModel(type: CarType, detail: CarDetail, seed: number, paint?: Vec3): AssetBuild {
+  const brand = CAR_BRANDS[type];
+  if (brand === undefined) {
+    return car(seed, { type, detail, ...(paint === undefined ? {} : { paint }) });
+  }
+  return brand.build(detail, seed, paint);
+}
+
+/** The body colours the city tints a type's cars, linear RGB. */
+export function carModelPaints(type: CarType): readonly Vec3[] {
+  const brand = CAR_BRANDS[type];
+  if (brand === undefined) {
+    return carPaints(type);
+  }
+  return brand.paints();
+}
+
 /** A car of the asked-for body type and detail level, else the seed's type at the city's detail. */
 function carBuild(seed: number, options?: GenerateOptions): AssetBuild {
-  const type = CAR_TYPES.find((t) => t === options?.variant);
-  const detail = CAR_DETAILS.find((d) => d === options?.detail);
-  return car(seed, {
-    ...(type === undefined ? {} : { type }),
-    ...(detail === undefined ? {} : { detail }),
-  });
+  const type =
+    CAR_TYPES.find((t) => t === options?.variant) ?? CAR_TYPES[seed % CAR_TYPES.length] ?? 'hatch';
+  return carModel(type, CAR_DETAILS.find((d) => d === options?.detail) ?? 'standard', seed);
 }
 
 /**
@@ -180,6 +236,73 @@ export const GENERATORS: readonly AssetGenerator[] = [
     // Picked by eye in the city, well past where each level first holds up side by side.
     detailFrom: [0, 80, 200, 300],
     generate: carBuild,
+  },
+  ...(
+    [
+      ['recovery', 'Recovery truck', recovery],
+      ['refuse', 'Refuse truck', refuse],
+      ['ambulance', 'Ambulance', ambulance],
+      ['kroner', 'Burgundy executive saloon', kroner],
+      ['vektor', 'Muted family hatchback', vektor],
+      ['nordwerk', 'Square Nordic estate', nordwerk],
+      ['sfera', 'Compact electric hatch', sfera],
+      ['vektorVan', 'Vektor panel van', vektorVan],
+      ['kroner-taxi', 'City taxi saloon', kronerTaxi],
+      ['policeCar', 'Police car', policeCar],
+      ['cementMixer', 'Cement mixer', cementMixer],
+      ['reeferTruck', 'Refrigerated truck', reeferTruck],
+      ['articulatedLorry', 'Articulated lorry', articulatedLorry],
+      ['utilityVan', 'Utility van', utilityVan],
+      ['parcelVan', 'Parcel van', parcelVan],
+      ['fireEngine', 'Fire engine', fireEngine],
+    ] as const satisfies readonly (readonly [
+      string,
+      string,
+      (detail: CarDetail | 'ultra', seed: number) => AssetBuild,
+    ])[]
+  ).map(([name, summary, generate]): AssetGenerator => ({
+    name,
+    kind: 'kit',
+    summary,
+    front: 40,
+    details: ['ultra', ...CAR_DETAILS],
+    detail: 'standard',
+    detailFrom: [0, 20, 80, 200, 300],
+    generate: (seed, options) =>
+      generate(
+        options?.detail === 'ultra'
+          ? 'ultra'
+          : (CAR_DETAILS.find((detail) => detail === options?.detail) ?? 'standard'),
+        seed,
+      ),
+  })),
+  {
+    // For checking cab and chassis layouts; no city vehicle uses it bare.
+    name: 'truck',
+    kind: 'kit',
+    summary: 'Shared truck cab and chassis',
+    front: 40,
+    variants: Object.keys(TRUCK_LAYOUTS),
+    details: ['ultra', ...CAR_DETAILS],
+    detail: 'standard',
+    generate: (seed, options) =>
+      truck(
+        options?.detail === 'ultra'
+          ? 'ultra'
+          : (CAR_DETAILS.find((detail) => detail === options?.detail) ?? 'standard'),
+        0x8a8f94,
+        seed,
+        Object.entries(TRUCK_LAYOUTS).find(([name]) => name === options?.variant)?.[1] ?? {},
+      ).build(),
+  },
+  {
+    name: 'brandBoard',
+    kind: 'kit',
+    summary: 'Review sheet of every brand',
+    front: 0,
+    details: BRAND_BOARD_DETAILS,
+    detail: 'high',
+    generate: (seed, options) => brandBoard(options?.detail, seed),
   },
   {
     name: 'stop',

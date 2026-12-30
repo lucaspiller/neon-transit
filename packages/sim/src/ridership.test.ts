@@ -181,12 +181,11 @@ describe('the corridor with no line', () => {
 });
 
 describe('two lines that cross on the corridor', () => {
-  // Fails until step 5: today people change line only at the stop they
-  // got off at, and these lines share no stop. Line 0 runs the avenue to
+  // These lines share no stop, so riders change by walking. Line 0 runs the avenue to
   // the stop just west of x = 1300; line 1 comes down the cross street
   // there, stopping just south of the avenue, and runs the south street
   // east. The stops are on different corners of the same junction.
-  test.fails('carry people who change between them', { timeout: 60_000 }, () => {
+  test('carry people who change between them', { timeout: 60_000 }, () => {
     // Fewer people than the rush, so the streets aren't jammed.
     const sim = new Simulation(city, undefined, testMapOptions(2000, 'corridor'));
     const log = new TripLog(sim);

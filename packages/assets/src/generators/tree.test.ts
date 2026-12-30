@@ -5,7 +5,15 @@ import { atDetail, DETAILS } from '../kit/detail.ts';
 import { Random } from '../random.ts';
 import { boundsOf, hashBuild } from '../summary.ts';
 import type { TreeSpec } from './tree.ts';
-import { pickTree, tree, TREE_LIMITS, TREE_SETTINGS, TREE_SPECIES, treeSize } from './tree.ts';
+import {
+  pickTree,
+  tree,
+  TREE_LIMITS,
+  TREE_REACH,
+  TREE_SETTINGS,
+  TREE_SPECIES,
+  treeSize,
+} from './tree.ts';
 
 /** Triangles per tree at each level: parks plant up to 200 a hectare and the city thousands. */
 const BUDGET = { full: 700, medium: 130, low: 24, lowest: 8 } as const;
@@ -47,7 +55,7 @@ describe('tree', () => {
         expect(min[2], label).toBeCloseTo(-0.4, 1);
         const reach = reachOf(build);
         expect(reach, label).toBeGreaterThan(size.crownRadius * 0.8);
-        expect(reach, label).toBeLessThan(size.crownRadius * 1.3);
+        expect(reach, label).toBeLessThanOrEqual(size.crownRadius * TREE_REACH + 0.01);
       }
     }
   });

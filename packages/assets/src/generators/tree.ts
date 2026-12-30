@@ -868,6 +868,13 @@ const BIRCH_LUMA = luma(scale(srgb(0x3b4a24), 0.95));
  */
 const FAR_FLARE = { low: 1.12, lowest: 1.25 } as const;
 
+/**
+ * How far a tree's leaves reach at any level, over its crown radius: the
+ * far levels' flare. Plant by `crownRadius * TREE_REACH` to keep every
+ * level's crown inside a boundary.
+ */
+export const TREE_REACH: number = Math.max(1, ...Object.values(FAR_FLARE));
+
 /** The farthest level: 8 triangles from the trunk's foot through the crown's widest ring to its top. */
 function kite(mesh: MeshData, p: Plan): void {
   const { height: h, crownRadius: R } = p.size;

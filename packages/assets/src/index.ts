@@ -35,6 +35,7 @@ export {
   plantTrees,
   tree,
   TREE_LIMITS,
+  TREE_REACH,
   TREE_SETTINGS,
   TREE_SPECIES,
   treeSize,

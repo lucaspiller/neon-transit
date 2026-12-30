@@ -5,10 +5,10 @@ import { layerJobs, partJobs } from './parts.ts';
 import { roadBuffers } from './roads.ts';
 
 /**
- * Builds a city's scene: given the city, then job numbers for the parts it
- * loads with (buildPartsInWorkers), and after them finer levels near the
- * camera (LodWorkers). The same thread does both, so the finer levels start
- * with its code loaded and the city's roads already worked out.
+ * Builds a city's scene: given the city, the parts it loads with
+ * (buildPartsInWorkers), taken from a queue, and after them finer levels
+ * near the camera (LodWorkers). The same thread does both, so the finer
+ * levels start with its code loaded and the city's roads already worked out.
  */
 interface Scope {
   onmessage: ((event: MessageEvent<ToSceneWorker>) => void) | null;
@@ -17,25 +17,38 @@ interface Scope {
 
 const scope = self as unknown as Scope;
 let layers: LayerJobs | undefined;
-let parts: PartJobs | undefined;
 
 scope.onmessage = ({ data }) => {
   if ('city' in data) {
     layers = layerJobs(data.city);
-    parts = partJobs(data.city, layers);
+    const parts = partJobs(data.city, layers);
+    if (data.queue !== undefined) {
+      scope.postMessage({ count: parts.count, buildings: parts.buildings }, []);
+      takeParts(parts, data.queue);
+    }
     return;
   }
-  if (layers === undefined || parts === undefined) {
+  if (layers === undefined) {
     throw new Error('Scene worker got a job before its city');
-  }
-  if ('part' in data) {
-    const done = parts.build(data.part);
-    scope.postMessage({ part: data.part, done }, partBuffers(done));
-    return;
   }
   const done = buildLod(layers, data.lod);
   scope.postMessage({ lod: done }, lodBuffers(done));
 };
+
+/** Builds the part the queue gives, and asks for another, till they run out. */
+function takeParts(parts: PartJobs, queue: MessagePort): void {
+  queue.onmessage = ({ data }: MessageEvent<number>) => {
+    const part = parts.order[data];
+    if (part === undefined) {
+      queue.close();
+      return;
+    }
+    const done = parts.build(part);
+    scope.postMessage({ part, done }, partBuffers(done));
+    queue.postMessage(null);
+  };
+  queue.postMessage(null);
+}
 
 function buildLod(layers: LayerJobs, job: LodJob): LodDone {
   if (job.kind === 'tile') {

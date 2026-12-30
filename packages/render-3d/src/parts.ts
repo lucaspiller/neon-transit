@@ -1,4 +1,5 @@
 import type { City } from '@neon-transit/core';
+import { cityRoads } from '@neon-transit/core';
 import type { BuildingStats, BuildingTile, TileDone, TileJobs } from './buildings.ts';
 import { tileJobs, tileStats } from './buildings.ts';
 import type { RoadBlock, RoadBlockJobs } from './roads.ts';
@@ -130,16 +131,22 @@ export function buildParts(city: City): SceneParts {
   return assemble(jobs.buildings, done);
 }
 
-/** What the page tells a scene worker: the city once, then a part or a finer level at a time. */
+/**
+ * What the page tells a scene worker: the city once, then a finer level at a
+ * time. With the city comes `queue` when it is to build the parts first.
+ */
 export type ToSceneWorker =
-  { readonly city: City } | { readonly part: number } | { readonly lod: LodJob };
+  { readonly city: City; readonly queue?: MessagePort } | { readonly lod: LodJob };
 
-/** A finished job, from a scene worker. */
+/** From a scene worker: how many parts there are, once set up; then each part, or a finer level. */
 export type FromSceneWorker =
-  { readonly part: number; readonly done: PartDone } | { readonly lod: LodDone };
+  | { readonly count: number; readonly buildings: number }
+  | { readonly part: number; readonly done: PartDone }
+  | { readonly lod: LodDone };
 
-/** Worker threads started before the city came, waiting for it. */
+/** Worker threads started before the city came, waiting for it, and the queue they'll share. */
 const waiting: Worker[] = [];
+let waitingQueue: Worker | undefined;
 
 /**
  * Starts the scene's worker threads before there is a city to give them, so
@@ -151,6 +158,7 @@ export function startSceneWorkers(threads = defaultThreads()): void {
   if (typeof Worker === 'undefined') {
     return;
   }
+  waitingQueue ??= newQueueWorker();
   while (waiting.length < threads) {
     waiting.push(newSceneWorker());
   }
@@ -163,9 +171,11 @@ export interface BuiltParts {
 }
 
 /**
- * Builds the parts on worker threads, handing each worker the next job as it
- * finishes one, so the page stays free meanwhile. Builds them here when there
- * are no workers (Node, tests).
+ * Builds the parts on worker threads, so the page stays free meanwhile.
+ * Each worker takes the next job from a queue as it finishes one: the queue
+ * is a thread of its own, so a worker gets its next job straight away even
+ * when the page's thread is busy. Builds them here when there are no workers
+ * (Node, tests).
  */
 export async function buildPartsInWorkers(
   city: City,
@@ -174,44 +184,46 @@ export async function buildPartsInWorkers(
   if (typeof Worker === 'undefined' || threads < 1) {
     return { parts: buildParts(city), workers: [] };
   }
-  // The workers first: they set up while the page counts the jobs.
   const workers = waiting.splice(0, threads);
   while (workers.length < threads) {
     workers.push(newSceneWorker());
   }
-  for (const worker of workers) {
-    worker.postMessage({ city } satisfies ToSceneWorker);
-  }
-  const jobs = partJobs(city);
+  const queue = waitingQueue ?? newQueueWorker();
+  waitingQueue = undefined;
+  const channels = workers.map(() => new MessageChannel());
+  const ends = channels.map(({ port1 }) => port1);
+  queue.postMessage(ends, ends);
+  workers.forEach((worker, w) => {
+    const end = channels[w]?.port2;
+    if (end !== undefined) {
+      worker.postMessage({ city, queue: end } satisfies ToSceneWorker, [end]);
+    }
+  });
+  // The page needs the city's roads too (the lamps, the ground under things):
+  // it works them out while the workers build.
+  cityRoads(city);
   const done: PartDone[] = [];
+  let buildings = 0;
   try {
     await new Promise<void>((resolve, reject) => {
-      let next = 0;
+      let count: number | undefined;
       let finished = 0;
-      const give = (worker: Worker): void => {
-        const part = jobs.order[next++];
-        if (part !== undefined) {
-          worker.postMessage({ part } satisfies ToSceneWorker);
-        }
-      };
       for (const worker of workers) {
         worker.onerror = (event) => {
           reject(new Error(`Scene worker failed: ${event.message}`));
         };
         worker.onmessage = ({ data }: MessageEvent<FromSceneWorker>) => {
-          if (!('part' in data)) {
-            return;
+          if ('count' in data) {
+            count = data.count;
+            buildings = data.buildings;
+          } else if ('part' in data) {
+            done[data.part] = data.done;
+            finished++;
           }
-          done[data.part] = data.done;
-          finished++;
-          if (finished === jobs.count) {
+          if (finished === count) {
             resolve();
-          } else {
-            give(worker);
           }
         };
-        // One at a time: a second in hand would wait behind a long first one.
-        give(worker);
       }
     });
   } catch (error) {
@@ -219,17 +231,23 @@ export async function buildPartsInWorkers(
       worker.terminate();
     }
     throw error;
+  } finally {
+    queue.terminate();
   }
   for (const worker of workers) {
     worker.onmessage = null;
     worker.onerror = null;
   }
-  return { parts: assemble(jobs.buildings, done), workers };
+  return { parts: assemble(buildings, done), workers };
 }
 
 /** A scene worker thread: give it the city first (ToSceneWorker). */
 export const newSceneWorker = (): Worker =>
   new Worker(new URL('./scene.worker.ts', import.meta.url), { type: 'module' });
+
+/** The parts' queue: give it a port per scene worker (queue.worker.ts). */
+const newQueueWorker = (): Worker =>
+  new Worker(new URL('./queue.worker.ts', import.meta.url), { type: 'module' });
 
 function defaultThreads(): number {
   const cores = typeof navigator === 'undefined' ? 4 : navigator.hardwareConcurrency;

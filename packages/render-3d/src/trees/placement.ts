@@ -10,6 +10,7 @@ import {
   polygonRange,
   SEA_LEVEL,
 } from '@neon-transit/core';
+import { fitLot } from '../fit.ts';
 import { parkSites } from '../park-sites.ts';
 
 /**
@@ -29,11 +30,17 @@ import { parkSites } from '../park-sites.ts';
  * - off every road surface (carriageway, pavement, junction, bridge deck),
  *   its crown kept mostly off the carriageway, and well back from junctions
  *   so corners stay open to see round;
- * - off every lot (where the buildings, yards and gardens are) and out of
- *   market, airport, park and square blocks;
+ * - clear of every building's footprint, and out of its front yard (the
+ *   frontage's path and garden, between the front wall and the street), so
+ *   on a lot only the back yard and the ground beside the building take one;
+ * - out of market, airport, park and square blocks;
  * - on dry land, inside the city.
  * Then a slow noise field decides where woods gather and where the ground is
- * left as a clearing, and a rare roll puts a lone tree in the open.
+ * left as a clearing, and a rare roll puts a lone tree in the open. Back
+ * yards get trees more often, in clumps, with plenty left bare.
+ *
+ * A tree in a lot's yard carries the lot, so it goes with the building when
+ * a depot clears the lot (see HiddenLots).
  */
 
 /** Side of a raster cell, metres. */
@@ -54,14 +61,22 @@ const LOT = 4;
 /** Park and square ground, market and airport blocks, outside the city. */
 const KEEP_OUT = 8;
 const WATER = 16;
+/** A fitted building's footprint. */
+const BUILT = 32;
+/** Between a building's front wall and the street: its path and front garden. */
+const FRONT = 64;
 
 /** Each rule's clearance from what it keeps off, metres, plus a share of the crown. */
 const ROAD_GAP = 1.2;
 const ROAD_CROWN = 0.65;
 /** Corners: no tree this close to a junction, so drivers see round it. */
 const JUNCTION_GAP = 9;
-const LOT_GAP = 0.8;
-const LOT_CROWN = 0.45;
+const BUILT_GAP = 1;
+const BUILT_CROWN = 0.6;
+const FRONT_GAP = 0.5;
+const FRONT_CROWN = 0.35;
+/** A front yard reaches this far past the lot's edge toward the street, and either side of the wall. */
+const FRONT_SPILL = 1;
 const KEEP_OUT_GAP = 2.5;
 const WATER_GAP = 2.5;
 /** Trees a candidate tries for one that fits its spot. */
@@ -80,6 +95,9 @@ const LONE = 0.05;
 const WOOD = 0.85;
 /** Verges get somewhat fewer: a strip reads better broken. */
 const VERGE_SHARE = 0.75;
+/** A back yard's chance of a tree: low where the clump noise is low, up to the high where it's high. */
+const YARD_LOW = 0.04;
+const YARD_HIGH = 0.5;
 
 /** A candidate tree on the global grid, before the ground is checked. */
 interface Candidate {
@@ -91,15 +109,26 @@ interface Candidate {
   readonly seed: number;
 }
 
+/** A tree outside the parks, and the lot whose yard it stands in (-1 for none). */
+export interface YardTree extends PlantedTree {
+  readonly lot: number;
+}
+
+type Rings = readonly (readonly (readonly Vec2[])[])[];
+
 interface Index {
   readonly cols: number;
   readonly tileSize: number;
   /** Per tile, the polygons that reach into its padded box. */
-  readonly roads: readonly (readonly (readonly Vec2[])[])[];
-  readonly junctions: readonly (readonly (readonly Vec2[])[])[];
-  readonly lots: readonly (readonly (readonly Vec2[])[])[];
-  readonly keepOut: readonly (readonly (readonly Vec2[])[])[];
-  readonly trees: Map<number, readonly PlantedTree[]>;
+  readonly roads: Rings;
+  readonly junctions: Rings;
+  readonly lots: Rings;
+  /** Per tile, the lot of each ring in `lots`. */
+  readonly lotIds: readonly (readonly number[])[];
+  readonly keepOut: Rings;
+  readonly built: Rings;
+  readonly fronts: Rings;
+  readonly trees: Map<number, readonly YardTree[]>;
 }
 
 const cache = new WeakMap<City, Map<number, Index>>();
@@ -115,7 +144,7 @@ export function treesInTile(
   ix: number,
   iy: number,
   tileSize: number,
-): readonly PlantedTree[] {
+): readonly YardTree[] {
   if (city.generator === 0) {
     return [];
   }
@@ -133,9 +162,9 @@ export function treesInTile(
 }
 
 /** Every tree outside parks, tile by tile: for tests and counts. */
-export function allTrees(city: City, tileSize: number): PlantedTree[] {
+export function allTrees(city: City, tileSize: number): YardTree[] {
   const cols = Math.ceil(city.size / tileSize);
-  const out: PlantedTree[] = [];
+  const out: YardTree[] = [];
   for (let iy = 0; iy < cols; iy++) {
     for (let ix = 0; ix < cols; ix++) {
       out.push(...treesInTile(city, ix, iy, tileSize));
@@ -165,8 +194,11 @@ function buildIndex(city: City, tileSize: number): Index {
   const roads = buckets();
   const junctions = buckets();
   const lots = buckets();
+  const lotIds: number[][] = Array.from({ length: cols * cols }, () => []);
   const keepOut = buckets();
-  const put = (into: (readonly Vec2[])[][], ring: readonly Vec2[]): void => {
+  const built = buckets();
+  const fronts = buckets();
+  const put = (into: (readonly Vec2[])[][], ring: readonly Vec2[], id?: number): void => {
     let x0 = Infinity;
     let y0 = Infinity;
     let x1 = -Infinity;
@@ -184,6 +216,9 @@ function buildIndex(city: City, tileSize: number): Index {
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
         into[j * cols + i]?.push(ring);
+        if (id !== undefined) {
+          lotIds[j * cols + i]?.push(id);
+        }
       }
     }
   };
@@ -209,7 +244,45 @@ function buildIndex(city: City, tileSize: number): Index {
   }
   const lotCount = polygonCount(city.lots.polygons);
   for (let lot = 0; lot < lotCount; lot++) {
-    put(lots, ringOf(city.lots.polygons, lot));
+    const ring = ringOf(city.lots.polygons, lot);
+    put(lots, ring, lot);
+    // The building as tileJobs fits it, and its front yard: from the front
+    // wall out past the lot's edge toward the street, a little wider than the wall.
+    const fit = fitLot(city, lot);
+    if (fit === undefined) {
+      continue;
+    }
+    const { footprint, front } = fit.input;
+    put(
+      built,
+      footprint.map(([x, y]): Vec2 => [x + fit.x, y + fit.y]),
+    );
+    const [ax, ay] = footprint[front] ?? [0, 0];
+    const [bx, by] = footprint[(front + 1) % footprint.length] ?? [0, 0];
+    const length = Math.hypot(bx - ax, by - ay);
+    if (length < 1e-6) {
+      continue;
+    }
+    // Footprints are counter-clockwise: outward is the edge turned clockwise.
+    const ux = (bx - ax) / length;
+    const uy = (by - ay) / length;
+    const nx = uy;
+    const ny = -ux;
+    const x0 = ax + fit.x - ux * FRONT_SPILL;
+    const y0 = ay + fit.y - uy * FRONT_SPILL;
+    const x1 = bx + fit.x + ux * FRONT_SPILL;
+    const y1 = by + fit.y + uy * FRONT_SPILL;
+    let depth = 0;
+    for (const [x, y] of ring) {
+      depth = Math.max(depth, (x - x0) * nx + (y - y0) * ny);
+    }
+    const out = depth + FRONT_SPILL;
+    put(fronts, [
+      [x0, y0],
+      [x1, y1],
+      [x1 + nx * out, y1 + ny * out],
+      [x0 + nx * out, y0 + ny * out],
+    ]);
   }
   const blockCount = polygonCount(city.blocks.polygons);
   for (let block = 0; block < blockCount; block++) {
@@ -221,7 +294,18 @@ function buildIndex(city: City, tileSize: number): Index {
   for (const site of parkSites(city)) {
     put(keepOut, site.ring);
   }
-  return { cols, tileSize, roads, junctions, lots, keepOut, trees: new Map() };
+  return {
+    cols,
+    tileSize,
+    roads,
+    junctions,
+    lots,
+    lotIds,
+    keepOut,
+    built,
+    fronts,
+    trees: new Map(),
+  };
 }
 
 function ringOf(polygons: City['lots']['polygons'], i: number): Vec2[] {
@@ -234,7 +318,7 @@ function ringOf(polygons: City['lots']['polygons'], i: number): Vec2[] {
 }
 
 /** One tile's trees. */
-function plantTile(city: City, index: Index, ix: number, iy: number): PlantedTree[] {
+function plantTile(city: City, index: Index, ix: number, iy: number): YardTree[] {
   const t = iy * index.cols + ix;
   const size = index.tileSize;
   const tx0 = ix * size;
@@ -244,8 +328,15 @@ function plantTile(city: City, index: Index, ix: number, iy: number): PlantedTre
   for (const ring of index.keepOut[t] ?? []) {
     raster.fill(ring, KEEP_OUT);
   }
-  for (const ring of index.lots[t] ?? []) {
-    raster.fill(ring, LOT);
+  const lotIds = index.lotIds[t] ?? [];
+  (index.lots[t] ?? []).forEach((ring, k) => {
+    raster.fill(ring, LOT, lotIds[k]);
+  });
+  for (const ring of index.fronts[t] ?? []) {
+    raster.fill(ring, FRONT);
+  }
+  for (const ring of index.built[t] ?? []) {
+    raster.fill(ring, BUILT);
   }
   for (const ring of index.roads[t] ?? []) {
     raster.fill(ring, ROAD);
@@ -266,7 +357,7 @@ function plantTile(city: City, index: Index, ix: number, iy: number): PlantedTre
       standing.push(stand(city, raster, candidate(city.seed, gi, gj)));
     }
   }
-  const trees: PlantedTree[] = [];
+  const trees: YardTree[] = [];
   for (let gj = h0 + 2; gj <= h1 - 2; gj++) {
     for (let gi = g0 + 2; gi <= g1 - 2; gi++) {
       const here = standing[(gj - h0) * w + (gi - g0)];
@@ -279,10 +370,48 @@ function plantTile(city: City, index: Index, ix: number, iy: number): PlantedTre
       if (crowded(here, standing, gi - g0, gj - h0, w)) {
         continue;
       }
-      trees.push({ ...here.spec, x: here.x, y: here.y, z: heightAt(city, here.x, here.y) });
+      trees.push({
+        ...here.spec,
+        x: here.x,
+        y: here.y,
+        z: heightAt(city, here.x, here.y),
+        lot: here.lot < 0 ? -1 : lotUnder(index, t, here),
+      });
     }
   }
   return trees;
+}
+
+/**
+ * The lot a yard tree's trunk stands in, exactly: the raster's guess is a
+ * cell's, which may be the next lot's at an edge. -1 for none.
+ */
+function lotUnder(index: Index, t: number, tree: Standing): number {
+  const lots = index.lots[t] ?? [];
+  const ids = index.lotIds[t] ?? [];
+  const guess = ids.indexOf(tree.lot);
+  if (guess >= 0 && inside(lots[guess] ?? [], tree.x, tree.y)) {
+    return tree.lot;
+  }
+  for (let k = 0; k < lots.length; k++) {
+    if (inside(lots[k] ?? [], tree.x, tree.y)) {
+      return ids[k] ?? -1;
+    }
+  }
+  return -1;
+}
+
+/** Even-odd point in polygon. */
+function inside(ring: readonly Vec2[], x: number, y: number): boolean {
+  let hit = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i] ?? [0, 0];
+    const [xj, yj] = ring[j] ?? [0, 0];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+      hit = !hit;
+    }
+  }
+  return hit;
 }
 
 interface Standing {
@@ -291,6 +420,7 @@ interface Standing {
   readonly rank: number;
   readonly crown: number;
   readonly spec: ReturnType<typeof pickTree>;
+  readonly lot: number;
 }
 
 /** A tree loses to a higher-ranked one standing so close their crowns would merge into one. */
@@ -340,9 +470,13 @@ function stand(city: City, raster: Raster, c: Candidate): Standing | undefined {
   if (y > city.size - CITY_MARGIN) {
     return undefined;
   }
-  // Cheap rolls first: most candidates fall on a lot or a road, or outside any wood.
-  const wood = chance(city.seed, x, y);
-  if (c.roll >= wood || raster.under(x, y) !== 0) {
+  // Cheap rolls first: most candidates fall on a building or a road, or outside any wood.
+  const bits = raster.under(x, y);
+  const yard = bits === LOT;
+  const wood = yard
+    ? Math.max(chance(city.seed, x, y), yardChance(city.seed, x, y))
+    : chance(city.seed, x, y);
+  if (c.roll >= wood || (bits !== 0 && !yard)) {
     return undefined;
   }
   const near = raster.nearest(x, y);
@@ -356,7 +490,7 @@ function stand(city: City, raster: Raster, c: Candidate): Standing | undefined {
   const setting: TreeSetting =
     near.water < REACH || ground < SEA_LEVEL + WET_HEIGHT
       ? 'wet'
-      : near.road < VERGE
+      : near.road < VERGE || yard
         ? 'street'
         : 'wild';
   // A tight spot takes a smaller tree: a few tries from the candidate's own stream.
@@ -366,10 +500,11 @@ function stand(city: City, raster: Raster, c: Candidate): Standing | undefined {
     const crown = treeSize(spec).crownRadius;
     if (
       near.road >= ROAD_GAP + ROAD_CROWN * crown &&
-      near.lot >= LOT_GAP + LOT_CROWN * crown &&
+      near.built >= BUILT_GAP + BUILT_CROWN * crown &&
+      near.front >= FRONT_GAP + FRONT_CROWN * crown &&
       near.keepOut >= KEEP_OUT_GAP + crown
     ) {
-      return { x, y, rank: c.rank, crown, spec };
+      return { x, y, rank: c.rank, crown, spec, lot: yard ? raster.lotAt(x, y) : -1 };
     }
   }
   return undefined;
@@ -384,6 +519,12 @@ function chance(seed: number, x: number, y: number): number {
   const clump = valueNoise(seed ^ 0x1b873593, x / CLUMP_SCALE, y / CLUMP_SCALE);
   const field = smooth((wood * 0.7 + clump * 0.3 - 0.5) / 0.18);
   return LONE + (WOOD - LONE) * field;
+}
+
+/** How much a back yard wants a tree at (x, y): clumps of yards with trees, others bare. */
+function yardChance(seed: number, x: number, y: number): number {
+  const clump = valueNoise(seed ^ 0x68e31da4, x / CLUMP_SCALE, y / CLUMP_SCALE);
+  return YARD_LOW + (YARD_HIGH - YARD_LOW) * smooth((clump - 0.35) / 0.35);
 }
 
 function smooth(t: number): number {
@@ -429,9 +570,10 @@ function unit(h: number): number {
 interface Near {
   readonly road: number;
   readonly junction: number;
-  readonly lot: number;
   readonly keepOut: number;
   readonly water: number;
+  readonly built: number;
+  readonly front: number;
 }
 
 /** Offsets of every cell that may hold ground within REACH of a point in the middle cell. */
@@ -454,6 +596,8 @@ const DISK: readonly (readonly [number, number])[] = (() => {
 /** A square raster of ground bits round one tile, CELL metres a cell. */
 class Raster {
   private readonly cells: Uint8Array;
+  /** The lot each cell is in, -1 for none: the last one filled. */
+  private readonly lots: Int32Array;
   private readonly x0: number;
   private readonly y0: number;
   private readonly side: number;
@@ -463,6 +607,7 @@ class Raster {
     this.y0 = y0;
     this.side = side;
     this.cells = new Uint8Array(side * side);
+    this.lots = new Int32Array(side * side).fill(-1);
   }
 
   /** Water and the ground beyond the city's edge, cell by cell. */
@@ -484,9 +629,9 @@ class Raster {
   /**
    * Adds `bit` to every cell the ring touches: its centre inside (even-odd,
    * by scanlines), or the ring's edge passing through it, so a thin strip of
-   * road still shows.
+   * road still shows. `lot`: the cells inside are that lot's.
    */
-  fill(ring: readonly Vec2[], bit: number): void {
+  fill(ring: readonly Vec2[], bit: number, lot?: number): void {
     const { side, cells } = this;
     const n = ring.length;
     let ymin = Infinity;
@@ -525,6 +670,9 @@ class Raster {
         const i1 = Math.min(side - 1, Math.floor(((xs[k + 1] ?? 0) - this.x0) / CELL));
         for (let i = i0; i <= i1; i++) {
           cells[j * side + i] = (cells[j * side + i] ?? 0) | bit;
+          if (lot !== undefined) {
+            this.lots[j * side + i] = lot;
+          }
         }
       }
     }
@@ -551,6 +699,14 @@ class Raster {
     return i < 0 || j < 0 || i >= side || j >= side ? KEEP_OUT : (this.cells[j * side + i] ?? 0);
   }
 
+  /** The lot under (x, y), -1 for none. */
+  lotAt(x: number, y: number): number {
+    const i = Math.floor((x - this.x0) / CELL);
+    const j = Math.floor((y - this.y0) / CELL);
+    const { side } = this;
+    return i < 0 || j < 0 || i >= side || j >= side ? -1 : (this.lots[j * side + i] ?? -1);
+  }
+
   /** How far each kind of ground is from (x, y), from the near side of its cell. */
   nearest(x: number, y: number): Near {
     const ci = Math.floor((x - this.x0) / CELL);
@@ -558,9 +714,10 @@ class Raster {
     const { side, cells } = this;
     let road = REACH;
     let junction = REACH;
-    let lot = REACH;
     let keepOut = REACH;
     let water = REACH;
+    let built = REACH;
+    let front = REACH;
     for (const [di, dj] of DISK) {
       const i = ci + di;
       const j = cj + dj;
@@ -574,10 +731,11 @@ class Raster {
       const at = Math.hypot(Math.max(0, cx - x, x - cx - CELL), Math.max(0, cy - y, y - cy - CELL));
       if (bits & ROAD) road = Math.min(road, at);
       if (bits & JUNCTION) junction = Math.min(junction, at);
-      if (bits & LOT) lot = Math.min(lot, at);
+      if (bits & BUILT) built = Math.min(built, at);
+      if (bits & FRONT) front = Math.min(front, at);
       if (bits & KEEP_OUT) keepOut = Math.min(keepOut, at);
       if (bits & WATER) water = Math.min(water, at);
     }
-    return { road, junction, lot, keepOut, water };
+    return { road, junction, keepOut, water, built, front };
   }
 }

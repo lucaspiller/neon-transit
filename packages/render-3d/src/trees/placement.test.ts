@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from 'vitest';
 import type { PlantedTree, Vec2 } from '@neon-transit/assets';
+import { polygon } from '@neon-transit/assets';
 import { treeSize } from '@neon-transit/assets';
 import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import type { City } from '@neon-transit/core';
@@ -14,13 +15,15 @@ import {
 } from '@neon-transit/core';
 import { TEST_MAPS } from '@neon-transit/sim';
 import { TILE_SIZE } from '../buildings.ts';
+import { fitLot } from '../fit.ts';
 import { parkSites } from '../park-sites.ts';
 import { BuildBatch } from '../pack.ts';
+import type { YardTree } from './placement.ts';
 import { allTrees, treesInTile } from './placement.ts';
 import { treeSource } from './source.ts';
 
 let city: City;
-let trees: PlantedTree[];
+let trees: YardTree[];
 beforeAll(() => {
   city = testCity(42);
   trees = allTrees(city, TILE_SIZE);
@@ -57,7 +60,7 @@ describe('trees outside parks', () => {
     }
   });
 
-  test('keep off roads, junction corners, lots, parks, squares, markets, the airport and water', () => {
+  test('keep off roads, junction corners, buildings, parks, squares, markets, the airport and water', () => {
     const { layout } = cityRoads(city);
     const toCity = (points: readonly { x: number; y: number }[]): Vec2[] =>
       points.map((p): Vec2 => {
@@ -70,7 +73,13 @@ describe('trees outside parks', () => {
     const junctions = layout.junctions
       .map((piece) => toCity(piece.pavement))
       .filter((ring) => ring.length >= 3);
-    const lots = rings(city.lots.polygons);
+    const lots: Vec2[][] = [];
+    for (let lot = 0; lot < polygonCount(city.lots.polygons); lot++) {
+      const fit = fitLot(city, lot);
+      if (fit !== undefined) {
+        lots.push(fit.input.footprint.map(([x, y]): Vec2 => [x + fit.x, y + fit.y]));
+      }
+    }
     const blocks = rings(city.blocks.polygons);
     const keepOut = [
       ...blocks.filter((_, b) => city.blocks.kind[b] !== BlockKind.built),
@@ -91,12 +100,63 @@ describe('trees outside parks', () => {
         } else if (roadSet.has(ring)) {
           expect(d).toBeGreaterThanOrEqual(1.2 + 0.65 * treeSize(t).crownRadius);
         } else if (lotSet.has(ring)) {
-          expect(d).toBeGreaterThanOrEqual(0.8 + 0.45 * treeSize(t).crownRadius);
+          expect(d).toBeGreaterThanOrEqual(1 + 0.6 * treeSize(t).crownRadius);
         } else {
           expect(d).toBeGreaterThanOrEqual(2.5 + treeSize(t).crownRadius);
         }
       }
     }
+  });
+
+  test('in a lot, stand in its back yard or beside the building, never in front of it', () => {
+    const lots = rings(city.lots.polygons);
+    const inYards = trees.filter((t) => t.lot >= 0);
+    expect(inYards.length).toBeGreaterThan(trees.length / 4);
+    for (const t of inYards) {
+      const where = `tree at ${t.x.toFixed(1)}, ${t.y.toFixed(1)} in lot ${String(t.lot)}`;
+      expect(contains(lots[t.lot] ?? [], t.x, t.y), where).toBe(true);
+      const fit = fitLot(city, t.lot);
+      if (fit === undefined) continue;
+      const { footprint, front } = fit.input;
+      const [ax, ay] = footprint[front] ?? [0, 0];
+      const [bx, by] = footprint[(front + 1) % footprint.length] ?? [0, 0];
+      const [nx, ny] = polygon.edgeNormal(footprint, front);
+      const length = Math.hypot(bx - ax, by - ay);
+      const along = ((t.x - fit.x - ax) * (bx - ax) + (t.y - fit.y - ay) * (by - ay)) / length;
+      const out = (t.x - fit.x - ax) * nx + (t.y - fit.y - ay) * ny;
+      if (along > -1 && along < length + 1) {
+        expect(out, where).toBeLessThan(0);
+      }
+    }
+    // Trees outside any lot carry none.
+    for (const t of trees.filter((tree) => tree.lot < 0).slice(0, 500)) {
+      for (const ring of lots) {
+        if (contains(ring, t.x, t.y)) {
+          expect(edgeDistance(ring, t.x, t.y)).toBeLessThan(2 * Math.SQRT2 + 1e-9);
+        }
+      }
+    }
+  });
+
+  test('plant most roomy back yards and leave some bare, as clearings', () => {
+    const planted = new Set(trees.map((t) => t.lot));
+    const lots = rings(city.lots.polygons);
+    let roomy = 0;
+    let bare = 0;
+    for (let lot = 0; lot < polygonCount(city.lots.polygons); lot++) {
+      const fit = fitLot(city, lot);
+      if (fit === undefined) continue;
+      const ring = lots[lot] ?? [];
+      const spare =
+        Math.abs(polygon.signedArea(ring)) - Math.abs(polygon.signedArea(fit.input.footprint));
+      if (spare > 400) {
+        roomy++;
+        if (!planted.has(lot)) bare++;
+      }
+    }
+    expect(roomy).toBeGreaterThan(100);
+    expect(bare / roomy).toBeGreaterThan(1 / 8);
+    expect(bare / roomy).toBeLessThan(1 / 2);
   });
 
   test('stand apart enough that no two crowns merge into one', () => {
@@ -116,7 +176,7 @@ describe('trees outside parks', () => {
     }
   });
 
-  test("ride a building tile's batch, cheap at the lowest level and on no lot", () => {
+  test("ride a building tile's batch, cheap at the lowest level, on their yard's lot", () => {
     const cols = Math.ceil(city.size / TILE_SIZE);
     const source = treeSource(city, TILE_SIZE, cols);
     let busiest = 0;
@@ -132,8 +192,15 @@ describe('trees outside parks', () => {
     source.add(busiest, 'full', full);
     expect(full.triangles).toBeGreaterThan(lowest.triangles);
     expect(full.lights).toEqual([]);
+    const theirs = new Set([
+      0,
+      ...treesInTile(city, busiest % cols, Math.floor(busiest / cols), TILE_SIZE).map(
+        (t) => t.lot + 1,
+      ),
+    ]);
+    expect(theirs.size).toBeGreaterThan(1);
     for (const mesh of full.pack().values()) {
-      expect(mesh.lots?.every((lot) => lot === 0) ?? true).toBe(true);
+      expect(mesh.lots?.every((lot) => theirs.has(lot)) ?? true).toBe(true);
     }
   });
 

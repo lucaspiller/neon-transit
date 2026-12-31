@@ -1,15 +1,16 @@
 import { beforeAll, describe, expect, test } from 'vitest';
 import { atDetail, polygon } from '@neon-transit/assets';
-import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import type { City } from '@neon-transit/core';
+import { TEST_MAPS } from '@neon-transit/sim';
 import { cityFits, lotFloor } from './floors.ts';
 import { lotRing } from './fit.ts';
 import { fitGarden } from './gardens.ts';
 import { LAWN_MASK_SIZE, lawnMask } from './lawn-mask.ts';
 
+// A test map with houses, homes blocks with and without shops, and a tenement, in a second.
 let city: City;
 beforeAll(() => {
-  city = testCity(1);
+  city = TEST_MAPS.nightAvenue();
 });
 
 describe('gardens', () => {

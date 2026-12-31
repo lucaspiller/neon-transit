@@ -44,3 +44,6 @@ export { createSkyline } from './skyline.ts';
 export type { Skyline } from './skyline.ts';
 export { Centreline, trainAt } from './elevated-path.ts';
 export type { Timetable, TrainState } from './elevated-path.ts';
+export { Crowd } from './crowd.ts';
+export type { PersonType } from './person-tags.ts';
+export { PERSON_TYPES } from './person-tags.ts';

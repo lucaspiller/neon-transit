@@ -24,10 +24,14 @@ const WARM = 0xffc27a;
 const STEEL: Paint = { color: scale(srgb(0x2a2e36), 0.9) };
 const FABRIC = [0xe8dcc0, 0x7a1e22, 0x1f4a3a, 0x23304a, 0xd8d2c4, 0x8a5a2a];
 const CORTEN: Paint = { color: scale(srgb(0x5a3020), 0.7) };
-const PLANTER_STONE: Paint = { color: scale(srgb(0x4a4c52), 0.45) };
-const SOIL: Paint = { color: scale(srgb(0x2a2016), 0.6) };
+const PLANTER_STONE: Paint = { color: scale(srgb(0x4a4c52), 0.28) };
+const SOIL: Paint = { color: scale(srgb(0x1a1a18), 0.5) };
 const LEAVES = [0x1d3519, 0x22401c, 0x29461f, 0x1f3a24, 0x2e4a1a, 0x30401c];
-const FLOWERS = [0xd04060, 0xe8c040, 0xe8e0e0, 0xa04090, 0xe07030];
+/** Muted blooms: under the lamps, saturated ones read as bright dots. */
+const FLOWERS = [0x80404c, 0x8a7a48, 0x8a8684, 0x6a4a68, 0x80523a];
+/** Foliage is near-black green: in the 'stone' material, lamp light turns it pale. */
+const LEAF_DARK: readonly [number, number] = [0.16, 0.24];
+const FLOWER_DARK: readonly [number, number] = [0.3, 0.45];
 const CHAIR: Paint = { color: scale(srgb(0x1c1e22), 1.1) };
 const RATTAN: Paint = { color: scale(srgb(0x6a4a30), 0.8) };
 const TABLE: Paint = { color: scale(srgb(0xb0aca0), 0.7) };
@@ -72,7 +76,7 @@ function bush(
     [r * 0.7, h * 0.85],
     [0, h],
   ];
-  m.parts.add('roof', shapes.lathe(profile, paint, n), place(x, y, z));
+  m.parts.add('stone', shapes.lathe(profile, paint, n), place(x, y, z));
 }
 
 /** A plant in a bed: a bush, or a clump of flowers (bushes are taller). */
@@ -95,12 +99,8 @@ function plants(random: Random, w: number, d: number, lush: number): Plant[] {
     const y = random.range(-d / 2 + r * 0.7, d / 2 - r * 0.7);
     const flowers = random.chance(0.3);
     const colors = flowers ? FLOWERS : LEAVES;
-    const paint = {
-      color: scale(
-        srgb(random.pick(colors)),
-        flowers ? random.range(0.6, 0.9) : random.range(1.1, 1.7),
-      ),
-    };
+    const dark = flowers ? FLOWER_DARK : LEAF_DARK;
+    const paint = { color: scale(srgb(random.pick(colors)), random.range(...dark)) };
     const h = flowers ? random.range(0.2, 0.35) : random.range(0.4, 0.9);
     list.push({ x, y, r: flowers ? r * 0.5 : r, h, flowers, paint });
   }
@@ -244,10 +244,10 @@ function planter(random: Random, length: number, level: number): Model {
   m.parts.add('stone', shapes.box(w, d, h, wall), place(0, 0, 0));
   if (level === 2 && first !== undefined) {
     // One green block for the planting.
-    m.parts.add('roof', shapes.box(w - 0.2, d - 0.2, 0.35, first.paint), place(0, 0, h));
+    m.parts.add('stone', shapes.box(w - 0.2, d - 0.2, 0.35, first.paint), place(0, 0, h));
   }
   if (level <= 1) {
-    m.parts.add('roof', shapes.box(w - 0.12, d - 0.12, 0.02, SOIL), place(0, 0, h - 0.04));
+    m.parts.add('stone', shapes.box(w - 0.12, d - 0.12, 0.02, SOIL), place(0, 0, h - 0.04));
     for (const p of list) {
       if (!p.flowers) {
         bush(m, p.x, p.y, h - 0.09, p.r, p.h, p.paint, level === 0 ? 6 : 4);
@@ -257,7 +257,7 @@ function planter(random: Random, length: number, level: number): Model {
           [p.r, p.h * 0.3],
           [0, p.h],
         ];
-        m.parts.add('roof', shapes.lathe(profile, p.paint, 6), place(p.x, p.y, h - 0.04));
+        m.parts.add('stone', shapes.lathe(profile, p.paint, 6), place(p.x, p.y, h - 0.04));
       }
     }
   }
@@ -270,7 +270,7 @@ function tub(random: Random, level: number): Model {
   const r = random.range(0.4, 0.55);
   const wall = random.chance(0.5) ? CORTEN : PLANTER_STONE;
   const shrub = random.chance(0.5);
-  const paint = { color: scale(srgb(random.pick(LEAVES)), random.range(1.1, 1.7)) };
+  const paint = { color: scale(srgb(random.pick(LEAVES)), random.range(...LEAF_DARK)) };
   const height = random.range(0.8, 1.2);
   if (level > 1) {
     return m;
@@ -278,7 +278,7 @@ function tub(random: Random, level: number): Model {
   const n = level === 0 ? 10 : 6;
   m.parts.add('stone', shapes.cylinder(r, 0.55, wall, n));
   if (level === 0) {
-    m.parts.add('roof', shapes.cylinder(r - 0.05, 0.02, SOIL, 8), place(0, 0, 0.55));
+    m.parts.add('stone', shapes.cylinder(r - 0.05, 0.02, SOIL, 8), place(0, 0, 0.55));
   }
   if (shrub) {
     bush(m, 0, 0, 0.5, r + 0.1, height, paint, level === 0 ? 6 : 4);

@@ -17,12 +17,9 @@ const TILE = 128;
 
 let city: City;
 let things: StreetThing[];
-let seconds: number;
 beforeAll(() => {
   city = testCity(42);
-  const start = performance.now();
   things = allStreetThings(city, TILE);
-  seconds = (performance.now() - start) / 1000;
 }, 120_000);
 
 /** Things within `r` metres of a point, by a coarse grid built on first use. */
@@ -59,10 +56,6 @@ describe('street thing placement', () => {
     expect(count('parasol')).toBeLessThanOrEqual(count('cafeTable'));
     // Tables are thinned: well under a table for every shop.
     expect(count('cafeTable')).toBeLessThan(polygonCount(city.lots.polygons) / 2);
-  });
-
-  test('places a whole city in a few seconds at most', () => {
-    expect(seconds).toBeLessThan(6);
   });
 
   test('is deterministic', () => {

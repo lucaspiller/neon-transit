@@ -1,4 +1,5 @@
-import { carReflectionLevel, createMaterials } from '@neon-transit/assets';
+import { MATERIALS, carReflectionLevel, createMaterials } from '@neon-transit/assets';
+import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import {
   NIGHT_AVENUE_APPROACHES,
   NIGHT_AVENUE_PLAZAS,
@@ -96,6 +97,8 @@ export class CityView {
         cleared: HiddenLots;
         marks: PersonMarks;
         top: number;
+        /** The two material sets it was built with, disposed when it is replaced. */
+        sets: readonly Record<MaterialName, AssetMaterial>[];
       }
     | undefined;
   /** The elevated line staged over nightAvenue (?map=nightAvenue; ?elevated=0 leaves it out). */
@@ -225,13 +228,21 @@ export class CityView {
     return this.current?.agents;
   }
 
-  /** Builds the city's scene, replacing any earlier one. */
+  /**
+   * Builds the city's scene, replacing any earlier one and disposing it. The camera and controls
+   * are left as they are, so a city edited in place (a depot's road) shows from where it was.
+   */
   async setCity(city: City): Promise<CityScene> {
     this.current?.agents.dispose();
     this.current?.overlay.dispose();
     this.current?.transit.dispose();
     this.current?.marks.dispose();
     this.current?.built.dispose();
+    for (const set of this.current?.sets ?? []) {
+      for (const name of MATERIALS) {
+        set[name].material.dispose();
+      }
+    }
     this.elevated?.dispose();
     this.elevated = undefined;
     this.skyline?.dispose();
@@ -283,7 +294,17 @@ export class CityView {
     }
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
-    this.current = { city, built, agents, overlay, transit, cleared, marks, top: groundTop(city) };
+    this.current = {
+      city,
+      built,
+      agents,
+      overlay,
+      transit,
+      cleared,
+      marks,
+      top: groundTop(city),
+      sets: [materials, moving],
+    };
     this.numbers.setCity(city);
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
@@ -343,7 +364,7 @@ export class CityView {
           : [{ edge: stop.edge, side: stop.side, ...stop.buildOut }],
       ),
     );
-    const cleared = (state.transit.depots ?? []).map((d) => d.lot);
+    const cleared = (state.transit.depots ?? []).flatMap((d) => d.lots);
     this.current?.cleared.set(cleared);
     this.current?.built.setClearedLots(cleared);
   }

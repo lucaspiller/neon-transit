@@ -1,7 +1,7 @@
 import type { City, LAND_USES } from '@neon-transit/core';
 import type { Point } from '@neon-transit/roadlab/math.ts';
 import { MAX_BUILD_SLOPE, createFields } from './fields.ts';
-import { BlockKind, cityRoads, isWater, polygonCount } from '@neon-transit/core';
+import { BlockKind, StreetFlag, cityRoads, isWater, polygonCount } from '@neon-transit/core';
 import type { Report } from './validate.ts';
 import {
   FRONT_SLACK,
@@ -71,6 +71,43 @@ export function checkLotsTouchStreets(city: City, report: Report): void {
       atNode.set(s.id, [...(atNode.get(s.id) ?? []), s]);
     }
   });
+  // A depot's road runs into its lots: the road and its junction are the lots' own, however many
+  // of them it takes. The road may run along the line between two of them, so points to
+  // either side of its length (inside its pavement) count too (the street end of it, within the kerb, is nobody's).
+  const depotEnds = new Map<string, number[]>();
+  for (let e = 0; e < edges.from.length; e++) {
+    if (((edges.flags[e] ?? 0) & StreetFlag.depot) !== 0) {
+      const a = edges.from[e] ?? 0;
+      const b = edges.to[e] ?? 0;
+      const ex = city.nodes.x[b] ?? 0;
+      const ey = city.nodes.y[b] ?? 0;
+      const length = Math.hypot(ex - (city.nodes.x[a] ?? 0), ey - (city.nodes.y[a] ?? 0)) || 1;
+      const dx = (ex - (city.nodes.x[a] ?? 0)) / length;
+      const dy = (ey - (city.nodes.y[a] ?? 0)) / length;
+      const end: number[] = [];
+      for (let back = 0; back < length - 3; back += 2) {
+        for (const aside of [-6, 0, 6]) {
+          end.push(ex - dx * back - dy * aside, ey - dy * back + dx * aside);
+        }
+      }
+      for (const key of [
+        `road ${String(e)}`,
+        `node ${String(edges.from[e])}`,
+        `node ${String(edges.to[e])}`,
+      ]) {
+        depotEnds.set(key, [...(depotEnds.get(key) ?? []), ...end]);
+      }
+    }
+  }
+  const ownRoad = (ring: readonly number[], s: RoadSurface): boolean => {
+    const ends = depotEnds.get(`${s.kind} ${String(s.id)}`) ?? [];
+    for (let i = 0; i < ends.length; i += 2) {
+      if (pointInRing(ring, ends[i] ?? 0, ends[i + 1] ?? 0)) {
+        return true;
+      }
+    }
+    return false;
+  };
   for (let lot = 0; lot < polygonCount(lots.polygons); lot++) {
     const ring = ringOf(lots.polygons, lot);
     const [cx, cy] = ringCentre(ring);
@@ -100,7 +137,7 @@ export function checkLotsTouchStreets(city: City, report: Report): void {
       if (x0 > maxX || x1 < minX || y0 > maxY || y1 < minY) {
         return;
       }
-      const depth = penetration(ring, s.ring);
+      const depth = ownRoad(ring, s) ? 0 : penetration(ring, s.ring);
       if (depth > KERB_SLACK && depth > (worst?.depth ?? 0)) {
         worst = { depth, surface: s };
       }

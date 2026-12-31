@@ -33,9 +33,6 @@ export function seconds(s: number): number {
   return Math.max(1, Math.round(s * TICKS_PER_SECOND));
 }
 
-/** Metres a car can be off its lane's line from tail to head in carsNear: across a wide road, or through a big junction. */
-export const CARS_NEAR_SLACK = 60;
-
 export function segmentDistance(
   px: number,
   py: number,

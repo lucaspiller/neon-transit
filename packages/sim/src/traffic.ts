@@ -233,10 +233,8 @@ export class Traffic {
 
   /** Per lane key this tick: where cars waiting at the kerb beside it are let out from, their back less a gap (keepAt). */
   readonly kept = new Map<number, number[]>();
-  /** The same, of buses and trams crossing to or from their yard, which drivers brake hard for. */
+  /** The same, of cars still parking, which drivers brake hard for. */
   readonly keptHard = new Map<number, number[]>();
-  /** Per directed edge: stretches of its own tram track kept clear, start and end pairs (see keepTrack). */
-  readonly keptTrack = new Map<number, number[]>();
   /** Per lane key: where its entries start (CSR), front first. */
   readonly laneStart: Int32Array;
   laneFill: Int32Array;
@@ -294,7 +292,6 @@ export class Traffic {
     this.count = 0;
     this.kept.clear();
     this.keptHard.clear();
-    this.keptTrack.clear();
   }
 
   /** What routeMasks found for the lanes to be in on next. */
@@ -527,18 +524,6 @@ export class Traffic {
           limitSpeed = vl;
         }
       }
-      // A stretch kept clear for a yard ahead on this street: stops short of it as of a tram standing there.
-      const kept = this.keptTrack.get(d) ?? [];
-      for (let k = 0; k + 1 < kept.length; k += 2) {
-        const start = kept[k] ?? 0;
-        if (start >= along + front) {
-          acc = Math.min(acc, idm(v, v0, start - along - front, v, style));
-          if (start - front < limit) {
-            limit = start - front;
-            limitSpeed = 0;
-          }
-        }
-      }
     }
 
     // Moving over: when it must before the end of the street, or when it pays.
@@ -688,7 +673,7 @@ export class Traffic {
       }
     }
     if (this.keptHard.size > 0 && rank >= 0) {
-      // A bus or tram crossing to or from its yard: brakes hard for it, if it can at all.
+      // A car still parking: brakes hard for it, if it can at all.
       const key = lanes.key(d, rank);
       const kept = this.books.keptAhead(key, along + front, true);
       const room = kept - front - along;
@@ -893,10 +878,6 @@ export class Traffic {
 
   keepAt(d: number, rank: number, along: number, body: Body, firm = false): void {
     this.books.keepAt(d, rank, along, body, firm);
-  }
-
-  keepTrack(d: number, along: number, body: Body): void {
-    this.books.keepTrack(d, along, body);
   }
 
   add(): number {

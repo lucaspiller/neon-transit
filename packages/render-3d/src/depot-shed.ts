@@ -1,28 +1,20 @@
 /**
- * A depot's bus garage: a long low shed on the depot's lot, its length
- * along the drive from the lot centre to the gate, a saw-tooth roof, and an
- * open bay door on the gate side that the buses drive through. Pure: it
- * only works out triangles, so it's tested without a GPU.
+ * A depot's garage: a long low shed on the depot's lots, its bay door as wide
+ * as the access road's carriageway and the road running on through it a little
+ * way, the building running back into the lots, under a saw-tooth roof.
+ * Its size comes from the sim (DepotView.shed). Pure: it only works out
+ * triangles, so it's tested without a GPU.
  *
- * Buses park at the lot centre (the sim's DepotView x, y, z), so the shed
- * is centred there and the drive leaves through the middle of its front.
+ * The sim keeps vehicles in the shed out of sight (a bus's whole body goes
+ * in through the door, a tram car by car).
  */
 
-/** Room kept between the shed and the lot edge, metres; more at the front for the sign. */
-export const SHED_MARGIN = 1.5;
-export const SHED_FRONT_MARGIN = 3;
-/** The shed's size limits, half-extents in metres. A bus is 12 m long. */
-export const SHED_MIN_HALF_LENGTH = 7.5;
-export const SHED_MAX_HALF_LENGTH = 26;
-export const SHED_MIN_HALF_WIDTH = 4.5;
-export const SHED_MAX_HALF_WIDTH = 18;
 /** Eaves height and the saw-tooth's rise, metres. */
 export const SHED_HEIGHT = 7.5;
 export const TOOTH_RISE = 1.6;
 const TOOTH_LENGTH = 7;
-/** The bay door, metres. */
-export const DOOR_WIDTH = 5.2;
-export const DOOR_HEIGHT = 5.2;
+/** The bay door's height, metres. */
+export const DOOR_HEIGHT = 6;
 /** The band of windows along each side, metres above the floor. */
 const WINDOWS_LOW = 5;
 const WINDOWS_HIGH = 5.9;
@@ -31,10 +23,14 @@ const PROUD = 0.06;
 
 export type Rgb = readonly [number, number, number];
 
-/** A shed in its own frame: x along the drive (front at +halfLength), y across, z up from the floor. */
+/** A shed in its own frame: x along the road (front at +halfLength), y across, z up from the floor. */
 export interface ShedFit {
   readonly halfLength: number;
   readonly halfWidth: number;
+  /** Half the door's width: the access road's, kerb to kerb. */
+  readonly doorHalfWidth: number;
+  /** Metres the road runs on inside the door, left bare of the shed's floor so it shows. */
+  readonly roadInside: number;
 }
 
 /** Plain triangles with a colour per vertex, xyz and rgb triples. */
@@ -53,16 +49,14 @@ export interface ShedMesh {
   /** Where the door is, city space: buses near this are in the doorway. */
   readonly doorX: number;
   readonly doorY: number;
-  /** Where the front wall stands from the lot centre, metres along the drive. */
-  readonly front: number;
 }
 
 export interface ShedPlace {
-  /** The lot centre, city space, and the floor's height. */
+  /** The shed's centre, city space, and the floor's height (the road's end there). */
   readonly x: number;
   readonly y: number;
   readonly z: number;
-  /** Unit direction from the lot centre to the gate. */
+  /** Unit direction from the shed's back to its door: along the access road, out to the street. */
   readonly ux: number;
   readonly uy: number;
   /** The lowest ground under the shed, where the walls start so they never float. */
@@ -79,54 +73,6 @@ const WINDOWS: Rgb = [1.0, 0.62, 0.22];
 const FRAME: Rgb = [1.1, 1.1, 1.2];
 const BAY: Rgb = [0.55, 0.42, 0.25];
 
-/**
- * The biggest shed centred on the lot centre, along `u`, that keeps
- * SHED_MARGIN inside the lot (SHED_FRONT_MARGIN at the front), within the
- * size limits. `ring` is the lot's outline, city space. Never smaller than
- * the minimum, so an awkward lot gets a shed that pokes out a little rather
- * than one a bus doesn't fit in.
- */
-export function fitShed(
-  ring: readonly (readonly [number, number])[],
-  cx: number,
-  cy: number,
-  ux: number,
-  uy: number,
-): ShedFit {
-  const vx = -uy;
-  const vy = ux;
-  const ahead = rayToRing(ring, cx, cy, ux, uy) - SHED_FRONT_MARGIN;
-  const behind = rayToRing(ring, cx, cy, -ux, -uy) - SHED_MARGIN;
-  const left = rayToRing(ring, cx, cy, vx, vy) - SHED_MARGIN;
-  const right = rayToRing(ring, cx, cy, -vx, -vy) - SHED_MARGIN;
-  let halfLength = clamp(Math.min(ahead, behind), SHED_MIN_HALF_LENGTH, SHED_MAX_HALF_LENGTH);
-  let halfWidth = clamp(Math.min(left, right), SHED_MIN_HALF_WIDTH, SHED_MAX_HALF_WIDTH);
-  // The rays only see the axes; shrink until the corners are in too.
-  for (let i = 0; i < 24; i++) {
-    const inside = [
-      [1, 1],
-      [1, -1],
-      [-1, 1],
-      [-1, -1],
-    ].every(([a = 0, b = 0]) => {
-      const px = cx + ux * halfLength * a + vx * halfWidth * b;
-      const py = cy + uy * halfLength * a + vy * halfWidth * b;
-      return insideRing(ring, px, py) && edgeDistance(ring, px, py) >= SHED_MARGIN * 0.5;
-    });
-    if (inside) {
-      break;
-    }
-    const shorter = Math.max(halfLength * 0.93, SHED_MIN_HALF_LENGTH);
-    const narrower = Math.max(halfWidth * 0.93, SHED_MIN_HALF_WIDTH);
-    if (shorter === halfLength && narrower === halfWidth) {
-      break;
-    }
-    halfLength = shorter;
-    halfWidth = narrower;
-  }
-  return { halfLength, halfWidth };
-}
-
 /** The shed's triangles in city space. */
 export function buildShed(fit: ShedFit, place: ShedPlace): ShedMesh {
   const body: Triangles = { positions: [], colors: [] };
@@ -136,7 +82,8 @@ export function buildShed(fit: ShedFit, place: ShedPlace): ShedMesh {
   const H = SHED_HEIGHT;
   const floor = 0;
   const base = Math.min(place.base - place.z, 0) - 0.5;
-  const dw = Math.min(DOOR_WIDTH, W * 2 - 2) / 2;
+  const dw = Math.min(fit.doorHalfWidth, W - 1);
+  const bare = Math.min(Math.max(fit.roadInside, 0), 2 * L);
   const dh = Math.min(DOOR_HEIGHT, H - 1.2);
   const vx = -place.uy;
   const vy = place.ux;
@@ -209,13 +156,22 @@ export function buildShed(fit: ShedFit, place: ShedPlace): ShedMesh {
       [L, dw, floor],
     ]);
   }
-  // Inside: a floor, and the bay's reveal so the doorway has depth.
-  quad(body, INSIDE_FLOOR, [
-    [-L, -W, floor + 0.05],
-    [L, -W, floor + 0.05],
-    [L, W, floor + 0.05],
-    [-L, W, floor + 0.05],
-  ]);
+  // Inside: a floor, but not over the road where it runs on in through the door.
+  const inside = floor + 0.05;
+  for (const [a0, a1, c0, c1] of [
+    [-L, L - bare, -W, W],
+    [L - bare, L, -W, -dw],
+    [L - bare, L, dw, W],
+  ] as const) {
+    if (a1 > a0 && c1 > c0) {
+      quad(body, INSIDE_FLOOR, [
+        [a0, c0, inside],
+        [a1, c0, inside],
+        [a1, c1, inside],
+        [a0, c1, inside],
+      ]);
+    }
+  }
 
   // Saw-tooth roof: each tooth slopes up towards the back and drops
   // through a glazed face, the ridges running across the shed.
@@ -293,7 +249,7 @@ export function buildShed(fit: ShedFit, place: ShedPlace): ShedMesh {
   strip(door, BAY, at, [L - 3, -dw, H - 0.3], [L - 3, dw, H - 0.3], 0.6);
   strip(door, BAY, at, [L - 9, -dw, H - 0.3], [L - 9, dw, H - 0.3], 0.6);
   const [doorX, doorY] = at(L, 0, 0);
-  return { body, glow, door, doorX, doorY, front: L };
+  return { body, glow, door, doorX, doorY };
 }
 
 /**
@@ -344,60 +300,4 @@ function strip(
     out.positions.push(...v);
     out.colors.push(...colour);
   }
-}
-
-/** Distance from (x, y) along unit (dx, dy) to the ring's edge; 0 when it misses. */
-function rayToRing(
-  ring: readonly (readonly [number, number])[],
-  x: number,
-  y: number,
-  dx: number,
-  dy: number,
-): number {
-  let best = Infinity;
-  for (let i = 0; i < ring.length; i++) {
-    const [ax, ay] = ring[i] ?? [0, 0];
-    const [bx, by] = ring[(i + 1) % ring.length] ?? [0, 0];
-    const ex = bx - ax;
-    const ey = by - ay;
-    const den = dx * ey - dy * ex;
-    if (Math.abs(den) < 1e-9) {
-      continue;
-    }
-    const t = ((ax - x) * ey - (ay - y) * ex) / den;
-    const s = ((ax - x) * dy - (ay - y) * dx) / den;
-    if (t > 0 && s >= 0 && s <= 1) {
-      best = Math.min(best, t);
-    }
-  }
-  return Number.isFinite(best) ? best : 0;
-}
-
-function insideRing(ring: readonly (readonly [number, number])[], x: number, y: number): boolean {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i] ?? [0, 0];
-    const [xj, yj] = ring[j] ?? [0, 0];
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
-function edgeDistance(ring: readonly (readonly [number, number])[], x: number, y: number): number {
-  let best = Infinity;
-  for (let i = 0; i < ring.length; i++) {
-    const [ax, ay] = ring[i] ?? [0, 0];
-    const [bx, by] = ring[(i + 1) % ring.length] ?? [0, 0];
-    const ex = bx - ax;
-    const ey = by - ay;
-    const t = clamp(((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey || 1), 0, 1);
-    best = Math.min(best, Math.hypot(ax + ex * t - x, ay + ey * t - y));
-  }
-  return best;
-}
-
-function clamp(value: number, low: number, high: number): number {
-  return Math.min(Math.max(value, low), high);
 }

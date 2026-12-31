@@ -1,7 +1,6 @@
 import { srgb } from '@neon-transit/assets';
-import { polygonRange } from '@neon-transit/core';
+import { STREET_WIDTH, StreetKind, lotsOutline } from '@neon-transit/core';
 import { Mesh, Sprite } from 'three/webgpu';
-import { DOOR_WIDTH } from './depot-shed.ts';
 import { halfWidth } from './streets.ts';
 import {
   DEPOT_COLOUR,
@@ -41,19 +40,15 @@ export class DepotPieces {
     this.w.doors = [];
   }
 
-  /** A glowing band round the lot, `half` either side of its edge, just over the ground. */
-  lotBand(out: RibbonWriter, lot: number, half: number, colour: readonly number[]): void {
-    const { polygons } = this.w.city.lots;
-    const [begin, end] = polygonRange(polygons, lot);
-    const ring: [number, number][] = [];
-    for (let k = begin; k <= end; k++) {
-      const i = k < end ? k : begin;
-      ring.push([polygons.x[i] ?? 0, polygons.y[i] ?? 0]);
-    }
+  /** A glowing band round the lots, `half` either side of their outline, just over the ground. */
+  lotBand(
+    out: RibbonWriter,
+    lots: readonly number[],
+    half: number,
+    colour: readonly number[],
+  ): void {
     // Cut each side every few metres so the band follows the ground.
-    for (let k = 0; k + 1 < ring.length; k++) {
-      const [ax, ay] = ring[k] ?? [0, 0];
-      const [bx, by] = ring[k + 1] ?? [0, 0];
+    for (const [ax, ay, bx, by] of lotsOutline(this.w.city, lots)) {
       const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / ROUTE_STEP));
       const points: [number, number][] = [];
       for (let s = 0; s <= steps; s++) {
@@ -70,9 +65,9 @@ export class DepotPieces {
   }
 
   /**
-   * Each depot: its lot ringed in light, a bus garage on it with its bay
-   * door facing the gate, a drive from the door to the street, and a sign
-   * on a pylon beside the drive, the picked one pink.
+   * Each depot: its lots ringed in light, a garage on them with its bay
+   * door on its access road, the road running on in through it, and a sign on a pylon beside
+   * the road, the picked one pink.
    */
   buildDepots(frame: TransitFrame): void {
     this.clearDepots();
@@ -84,29 +79,18 @@ export class DepotPieces {
     for (const depot of list) {
       const marked = depot.id === this.w.selection.depot;
       const colour = srgb(marked ? STOP_MARKED : DEPOT_COLOUR);
-      this.lotBand(out, depot.lot, 0.6, colour);
-      const len = Math.hypot(depot.gateX - depot.x, depot.gateY - depot.y) || 1;
-      const ux = (depot.gateX - depot.x) / len;
-      const uy = (depot.gateY - depot.y) / len;
-      const shed = this.w.buildShed(depot, ux, uy);
-      // The drive runs from the door to the kerb; the pylon stands beside
-      // it, just off the street, where buses don't drive through it.
-      const back = halfWidth(this.w.city, depot.edge) + 1;
-      const kx = depot.gateX - ux * back;
-      const ky = depot.gateY - uy * back;
-      const aside = DOOR_WIDTH / 2 + 3;
-      const px = kx - ux * 1.5 - uy * aside;
-      const py = ky - uy * 1.5 + ux * aside;
-      out.strip(
-        [
-          [depot.x + ux * shed, depot.y + uy * shed],
-          [kx, ky],
-        ],
-        1.2,
-        0,
-        (x, y) => ground(this.w.city, x, y) + 0.5,
-        colour.map((c) => c * 0.5) as [number, number, number],
-      );
+      this.lotBand(out, depot.lots, 0.6, colour);
+      // The access road is a street of its own, running from the gate in through the shed's door.
+      const len = Math.hypot(depot.endX - depot.gateX, depot.endY - depot.gateY) || 1;
+      const rx = (depot.endX - depot.gateX) / len;
+      const ry = (depot.endY - depot.gateY) / len;
+      // The shed's front faces back along the road to the street.
+      this.w.buildShed(depot);
+      // The pylon stands beside the road just in from the street, where buses don't drive through it.
+      const aside = halfWidth(this.w.city, depot.road) + 2;
+      const along = Math.min(len, halfWidth(this.w.city, depot.road) + 4);
+      const px = depot.gateX + rx * along - ry * aside;
+      const py = depot.gateY + ry * along + rx * aside;
       const z = ground(this.w.city, px, py);
       const pole = new Mesh(this.w.poleGeometry, this.w.poleMaterial);
       pole.position.set(px, py, z + PYLON_HEIGHT / 2);
@@ -120,12 +104,13 @@ export class DepotPieces {
     this.w.root.add(this.w.depots);
   }
 
-  /** Rings the lot the Depot tool would take; undefined hides it. */
+  /** Rings the lots the Depot tool would take; undefined hides it. */
   setDepotGhost(ghost: DepotGhost | undefined): void {
-    if (ghost?.lot === this.w.ghostLot) {
+    const key = ghost === undefined ? undefined : JSON.stringify(ghost);
+    if (key === this.w.ghostKey) {
       return;
     }
-    this.w.ghostLot = ghost?.lot;
+    this.w.ghostKey = key;
     if (this.w.depotGhost !== undefined) {
       this.w.root.remove(this.w.depotGhost);
       this.w.depotGhost.geometry.dispose();
@@ -135,7 +120,21 @@ export class DepotPieces {
       return;
     }
     const out = new RibbonWriter();
-    this.lotBand(out, ghost.lot, 0.9, srgb(DEPOT_GHOST));
+    const colour = srgb(DEPOT_GHOST);
+    this.lotBand(out, ghost.lots, 0.9, colour);
+    if (ghost.junction !== undefined && ghost.end !== undefined) {
+      // The planned access road, as wide as the street it will be.
+      out.strip(
+        [
+          [ghost.junction.x, ghost.junction.y],
+          [ghost.end.x, ghost.end.y],
+        ],
+        STREET_WIDTH[StreetKind.street] / 2,
+        0,
+        (x, y) => ground(this.w.city, x, y) + 0.5,
+        colour,
+      );
+    }
     this.w.depotGhost = out.mesh(this.w.draftMaterial);
     this.w.depotGhost.name = 'depot-ghost';
     this.w.depotGhost.renderOrder = 10;

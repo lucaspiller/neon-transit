@@ -22,8 +22,8 @@ import { insertAt } from './panels.ts';
  *   order and come back round to the first, so stops for the way back go on
  *   the other kerb. Backspace takes the last stop off, Escape drops it.
  * - close: click a street to close it to cars, shift-click to open it.
- * - depot: click to turn the eligible lot nearest the click into a depot
- *   (the sim picks it, see depotSite); click a depot to look at it,
+ * - depot: click to turn the eligible lot nearest the click, and the lots beside it, into a depot
+ *   (the sim picks them, see depotLots); click a depot to look at it,
  *   shift-click one to close it. Armed by pickDepot, a click on a depot
  *   makes it a line's home instead.
  * - track: lays tram track as Road Lab's Tram tool does. Lay: a click lays
@@ -116,8 +116,8 @@ export interface BusSpot {
 const PENDING_MATCH = 30;
 /** Outputs a placed stop may take to show before the draft gives up on it. */
 const PENDING_OUTPUTS = 3;
-/** A click this near a depot's lot centre, metres, is on it (lots are tens of metres across). */
-const DEPOT_RADIUS = 25;
+/** A click this near a depot's shed, metres, is on it (its lots reach a little further out). */
+const DEPOT_RADIUS = 12;
 /** A click this near a bus, metres, is on it (a bus is 12 m long). */
 const BUS_RADIUS = 9;
 /** A click this near a person or their car, metres; tighter than a stop, so a stop's own spot still picks it. */
@@ -170,6 +170,11 @@ export class Tools {
     if (tool !== 'select') {
       this.selection = {};
     }
+  }
+
+  /** The city was edited, so street ids and places along them mean something else: drops what holds them. */
+  cityChanged(): void {
+    this.trackStart = undefined;
   }
 
   setTrackMode(mode: TrackMode): void {
@@ -477,17 +482,23 @@ export class Tools {
     return this.view.depots.find((d) => d.id === this.selection.depot);
   }
 
-  /** Lots already depots, for depotSite's hover preview. */
+  /** Lots already depots, for depotSpot's hover preview. */
   depotLots(): Set<number> {
-    return new Set(this.view.depots.map((d) => d.lot));
+    return new Set(this.view.depots.flatMap((d) => d.lots));
   }
 
-  /** The depot a click at `p` is on, by its lot centre. */
+  /** The depot a click at `p` is on: nearest, within the radius of its shed (the whole rectangle counts, not only its middle). */
   depotNear(p: { x: number; y: number }, radius: number): DepotView | undefined {
     let best: DepotView | undefined;
     let bestD = Math.max(radius, DEPOT_RADIUS);
     for (const d of this.view.depots) {
-      const dist = Math.hypot(d.x - p.x, d.y - p.y);
+      const { shed } = d;
+      const along = (p.x - shed.x) * shed.dx + (p.y - shed.y) * shed.dy;
+      const across = (p.x - shed.x) * -shed.dy + (p.y - shed.y) * shed.dx;
+      const dist = Math.hypot(
+        Math.max(Math.abs(along) - shed.depth / 2, 0),
+        Math.max(Math.abs(across) - shed.width / 2, 0),
+      );
       if (dist <= bestD) {
         best = d;
         bestD = dist;

@@ -307,6 +307,7 @@ export class Fleets {
       const h = frame.busHeading[i] ?? 0;
       const line = frame.busLine[i] ?? -1;
       const hazard = frame.busDwelling?.[i] === 1;
+      const inShed = frame.tramInShed?.[i] ?? 0;
       const cars = tram(i)
         ? frame.tramCars?.slice(4 * TRAM_CARS * i, 4 * TRAM_CARS * (i + 1))
         : undefined;
@@ -342,7 +343,15 @@ export class Fleets {
         g.fp = lerp(g.fp, g.tp, alpha);
         // A bus standing at a stop keeps facing the way it was.
         const moved = Math.hypot(x - g.tx, y - g.ty) > 0.05;
-        Object.assign(g, { tx: x, ty: y, tz: z, th: moved ? h : g.th, seen: stamp, hazard });
+        Object.assign(g, {
+          tx: x,
+          ty: y,
+          tz: z,
+          th: moved ? h : g.th,
+          seen: stamp,
+          hazard,
+          inShed,
+        });
         const pitch = measuredPitch(x - g.gx, y - g.gy, z - g.gz, g.th);
         if (pitch !== undefined) {
           g.tp = Number.isNaN(pitch) ? g.tp : pitch;
@@ -366,6 +375,7 @@ export class Fleets {
           line,
           seen: stamp,
           hazard,
+          inShed,
           ...(cars !== undefined && { cf: cars, ct: cars }),
           open: hazard ? 1 : 0,
         });

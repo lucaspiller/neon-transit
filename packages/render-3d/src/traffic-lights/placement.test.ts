@@ -108,7 +108,8 @@ describe('traffic light placement', () => {
     sim.step();
     const { track, signals } = sim.transit;
     expect(track.links.length).toBeGreaterThan(0);
-    const tram = placeTrafficLights(city, track);
+    // Placing the depots split streets: the city the sim has now.
+    const tram = placeTrafficLights(sim.city, track);
     const sorted = (nodes: number[]): number[] => nodes.sort((a, b) => a - b);
     expect(sorted(tram.plans.map((p) => p.node))).toEqual(sorted(signals.plans.map((p) => p.node)));
     expect(tram.plans.length).toBeGreaterThan(lights.plans.length);

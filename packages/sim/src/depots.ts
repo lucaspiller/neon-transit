@@ -8,15 +8,22 @@ import {
 } from '@neon-transit/core';
 import { MinHeap } from './heap.ts';
 import type { RoadNetwork } from './network.ts';
+import type { VehicleMode } from './commands.ts';
 import type { LineState } from './transit.ts';
 import {
+  BUS_BODY,
   DEPOT_ACCESS_COST,
   DEPOT_BASE_COST,
+  DEPOT_BUS_LANE_WIDTH,
   DEPOT_MIN_AREA,
+  DEPOT_MIN_BUSES,
+  DEPOT_MIN_TRAMS,
   DEPOT_SNAP,
+  DEPOT_TRAM_TRACK_WIDTH,
   MAX_HEADWAY,
   MIN_HEADWAY,
   SERVICE_HOURS,
+  TRAM_BODY,
 } from './tuning.ts';
 
 /** What a depot click at a point would get: the lot, its price, or why not. */
@@ -26,8 +33,41 @@ export interface DepotSite {
   readonly x: number;
   readonly y: number;
   readonly cost: number;
-  /** The street it fronts: where its buses come and go. */
+  /** The street it fronts. */
   readonly edge: number;
+}
+
+/**
+ * A depot's shed: a rectangle from its door, at the end of the access road, back into its
+ * lots. Worked out once when the depot is placed, so the drawings and the capacity agree.
+ */
+export interface ShedRect {
+  /** The middle of the shed, metres. */
+  readonly x: number;
+  readonly y: number;
+  /** Unit vector from the door into the shed (square to the street). */
+  readonly dx: number;
+  readonly dy: number;
+  /** Metres across the shed, and from its door to its back wall. */
+  readonly width: number;
+  readonly depth: number;
+}
+
+/**
+ * Vehicles a shed holds: the lanes (or tracks) that fit across it, each as many deep as fit
+ * end to end. A bus lane is DEPOT_BUS_LANE_WIDTH wide and a bus BUS_BODY long; a tram track
+ * is DEPOT_TRAM_TRACK_WIDTH wide and a tram TRAM_BODY long.
+ */
+export function depotCapacity(mode: VehicleMode, width: number, depth: number): number {
+  const tram = mode === 'tram';
+  const lanes = Math.floor(width / (tram ? DEPOT_TRAM_TRACK_WIDTH : DEPOT_BUS_LANE_WIDTH));
+  const length = tram ? TRAM_BODY.back : BUS_BODY.front + BUS_BODY.back;
+  return lanes * Math.floor(depth / length);
+}
+
+/** Fewest vehicles a depot for `mode` must hold. */
+export function depotMinimum(mode: VehicleMode): number {
+  return mode === 'tram' ? DEPOT_MIN_TRAMS : DEPOT_MIN_BUSES;
 }
 
 /**
@@ -138,31 +178,26 @@ export function clampHeadway(seconds: number): number {
 }
 
 /**
- * Seconds of bus driving from a depot's gate to every street node
+ * Seconds of bus driving from a depot's door to every street node
  * (`toDepot` false) or from every node to it (true), over nodes at the
- * given time per directed edge, starting half way along its front edge.
- * Turn rules are left out: it's for choosing where a line meets its depot,
- * and the trips themselves are planned with them.
+ * given time per directed edge, along its access road `road` first. Turn
+ * rules are left out: it's for choosing where a line meets its depot, and
+ * the trips themselves are planned with them.
  */
 export function depotDistances(
   network: RoadNetwork,
-  edge: number,
+  road: number,
   time: (d: number) => number,
   toDepot: boolean,
 ): Float64Array {
   const dist = new Float64Array(network.nodeCount).fill(Infinity);
   const heap = new MinHeap(256);
-  for (const d of [2 * edge, 2 * edge + 1]) {
-    const t = time(d);
-    if (t === Infinity) {
-      continue;
-    }
-    // Out of the gate along d reaches its head; in along d comes from its tail.
-    const node = toDepot ? (network.tail[d] ?? 0) : (network.head[d] ?? 0);
-    if (t / 2 < (dist[node] ?? Infinity)) {
-      dist[node] = t / 2;
-      heap.push(t / 2, node);
-    }
+  // Out of the door along 2 * road + 1, or in along 2 * road: either way it meets the street at the road's `from` node.
+  const t = time(toDepot ? 2 * road : 2 * road + 1);
+  const junction = network.tail[2 * road] ?? 0;
+  if (t < Infinity) {
+    dist[junction] = t;
+    heap.push(t, junction);
   }
   while (heap.length > 0) {
     const k = heap.peekKey();

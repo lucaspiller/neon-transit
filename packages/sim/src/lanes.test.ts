@@ -88,12 +88,13 @@ describe('street lanes', () => {
 });
 
 describe('heights on a hill', () => {
-  test('a car through a junction is given the height of the road under it', () => {
+  test('a car through a junction keeps to the road under it, without steps', () => {
     const city = TEST_MAPS.stops();
     const lanes = streetLanes(city);
     const { network, layout } = cityRoads(city);
     const m = city.edges.from.length;
     let worst = 0;
+    let worstStep = 0;
     let spots = 0;
     for (let d = 0; d < 2 * m; d++) {
       for (let n = 0; n < 2 * m; n++) {
@@ -101,16 +102,25 @@ describe('heights on a hill', () => {
           continue;
         }
         const connector = lanes.turnConnector(d, n, 0);
-        for (let u = 0; u < connector.length; u += 0.5) {
-          const place = lanes.place(d, 0, n, 0, 0, u - connector.length, 0, connector);
-          const drawn = roadField(network, layout, place.edge).at(toRoadLab(place.x, place.y));
-          const given = surfaceAt(city, place.edge, place.t, place.x, place.y);
-          worst = Math.max(worst, Math.abs(given - drawn));
-          spots++;
+        // Placed by its middle, and by its axles 1.3 m either side, as a car is.
+        for (const axles of [0, 1.3]) {
+          let last = Number.NaN;
+          for (let u = -2; u < connector.length + 2; u += 0.25) {
+            const place = lanes.place(d, 0, n, 0, 0, u - connector.length, axles, connector);
+            const drawn = roadField(network, layout, place.edge).at(toRoadLab(place.x, place.y));
+            const off = surfaceAt(city, place.edge, place.t, place.x, place.y) - drawn;
+            worst = Math.max(worst, Math.abs(off));
+            if (!Number.isNaN(last)) {
+              worstStep = Math.max(worstStep, Math.abs(off - last));
+            }
+            last = off;
+            spots++;
+          }
         }
       }
     }
     expect(spots).toBeGreaterThan(100);
-    expect(worst).toBeLessThan(0.1);
+    expect(worst).toBeLessThan(0.01);
+    expect(worstStep).toBeLessThan(0.01);
   });
 });

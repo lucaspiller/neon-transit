@@ -1,5 +1,6 @@
 import { TICKS_PER_SECOND, stopDirected } from '@neon-transit/core';
 import type { VehicleMode } from './commands.ts';
+import type { ShedRect } from './depots.ts';
 import type { TrackState } from './tram-track.ts';
 import { NO_TRACK, reservedTrack } from './tram-track.ts';
 import type { RoadNetwork } from './network.ts';
@@ -135,15 +136,22 @@ export interface DepotView {
   readonly id: number;
   /** What it keeps: buses, or trams. */
   readonly mode: VehicleMode;
+  /** The lot it was placed at, and every lot it takes (that one first). */
   readonly lot: number;
-  /** The lot's centre, and its height. */
+  readonly lots: readonly number[];
+  /** Its shed: the renderers draw it, and its size sets `spaces`. */
+  readonly shed: ShedRect;
+  /** The shed's centre, and its height. */
   readonly x: number;
   readonly y: number;
   readonly z: number;
-  /** The street edge it fronts, and the gate: the middle of that edge's centre line. */
-  readonly edge: number;
+  /** The access road's street edge, and the gate: where it meets the street. */
+  readonly road: number;
   readonly gateX: number;
   readonly gateY: number;
+  /** Where the access road ends, inside the shed (its door is on the shed's front, see `shed`). */
+  readonly endX: number;
+  readonly endY: number;
   readonly spaces: number;
   /** Buses it owns, wherever they are. */
   readonly buses: number;
@@ -214,6 +222,8 @@ export interface BusOutput {
    * tram bends at its joints. Zeros for buses. busX is a tram's nose.
    */
   readonly tramCars: Float32Array;
+  /** Per vehicle, bit c set while its car c is inside its depot's shed, not to be drawn; 0 for buses. */
+  readonly tramInShed: Uint8Array;
 }
 
 export interface VehiclePlace {

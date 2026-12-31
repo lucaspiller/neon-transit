@@ -843,9 +843,12 @@ export class StreetLanes {
         const dx = front.x - back.x;
         const dy = front.y - back.y;
         const n = Math.hypot(dx, dy) || 1;
-        const mid = along < 0 ? back : front;
+        // The street and share along it from the car's middle, for its height there: an axle's
+        // would put it up or down a ramp, and jump from one to the other.
+        const { edge, t } = this.place(from, leave, d, enter, exit, along, 0, connector);
         return {
-          ...mid,
+          edge,
+          t,
           x: (front.x + back.x) / 2,
           y: (front.y + back.y) / 2,
           dx: dx / n,
@@ -859,7 +862,7 @@ export class StreetLanes {
       if (along < -connector.length) {
         return this.onLane(from, this.laneLength(from) + connector.length + along, leave);
       }
-      return this.joins.onConnector(connector, connector.length + along, d, from);
+      return this.joins.onConnector(connector, connector.length + along, d);
     }
     const length = this.laneLength(d);
     return this.onLane(d, along, laneAt(enter, exit, along, length));
@@ -918,8 +921,8 @@ export class StreetLanes {
     return this.joins.conflict(a, b);
   }
 
-  onConnector(connector: Connector, u: number, d: number, from = -1): LanePlace {
-    return this.joins.onConnector(connector, u, d, from);
+  onConnector(connector: Connector, u: number, d: number): LanePlace {
+    return this.joins.onConnector(connector, u, d);
   }
 }
 

@@ -1,8 +1,17 @@
 import type { PanelRef } from './desk.ts';
 import { opening, sameRef } from './desk.ts';
-import type { Point, Rect } from './place.ts';
-import { clampInto, EDGE, placeBeside, placeNear, rectOf } from './place.ts';
-import type { Act, Block, Figure, IconName, ListRow, PanelModel, Tone } from './panels.ts';
+import type { Point, Rect, View } from './place.ts';
+import { clampInto, DOCK, EDGE, placeBeside, placeNear, rectOf, TOP_BAR } from './place.ts';
+import type {
+  Act,
+  Block,
+  Figure,
+  IconName,
+  ListRow,
+  PanelModel,
+  SummaryItem,
+  Tone,
+} from './panels.ts';
 
 /**
  * The line, depot and bus panels' one look: a header (state dot, title,
@@ -25,6 +34,26 @@ const ICONS: Readonly<Record<IconName, string>> = {
     '<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>',
   home: '<path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/>',
   close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+  line: '<circle cx="3.5" cy="12.5" r="1.6"/><circle cx="12.5" cy="3.5" r="1.6"/><path d="M5 11.2c3.4-1 1.6-4.8 5.8-6.2"/>',
+  bus: '<rect x="3" y="2" width="10" height="10" rx="2"/><path d="M3 6.2h10M3 9.2h10M5.2 12v1.8M10.8 12v1.8"/>',
+  tram: '<rect x="3" y="3.5" width="10" height="8.5" rx="2"/><path d="M3 8h10M8 3.5V1.5M5.5 1.5h5M5.5 12l-1 2M10.5 12l1 2"/>',
+  person: '<circle cx="8" cy="5" r="2.5"/><path d="M3 14c.5-3 2.5-4.5 5-4.5s4.5 1.5 5 4.5"/>',
+  building: '<path d="M3.5 14V2.5h6V14M9.5 6h3V14M2 14h12M5.5 5h2M5.5 8h2M5.5 11h2"/>',
+  money:
+    '<circle cx="8" cy="8" r="5.8"/><path d="M10 6.2c-.4-.7-1.1-1-2-1-1.2 0-2 .6-2 1.4 0 2 4 1 4 3 0 .8-.8 1.4-2 1.4-.9 0-1.6-.3-2-1M8 4v1.2M8 10.8V12"/>',
+  people:
+    '<circle cx="6" cy="5.5" r="2.2"/><path d="M1.8 13.5c.3-2.5 2-3.7 4.2-3.7s3.9 1.2 4.2 3.7M10.5 3.6a2.2 2.2 0 0 1 0 4.2M12 10c1.3.4 2.1 1.6 2.3 3.5"/>',
+  clock: '<circle cx="8" cy="8" r="5.8"/><path d="M8 4.5V8l2.3 1.5"/>',
+  route:
+    '<circle cx="3.5" cy="12.5" r="1.6"/><circle cx="12.5" cy="3.5" r="1.6"/><path d="M5 11.2c3.4-1 1.6-4.8 5.8-6.2"/>',
+  stop: '<rect x="4" y="1.8" width="8" height="6" rx="1.5"/><path d="M8 7.8v6.4M5.5 14.2h5"/>',
+  wear: '<path d="M2.5 11a5.5 5.5 0 1 1 11 0"/><path d="M8 11l2.4-3.4"/>',
+  boarding: '<path d="M2 8h9M8 4.8 11.2 8 8 11.2M13.5 3v10"/>',
+  work: '<rect x="2" y="5" width="12" height="8" rx="1.5"/><path d="M6 5V3.5h4V5M2 9h12"/>',
+  school:
+    '<path d="M1.5 6 8 3l6.5 3L8 9z"/><path d="M4 7.6V11c1.2 1.2 2.6 1.6 4 1.6s2.8-.4 4-1.6V7.6"/>',
+  car: '<path d="M2.5 11V8.2L4 5h8l1.5 3.2V11zM2.5 8.5h11M4 11v2M12 11v2"/>',
+  walk: '<circle cx="8.5" cy="2.8" r="1.4"/><path d="M8 5.5 6.5 9l2.5 2 .5 3M8 5.5l2.5 2 1.5.3M6.5 9 5 11.5"/>',
 };
 
 function icon(name: IconName): string {
@@ -134,15 +163,59 @@ function blockHtml(block: Block): string {
   }
 }
 
+/** The stat tiles and meters under the header. */
+function summaryHtml(items: readonly SummaryItem[]): string {
+  const parts: string[] = [];
+  let tiles: string[] = [];
+  const flush = (): void => {
+    if (tiles.length > 0) {
+      parts.push(`<div class="tiles" style="--n:${String(tiles.length)}">${tiles.join('')}</div>`);
+      tiles = [];
+    }
+  };
+  for (const item of items) {
+    if (item.kind === 'tile') {
+      tiles.push(
+        `<div class="tile${tone(item.tone)}"${tipAttr(item.tip)}>${icon(item.icon)}<b>${esc(item.value)}</b><span>${esc(item.label)}</span></div>`,
+      );
+    } else {
+      flush();
+      const width = Math.round(Math.max(0, Math.min(1, item.fraction)) * 100);
+      parts.push(
+        `<div class="meter${tone(item.tone)}"${tipAttr(item.tip)}><div class="meter-head"><span>${esc(item.label)}</span><b>${esc(item.text)}</b></div><div class="bar"><i style="width:${String(width)}%"></i></div></div>`,
+      );
+    }
+  }
+  flush();
+  return `<div class="summary">${parts.join('')}</div>`;
+}
+
+/** The header glyph: the kind of thing this is, in the line's colour when it has one. */
+function glyphOf(model: PanelModel): IconName {
+  switch (model.kind) {
+    case 'bus':
+      return model.badge === 'Tram' ? 'tram' : 'bus';
+    case 'line':
+      return model.badge === 'Tram' ? 'tram' : 'line';
+    case 'depot':
+    case 'person':
+    case 'building':
+      return model.kind;
+  }
+}
+
 /** The whole panel as HTML. */
 export function panelHtml(model: PanelModel): string {
-  const swatch =
-    model.swatch === undefined
+  const glyph = `<span class="glyph"${
+    model.swatch === undefined ? '' : ` style="--c:${esc(model.swatch)}"`
+  }>${icon(glyphOf(model))}</span>`;
+  const badge =
+    model.badge === undefined || model.badge === ''
       ? ''
-      : `<span class="swatch" style="--c:${esc(model.swatch)}"></span>`;
-  const header = `<header><span class="dot ${model.dot}"${tipAttr(model.dotTip)}></span>${swatch}<div class="heading"><h2>${esc(model.title)}</h2><p class="status">${esc(
+      : `<span class="badge">${esc(model.badge)}</span>`;
+  const header = `<header>${glyph}<div class="heading"><h2>${esc(model.title)}</h2><p class="status"><span class="dot ${model.dot}"${tipAttr(model.dotTip)}></span>${esc(
     model.status,
-  )}</p></div><button type="button" class="icon-button close" data-act="close" id="${model.kind}-close" aria-label="Close" data-tip="Close (Esc)">${icon(
+  )}</p></div>${badge}<button type="button" class="icon-button close" data-act="close" id="${model.kind}-close" aria-label="Close" data-tip="Close (Esc)">${icon(
     'close',
   )}</button></header>`;
   const actions = `<nav class="actions">${model.actions
@@ -155,6 +228,8 @@ export function panelHtml(model: PanelModel): string {
     model.popover === undefined
       ? ''
       : `<div class="popover">${model.popover.map(blockHtml).join('')}</div>`;
+  const summary =
+    model.summary === undefined || model.summary.length === 0 ? '' : summaryHtml(model.summary);
   const tabs = `<div class="tabs" role="tablist">${model.tabs
     .map(
       (t) =>
@@ -163,7 +238,7 @@ export function panelHtml(model: PanelModel): string {
         }"${tipAttr(t.tip)}>${esc(t.label)}</button>`,
     )
     .join('')}</div>`;
-  return `${header}${actions}${popover}${tabs}<div class="tab-body">${model.body
+  return `${header}${actions}${popover}${summary}${tabs}<div class="tab-body">${model.body
     .map(blockHtml)
     .join('')}</div>`;
 }
@@ -303,7 +378,7 @@ export class Panel {
         {},
         {
           borderColor: '#f4f8ff',
-          boxShadow: '0 0 0 2px rgb(25 230 255 / 70%), 0 0 32px rgb(25 230 255 / 70%)',
+          boxShadow: '0 0 0 2px rgb(45 224 200 / 70%), 0 0 32px rgb(45 224 200 / 70%)',
           offset: 0.3,
         },
         {},
@@ -509,8 +584,9 @@ export class Desk {
   }
 }
 
-function viewport(): { w: number; h: number } {
-  return { w: window.innerWidth, h: window.innerHeight };
+/** The window less the bars: panels keep clear of the top bars and the tool dock. */
+function viewport(): View {
+  return { w: window.innerWidth, h: window.innerHeight, top: TOP_BAR, bottom: DOCK };
 }
 
 function patchChildren(from: Element, to: Element): void {

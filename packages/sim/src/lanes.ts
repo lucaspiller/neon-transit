@@ -7,6 +7,7 @@ import type { City } from '@neon-transit/core';
 import { PortableMath, cityRoads, laneAt } from '@neon-transit/core';
 import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
 import { priorities } from '@neon-transit/roadlab/priority.ts';
+import { Signals } from './signals.ts';
 import { isReservationLane, laneOffset, types } from '@neon-transit/roadlab/network.ts';
 import { end as zebraEnd, zebraDepth, zebras } from '@neon-transit/roadlab/zebras.ts';
 export { routeLine } from './lane-route.ts';
@@ -123,6 +124,8 @@ export class StreetLanes {
   private readonly looseConnectors = new Map<number, Connector>();
   /** Per directed edge: its Standing at the junction it arrives at. */
   readonly standing: Int8Array;
+  /** The traffic lights, and which each directed edge arrives at. */
+  readonly signals: Signals;
   /** Per directed edge: the unit direction it arrives at its junction in. */
   readonly inX: Float64Array;
   readonly inY: Float64Array;
@@ -291,6 +294,7 @@ export class StreetLanes {
           junction.rule === 'equal' ? Standing.equal : arm.major ? Standing.major : Standing.minor;
       }
     }
+    this.signals = new Signals(priorities(network, layout), into, m);
     this.inX = new Float64Array(2 * m);
     this.inY = new Float64Array(2 * m);
     for (let e = 0; e < m; e++) {

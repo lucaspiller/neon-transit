@@ -63,6 +63,8 @@ export interface DriveStyle {
   readonly gap: number;
   /** Seconds kept to the vehicle ahead when moving. */
   readonly headway: number;
+  /** On amber, how much over its usual speed it puts its foot down to make the line; without, it never rushes. */
+  readonly rush?: number;
 }
 const SPED = MOVEMENT_SPEED * MOVEMENT_SPEED;
 export const CAR_DRIVE: DriveStyle = {
@@ -71,6 +73,7 @@ export const CAR_DRIVE: DriveStyle = {
   hardBrake: 8 * SPED,
   gap: 1.5,
   headway: 0.8 / MOVEMENT_SPEED,
+  rush: 1.3,
 };
 export const BUS_DRIVE: DriveStyle = {
   accel: 1.2 * SPED,

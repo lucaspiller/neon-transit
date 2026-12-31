@@ -305,6 +305,36 @@ export class WetRoads {
   }
 
   /**
+   * Rewrites the colour of static sources `first` to `first + rgb.length / 3 - 1` in place, from
+   * `rgb` (linear RGB times strength, three floats per source, as `ReflectSource.color`), for
+   * lights that change colour while the city stands, such as traffic signals. Everything else a
+   * source's texel holds (its half height) and every other source stay as they were, and the
+   * sources are not binned again, so a source keeps its place in its cells' shortlists: ranking
+   * by its first colour is not redone. Marks the texture for upload once.
+   *
+   * Throws a RangeError when `rgb` isn't whole triples or the range isn't within the static
+   * sources last set (nothing is written then).
+   */
+  recolor(first: number, rgb: Float32Array): void {
+    const count = rgb.length / 3;
+    if (
+      !Number.isInteger(count) ||
+      !Number.isInteger(first) ||
+      first < 0 ||
+      first + count > this.sources
+    ) {
+      throw new RangeError(
+        `recolor(${String(first)}, ${String(rgb.length)} floats) is outside the ${String(this.sources)} static sources`,
+      );
+    }
+    const data = this.sourceC.image.data as Float32Array;
+    for (let k = 0; k < count; k++) {
+      data.set(rgb.subarray(k * 3, k * 3 + 3), (first + k) * 4);
+    }
+    this.sourceC.needsUpdate = true;
+  }
+
+  /**
    * The wet surface at this fragment: puddles (1 standing water), the
    * normal (three space) and the pixel's footprint in metres.
    */

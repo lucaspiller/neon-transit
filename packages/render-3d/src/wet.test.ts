@@ -9,6 +9,7 @@ import {
   MOVING_CARS,
   MovingHighlights,
   reachFade,
+  WetRoads,
 } from './wet.ts';
 
 const source = (x: number, y: number, strength: number, reach = 20): ReflectSource => ({
@@ -157,5 +158,52 @@ describe('moving highlights', () => {
     moving.offer(1, 1, 0, 0, false);
     moving.end();
     expect(moving.count.value).toBe(0);
+  });
+});
+
+describe('recolor', () => {
+  /** The colour texels (r, g, b, half height) of a wet roads' sources. */
+  const texels = (wet: WetRoads): Float32Array =>
+    (wet as unknown as { sourceC: { image: { data: Float32Array } } }).sourceC.image.data;
+  const version = (wet: WetRoads): number =>
+    (wet as unknown as { sourceC: { version: number } }).sourceC.version;
+
+  const made = (): WetRoads => {
+    const wet = new WetRoads();
+    wet.setSources(
+      [0, 1, 2, 3].map((k) => ({ ...source(k * 5, 0, 1), halfHeight: 0.1 * (k + 1) })),
+      100,
+    );
+    return wet;
+  };
+
+  test('rewrites the colours asked for, keeping half heights and the other sources', () => {
+    const wet = made();
+    const before = Array.from(texels(wet));
+    const v = version(wet);
+    wet.recolor(1, new Float32Array([9, 8, 7, 6, 5, 4]));
+    const after = Array.from(texels(wet));
+    expect(after.slice(4, 8)).toEqual([9, 8, 7, before[7]]);
+    expect(after.slice(8, 12)).toEqual([6, 5, 4, before[11]]);
+    expect(after[7]).toBeCloseTo(0.2);
+    expect(after[11]).toBeCloseTo(0.3);
+    expect(after.slice(0, 4)).toEqual(before.slice(0, 4));
+    expect(after.slice(12)).toEqual(before.slice(12));
+    expect(version(wet)).toBe(v + 1);
+  });
+
+  test('throws, writing nothing, when the range is outside the sources or not whole triples', () => {
+    const wet = made();
+    const before = Array.from(texels(wet));
+    expect(() => {
+      wet.recolor(3, new Float32Array(6));
+    }).toThrow(RangeError);
+    expect(() => {
+      wet.recolor(-1, new Float32Array(3));
+    }).toThrow(RangeError);
+    expect(() => {
+      wet.recolor(0, new Float32Array(4));
+    }).toThrow(RangeError);
+    expect(Array.from(texels(wet))).toEqual(before);
   });
 });

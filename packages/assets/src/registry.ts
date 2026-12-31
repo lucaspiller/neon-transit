@@ -4,6 +4,7 @@ import type { Vec3 } from './kit/mesh.ts';
 import { MeshData } from './kit/mesh.ts';
 import { atDetail, DETAIL_FROM, DETAILS } from './kit/detail.ts';
 import { fittedGenerator } from './generators/building.ts';
+import { airliner } from './generators/airliner.ts';
 import { bus } from './generators/bus.ts';
 import { frontage, FRONTAGE_STYLES, sampleFrontage } from './generators/frontage.ts';
 import type { CarDetail, CarType } from './generators/car.ts';
@@ -28,6 +29,7 @@ import { BRAND_BOARD_DETAILS, brandBoard } from './generators/brandBoard.ts';
 import { sfera, sferaPaints } from './generators/sfera.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
+import { sampleTerminal, terminal } from './generators/terminal.ts';
 import { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
 import { INTERIOR_RANGE } from './generators/doors.ts';
@@ -199,6 +201,14 @@ export const GENERATORS: readonly AssetGenerator[] = [
     generate: fittedGenerator(sampleShed, shed),
   },
   {
+    name: 'terminal',
+    kind: 'fitted',
+    summary: 'Airport terminal: glass hall, sloping roof, canopy, control tower',
+    front: 60,
+    ...CITY_BUILDING,
+    generate: fittedGenerator(sampleTerminal, terminal),
+  },
+  {
     name: 'frontage',
     kind: 'fitted',
     summary: 'Path from a front door to the pavement, and the garden or forecourt round it',
@@ -219,6 +229,15 @@ export const GENERATORS: readonly AssetGenerator[] = [
         -Math.min(0, ...input.ground),
       );
     },
+  },
+  {
+    name: 'airliner',
+    kind: 'kit',
+    summary: 'Parked regional jet, 30 m: lit windows, nav lights, gear',
+    front: 50,
+    ...CITY_BUILDING,
+    detail: 'low',
+    generate: (seed, options) => airliner(seed, options?.detail),
   },
   {
     name: 'bus',

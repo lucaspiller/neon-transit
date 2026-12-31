@@ -17,6 +17,7 @@ const BUDGET: Record<string, number> = {
   tower: 3000,
   house: 1000,
   shed: 2000,
+  terminal: 2500,
   // In front of every building near the camera, and only there.
   frontage: 1200,
   'frontage-full': 2500,
@@ -127,6 +128,11 @@ const BUDGET: Record<string, number> = {
   'tower-lowest': 250,
   'house-lowest': 60,
   'shed-lowest': 150,
+  'terminal-lowest': 200,
+  airliner: 400,
+  'airliner-full': 1200,
+  'airliner-medium': 900,
+  'airliner-lowest': 130,
   stop: 1000,
   lamp: 1500,
   // Hundreds per park and thousands citywide, merged into the building tiles.
@@ -143,6 +149,7 @@ const HEIGHT: Record<string, [number, number]> = {
   tower: [50, 230],
   house: [4, 15],
   shed: [7, 40],
+  terminal: [30, 55],
   bus: [3, 3.6],
   tram: [3.4, 4],
   car: [1.3, 2.1],
@@ -166,6 +173,7 @@ const HEIGHT: Record<string, [number, number]> = {
   recovery: [2.7, 4.4],
   refuse: [3, 3.7],
   ambulance: [2.5, 3.1],
+  airliner: [8, 9.5],
   stop: [2.5, 3.5],
   lamp: [4, 12],
   // A park's trees, the registry's sample setting.

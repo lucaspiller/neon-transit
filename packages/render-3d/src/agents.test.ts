@@ -191,7 +191,7 @@ describe('AgentLayer', () => {
     layer.dispose();
   });
 
-  test('the marked citizen is drawn in neon, as their own figure', () => {
+  test('the marked citizen keeps their own look: the selection marker never recolours them', () => {
     const layer = new AgentLayer(city, createMaterials(), 64);
     const type = walkerType(0);
     layer.setFrame(frame(0, 0, 0, AgentKind.walker), 0);
@@ -199,7 +199,7 @@ describe('AgentLayer', () => {
     expect(person(layer, type, 'crowdShade', 0)[3]).toBe(0);
     layer.marked = 0;
     layer.update(0, [0, 10, 2]);
-    expect(person(layer, type, 'crowdShade', 0)[3]).toBe(1);
+    expect(person(layer, type, 'crowdShade', 0)[3]).toBe(0);
     layer.dispose();
   });
 

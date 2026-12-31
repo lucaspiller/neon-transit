@@ -4,17 +4,19 @@ This is what the city should look like, written down so a generator can be judge
 
 The one-line version: an alternative near future in an unnamed Northern European metropolis with Baltic character. Old and contemporary buildings stand alongside European vehicles with newer technology fitted over time. At night, warm interiors and restrained neon light the city and catch in reflections.
 
-Think of a model railway: believable little vehicles and buildings, clear shapes, and enough detail to suggest a history. Keep real wheels on the road. Different eras sit together: an old cab might have a newer sensor or an electric conversion while its neighbour still runs older equipment. Use industrial numbering, fictional brands and municipal colours to give the city character without fixing it to a real place.
+Think of an expensive model railway with premium die-cast vehicles: believable little vehicles and buildings, clear shapes, and enough detail to suggest a history. Keep real wheels on the road. Different eras sit together: an old cab might have a newer sensor or an electric conversion while its neighbour still runs older equipment. Use industrial numbering, fictional brands and municipal colours to give the city character without fixing it to a real place.
 
 ## Visual references
 
-These 2 concept images are art references, not screenshots of the game. Use them to judge the intended shapes, atmosphere and level of detail.
+The 2 concept images are art references, not screenshots of the game. Use them to judge the intended shapes, atmosphere and level of detail.
 
 The [primary metropolis concept](reference-metropolis.webp) sets the overall direction: layered brick and contemporary buildings, pitched metal roofs and dormers, setbacks and terraces, taller offices, warm street-front life and trees. Its original arched, glazed barrel-vault metro station, with a warm interior visible through the glass, is the station shape to aim for. Clear transit structures, graphic fictional advertising and restrained neon reflections should still read as a miniature city.
 
 The [secondary industrial concept](reference-industrial.webp) adds older and working districts: reused brick buildings, a chimney, everyday kiosks, bold infrastructure, cables, municipal vehicles and occasional retrofits.
 
 Ignore the real place names, flags, recognisable landmarks, labels and UI in both images, and the angular concrete station roof in the secondary image. Create fictional branding and use functional route information where needed. Neither image fixes the city's name, geography or permanent place identity.
+
+The Baltic night study (in `/Users/luca/code/personal/neon-transit-concept`, branch `concept/baltic-live`) is the look we picked and then brought into the game. It was rendered with the game's engine. Use [its aerial view](study-aerial.webp) for the city from play height: quarters of slate, zinc and copper roofs, warm windows, the lit glass vault of the station, planted medians and lamp-lit squares. Use [its street view](study-street.webp) for street level: wet asphalt between pale pavements, warm shopfronts, blade signs in two or three neon colours, lindens along a planted median, and people in winter coats. The cars and the bus in it are older stand-ins; the vehicles section below is what they should look like.
 
 ## What the camera sees
 
@@ -84,47 +86,161 @@ How the game now looks at street level and from just above it, after the port of
 - **Neon by quarter.** Every quarter picks one of five sets of three sign colours (`quarterNeon`), shared by all its shopfronts and blade signs, so a street keeps one look and a different street gets another. No fourth colour on a building.
 - **Shopfronts have moods.** Most are an amber room, some a dim orange bar, and goods shops are sometimes a cool white pharmacy. Cafés carry a back-lit menu board of short lines with prices. Interiors stay dim (the emissive budget), with stock on lit back shelves.
 - **Blade signs** are columns of neon tube letters in a frame, often with a bent-tube pictogram (a cup, a bed, a cross). Past the distance where a letter is a pixel, they fall back to an even glow.
-- **Winter trees.** Streets and squares are mostly linden and maple, parks add oak, birch, rowan and a few conifers, wild ground and slopes are pine and spruce. About 8% of broadleaves stand bare and 18% thin, picked by each tree's own seed; conifers keep their needles.
+- **Winter trees.** Streets and squares are mostly linden and maple, parks add oak, birch, rowan and a few conifers, wild ground and slopes are pine and spruce. About 8% of broadleaves stand bare and 18% thin, picked by each tree's own seed; conifers keep their needles. A tree is the same tree at every level of detail, only simpler further off.
 - **People.** Nine types (commuter, parka, umbrella, elder, kid, bag, pram, dog, sitter) in muted winter coats, with now and then a yellow, red or orange one. They are die-cast figures with three levels of detail, changing at 70 m and 240 m from the camera, one draw per type and level. Sitters take café chairs and benches.
-- **Skyline.** A faint ring of made-up rooftops, spires and chimneys 1.7 km or more out, in one flat colour just under the horizon glow and dissolving into the ground haze. It is an outline for depth, never detail, and it fades out from the air.
+- **Skyline.** A faint ring of made-up rooftops, spires and chimneys 1.7 km or more out, in one flat colour just under the horizon glow and dissolving into the ground haze. It is an outline for depth, never detail, and it fades out once the camera is 70 m up.
+- **Traffic lights.** Graphite poles and heads, like the street lamps, on a black backboard whose thin off-white rim is the one detail that reads at night. A pole stands at the kerb by the stop line, with a repeater across wide junctions, and boulevards and six-lane roads get an overhead frame with a head over each lane and a cool LED line under the beam. Trams get their own bar signals and walkers a small head with a figure. Red and amber show together for the last 2 s before green, as in Nordic and Baltic cities. By day a lit lens is lit glass, not a glow. From a block away the lenses dim, and further out each head becomes a small coloured pinprick so a junction still reads.
+- **Level crossings** use the traffic lights' style: graphite post, rimmed black board, St Andrew's cross, twin red lenses flashing in turn and a red and white boom. They are a model only for now, because the city has no street-level rail.
+- **Airport.** A terminal with a lit glass curtain wall (cooler departures above, warm below), a shallow barrel roof with a deep overhang, gate stubs on legs and a control tower. Airliners carry five fictional carriers (Baltica, Nordwing, Skarra, Vesper, Aurel): a muted tail colour with a pale mark on the fin, and the cheatline following the tail.
 - **Wet streaks.** Wet roads reflect lamps, signs and car lights as broken streaks that point at the light and slide as the camera moves. Close to the road they are long and thin; from high up they stop being drawn at all.
+
+## Buildings and quarters
+
+The city's age shows in its outline. Each archetype has a shape you can name from the skyline alone, and the city reads as separate quarters rather than one grey mass.
+
+- **Quarters.** Every lot belongs to a quarter of about 260 m (`quarterSeed` in `packages/render-3d/src/fit.ts`). Buildings in a quarter share a facade family, a roof form and covering, a plaster palette and how keen the street is on solar panels. Each building still picks its own height, massing and rhythm, so a street reads as one place of many buildings, and the next quarter over looks different.
+- **Tenement** (the old core): narrow, 4 to 7 floors, a cornice, and a roof the quarter mostly agrees on: a slate or zinc mansard with dormers, a pitched tile roof, or a flat roof with plant behind a parapet. Chimneys. Plaster in deep oxblood, brick red, ochre and grey. A shopfront or a lit door on the street side. Side walls are blank party walls unless they face open ground.
+- **Roof coverings:** slate `#2c3138`, red tile `#5a2618`, zinc `#737c84`, dark zinc `#3c434b`, green copper patina `#3f7666` and new copper `#7a4630`. A quarter uses three or four of them. From above, the roofs are a big part of what makes the city read as Baltic.
+- **Mid-rise block** (the later quarters): 5 to 10 floors in one of five facade families (punched concrete, ribbon windows, brick, tile grid, render), each with its own window rhythm. It is one of four shapes: a single block, a set-back top, a podium, or a taller wing beside a lower one. A lower roof becomes a planted terrace with tubs, a small tree and pale pavers. Every street wall gets relief (balconies, full-height fins or a ledge at each floor), and the top gets a cornice. The flat roof has plant, some solar panels kept clear of it, and now and then a billboard.
+- **Facades up close.** Windows sit in real 20 to 30 cm recesses with sills, and some with hoods. A block without shops has a lobby set 1.8 m back with a warm lit back wall, under a 2 m canopy with its own downlight. The ground floor is taller, with glazing 40 cm back between piers under a lintel.
+- **Tower:** 12 to 40 floors, 1 or 2 set-backs, a lit crown, a mast with a red aircraft light.
+- **Station:** the arched, glazed barrel vault with its warm interior showing through the glass, so transit reads from above.
+
+Fit buildings to their lots and keep irregular footprints where they occur.
+
+## Streets and squares
+
+The street is where the city feels lived in. It is placed from the city alone, the same at every level of detail.
+
+- **Boulevard medians:** granite kerbs, a paved middle band carrying the double lamps with short warm lanterns beside it, lime trees in square pits, and low clipped hedges in uneven runs with gaps. Medians stop short of crossings and junctions and leave tram track alone.
+- **Café terraces and pavement furniture:** tables, chairs and umbrellas outside cafés, with people at about two in five tables. Benches, bins and planters along the pavement, always kept clear of doorways.
+- **Shop forecourts:** one level surface of paving at the shop floor's height, darker further off.
+- **Squares and parks:** paved squares with trees, planters and lamps that still look planted from 140 m up, and parks with paths, lawns and the winter tree mix.
+- **Bus stops:** a shelter on the kerb, with queues of people at busy stops. Anything that marks a stop, such as how many are waiting, belongs on the kerb or the shelter, never on the road. The waiting rings in the road are being replaced.
 
 ## Vehicles
 
-Vehicles should look like European road vehicles adapted over time, not generic sci-fi boxes. Start with a recognisable cab, wheels and working body. Add technology as a distinct fitted part, such as a sensor housing, charging equipment or a replacement light bar. A few old and new designs should sit comfortably in the same fleet.
+Every vehicle is a premium die-cast miniature: sculpted, tapered and bevelled, with real wheels on the road. Never a stack of boxes, and never a cute "game character". Private vehicles are European road vehicles adapted over time. Public transport is current and civic. A few old and new designs sit comfortably in the same street.
 
-Spend geometry on the profile: taper the cab and body, slope the windscreen, shape the roof and wheel arches, and give edges a face that catches light. Even the high level of detail should have a shaped silhouette rather than a stack of boxes. Use simple face colours for panels, stripes and markings; avoid spending triangles on tiny grilles, bolts and trim that disappear at play height.
+Spend geometry on the profile: taper the cab and body, slope the windscreen, shape the roof and wheel arches, and give edges a face that catches light. Even the high level of detail should have a shaped silhouette. Use simple face colours for panels, stripes and markings; avoid spending triangles on tiny grilles, bolts and trim that disappear at play height.
 
-These vehicle examples show how the direction applies to different jobs:
+### Cars, vans and working vehicles
 
-- **Recovery 04:** yellow working truck, pale cab roof, dark crane and a large industrial 04. The boom and cab should read from above; the number and fitted equipment give it character up close.
-- **Refuse:** muted teal body, pale cab roof and a distinctive rear loading shape. Keep the municipal markings broad and the working end recognisable from behind.
-- **Ambulance:** pale body, blue lights and clear medical and safety markings. Give the cab a sloped profile and keep the markings legible without making the whole vehicle glow.
-- **Kroner 320E:** an older European saloon in dark red, with a tapered bonnet and cabin, real wheels and a visible electric retrofit. Its silhouette should still say car before the added technology catches the eye.
+Start with a recognisable cab, wheels and working body. Add technology as a distinct fitted part, such as a sensor housing, charging equipment or a replacement light bar.
 
-Use industrial graphics with a purpose: fleet numbers, hazard stripes, service symbols and fictional lettering at different scales. Let paint, replacement parts and restrained edge wear suggest age; avoid uniform rust or noise across every surface.
+- **Car makes.** Four fictional makes, each with a design language you can name from above:
+  - **Kroner:** older German saloons. The 320E is in dark red, with twin kidneys and quad round lamps in a dark band, and a visible electric retrofit. The Kroner taxi is a W123-style saloon.
+  - **Vektor:** Eastern European and old VW boxiness, plus the Vektor panel van.
+  - **Nordwerk:** Swedish, upright and safe.
+  - **Sfera:** a modern, compact, aerodynamic EV.
 
-### Triangle targets
+  Retro character is fine on private cars, and a fitted near-future accessory sits on top of each.
 
-These are proposed targets per asset, not measured counts or hard limits. Spend them where the silhouette and light response improve; simplify small fittings first at lower detail levels.
+- **Working vehicles:**
+  - **Recovery 04:** yellow, with a dark crane and a large industrial 04.
+  - **Refuse:** muted teal, with a distinctive rear loading end.
+  - **Ambulance:** pale, with blue lights and clear medical markings.
+  - **Fire engine and police car.**
+  - **Lorries and vans:** articulated lorry, cement mixer, reefer, parcel van and utility van.
 
-| Vehicle       |  High | Standard |  Low | Lowest |
-| ------------- | ----: | -------: | ---: | -----: |
-| Ordinary car  |  ~400 |     ~200 |  ~50 |    ~30 |
-| Ambulance     |  ~550 |     ~250 |  ~65 |    ~40 |
-| Heavy vehicle | ~1000 |     ~450 | ~100 |    ~55 |
+  The working end of each should read from above and from behind.
 
-For comparison, measured reference car medians are 424 / 174 / 44 / 26 triangles at high / standard / low / lowest. The targets are a starting point for review, not a claim about current assets.
+- **Brands and graphics.** Liveries, shop signs, billboards and shelter posters all come from one library of fictional brands, `packages/assets/src/brands.ts`. Each brand has a mark, a dot-matrix wordmark, a palette and a livery style (band, stripe, diagonal, chevrons or full). Use industrial graphics with a purpose: fleet numbers, hazard stripes, service symbols and fictional lettering at different scales. Never use a real brand. Let paint, replacement parts and restrained edge wear suggest age; avoid uniform rust or noise.
 
-## Silhouette rules
+### Buses, trams and trains
 
-The city's age shows in its outline. Each archetype has a shape you can name from the skyline alone.
+Public transport is the city's public face: modern and civic, built to the same miniature standard as the cars, never retro.
 
-- **Tenement:** narrow, 4 to 7 floors, a cornice, a pitched or mansard roof with chimneys and dormers. Shopfront on the street side.
-- **Mid-rise block:** 5 to 10 floors, flat roof cluttered with plant, maybe a set-back top floor, balconies as horizontal lines.
-- **Tower:** 12 to 40 floors, 1 or 2 set-backs, a lit crown, a mast with a red aircraft light.
+- **One fleet scheme for buses and trams:**
+  - an off-white body with one continuous dark glass band down the side
+  - the line colour as a frame round the windscreen, a sweep up the rear corner and a thin roof-edge line
+  - a big raked windscreen that wraps into the sides, a thin LED band, compact headlamps, and a destination display above
+  - deep skirts over the wheels, the sides leaning in above the glass, and a smooth roof fairing over the batteries and air-con
 
-Mix brick and contemporary buildings, pitched roofs, setbacks and terraces. Include warm shopfronts and trees at street level. An arched glazed station can expose its warm interior and make transit legible from above. Fit buildings to their lots and keep irregular footprints where they occur.
+  The line colour changes per line (`LINE_COLORS`, eight colours from the land-use palette) and the scheme stays the same.
+
+- **Bus:** a 12 m battery-electric low-floor bus, a made-up cousin of current Nordic city buses.
+- **Tram:** a modern low-floor articulated tram with a slightly pointed nose. The glass band carries on over the dark joints, and both end cars are finished as cabs, because it runs both ways.
+- **Commuter train:** a 4-car bi-level electric unit, about 25 m per car, in graphite with a silver upper band and roof fairings, and one amber neon belt line round the whole train. Its single-arm pantographs lie stowed in roof wells.
+- **No wires.** The city has no trolley or tram wires. Buses and trams run on batteries and have no pantographs.
+- **No mirrors** on buses, trams or trains. At play height they only add noise.
+- **Glass and doors:**
+  - Doors are glazed, and the window band runs through them at the same height, with a thin dark frame at each door's edges.
+  - The windows use the shared `cabin` material: dark smoked blue-grey glass with a faint cool glow by day, and at night the cabin lit warm behind it.
+  - Interiors stay dim (see the emissive budget).
+
+### Material groups
+
+Every vehicle builds into the same groups, so the city can light and tint them alike:
+
+| Group  | What goes in it                         |
+| ------ | --------------------------------------- |
+| paint  | the body and its livery                 |
+| cabin  | windows onto the cabin                  |
+| metal  | chrome, wheel rims, bright fittings     |
+| rubber | tyres, seals, dark trim                 |
+| glow   | headlamps, tail lamps, signs, LED bands |
+
+Paint uses off-white rather than pure white. At night the city's vehicle paint goes through `nightPaint`, which keeps pale paints from turning violet under the blue sky.
+
+### Levels of detail
+
+Every vehicle has five levels, and the city picks one by distance from the camera:
+
+| Level    | Used from | What it is                                                      |
+| -------- | --------: | --------------------------------------------------------------- |
+| ultra    |       0 m | the close-up: everything, including interiors behind open doors |
+| high     |      20 m | the full shape, with simpler fittings                           |
+| standard |      80 m | what most of the city is drawn at                               |
+| low      |     200 m | the outline in colour blocks                                    |
+| lowest   |     300 m | a few shapes                                                    |
+
+A vehicle holds its level 2 m past the 20 m line and 6% past the others, so one sitting on a line doesn't flicker. Every fleet is built when the city loads, so switching never stalls.
+
+**The switch must not show.** A far level keeps the silhouette, size and livery of the level before it, along with its glass heights and colour and its night brightness. Drop small parts (roof gear, mirrors, wheel detail) before anything that changes the outline or the colour. Check every switch with `yarn shot asset <name> --review`, which puts each level beside the one it replaces at the distance where it takes over (`pop.png`), by day and at night.
+
+Other things use the same idea at their own distances:
+
+| What                 | Levels                    | Switch distances    |
+| -------------------- | ------------------------- | ------------------- |
+| Buildings            | full, medium, low, lowest | 0, 100, 400, 1200 m |
+| People               | three                     | 0, 70, 240 m        |
+| Traffic light heads  | full, boxes, a lit point  | 0, 70, 320 m        |
+| Walkers' light heads | full, boxes, gone         | 0, 60, 220 m        |
+
+### Triangle budgets
+
+These are the limits the asset tests hold every seed under (`BUDGET` in `packages/assets/src/generators.test.ts`). Spend them where the silhouette and light response improve. Simplify small fittings first at lower levels. Each level must come in under the one above it.
+
+| Vehicle                                       | Ultra | High | Standard | Low | Lowest |
+| --------------------------------------------- | ----: | ---: | -------: | --: | -----: |
+| Car makes, taxi, panel van, police car        |  2001 |  500 |      240 |  60 |     40 |
+| Ambulance, parcel van, utility van            |  2501 |  550 |      250 |  65 |     41 |
+| Truck (bare rigid 6x4; three-axle up to 2801) |  2501 |  500 |      240 |  60 |     40 |
+| Recovery, refuse, fire engine                 |  4001 | 1000 |      450 | 100 |     55 |
+| Cement mixer, reefer                          |  4001 | 1000 |      450 | 100 |     60 |
+| Articulated lorry                             |  5001 | 1200 |      550 | 120 |     65 |
+| Bus                                           |  3350 | 1950 |     1600 | 175 |     66 |
+| Tram, whole (four cars)                       |  8400 | 3300 |     2550 | 480 |    170 |
+| Tram front car alone                          |  2300 |  920 |      740 | 156 |     58 |
+| Commuter train, whole (four cars)             | 14800 | 6800 |     4100 | 730 |    255 |
+| Commuter train front car                      |  3800 | 1900 |     1120 | 210 |     70 |
+| Commuter train middle car                     |  3450 | 1400 |      860 | 140 |     48 |
+
+Transit budgets are about 10% over the worst of seeds 1–20, with open doors. The city draws thousands of cars, so their standard level is the one that matters most for frame rate.
+
+Buildings, at medium and lowest:
+
+| Building | Medium | Lowest |
+| -------- | -----: | -----: |
+| Tenement |   2000 |    100 |
+| Mid-rise |   3000 |    150 |
+| Tower    |   3000 |    250 |
+| House    |   1000 |     60 |
+| Shed     |   2000 |        |
+| Terminal |   2500 |        |
+
+The frontage in front of each building near the camera has 1200 at medium and 2500 at full.
 
 ## Too clean, too noisy
 
@@ -150,6 +266,6 @@ Run through this before showing a sheet to Luca.
 4. Are 2 adjacent tiles distinguishable?
 5. Do the emissive views stay within the budget above?
 6. Do roofs read from above, with pitched forms, dormers, terraces or appropriately placed plant?
-7. Do vehicle profiles, wheels and working shapes read from above? At close range, do the fitted technology, industrial graphics and subtle wear make sense?
+7. Do vehicle profiles, wheels and working shapes read from above? For a vehicle, run `yarn shot asset <name> --review` and open `pop.png` zoomed in: does any level switch show? At close range, do the fitted technology, industrial graphics and subtle wear make sense?
 8. Do stations and transit structures read clearly from above, with the glazed barrel vault and warm interior visible where used?
 9. Are the backend line and the error count in the shot output clean?

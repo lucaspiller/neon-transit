@@ -63,8 +63,15 @@ export {
   treeSize,
 } from './generators/tree.ts';
 export { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
-export type { AssetGenerator, GenerateOptions } from './registry.ts';
-export { carModel, carModelPaints, detailsOf, findGenerator, GENERATORS } from './registry.ts';
+export type { AssetGenerator, GenerateOptions, VehicleDetail } from './registry.ts';
+export {
+  carModel,
+  carModelPaints,
+  detailsOf,
+  findGenerator,
+  GENERATORS,
+  VEHICLE_DETAILS,
+} from './registry.ts';
 export type { AssetMaterial, MaterialNodes } from './materials.ts';
 export { carReflectionLevel, createMaterials, nightPaint, setCarBody } from './materials.ts';
 export { faceLight, SIGN_INTENSITY, SIGN_LIT_SHARE } from './components.ts';

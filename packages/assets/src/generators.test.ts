@@ -59,6 +59,8 @@ const BUDGET: Record<string, number> = {
   'commuterMiddle-lowest': 48,
   // Drawn thousands of times: a few hundred at most, and far less far away.
   car: 300,
+  // Under 20 m: about 10% over the worst of seeds 1-20 and every body type.
+  'car-ultra': 2200,
   'car-high': 1500,
   'car-low': 60,
   'car-lowest': 40,

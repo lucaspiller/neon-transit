@@ -1,11 +1,17 @@
-import type { AssetMaterial, CarDetail, CarType, MaterialName, Vec3 } from '@neon-transit/assets';
+import type {
+  AssetMaterial,
+  CarType,
+  MaterialName,
+  Vec3,
+  VehicleDetail,
+} from '@neon-transit/assets';
 import {
   boundsOf,
-  CAR_DETAILS,
   carModel,
   carModelPaints,
   findGenerator,
   toGeometry,
+  VEHICLE_DETAILS,
 } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, WATER_SURFACE, StreetIndex } from '@neon-transit/core';
@@ -18,6 +24,7 @@ import type { MovingHighlights } from './wet.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
 import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { vehicleShadowShape } from './vehicle-shadow.ts';
+import { vehicleLevel } from './vehicle-level.ts';
 import { Walkers } from './walkers.ts';
 import { carGlow, carPaint } from './agents-paint.ts';
 
@@ -59,7 +66,7 @@ export interface AgentFrame {
 
 export interface AgentStats {
   readonly cars: number;
-  /** Cars drawn at each of CAR_DETAILS, most detailed first. */
+  /** Cars drawn at each of VEHICLE_DETAILS, most detailed first. */
   readonly carsByDetail: readonly number[];
   readonly walkers: number;
   /** Agents the layer had no room for. */
@@ -86,16 +93,15 @@ const CAR_MODELS: readonly CarType[] = [
   'saloon',
 ];
 /**
- * Metres from the camera at which each of CAR_DETAILS takes over (the car
- * generator's detailFrom, judged in the asset viewer's real-distance grid).
+ * Metres from the camera at which each of VEHICLE_DETAILS takes over (the car
+ * generator's detailFrom, as the buses and trams have it).
  */
 const DETAIL_FROM: readonly number[] = findGenerator('car')?.detailFrom ?? [0];
-/** A car switches level only this far past the line, so one on it doesn't flicker. */
-const DETAIL_SLACK = 0.06;
 /** The level drawn when there's no camera to measure from. */
-const DEFAULT_DETAIL = Math.max(0, CAR_DETAILS.indexOf('standard'));
-/** Debug paint per detail level: green high, cyan standard, yellow low, magenta lowest. */
+const DEFAULT_DETAIL = Math.max(0, VEHICLE_DETAILS.indexOf('standard'));
+/** Debug paint per detail level: red ultra, green high, cyan standard, yellow low, magenta lowest. */
 const DETAIL_TINT: readonly Vec3[] = [
+  [1, 0.2, 0.1],
   [0.1, 1, 0.1],
   [0.1, 0.8, 1],
   [1, 0.9, 0.1],
@@ -185,7 +191,7 @@ export class AgentLayer {
   private signalOf = new Uint8Array(0);
   /** Per id: the car's look (AgentFrame.look). */
   private lookOf = new Int32Array(0);
-  /** Index into CAR_DETAILS a car was last drawn at. */
+  /** Index into VEHICLE_DETAILS a car was last drawn at. */
   private detailOf = new Uint8Array(0);
   private seenAt = new Uint32Array(0);
   private surfaceX = new Float32Array(0);
@@ -218,11 +224,12 @@ export class AgentLayer {
     const shadowCar = carModel(SHADOW_CAR, 'standard', 1);
     const shadowLength = boundsOf(shadowCar).max[0] - boundsOf(shadowCar).min[0];
     CAR_MODELS.forEach((type, v) => {
-      const batches = CAR_DETAILS.flatMap((detail) => {
+      // Every level built up front, ultra included, so a car coming close doesn't hitch.
+      const batches = VEHICLE_DETAILS.flatMap((detail) => {
         const batch = this.carBatch(v, type, detail, materials, glow, paint, carLights);
         return batch === undefined ? [] : [batch];
       });
-      if (batches.length === CAR_DETAILS.length) {
+      if (batches.length === VEHICLE_DETAILS.length) {
         this.carBatches.push(batches);
         this.carPalettes.push(carModelPaints(type));
         const { min, max } = boundsOf(carModel(type, 'lowest', v + 1));
@@ -274,7 +281,7 @@ export class AgentLayer {
   private carBatch(
     v: number,
     type: CarType,
-    detail: CarDetail,
+    detail: VehicleDetail,
     materials: Readonly<Record<MaterialName, AssetMaterial>>,
     glow: MeshBasicNodeMaterial,
     paint: MeshStandardNodeMaterial,
@@ -438,7 +445,7 @@ export class AgentLayer {
   update(now: number, eye?: readonly [number, number, number]): void {
     const alpha = this.alpha(now);
     this.clock.value = now / 1000;
-    const levels = CAR_DETAILS.length;
+    const levels = VEHICLE_DETAILS.length;
     const carCounts = new Array<number>(this.carBatches.length * levels).fill(0);
     // Per batch, the cars before the first parked one: the ones with lamps lit.
     const litCounts = new Array<number>(this.carBatches.length * levels).fill(0);
@@ -532,7 +539,7 @@ export class AgentLayer {
 
   /**
    * The detail level a car or walker is drawn at: the one of `from`'s
-   * distance bands it's in, kept until it's DETAIL_SLACK past the band's edge.
+   * distance bands it's in, kept until it's past the slack (see vehicleLevel).
    */
   private detail(
     id: number,
@@ -543,13 +550,7 @@ export class AgentLayer {
     from: readonly number[],
   ): number {
     const d = Math.hypot(x - eye[0], y - eye[1], z - eye[2]);
-    let level = Math.min(this.detailOf[id] ?? 0, from.length - 1);
-    while (level + 1 < from.length && d > (from[level + 1] ?? 0) * (1 + DETAIL_SLACK)) {
-      level++;
-    }
-    while (level > 0 && d < (from[level] ?? 0) * (1 - DETAIL_SLACK)) {
-      level--;
-    }
+    const level = vehicleLevel(d, this.detailOf[id] ?? 0, from);
     this.detailOf[id] = level;
     return level;
   }

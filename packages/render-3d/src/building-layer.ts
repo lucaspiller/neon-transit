@@ -1,5 +1,5 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
-import { DETAILS, findGenerator, MATERIALS } from '@neon-transit/assets';
+import { DETAILS, findGenerator, MATERIALS, setFlatBody } from '@neon-transit/assets';
 import type { BufferGeometry, Node } from 'three/webgpu';
 import { Group, Mesh } from 'three/webgpu';
 import { float, mix, step, uniform, vec3 } from 'three/tsl';
@@ -24,6 +24,10 @@ const KEEP: Readonly<Partial<Record<number, number>>> = { 0: 15, 1: 30 };
 
 /** Per object, its level's index in DETAILS: what the debug tint paints. */
 const DETAIL_KEY = 'detail';
+/** On a full-level mesh that can wear the showroom finish: its material's name. */
+const SHOWROOM_KEY = 'showroom';
+/** The materials the showroom finish swaps on buildings: chrome and mirrored glass. */
+const SHOWROOM: readonly MaterialName[] = ['metal', 'glass'];
 
 /**
  * The buildings: per tile, a group of meshes (one per material) at each of
@@ -45,6 +49,8 @@ export class BuildingLayer {
   private readonly frontMaterials: Readonly<Record<MaterialName, AssetMaterial>>;
   private readonly geometryOf: (packed: PackedMesh) => BufferGeometry;
   private readonly units: LodUnits;
+  private readonly showroom: Readonly<Record<MaterialName, AssetMaterial>> | undefined;
+  private showroomOn = true;
 
   /** `cols`: tiles across the city, as the tile jobs number them. */
   constructor(
@@ -54,7 +60,10 @@ export class BuildingLayer {
     frontMaterials: Readonly<Record<MaterialName, AssetMaterial>>,
     geometryOf: (packed: PackedMesh) => BufferGeometry,
     workers?: LodWorkers,
+    /** The Asset Bureau's car finishes, for metal and glass on tiles at full detail. */
+    showroom?: Readonly<Record<MaterialName, AssetMaterial>>,
   ) {
+    this.showroom = showroom;
     this.materials = materials;
     this.frontMaterials = frontMaterials;
     this.geometryOf = geometryOf;
@@ -108,6 +117,13 @@ export class BuildingLayer {
       const mesh = new Mesh(this.geometryOf(packed), set[material].material);
       mesh.name = key;
       mesh.userData[DETAIL_KEY] = level;
+      if (this.showroom !== undefined && !front && level === 0 && SHOWROOM.includes(material)) {
+        mesh.userData[SHOWROOM_KEY] = material;
+        setFlatBody(mesh);
+        if (this.showroomOn) {
+          mesh.material = this.showroom[material].material;
+        }
+      }
       group.add(mesh);
     }
     return group;
@@ -141,6 +157,26 @@ export class BuildingLayer {
   /** Debug: paint each tile its level's colour (once paintDetail has wired it in). */
   set detailTint(on: boolean) {
     this.tint.value = on ? 1 : 0;
+  }
+
+  /** The showroom finish on metal and glass at full detail (when the layer was given one). */
+  get showroomBuildings(): boolean {
+    return this.showroomOn && this.showroom !== undefined;
+  }
+
+  set showroomBuildings(on: boolean) {
+    this.showroomOn = on;
+    const showroom = this.showroom;
+    if (showroom === undefined) {
+      return;
+    }
+    this.root.traverse((object) => {
+      const name: unknown = object.userData[SHOWROOM_KEY];
+      if (object instanceof Mesh && typeof name === 'string') {
+        const material = name as MaterialName;
+        object.material = (on ? showroom : this.materials)[material].material;
+      }
+    });
   }
 
   /** Shows each tile at the level for its distance from `eye`, city space (z up). */

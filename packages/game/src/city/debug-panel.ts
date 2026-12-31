@@ -38,6 +38,14 @@ const TOGGLES: readonly Toggle[] = [
     },
   },
   {
+    // The same finishes on metal and glass of building tiles at full detail (within 100 m).
+    label: 'Showroom buildings',
+    get: (view) => view.showroomBuildings,
+    set: (view, on) => {
+      view.setShowroomBuildings(on);
+    },
+  },
+  {
     label: 'Bloom',
     get: (view) => view.bloom,
     set: (view, on) => {

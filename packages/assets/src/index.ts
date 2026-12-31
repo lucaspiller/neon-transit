@@ -79,6 +79,7 @@ export {
   createMaterials,
   nightPaint,
   setCarBody,
+  setFlatBody,
 } from './materials.ts';
 export { faceLight, SIGN_INTENSITY, SIGN_LIT_SHARE } from './components.ts';
 export { toGeometry, toObject3D } from './object.ts';

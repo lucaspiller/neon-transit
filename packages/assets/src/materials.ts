@@ -503,6 +503,14 @@ function bodyOf(key: string, fallback: Vector3) {
 const bodyCentre = bodyOf(BODY_CENTRE, KRONER_CENTRE);
 const bodyHalf = bodyOf(BODY_HALF, KRONER_HALF);
 
+/** A body so large the car finishes don't bend at all: a flat mirror, for buildings' chrome and glass. */
+const FLAT_HALF = new Vector3(1e6, 1e6, 1e6);
+
+/** Makes the car finishes a flat mirror on `object` (a building tile, not a car body). */
+export function setFlatBody(object: Object3D): void {
+  object.userData[BODY_HALF] = FLAT_HALF;
+}
+
 /**
  * Sets the body the car finishes bend their reflections about (see
  * carReflection) on every mesh of `asset`, from the bounds of `build`.

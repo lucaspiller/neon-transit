@@ -95,7 +95,7 @@ export class CityView {
         agents: AgentLayer;
         overlay: CityOverlay;
         transit: TransitLayer;
-        cleared: HiddenLots;
+        cleared: readonly HiddenLots[];
         marks: PersonMarks;
         top: number;
         /** The two material sets it was built with, disposed when it is replaced. */
@@ -121,6 +121,8 @@ export class CityView {
   private dayOn: boolean;
   private seeThroughOn: boolean;
   private detailTintOn: boolean;
+  /** The car finishes on buildings at full detail; on unless ?showroombuildings=0. */
+  private showroomBuildingsOn: boolean;
   private bloomOn: boolean;
   private fogOn: boolean;
   /** Road wetness 0 to 1, or undefined for wet by night and dry by day. */
@@ -180,6 +182,7 @@ export class CityView {
     // The page's address can turn either off: ?night=1, ?solid=1; ?lod=1 colours cars by detail level.
     const params = new URLSearchParams(window.location.search);
     this.detailTintOn = params.get('lod') === '1';
+    this.showroomBuildingsOn = params.get('showroombuildings') !== '0';
     this.dayOn = options.day ?? params.get('night') !== '1';
     this.seeThroughOn = options.seeThrough ?? params.get('solid') !== '1';
     // Debug: ?bloom=0, ?fog=0, ?scale=0.75 (render smaller and scale up).
@@ -254,10 +257,13 @@ export class CityView {
     this.skyline?.dispose();
     this.skyline = undefined;
     const materials = createMaterials();
+    // The Asset Bureau's chrome and mirrored glass, for buildings at full detail.
+    const showroom = createMaterials({ automotive: true });
     // Off means not built at all, so it costs exactly what it did before car lights.
     const carLights = this.carLights.enabled ? this.carLights : undefined;
     const built = await createCityScene(city, materials, carLights?.light, {
       signSpill: this.signSpill,
+      showroom,
       ...(carLights === undefined ? {} : { highlights: carLights.highlights }),
     });
     // The overlays tint buildings, so moving things and stops get their own set.
@@ -274,9 +280,10 @@ export class CityView {
     });
     const overlay = new CityOverlay(city);
     tintBuildings(materials, overlay.nodes);
+    tintBuildings(showroom, overlay.nodes);
     built.paintDetail(materials);
     // Depots stand where a building was.
-    const cleared = new HiddenLots(materials);
+    const cleared = [new HiddenLots(materials), new HiddenLots(showroom)];
     const marks = new PersonMarks(city, materials);
     overlay.set(this.overlayName);
     const transit = new TransitLayer(city, moving, carLights);
@@ -309,12 +316,13 @@ export class CityView {
       cleared,
       marks,
       top: groundTop(city),
-      sets: [materials, moving],
+      sets: [materials, moving, showroom],
     };
     this.numbers.setCity(city);
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
     this.setDetailTint(this.detailTintOn);
+    built.showroomBuildings = this.showroomBuildingsOn;
     built.setWetness(this.wetness);
     built.setReflections(this.reflectionsOn);
     built.setMovingHighlights(this.movingHighlightsOn);
@@ -371,7 +379,9 @@ export class CityView {
       ),
     );
     const cleared = (state.transit.depots ?? []).flatMap((d) => d.lots);
-    this.current?.cleared.set(cleared);
+    for (const lots of this.current?.cleared ?? []) {
+      lots.set(cleared);
+    }
     this.current?.built.setClearedLots(cleared);
   }
 
@@ -595,6 +605,18 @@ export class CityView {
   /** Debug: junction and street numbers over the view, to say which is which in a screenshot. */
   setJunctionNumbers(on: boolean): void {
     this.numbers.shown = on;
+  }
+
+  get showroomBuildings(): boolean {
+    return this.showroomBuildingsOn;
+  }
+
+  /** The car finishes' chrome and mirrored glass on buildings at full detail. */
+  setShowroomBuildings(on: boolean): void {
+    this.showroomBuildingsOn = on;
+    if (this.current !== undefined) {
+      this.current.built.showroomBuildings = on;
+    }
   }
 
   get detailTint(): boolean {

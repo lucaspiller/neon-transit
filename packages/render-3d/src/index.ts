@@ -31,7 +31,8 @@ export type {
 export { TransitLayer } from './transit.ts';
 export { HiddenLots, MAX_HIDDEN_LOTS } from './hidden-lots.ts';
 export type { PersonMarkState } from './person-marks.ts';
-export { lotMiddle, PersonMarks } from './person-marks.ts';
+export { buildingMiddle, lotMiddle, PersonMarks } from './person-marks.ts';
+export type { Footprint } from './marker.ts';
 export { fitShed } from './depot-shed.ts';
 export { CarLights, CAR_LIGHT_SIZE } from './carlight.ts';
 export { tyreContacts, vehicleShadowShape } from './vehicle-shadow.ts';

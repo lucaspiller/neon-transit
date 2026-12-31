@@ -5,7 +5,9 @@ import type { Paint } from '../kit/mesh.ts';
 import { centroid, edgeLength, inset } from '../kit/polygon.ts';
 import { shows, showsGlow } from '../kit/detail.ts';
 import { box, cap, loft, walls } from '../kit/shapes.ts';
-import { HEX, light, scale, srgb } from '../palette.ts';
+import { HEX, light, srgb } from '../palette.ts';
+import { balcony, bike, entrance, fascia, wallLook } from './house-trim.ts';
+import { coveringPaint, pickCovering, roofTrim } from './roof-trim.ts';
 import { Random } from '../random.ts';
 import type { BuildingInput } from './building.ts';
 import { slopePanels } from '../roofs.ts';
@@ -19,8 +21,6 @@ import {
   scatter,
 } from './building.ts';
 
-/** Render and brick colours of the outskirts, darker than the old core. */
-const WALL = [0x3a332c, 0x2f2a28, 0x3b3026, 0x2c2e30, 0x3a3430, 0x30282a];
 /** Roof tiles: dark slate, brown and a dull red. */
 const TILE = [0x1c1e24, 0x2a1d18, 0x34201a, 0x22201e];
 
@@ -38,16 +38,18 @@ export function house(input: BuildingInput): AssetBuild {
   const floors = Math.max(1, Math.min(3, 1 + Math.round(input.density * 5) + random.int(0, 1)));
   const floorH = random.range(2.8, 3.1);
   const wallTop = floors * floorH;
-  const wall = scale(srgb(random.pick(WALL)), random.range(0.8, 1.15));
+  const { style, color: wall } = wallLook(random);
+  const bay = random.range(2.6, 3.4);
   const paint = facadePaint(
     wall,
     {
-      bay: random.range(2.6, 3.4),
+      bay,
       floor: floorH,
       ground: 0,
       winW: random.range(0.35, 0.45),
       winH: random.range(0.45, 0.55),
-      lit: random.range(0.18, 0.38),
+      lit: random.range(0.3, 0.46),
+      style,
     },
     input,
     random.seed(),
@@ -56,7 +58,12 @@ export function house(input: BuildingInput): AssetBuild {
   b.add('facade', walls(lot, 0, wallTop, paint));
 
   // Hipped roof: eaves overhang, then a slope up to a ridge ring.
-  const tile: Paint = { color: scale(srgb(random.pick(TILE)), random.range(0.8, 1.2)) };
+  // The old tile pick's two rolls stay, so the rest of the house rolls as before.
+  random.pick(TILE);
+  random.range(0.8, 1.2);
+  // Its covering rolls on a stream of its own, so nothing else about the house moves.
+  const cover = pickCovering(new Random(input.seed * 53 + 11));
+  const tile: Paint = coveringPaint(cover);
   // Past where the 35 cm overhang shows, the roof starts at the walls, and
   // nothing is left to see under it.
   const overhang = shows(0.35);
@@ -74,6 +81,18 @@ export function house(input: BuildingInput): AssetBuild {
       tile,
       { bottom: overhang, top: true },
     ),
+  );
+
+  fascia(b, eaves, wallTop, random.chance(0.5) ? srgb(0xb4aea4) : srgb(0x1a1c20));
+  roofTrim(
+    b,
+    lot,
+    eaves,
+    ridge,
+    wallTop - 0.1,
+    wallTop + rise,
+    cover,
+    new Random(input.seed * 59 + 3),
   );
 
   // Panels on the sunny slope of some roofs, more in some streets than others.
@@ -100,13 +119,16 @@ export function house(input: BuildingInput): AssetBuild {
     }
   }
 
-  // Front door with a porch lamp, the brightest thing about the place. In the
-  // middle, where people come out (the simulation's door) and the path is.
+  // Front door under a canopy with a porch lamp, the brightest thing about the place. In
+  // the middle, where people come out (the simulation's door) and the path is.
   const width = edgeLength(lot, front);
   const t = 0.5;
   if (width > 3) {
-    if (shows(1)) {
-      b.add('metal', box(1, 0.08, 2.1, { color: srgb(0x1a1412) }), edgeFrame(lot, front, t, 0, 0));
+    entrance(b, lot, front, t, random);
+    // A bike by the door at some, on a stream of its own.
+    const extra = new Random(input.seed * 29 + 5);
+    if (extra.chance(0.3) && width > 6) {
+      bike(b, lot, front, t, extra.pick([-1, 1]) * extra.range(1.5, 2.2), extra);
     }
     if (random.chance(0.7) && showsGlow(0.2, 0.25)) {
       b.add(
@@ -115,6 +137,25 @@ export function house(input: BuildingInput): AssetBuild {
         edgeFrame(lot, front, t, 2.35, 0.1),
       );
     }
+  }
+  // A balcony on some, in a bay off the door's.
+  const count = Math.round(width / bay);
+  if (floors >= 2 && count >= 3 && random.chance(0.45)) {
+    const reach = (width / count) * 0.9;
+    const bays = Array.from({ length: count }, (_, k) => k).filter(
+      (k) => Math.abs(((k + 0.5) * width) / count - width / 2) > reach,
+    );
+    const k = random.pick(bays);
+    balcony(
+      b,
+      lot,
+      front,
+      (k + 0.5) / count,
+      1 + random.int(0, floors - 2),
+      floorH,
+      Math.min(2.3, (width / count) * 0.8),
+      random,
+    );
   }
 
   // A chimney through the roof, a dish on some.

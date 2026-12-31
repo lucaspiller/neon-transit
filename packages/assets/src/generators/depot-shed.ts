@@ -12,8 +12,13 @@
  * The sim keeps vehicles in the shed out of sight (a bus's whole body goes
  * in through the door, a tram car by car).
  */
-import type { Vec3 } from '@neon-transit/assets';
-import { GLYPHS, glyphRects, MeshData, Random, srgb } from '@neon-transit/assets';
+import { Matrix4 } from 'three';
+import { GLYPHS, glyphRects } from '../brand-livery.ts';
+import { DETAIL_FROM, DETAILS } from '../kit/detail.ts';
+import type { Vec3 } from '../kit/mesh.ts';
+import { MeshData } from '../kit/mesh.ts';
+import { srgb } from '../palette.ts';
+import { Random } from '../random.ts';
 
 /** Eaves height and the saw-tooth's rise, metres. */
 export const SHED_HEIGHT = 8.5;
@@ -75,13 +80,29 @@ export interface ShedParts {
   readonly glow: MeshData;
 }
 
+/** A shed's detail levels, most detailed first, and the metres from which each is drawn: the buildings'. */
+export const SHED_LEVELS = DETAILS;
+export const SHED_LEVEL_FROM = DETAIL_FROM;
+
+/** The gable clock's hands, to be turned to the time (clockMatrix). */
+export interface ShedClock {
+  /** The face's centre, city space, just proud of it. */
+  readonly centre: Vec3;
+  /** The way the face looks: out to the street. */
+  readonly ux: number;
+  readonly uy: number;
+  /** Each hand in the clock's frame, pointing at twelve. */
+  readonly hour: MeshData;
+  readonly minute: MeshData;
+}
+
 export interface ShedMesh {
-  /** Close up: every brick pier and window. */
-  readonly near: ShedParts;
-  /** Far off: a coloured box, the lit roof and name baked into its colour. */
-  readonly far: ShedParts;
-  /** The light inside the bay, brightened while a bus passes. */
+  /** One per SHED_LEVELS: full has every pier and window, lowest is a lit box. */
+  readonly levels: readonly ShedParts[];
+  /** The light inside the bay at full detail, brightened while a bus passes. */
   readonly door: Triangles;
+  /** The clock's hands, if the gable has room for a clock; drawn at full detail. */
+  readonly clock: ShedClock | undefined;
   /** Where the door is, city space: buses near this are in the doorway. */
   readonly doorX: number;
   readonly doorY: number;
@@ -117,6 +138,8 @@ const LETTERS: Vec3 = scaled(srgb(0xffd9a0), 2.2);
 const CLOCK: Vec3 = scaled(srgb(0xfff0d0), 0.9);
 const BAY_LIGHT: Rgb = [0.32, 0.21, 0.1];
 const BAY_LAMP: Rgb = [1.1, 0.85, 0.5];
+/** How bright the city keeps the bay's light with no bus in the doorway (the far levels bake it in). */
+export const DOOR_IDLE = 0.8;
 /** Far off, the roof's colour: dark metal with the north lights' glow spread over it. */
 const ROOF_FAR: Vec3 = scaled(NORTH, 0.35);
 const LETTERS_FAR: Vec3 = scaled(LETTERS, 0.3);
@@ -140,23 +163,28 @@ const RIGHT: Out = [0, -1];
  */
 export class Pen {
   readonly mesh: MeshData;
-  private readonly to: (a: number, c: number, z: number) => Vec3;
+  /** From the shed frame to city space. */
+  readonly at: (a: number, c: number, z: number) => Vec3;
 
-  constructor(mesh: MeshData, to: (a: number, c: number, z: number) => Vec3) {
+  constructor(mesh: MeshData, at: (a: number, c: number, z: number) => Vec3) {
     this.mesh = mesh;
-    this.to = to;
+    this.at = at;
   }
 
   /** The parallelogram p, p+e1, p+e1+e2, p+e2: it faces e1 × e2. */
   face(colour: Vec3, p: P3, e1: P3, e2: P3): void {
     const at = (s: number, t: number): Vec3 =>
-      this.to(p[0] + e1[0] * s + e2[0] * t, p[1] + e1[1] * s + e2[1] * t, p[2] + e1[2] * s + e2[2] * t);
+      this.at(
+        p[0] + e1[0] * s + e2[0] * t,
+        p[1] + e1[1] * s + e2[1] * t,
+        p[2] + e1[2] * s + e2[2] * t,
+      );
     this.mesh.quad(at(0, 0), at(1, 0), at(1, 1), at(0, 1), { color: colour });
   }
 
   /** A triangle facing (q - p) × (r - p). */
   tri(colour: Vec3, p: P3, q: P3, r: P3): void {
-    const [a, b, c] = [p, q, r].map(([x, y, z]) => this.to(x, y, z));
+    const [a, b, c] = [p, q, r].map(([x, y, z]) => this.at(x, y, z));
     if (a !== undefined && b !== undefined && c !== undefined) {
       this.mesh.tri(a, b, c, { color: colour }, [
         [0, 0],
@@ -238,11 +266,19 @@ export class Pen {
   }
 
   /** A window: a rectangle up to `spring`, under a round arch as wide as it is. */
-  arched(colour: Vec3, out: Out, d: number, s0: number, s1: number, z0: number, spring: number): void {
+  arched(
+    colour: Vec3,
+    out: Out,
+    d: number,
+    s0: number,
+    s1: number,
+    z0: number,
+    spring: number,
+  ): void {
     this.rect(colour, out, d, s0, s1, z0, spring);
     const r = (s1 - s0) / 2;
     const m = s0 + r;
-    const segments = 6;
+    const segments = 4;
     for (let i = 0; i < segments; i++) {
       const u = (Math.PI * i) / segments;
       const v = (Math.PI * (i + 1)) / segments;
@@ -303,19 +339,8 @@ export function letterable(name: string): string {
     .trim();
 }
 
-/** The shed's triangles in city space. */
+/** The shed's triangles in city space, at each of SHED_LEVELS. */
 export function buildShed(fit: ShedFit, place: ShedPlace, look: ShedLook): ShedMesh {
-  const near: ShedParts = { stone: new MeshData(), glow: new MeshData() };
-  const far: ShedParts = { stone: new MeshData(), glow: new MeshData() };
-  const door: Triangles = { positions: [], colors: [] };
-  const { halfLength: L, halfWidth: W } = fit;
-  const H = SHED_HEIGHT;
-  const base = Math.min(place.base - place.z, 0) - 0.5;
-  const dw = Math.min(fit.doorHalfWidth, W - 1);
-  const bare = Math.min(Math.max(fit.roadInside, 0), 2 * L);
-  const spring = DOOR_HEIGHT;
-  // Room left over the arch's ring for the neon strip, under the cornice.
-  const crown = Math.min(spring + ARCH_RISE[look.mode], H - CORNICE - 1.1);
   const vx = -place.uy;
   const vy = place.ux;
   const to = (a: number, c: number, z: number): Vec3 => [
@@ -323,10 +348,78 @@ export function buildShed(fit: ShedFit, place: ShedPlace, look: ShedLook): ShedM
     place.y + place.uy * a + vy * c,
     place.z + z,
   ];
-  const stone = new Pen(near.stone, to);
-  const glow = new Pen(near.glow, to);
-  const random = new Random(look.seed);
-  const pane = (): Vec3 => (random.chance(DARK_WINDOWS) ? DARK : WINDOW);
+  const door: Triangles = { positions: [], colors: [] };
+  const levels = SHED_LEVELS.map((_, level) => {
+    const parts: ShedParts = { stone: new MeshData(), glow: new MeshData() };
+    drawShed(new Pen(parts.stone, to), new Pen(parts.glow, to), level, fit, place, look, door);
+    return parts;
+  });
+  const clockFace = clockSpot(fit);
+  const clock =
+    clockFace === undefined
+      ? undefined
+      : {
+          centre: to(fit.halfLength + PROUD + 0.03, 0, clockFace.z),
+          ux: place.ux,
+          uy: place.uy,
+          ...clockHands(clockFace.radius),
+        };
+  const [doorX, doorY] = to(fit.halfLength, 0, 0);
+  return { levels, door, clock, doorX, doorY };
+}
+
+/**
+ * One level of the shed (SHED_LEVELS). Full has every pier, sill and mullion, arched windows,
+ * the district's name and the lit bay behind the door (`door`, drawn only then); medium keeps the
+ * door's arch, the cornices, the depot's name and the clock's face; low is the brick mass under its saw-tooth roof, the stepped gable, windows and
+ * door as light; lowest, a box with the roof's glow and the name as a band.
+ */
+function drawShed(
+  stone: Pen,
+  glow: Pen,
+  level: number,
+  fit: ShedFit,
+  place: ShedPlace,
+  look: ShedLook,
+  door: Triangles,
+): void {
+  const { halfLength: L, halfWidth: W } = fit;
+  const H = SHED_HEIGHT;
+  const base = Math.min(place.base - place.z, 0) - 0.5;
+  const dw = Math.min(fit.doorHalfWidth, W - 1);
+  const bare = Math.min(Math.max(fit.roadInside, 0), 2 * L);
+  const spring = DOOR_HEIGHT;
+  const full = level === 0;
+  const medium = level <= 1;
+  const low = level <= 2;
+  if (!low) {
+    lowestShed(stone, glow, L, W, base, dw);
+    return;
+  }
+  // Room left over the arch's ring for the neon strip, under the cornice.
+  const crown = Math.min(spring + ARCH_RISE[look.mode], H - CORNICE - 1.1);
+  // Windows lit or dark by their number, so every level agrees.
+  let windows = 0;
+  const pane = (): Vec3 =>
+    new Random(look.seed * 131 + windows++).chance(DARK_WINDOWS) ? DARK : WINDOW;
+  const window = (out: Out, d: number, s0: number, s1: number, top: number): void => {
+    if (full) {
+      stone.rect(PALE, out, d + 0.06, s0 - 0.2, s1 + 0.2, 1.7, 1.9);
+      glow.arched(pane(), out, d + PROUD, s0, s1, 1.9, top);
+    } else {
+      glow.rect(pane(), out, d + PROUD, s0, s1, 1.9, top + (s1 - s0) / 2);
+    }
+  };
+  const bands = (out: Out, d: number, s0: number, s1: number): void => {
+    if (full) {
+      stone.rect(PALE, out, d + 0.08, s0, s1, base, PLINTH);
+    }
+  };
+  const cornice = (out: Out, d: number, s: number): void => {
+    if (medium) {
+      stone.band(PALE, out, d, -s - 0.3, s + 0.3, H - CORNICE, H, 0.3, true, true);
+    }
+  };
 
   // The arch over the door: a segment of a circle through its springings and crown.
   const rise = crown - spring;
@@ -340,28 +433,42 @@ export function buildShed(fit: ShedFit, place: ShedPlace, look: ShedLook): ShedM
   const windowWidth = Math.min(2.6, bay - 2.4);
   for (const out of [LEFT, RIGHT]) {
     stone.rect(BRICK, out, W, -L, L, base, H);
-    stone.band(PALE, out, W, -L, L, base, PLINTH, 0.12);
-    stone.band(PALE, out, W, -L - 0.3, L + 0.3, H - CORNICE, H, 0.3, true, true);
+    bands(out, W, -L, L);
+    cornice(out, W, L);
     for (let k = 0; k <= bays; k++) {
       const s = -L + k * bay;
-      stone.band(PIER, out, W, Math.max(-L, s - 0.4), Math.min(L, s + 0.4), PLINTH, H - CORNICE, 0.25, false);
+      if (full) {
+        stone.rect(
+          PIER,
+          out,
+          W + 0.1,
+          Math.max(-L, s - 0.4),
+          Math.min(L, s + 0.4),
+          PLINTH,
+          H - CORNICE,
+        );
+      }
       if (k < bays && windowWidth > 0.8) {
         const m = s + bay / 2;
-        const [s0, s1] = [m - windowWidth / 2, m + windowWidth / 2];
-        stone.band(PALE, out, W, s0 - 0.2, s1 + 0.2, 1.7, 1.9, 0.12);
-        glow.arched(pane(), out, W + PROUD, s0, s1, 1.9, H - CORNICE - 0.5 - windowWidth / 2);
+        window(
+          out,
+          W,
+          m - windowWidth / 2,
+          m + windowWidth / 2,
+          H - CORNICE - 0.5 - windowWidth / 2,
+        );
       }
     }
   }
   // The back: plain brick.
   stone.rect(BRICK, BACK, L, -W, W, base, H);
-  stone.band(PALE, BACK, L, -W, W, base, PLINTH, 0.12);
-  stone.band(PALE, BACK, L, -W - 0.3, W + 0.3, H - CORNICE, H, 0.3, true, true);
+  bands(BACK, L, -W, W);
+  cornice(BACK, L, W);
 
   // The front: brick either side of the door and over its arch, the arch in pale stone.
   stone.rect(BRICK, FRONT, L, -W, -dw, base, H);
   stone.rect(BRICK, FRONT, L, dw, W, base, H);
-  const segments = 8;
+  const segments = full ? 6 : 4;
   for (let i = 0; i < segments; i++) {
     const s0 = -dw + (2 * dw * i) / segments;
     const s1 = -dw + (2 * dw * (i + 1)) / segments;
@@ -371,51 +478,69 @@ export function buildShed(fit: ShedFit, place: ShedPlace, look: ShedLook): ShedM
       [s1, H],
       [s0, H],
     ]);
-    // The arch's voussoirs, a ring of pale stone round it, standing out.
-    const ring = 0.7;
-    stone.poly(PALE, FRONT, L + 0.15, [
-      [s0, archAt(s0)],
-      [s1, archAt(s1)],
-      [s1 * (1 + ring / dw), archAt(s1) + ring],
-      [s0 * (1 + ring / dw), archAt(s0) + ring],
-    ]);
+    if (medium) {
+      // The arch's voussoirs, a ring of pale stone round it, standing out.
+      const ring = 0.7;
+      stone.poly(PALE, FRONT, L + 0.15, [
+        [s0, archAt(s0)],
+        [s1, archAt(s1)],
+        [s1 * (1 + ring / dw), archAt(s1) + ring],
+        [s0 * (1 + ring / dw), archAt(s0) + ring],
+      ]);
+    }
   }
   if (base < 0) {
     stone.rect(BRICK, FRONT, L, -dw, dw, base, 0);
   }
-  stone.band(PALE, FRONT, L, -W, -dw - 0.7, base, PLINTH, 0.12);
-  stone.band(PALE, FRONT, L, dw + 0.7, W, base, PLINTH, 0.12);
-  // Pale stone piers either side of the door, under the arch's ring.
-  stone.band(PALE, FRONT, L, -dw - 0.7, -dw, base, spring, 0.15, true);
-  stone.band(PALE, FRONT, L, dw, dw + 0.7, base, spring, 0.15, true);
-  stone.band(PALE, FRONT, L, -W - 0.3, W + 0.3, H - CORNICE, H, 0.3, true, true);
+  bands(FRONT, L, -W, -dw - 0.7);
+  bands(FRONT, L, dw + 0.7, W);
+  if (full) {
+    // Pale stone piers either side of the door, under the arch's ring.
+    stone.band(PALE, FRONT, L, -dw - 0.7, -dw, base, spring, 0.15, true);
+    stone.band(PALE, FRONT, L, dw, dw + 0.7, base, spring, 0.15, true);
+  }
+  cornice(FRONT, L, W);
   // Either side of the door, an arched window where there's room.
   const side = W - dw - 0.7;
   if (side > 4) {
     const w = Math.min(2.4, side - 2.4);
     for (const m of [-(dw + 0.7 + side / 2), dw + 0.7 + side / 2]) {
-      stone.band(PALE, FRONT, L, m - w / 2 - 0.2, m + w / 2 + 0.2, 1.7, 1.9, 0.12);
-      glow.arched(pane(), FRONT, L + PROUD, m - w / 2, m + w / 2, 1.9, H - CORNICE - 0.5 - w / 2);
+      window(FRONT, L, m - w / 2, m + w / 2, H - CORNICE - 0.5 - w / 2);
     }
   }
-  // The steel frame of the doorway, slim, and the one neon strip, over the arch.
-  stone.box(STEEL, L - 0.15, L + 0.1, -dw, -dw + 0.18, 0, spring);
-  stone.box(STEEL, L - 0.15, L + 0.1, dw - 0.18, dw, 0, spring);
-  glow.rect(scaled(look.neon, 3), FRONT, L + 0.15 + PROUD, -0.7 * dw, 0.7 * dw, crown + 0.85, crown + 1.01);
+  if (full) {
+    // The steel frame of the doorway, slim.
+    stone.box(STEEL, L - 0.15, L + 0.1, -dw, -dw + 0.18, 0, spring);
+    stone.box(STEEL, L - 0.15, L + 0.1, dw - 0.18, dw, 0, spring);
+  }
+  // The one neon strip, over the arch.
+  glow.rect(
+    scaled(look.neon, 3),
+    FRONT,
+    L + 0.15 + PROUD,
+    -0.7 * dw,
+    0.7 * dw,
+    crown + 0.85,
+    crown + 1.01,
+  );
 
   // In through the door: the bay's walls and ceiling, its floor past the road, its lit back.
   const depth = Math.min(BAY_DEPTH, 2 * L - 1);
-  stone.face(INSIDE, [L, -dw, 0], [-depth, 0, 0], [0, 0, crown]);
-  stone.face(INSIDE, [L - depth, dw, 0], [depth, 0, 0], [0, 0, crown]);
-  stone.face(INSIDE, [L - depth, -dw, crown], [0, 2 * dw, 0], [depth, 0, 0]);
-  if (depth > bare) {
-    stone.face(INSIDE, [L - depth, -dw, 0.05], [depth - bare, 0, 0], [0, 2 * dw, 0]);
+  if (medium) {
+    stone.face(INSIDE, [L, -dw, 0], [-depth, 0, 0], [0, 0, crown]);
+    stone.face(INSIDE, [L - depth, dw, 0], [depth, 0, 0], [0, 0, crown]);
+    stone.face(INSIDE, [L - depth, -dw, crown], [0, 2 * dw, 0], [depth, 0, 0]);
   }
-  plain(door, to, BAY_LIGHT, [L - depth + 0.05, -dw, 0], [L - depth + 0.05, dw, 0], [L - depth + 0.05, dw, crown], [L - depth + 0.05, -dw, crown]);
-  for (const a of [L - 2.5, L - 8]) {
-    if (a > L - depth) {
-      plain(door, to, BAY_LAMP, [a - 0.4, -dw + 0.5, crown - 0.05], [a - 0.4, dw - 0.5, crown - 0.05], [a + 0.4, dw - 0.5, crown - 0.05], [a + 0.4, -dw + 0.5, crown - 0.05]);
+  if (full) {
+    if (depth > bare) {
+      stone.face(INSIDE, [L - depth, -dw, 0.05], [depth - bare, 0, 0], [0, 2 * dw, 0]);
     }
+    bayLight(door, stone, L, dw, depth, crown);
+  } else if (medium) {
+    // The bay's back wall, lit as the city leaves it with no bus in the doorway.
+    glow.rect(bayIdle(1), FRONT, L - depth + 0.05, -dw, dw, 0, crown);
+  } else {
+    glow.rect(bayIdle(0.8), FRONT, L + PROUD, -dw, dw, 0, spring);
   }
 
   // Saw-tooth roof: each tooth rises towards the front and drops through
@@ -429,9 +554,9 @@ export function buildShed(fit: ShedFit, place: ShedPlace, look: ShedLook): ShedM
     stone.tri(BRICK, [a, W, H], [b, W, H], [a, W, H + TOOTH_RISE]);
     stone.tri(BRICK, [b, -W, H], [a, -W, H], [a, -W, H + TOOTH_RISE]);
     if (t > 0) {
-      // The north light: steel mullions, glass between them, lit from inside.
+      // The north light: lit from inside; close up, steel mullions with glass between them.
       stone.face(ROOF, [a, -W, H], [0, 2 * W, 0], [0, 0, TOOTH_RISE]);
-      const lights = Math.max(1, Math.round((2 * W) / 3));
+      const lights = full ? 3 : 1;
       const width = (2 * W) / lights;
       for (let i = 0; i < lights; i++) {
         const c0 = -W + i * width + 0.15;
@@ -446,41 +571,101 @@ export function buildShed(fit: ShedFit, place: ShedPlace, look: ShedLook): ShedM
     const half = gableHalf(k);
     const z0 = H + k * GABLE_STEP;
     stone.box(BRICK, L - 0.6, L, -half, half, z0, z0 + GABLE_STEP);
-    stone.box(PALE, L - 0.7, L + 0.1, -half - 0.1, half + 0.1, z0 + GABLE_STEP, z0 + GABLE_STEP + 0.2);
+    if (medium) {
+      stone.box(
+        PALE,
+        L - 0.7,
+        L + 0.1,
+        -half - 0.1,
+        half + 0.1,
+        z0 + GABLE_STEP,
+        z0 + GABLE_STEP + 0.2,
+      );
+    }
   }
   const title = depotTitle(look.mode);
   const titleHeight = Math.min(1.1, ((2 * gableHalf(0) - 2) * 7) / textCells(title));
-  glow.letters(LETTERS, FRONT, L + PROUD, title, titleHeight, H + GABLE_STEP / 2 + titleHeight / 2);
+  const titleTop = H + GABLE_STEP / 2 + titleHeight / 2;
+  if (!medium) {
+    // The name too small to read: a band of its light.
+    const half = (textCells(title) * titleHeight) / 14;
+    glow.rect(LETTERS_FAR, FRONT, L + PROUD, -half, half, titleTop - titleHeight, titleTop);
+    return;
+  }
+  glow.letters(LETTERS, FRONT, L + PROUD, title, titleHeight, titleTop);
   const district = letterable(look.district);
-  if (district.length > 0) {
+  if (full && district.length > 0) {
     const height = Math.min(0.8, ((2 * gableHalf(1) - 1.5) * 7) / textCells(district));
     const mid = H + GABLE_STEP * 1.5;
     glow.letters(LETTERS, FRONT, L + PROUD, district, height, mid + height / 2);
   }
-  clock(glow, L, H + GABLE_STEP * 2.5, Math.min(0.7, gableHalf(2) - 0.4), look.seed);
-
-  // Far off: the brick box, the gable's first step, the roof's glow, the name and door as light.
-  const farStone = new Pen(far.stone, to);
-  const farGlow = new Pen(far.glow, to);
-  for (const out of [LEFT, RIGHT]) {
-    farStone.rect(BRICK, out, W, -L, L, base, H);
+  const face = clockSpot(fit);
+  if (face !== undefined) {
+    clockFace(glow, L, face.z, face.radius);
   }
-  farStone.rect(BRICK, BACK, L, -W, W, base, H);
-  farStone.rect(BRICK, FRONT, L, -W, W, base, H);
-  farStone.box(BRICK, L - 0.6, L, -W, W, H, H + GABLE_STEP);
-  farGlow.face(ROOF_FAR, [-L, -W, H + TOOTH_RISE / 2], [2 * L, 0, 0], [0, 2 * W, 0]);
-  farGlow.rect(LETTERS_FAR, FRONT, L + PROUD, -gableHalf(0) + 1, gableHalf(0) - 1, H + 0.3, H + GABLE_STEP - 0.3);
-  farGlow.rect(scaled([BAY_LIGHT[0], BAY_LIGHT[1], BAY_LIGHT[2]], 0.8), FRONT, L + PROUD, -dw, dw, 0, spring);
-
-  const [doorX, doorY] = to(L, 0, 0);
-  return { near, far, door, doorX, doorY };
 }
 
-/** A clock face of `radius` on the gable's front at height `z`, its hands at a seeded hour. */
-function clock(glow: Pen, L: number, z: number, radius: number, seed: number): void {
-  if (radius < 0.3) {
-    return;
+/** Furthest off: the brick box, the gable's first step, the roof's glow, the name and door as light. */
+function lowestShed(stone: Pen, glow: Pen, L: number, W: number, base: number, dw: number): void {
+  const H = SHED_HEIGHT;
+  for (const out of [LEFT, RIGHT]) {
+    stone.rect(BRICK, out, W, -L, L, base, H);
   }
+  stone.rect(BRICK, BACK, L, -W, W, base, H);
+  stone.rect(BRICK, FRONT, L, -W, W, base, H);
+  stone.box(BRICK, L - 0.6, L, -W, W, H, H + GABLE_STEP);
+  glow.face(ROOF_FAR, [-L, -W, H + TOOTH_RISE / 2], [2 * L, 0, 0], [0, 2 * W, 0]);
+  glow.rect(LETTERS_FAR, FRONT, L + PROUD, -W + 1, W - 1, H + 0.3, H + GABLE_STEP - 0.3);
+  glow.rect(bayIdle(0.8), FRONT, L + PROUD, -dw, dw, 0, DOOR_HEIGHT);
+}
+
+/** The bay's light, as bright as the city keeps it with no bus in the doorway, times `k`. */
+function bayIdle(k: number): Vec3 {
+  return scaled([BAY_LIGHT[0], BAY_LIGHT[1], BAY_LIGHT[2]], DOOR_IDLE * k);
+}
+
+/** Close up: the bay's lit back wall and lamps, as triangles the city brightens while a bus passes. */
+function bayLight(
+  door: Triangles,
+  stone: Pen,
+  L: number,
+  dw: number,
+  depth: number,
+  crown: number,
+): void {
+  const to = stone.at;
+  plain(
+    door,
+    to,
+    BAY_LIGHT,
+    [L - depth + 0.05, -dw, 0],
+    [L - depth + 0.05, dw, 0],
+    [L - depth + 0.05, dw, crown],
+    [L - depth + 0.05, -dw, crown],
+  );
+  for (const a of [L - 2.5, L - 8]) {
+    if (a > L - depth) {
+      plain(
+        door,
+        to,
+        BAY_LAMP,
+        [a - 0.4, -dw + 0.5, crown - 0.05],
+        [a - 0.4, dw - 0.5, crown - 0.05],
+        [a + 0.4, dw - 0.5, crown - 0.05],
+        [a + 0.4, -dw + 0.5, crown - 0.05],
+      );
+    }
+  }
+}
+
+/** Where the clock is on the gable's top step: its centre's height and radius; none if too small. */
+function clockSpot(fit: ShedFit): { z: number; radius: number } | undefined {
+  const radius = Math.min(0.7, fit.halfWidth * (1 - 0.48) - 0.4);
+  return radius < 0.3 ? undefined : { z: SHED_HEIGHT + GABLE_STEP * 2.5, radius };
+}
+
+/** The clock's face: a disc of `radius` on the gable's front at height `z`. */
+function clockFace(glow: Pen, L: number, z: number, radius: number): void {
   const d = L + PROUD;
   const n = 12;
   for (let i = 0; i < n; i++) {
@@ -492,21 +677,56 @@ function clock(glow: Pen, L: number, z: number, radius: number, seed: number): v
       [radius * Math.cos(v), z + radius * Math.sin(v)],
     ]);
   }
-  const hour = ((seed % 12) + 12) % 12;
-  for (const [angle, length] of [
-    [Math.PI / 2 - (hour * Math.PI) / 6, 0.5],
-    [Math.PI / 2 - ((seed * 7) % 60) * (Math.PI / 30), 0.8],
-  ] as const) {
-    const [cs, sn] = [Math.cos(angle), Math.sin(angle)];
+}
+
+/**
+ * The clock's two hands, each pointing at twelve in the clock's own frame: x to the right as
+ * seen from the street, y up, z out of the face. clockMatrix turns and places them.
+ */
+function clockHands(radius: number): { hour: MeshData; minute: MeshData } {
+  const hand = (length: number): MeshData => {
+    const mesh = new MeshData();
     const w = 0.05;
     const r = radius * length;
-    glow.poly(DARK, FRONT, d + 0.02, [
-      [sn * w, z - cs * w],
-      [cs * r + sn * w, z + sn * r - cs * w],
-      [cs * r - sn * w, z + sn * r + cs * w],
-      [-sn * w, z + cs * w],
-    ]);
-  }
+    mesh.quad([-w, -w, 0], [w, -w, 0], [w, r, 0], [-w, r, 0], { color: DARK });
+    return mesh;
+  };
+  return { hour: hand(0.5), minute: hand(0.8) };
+}
+
+/** How far round each hand is at `hours` past midnight, in turns from twelve. */
+export function clockTurns(hours: number): { hour: number; minute: number } {
+  return { hour: (((hours % 12) + 12) % 12) / 12, minute: ((hours % 1) + 1) % 1 };
+}
+
+/**
+ * A hand's matrix: its clock-frame mesh (ShedClock) turned `turns` clockwise as seen from the
+ * street, then stood on the gable at the clock's centre less `origin`.
+ */
+export function clockMatrix(clock: ShedClock, turns: number, origin: Vec3 = [0, 0, 0]): Matrix4 {
+  const angle = -2 * Math.PI * turns;
+  const [cs, sn] = [Math.cos(angle), Math.sin(angle)];
+  // The face's frame in city space: right (-uy, ux, 0), up (0, 0, 1), out (ux, uy, 0).
+  const [rx, ry] = [-clock.uy, clock.ux];
+  // Turned in the face's plane: x' = x cos - y sin, y' = x sin + y cos.
+  return new Matrix4().set(
+    rx * cs,
+    -rx * sn,
+    clock.ux,
+    clock.centre[0] - origin[0],
+    ry * cs,
+    -ry * sn,
+    clock.uy,
+    clock.centre[1] - origin[1],
+    sn,
+    cs,
+    0,
+    clock.centre[2] - origin[2],
+    0,
+    0,
+    0,
+    1,
+  );
 }
 
 /** A plain quad of colour into a triangle list, in the shed frame. */

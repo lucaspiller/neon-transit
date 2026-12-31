@@ -72,6 +72,12 @@ export interface SkyGlow {
   setStrength(strength: number): void;
   /** 0 night's glow, 1 a daytime sky and haze; in between, dusk or dawn. */
   setDaylight(amount: number): void;
+  /**
+   * The scene's fog worked out by hand, for a material that turns the scene's off (`fog = false`)
+   * to thin it with `thin` (1 is the scene's own, 0 none): it takes the colour a fragment would
+   * have and returns it hazed, in a fragment shader.
+   */
+  hazed(color: Node<'vec3'>, thin: Node<'float'>): Node<'vec3'>;
 }
 
 function vec3Of(color: Color): Node<'vec3'> {
@@ -107,12 +113,11 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const mean = select(level, ea, ea.sub(eb).mul(FOG_SCALE_HEIGHT).div(rise));
   const haze = mix(glow.sqrt(), float(DAY_HAZE), day);
   const depth = mean.mul(FOG_GROUND).add(FOG_THIN).mul(distance).mul(haze);
-  const amount = float(1).sub(exp(depth.negate()));
   const low = smoothstep(LOW_WARM_TOP, 0, positionWorld.y)
     .mul(LOW_WARM_SHARE)
     .mul(float(1).sub(day));
   const haze2 = mix(skyAt(toFragment.normalize().y), vec3Of(LOW_WARM).mul(glow), low);
-  scene.fogNode = fog(haze2, amount);
+  scene.fogNode = fog(haze2, float(1).sub(exp(depth.negate())));
 
   // Two hemisphere lights add up to one with the sum of their colours, so the colours carry the
   // intensity and blending them gives exactly the night's fill at 0 and the day's sky at 1.
@@ -140,6 +145,7 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
       glow.value = next;
       update();
     },
+    hazed: (color, thin) => mix(color, haze2, float(1).sub(exp(depth.mul(thin).negate()))),
     setDaylight(amount) {
       daylight = Math.min(1, Math.max(0, amount));
       day.value = daylight;

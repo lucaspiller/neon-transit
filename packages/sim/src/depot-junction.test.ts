@@ -1,8 +1,16 @@
 import { generateCity, validateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
-import { StreetFlag, StreetKind, cityRoadProblems } from '@neon-transit/core';
+import {
+  StreetFlag,
+  StreetKind,
+  cityRoadProblems,
+  lotRing,
+  lotsOutline,
+  middle,
+} from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
-import { depotJunction, depotSpot } from './depot-junction.ts';
+import { depotJunction, depotOpenSpots, depotSpot } from './depot-junction.ts';
+import { depotLots, depotOpenLots } from './depot-lots.ts';
 import { depotEligible } from './depots.ts';
 import { RoadNetwork } from './network.ts';
 import { TEST_MAPS } from './test-maps.ts';
@@ -344,5 +352,61 @@ describe('depotJunction on a generated city', () => {
     }
     expect(placed).toBe(3);
     expect(refused).toBeGreaterThan(0);
+  });
+});
+
+describe('depotOpenLots', () => {
+  test('lights the lots a depot can start from, and none where the lots are too small', () => {
+    const city = TEST_MAPS.grid();
+    const open = depotOpenLots(city);
+    expect(open).toContain(12);
+    expect(open).toContain(14);
+    for (const lot of open) {
+      const [x, y] = middle(city, lot);
+      expect(depotLots(city, x, y)).not.toHaveProperty('reason');
+    }
+    expect(depotOpenLots(city, new Set([14]))).not.toContain(12);
+    expect(depotOpenLots(TEST_MAPS.nightAvenue())).toEqual([]);
+  });
+});
+
+describe('depotOpenSpots', () => {
+  test('lights only lots where a click passes depotSpot', () => {
+    const city = TEST_MAPS.grid();
+    const spots = depotOpenSpots(city);
+    expect(spots.length).toBeGreaterThan(0);
+    for (const lot of spots) {
+      const [x, y] = middle(city, lot);
+      expect(depotOpenLots(city)).toContain(lot);
+      expect(depotSpot(city, x, y)).not.toHaveProperty('reason');
+    }
+  });
+
+  test('leaves out lots a too-shallow row would refuse', () => {
+    // 40 m wide, so the cheap check lights it, but only 30 m deep (see the depotJunction test).
+    const city = street(200, [yard(100)]);
+    const { x, y } = city.lots.polygons;
+    x.set([180, 220, 220, 180]);
+    y.set([102, 102, 132, 132]);
+    expect(depotOpenLots(city)).toEqual([0]);
+    expect(depotOpenSpots(city)).toEqual([]);
+  });
+});
+
+describe('lotsOutline', () => {
+  test('never runs past a lot side, even with other lots further along the same line', () => {
+    const city = TEST_MAPS.grid();
+    const lots = Array.from({ length: city.lots.frontEdge.length }, (_, lot) => lot);
+    let longest = 0;
+    for (const lot of lots) {
+      const ring = lotRing(city, lot);
+      ring.forEach((p, i) => {
+        const q = ring[(i + 1) % ring.length] ?? p;
+        longest = Math.max(longest, Math.hypot(q.x - p.x, q.y - p.y));
+      });
+    }
+    for (const [ax, ay, bx, by] of lotsOutline(city, lots)) {
+      expect(Math.hypot(bx - ax, by - ay)).toBeLessThanOrEqual(longest + 1e-6);
+    }
   });
 });

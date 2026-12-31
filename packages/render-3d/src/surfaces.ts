@@ -7,6 +7,7 @@ import {
   float,
   mix,
   mx_noise_float,
+  normalWorld,
   positionWorld,
   smoothstep,
   step,
@@ -16,6 +17,7 @@ import {
   vec3,
 } from 'three/tsl';
 import { MATERIALS, srgb } from '@neon-transit/assets';
+import { grassSurface } from './grass-look.ts';
 import { WetRoads } from './wet.ts';
 import { lampOn } from './lamp-switch.ts';
 
@@ -51,7 +53,18 @@ export interface StreetLight {
   readonly day: UniformNode<'float', number>;
   /** Wetness, and the reflections on wet roads (see wet.ts). */
   readonly wet: WetRoads;
+  /**
+   * 1 on lawn, 0 elsewhere: the gardens and parks from the lawn mask (see lawn-mask.ts), and the
+   * ground along the city's edge, which turns to meadow to meet the landscape.
+   */
+  readonly lawn: Float;
+  /** The albedo of the meadow here, linear: what the landscape paints (see grass.ts). */
+  readonly meadow: Vec3Node;
 }
+
+/** The ground this far in from the city's edge or less is meadow, then fades to bare earth over the next, metres. */
+const RIM_MEADOW = 40;
+const RIM_FADE = 100;
 
 /**
  * Reads the light map at the fragment's position (three space: city y is
@@ -62,12 +75,16 @@ export function streetLight(
   citySize: number,
   cars: Vec3Node = vec3(0, 0, 0),
   wet: WetRoads = new WetRoads(),
+  lawns?: Texture,
+  meadow?: Texture,
 ): StreetLight {
   const p = vec2(positionWorld.x, positionWorld.z.negate()).div(citySize);
   const sample = texture(map, p);
   const inside = step(0, p.x).mul(step(p.x, 1)).mul(step(0, p.y)).mul(step(p.y, 1));
   const day = uniform(0);
   const night = float(1).sub(day);
+  const edge = p.x.min(p.y).min(float(1).sub(p.x)).min(float(1).sub(p.y)).mul(citySize);
+  const rim = float(1).sub(smoothstep(RIM_MEADOW, RIM_FADE, edge));
   // Each neighbourhood's pools come on with its lamps (lamp-switch.ts).
   const lamps = sample.rgb.mul(inside).mul(lampOn(day, positionWorld.x, positionWorld.z));
   const carLight = cars.mul(night);
@@ -78,6 +95,8 @@ export function streetLight(
     aboveGround: positionWorld.y.sub(sample.a),
     day,
     wet,
+    lawn: lawns === undefined ? float(0) : texture(lawns, p).r.max(rim).mul(inside),
+    meadow: meadow === undefined ? vec3(0, 0, 0) : texture(meadow, p).rgb,
   };
 }
 
@@ -96,8 +115,24 @@ const CAR_WALL_REACH = 3.5;
 /** Car light on cars and buses: enough to show on dark paint without blowing out light paint and chrome. */
 const VEHICLE_GAIN = 2;
 
+/** How much of the lamp light the old dark lawns caught a lawn of the meadow's albedo catches. */
+const LAWN_LAMP = 0.2;
+
 /** Bare earth takes lamp light like the verges: dark, so the paving round it reads pale. */
 const EARTH_FLOOR = 0.1;
+
+/**
+ * Bare earth by night and by day: its colour for the scene's lights (`color`) and, by night, the
+ * albedo the lamps' light falls on. The city's ground and the landscape's shelf under the sea
+ * share it, noise and all.
+ */
+export function earthSurface(day: Float): { color: Vec3Node; albedo: Vec3Node } {
+  const patch = groundNoise(0.02, 1.7).mul(0.5).add(0.5);
+  const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
+  const earth: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
+  const dayEarth = vec3(...srgb(0x6f7a5c));
+  return { color: mix(earth, dayEarth, day).mul(grit), albedo: earth.mul(grit) };
+}
 
 /** Bare ground between lots: dark earth and paving, damp. */
 export function groundMaterial(
@@ -107,9 +142,17 @@ export function groundMaterial(
   const material = new MeshStandardNodeMaterial();
   const patch = groundNoise(0.02, 1.7).mul(0.5).add(0.5);
   const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
-  const base: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
-  const color = mix(base, vec3(...srgb(0x6f7a5c)), lit.day).mul(grit);
-  const emissive = base.mul(grit).mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light);
+  const bare = earthSurface(lit.day);
+  // Earth takes the sun and the lamps like any ground. Lawns are the landscape's meadow,
+  // shaded as it is (grass-look.ts), so the ground runs into the land with no seam; the lamps'
+  // pools add to them at the strength they had on the old dark lawns.
+  const grass = grassSurface(lit.meadow, normalWorld, lit.day);
+  const color = mix(bare.color, grass.color, lit.lawn);
+  const earthLight = bare.albedo.mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light);
+  const lawnLight = grass.emissive.add(
+    lit.meadow.mul(LAWN_LAMP).mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light),
+  );
+  const emissive = mix(earthLight, lawnLight, lit.lawn);
   if (tint === undefined) {
     material.colorNode = color;
     material.emissiveNode = emissive;
@@ -119,7 +162,7 @@ export function groundMaterial(
     material.colorNode = mix(color, paint, tint.on);
     material.emissiveNode = mix(emissive, paint.mul(0.35), tint.on);
   }
-  material.roughnessNode = float(0.75).add(patch.mul(0.2));
+  material.roughnessNode = mix(float(0.75).add(patch.mul(0.2)), float(1), lit.lawn);
   material.metalnessNode = float(0);
   material.polygonOffset = true;
   material.polygonOffsetFactor = 1;

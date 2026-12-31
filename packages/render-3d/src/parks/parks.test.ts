@@ -119,8 +119,13 @@ describe('a generated park', () => {
   });
 
   it('lies on the hill, a few centimetres over it', () => {
-    const site = lSite(4);
+    // A wood's floor is the only ground a park draws: grass is the terrain's own (lawn-mask.ts).
+    const site: ParkSite = {
+      ...lSite(4),
+      heightAt: (x, y) => 20 + (x - 1000) * 0.3 + Math.sin(y / 30) * 1.5,
+    };
     const plan = planPark(site);
+    expect(plan.style).toBe('wooded');
     for (const detail of DETAILS) {
       const ground = buildPark(plan, detail).parts.get('stone');
       expect(ground).toBeDefined();
@@ -132,7 +137,7 @@ describe('a generated park', () => {
         const y = p[i + 1] ?? 0;
         const z = p[i + 2] ?? 0;
         const lift = z - site.heightAt(x, y);
-        // The lawn's vertices: facing up, near the ground (trunks share the material).
+        // The floor's vertices: facing up, near the ground (trunks share the material).
         if ((n[i + 2] ?? 0) > 0.95 && Math.abs(lift) < 1) {
           expect(lift).toBeGreaterThan(0);
           expect(lift).toBeLessThan(0.5);

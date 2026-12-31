@@ -4,6 +4,7 @@ import { planTramPath, tramTime } from './tram-track.ts';
 import type { LinePath, LineState, StopState } from './transit.ts';
 import { BUS_FIELD_NAMES, BusFlag, BusMode, planLinePath } from './transit.ts';
 import { depotJunction } from './depot-junction.ts';
+import { DEPOT_NO_ROOM } from './depot-lots.ts';
 import { depotTrack } from './transit-track.ts';
 import {
   BUS_COST,
@@ -319,7 +320,7 @@ export class TransitCommands {
     const taken = new Set(this.w.depots.flatMap((d) => d.lots));
     const result = depotJunction(this.w.host.city, x, y, taken, mode);
     if ('reason' in result) {
-      return this.refuse(result.reason);
+      return this.refuse(DEPOT_NO_ROOM);
     }
     const { city, junction, site, lots, cost, shed, capacity } = result;
     if (mode === 'tram') {

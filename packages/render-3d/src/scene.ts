@@ -1,4 +1,5 @@
 import type { BuildOut } from './build-outs.ts';
+import { LAWN_MASK_SIZE, MEADOW_MAP_SIZE, lawnMask, meadowMap } from './lawn-mask.ts';
 import { BuildOutLayer } from './build-outs.ts';
 import type { AssetBuild, AssetMaterial, LightSpec, MaterialName } from '@neon-transit/assets';
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
@@ -7,12 +8,15 @@ import type { Node } from 'three/webgpu';
 import { heightAt, WATER_SURFACE } from '@neon-transit/core';
 import {
   DataTexture,
+  DataUtils,
   Group,
   HalfFloatType,
   LinearFilter,
   Mesh,
   PlaneGeometry,
+  RedFormat,
   RGBAFormat,
+  UnsignedByteType,
 } from 'three/webgpu';
 import type { BuildingStats } from './buildings.ts';
 import type { Pool } from './lamps.ts';
@@ -28,6 +32,7 @@ import { TILE_SIZE } from './buildings.ts';
 import { LampLayer } from './lamp-layer.ts';
 import { CafeCrowd } from './street-life/sitters.ts';
 import { TerrainLayer } from './terrain-lod.ts';
+import { createSurroundings } from './surroundings.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
 import type { MovingHighlights } from './wet.ts';
 import { WetRoads } from './wet.ts';
@@ -122,7 +127,7 @@ export interface CitySceneOptions {
 const SEE_THROUGH = 0.18;
 
 /** Extra water beyond the city edge, so the overview doesn't end in a cliff. */
-const WATER_MARGIN = 4000;
+const WATER_MARGIN = 12_000;
 
 function packMesh(build: AssetBuild, material: MaterialName): PackedMesh | undefined {
   const mesh = build.parts.get(material);
@@ -163,12 +168,32 @@ export async function createCityScene(
   lightTexture.magFilter = LinearFilter;
   lightTexture.minFilter = LinearFilter;
   const wet = new WetRoads(options.highlights);
-  const lit = streetLight(lightTexture, city.size, carLight, wet);
+  const lawns = new DataTexture(
+    lawnMask(city),
+    LAWN_MASK_SIZE,
+    LAWN_MASK_SIZE,
+    RedFormat,
+    UnsignedByteType,
+  );
+  lawns.magFilter = LinearFilter;
+  lawns.minFilter = LinearFilter;
+  lawns.needsUpdate = true;
+  const meadows = new DataTexture(
+    Uint16Array.from(meadowMap(city), (v) => DataUtils.toHalfFloat(v)),
+    MEADOW_MAP_SIZE,
+    MEADOW_MAP_SIZE,
+    RGBAFormat,
+    HalfFloatType,
+  );
+  meadows.magFilter = LinearFilter;
+  meadows.minFilter = LinearFilter;
+  meadows.needsUpdate = true;
+  const lit = streetLight(lightTexture, city.size, carLight, wet, lawns, meadows);
   lightBuildings(materials, lit);
   const root = new Group();
   root.name = 'city';
   root.rotation.x = -Math.PI / 2;
-  const owned: { dispose(): void }[] = [];
+  const owned: { dispose(): void }[] = [lawns, meadows];
   let triangles = 0;
   let drawables = 0;
   const add = (object: Mesh, tris: number): void => {
@@ -196,6 +221,13 @@ export async function createCityScene(
   waterMesh.name = 'water';
   waterMesh.position.set(city.size / 2, city.size / 2, WATER_SURFACE);
   add(waterMesh, 2);
+
+  // The country round the city, to the horizon.
+  const surroundings = createSurroundings(city, parts.terrain, materials);
+  root.add(surroundings.root);
+  owned.push(surroundings);
+  triangles += surroundings.stats.triangles;
+  drawables += surroundings.stats.draws;
 
   // Roads, a level of detail per block of chunks.
   const roads = new RoadLayer(parts.roads, lit, workers);
@@ -334,6 +366,7 @@ export async function createCityScene(
     stats,
     setDaylight(amount) {
       lit.day.value = Math.min(1, Math.max(0, amount));
+      surroundings.setDaylight(lit.day.value);
       applyWet();
     },
     setWetness(w) {

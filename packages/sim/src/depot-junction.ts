@@ -7,7 +7,7 @@ import {
   cityRoads,
   fromRoadLab,
   heightAt,
-  polygonCount,
+  lotsNear,
   corners,
   lotRing,
   middle,
@@ -16,9 +16,9 @@ import type { Problem } from '@neon-transit/roadlab/geometry.ts';
 import { inside } from '@neon-transit/roadlab/math.ts';
 import type { Point } from '@neon-transit/roadlab/math.ts';
 import type { DepotLots, Refused } from './depot-lots.ts';
-import { depotLots } from './depot-lots.ts';
+import { depotLots, depotOpenLots } from './depot-lots.ts';
 import type { DepotSite, ShedRect } from './depots.ts';
-import { depotCapacity, depotMinimum } from './depots.ts';
+import { depotCapacity, depotCost, depotMinimum } from './depots.ts';
 import { BUS_BODY, DEPOT_SHED_MARGIN, TRAM_BODY } from './tuning.ts';
 import type { VehicleMode } from './commands.ts';
 
@@ -162,15 +162,39 @@ export function depotJunction(
     : { reason };
 }
 
-/** The lots nearest a point and the road and shed they would take, or why not. */
+/**
+ * The lots the Depot tool lights up: every lot where a click on its middle passes depotSpot.
+ * A lit lot can still be refused by depotJunction's Road Lab check, but rarely.
+ */
+export function depotOpenSpots(
+  city: City,
+  taken: ReadonlySet<number> = new Set(),
+  mode: VehicleMode = 'bus',
+): number[] {
+  return depotOpenLots(city, taken).filter((lot) => {
+    const [x, y] = middle(city, lot);
+    const site = {
+      lot,
+      x,
+      y,
+      cost: depotCost(city.lots.accessibility[lot] ?? 0),
+      edge: city.lots.frontEdge[lot] ?? 0,
+    };
+    return !('reason' in planDepot(city, x, y, taken, mode, site));
+  });
+}
+
+/** The lots nearest a point (or from a given first lot) and the road and shed they would take, or why not. */
 function planDepot(
   city: City,
   x: number,
   y: number,
   taken: ReadonlySet<number>,
   mode: VehicleMode,
+  site?: DepotSite,
 ): { chosen: DepotLots; plan: Plan } | Refused {
-  const chosen = depotLots(city, x, y, taken);
+  const chosen =
+    site === undefined ? depotLots(city, x, y, taken) : depotLots(city, x, y, taken, site);
   if ('reason' in chosen) {
     return chosen;
   }
@@ -271,8 +295,7 @@ function crowded(city: City, plan: Plan, depot: readonly number[]): string | und
       return "Lots too narrow for the depot's road";
     }
   }
-  const lots = city.lots.polygons;
-  for (let other = 0; other < polygonCount(lots); other++) {
+  for (const other of lotsNear(city, footprints.flat(), KERB_SLACK)) {
     const ring = lotRing(city, other);
     if (!depot.includes(other) && footprints.some((f) => penetration(ring, f) > KERB_SLACK)) {
       return 'Another lot is in the way';
@@ -287,6 +310,17 @@ function crowded(city: City, plan: Plan, depot: readonly number[]): string | und
       continue;
     }
     const room = HALF_WIDTH + STREET_WIDTH[(edges.kind[e] ?? 0) as StreetKind] / 2 + PAVEMENT_GAP;
+    const [x0, x1] = [nodes.x[a] ?? 0, nodes.x[b] ?? 0];
+    const [y0, y1] = [nodes.y[a] ?? 0, nodes.y[b] ?? 0];
+    // Far apart along either axis: no need to measure.
+    if (
+      Math.min(x0, x1) > Math.max(plan.jx, ex) + room ||
+      Math.max(x0, x1) < Math.min(plan.jx, ex) - room ||
+      Math.min(y0, y1) > Math.max(plan.jy, ey) + room ||
+      Math.max(y0, y1) < Math.min(plan.jy, ey) - room
+    ) {
+      continue;
+    }
     const d = segmentDistance(
       plan.jx,
       plan.jy,
@@ -410,8 +444,7 @@ function refuse(
     .filter((j) => j.node === junction.junction)
     .map((j) => j.pavement);
   const surfaces = [road, ...meeting].map((pavement) => pavement.map((q) => fromRoadLab(q)));
-  const lots = next.lots.polygons;
-  for (let l = 0; l < polygonCount(lots); l++) {
+  for (const l of lotsNear(next, surfaces.flat(), KERB_SLACK)) {
     const ring = lotRing(next, l);
     if (
       !depot.includes(l) &&

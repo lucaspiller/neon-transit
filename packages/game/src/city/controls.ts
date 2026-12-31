@@ -1,20 +1,39 @@
 import type { PerspectiveCamera } from 'three/webgpu';
 import { Plane, Raycaster, Vector2, Vector3 } from 'three/webgpu';
+import type { Box } from './camera-limits.ts';
+import {
+  cityBox,
+  eyeMargin,
+  farPlane,
+  limitPan,
+  MAX_DISTANCE_NO_CITY,
+  maxDistance,
+  MIN_FAR,
+  PAN_MARGIN,
+} from './camera-limits.ts';
 
 const MIN_DISTANCE = 12;
-const MAX_DISTANCE = 6000;
 const MIN_PITCH = 0.08;
 const MAX_PITCH = 1.52;
 /** Zoom per wheel notch (100 px of deltaY). */
 const ZOOM_STEP = 0.85;
 const ROTATE_SPEED = 0.005;
 const KEY_ROTATE = 1.6;
+/** The tilt the furthest zoom is worked out at: the one a camera starts with. */
+const DEFAULT_PITCH = 0.8;
+/** Per second, how much of the way a camera that is out of bounds slides back in. */
+const SETTLE = 0.995;
 
 /**
  * City builder camera: it orbits a point on the ground. The wheel zooms
  * toward whatever is under the cursor, right drag grabs the ground and pans,
  * middle drag (and left, with `leftRotates`) turns and tilts. WASD or the
  * arrows pan, Q and E turn, shift goes faster. Works in three space (y up).
+ *
+ * With a city set (`setCity`) the target and the eye stay within 500 m of its
+ * square and the furthest zoom just about shows all of it (camera-limits.ts).
+ * A pose set from a script (`setPose`) is exact, even out of bounds; the
+ * limits then only let it come in, and a frame's `update` slides it back.
  */
 export class CityControls {
   readonly camera: PerspectiveCamera;
@@ -27,6 +46,12 @@ export class CityControls {
   pans = 0;
 
   private readonly target = new Vector3();
+  /** The city's square, or undefined for no limits. */
+  private box: Box | undefined;
+  private citySize = 0;
+  /** Where the target and the eye (x, z) were after the last placing. */
+  private lastTarget = { x: 0, z: 0 };
+  private lastEye = { x: 0, z: 0 };
   private distance = 1000;
   private yaw = 0;
   private pitch = 0.8;
@@ -85,9 +110,16 @@ export class CityControls {
       const now = this.groundAt(event, this.drag.planeY);
       if (now !== undefined) {
         this.pans++;
-        this.target.x += this.drag.grab.x - now.x;
-        this.target.z += this.drag.grab.z - now.z;
+        const x = this.target.x + this.drag.grab.x - now.x;
+        const z = this.target.z + this.drag.grab.z - now.z;
+        this.target.x = x;
+        this.target.z = z;
         this.apply();
+        if (this.target.x !== x || this.target.z !== z) {
+          // Held at the limit: grab the ground afresh, so the drag back starts at once.
+          this.camera.updateMatrixWorld();
+          this.drag.grab = this.groundAt(event, this.drag.planeY)?.clone() ?? this.drag.grab;
+        }
       }
     });
     element.addEventListener(
@@ -116,10 +148,23 @@ export class CityControls {
   setPose(eye: Vector3, target: Vector3): void {
     this.target.copy(target);
     const offset = eye.clone().sub(target);
-    this.distance = clamp(offset.length(), MIN_DISTANCE, MAX_DISTANCE);
+    // Exact: a script may put the camera where the limits would not.
+    this.distance = Math.max(MIN_DISTANCE, Math.min(offset.length(), MAX_DISTANCE_NO_CITY));
     this.yaw = Math.atan2(offset.x, offset.z);
     this.pitch = Math.asin(clamp(offset.y / (offset.length() || 1), -1, 1));
     this.apply(false);
+  }
+
+  /** Sets the city the limits are measured against: its side in metres, city space [0, size]². */
+  setCity(size: number): void {
+    this.citySize = size;
+    this.box = cityBox(size);
+    this.apply();
+  }
+
+  /** The furthest the camera may stand from its target now: the whole city on screen, a bit less. */
+  get maxDistance(): number {
+    return this.farthest();
   }
 
   /**
@@ -143,7 +188,7 @@ export class CityControls {
     this.target.y += (y - this.target.y) * t;
     this.target.z += (z - this.target.z) * t;
     if (close !== undefined) {
-      const goal = clamp(close.distance, MIN_DISTANCE, MAX_DISTANCE);
+      const goal = clamp(close.distance, MIN_DISTANCE, this.farthest());
       this.distance += (goal - this.distance) * t;
       this.pitch += (close.pitch - this.pitch) * t;
     }
@@ -153,6 +198,7 @@ export class CityControls {
 
   /** Pans and turns by the held keys over `dt` seconds. */
   update(dt: number): void {
+    this.settle(dt);
     const k = this.keys;
     const forward =
       Number(k.has('KeyW') || k.has('ArrowUp')) - Number(k.has('KeyS') || k.has('ArrowDown'));
@@ -177,7 +223,12 @@ export class CityControls {
   }
 
   private zoomAt(event: MouseEvent, factor: number): void {
-    const next = clamp(this.distance * factor, MIN_DISTANCE, MAX_DISTANCE);
+    // Zooming in is always allowed, even from past the furthest (a script's pose, a window that grew).
+    const next = clamp(
+      this.distance * factor,
+      MIN_DISTANCE,
+      Math.max(this.farthest(), Math.min(this.distance, MAX_DISTANCE_NO_CITY)),
+    );
     const point = this.groundAt(event, this.target.y);
     if (point !== undefined) {
       // Slide the target toward the point so it stays under the cursor.
@@ -186,6 +237,52 @@ export class CityControls {
       this.target.z += (point.z - this.target.z) * t;
     }
     this.distance = next;
+    this.apply();
+  }
+
+  private farthest(): number {
+    if (this.box === undefined) {
+      return MAX_DISTANCE_NO_CITY;
+    }
+    return maxDistance(this.citySize, this.camera.fov, this.camera.aspect, DEFAULT_PITCH);
+  }
+
+  private eyeLimit(): number {
+    return eyeMargin(this.citySize, this.farthest());
+  }
+
+  /** The eye's flat offset from the target, x and z. */
+  private eyeOffset(): { x: number; z: number } {
+    const flat = Math.cos(this.pitch) * this.distance;
+    return { x: Math.sin(this.yaw) * flat, z: Math.cos(this.yaw) * flat };
+  }
+
+  /** A camera out of bounds (a script's pose, a window that changed shape) slides back in. */
+  private settle(dt: number): void {
+    const box = this.box;
+    if (box === undefined) {
+      return;
+    }
+    const t = 1 - Math.pow(1 - SETTLE, Math.min(dt, 0.1));
+    const goal = limitPan(
+      box,
+      this.target,
+      this.eyeOffset(),
+      undefined,
+      undefined,
+      PAN_MARGIN,
+      this.eyeLimit(),
+    );
+    const far = this.farthest();
+    const over = this.distance > far + 0.5;
+    if (goal.x === this.target.x && goal.z === this.target.z && !over) {
+      return;
+    }
+    this.target.x += (goal.x - this.target.x) * t;
+    this.target.z += (goal.z - this.target.z) * t;
+    if (over) {
+      this.distance += (far - this.distance) * t;
+    }
     this.apply();
   }
 
@@ -203,6 +300,19 @@ export class CityControls {
 
   /** Places the camera; `follow` keeps the target on the ground and the eye above it. */
   private apply(follow = true): void {
+    if (follow && this.box !== undefined) {
+      const spot = limitPan(
+        this.box,
+        this.target,
+        this.eyeOffset(),
+        this.lastTarget,
+        this.lastEye,
+        PAN_MARGIN,
+        this.eyeLimit(),
+      );
+      this.target.x = spot.x;
+      this.target.z = spot.z;
+    }
     if (follow) {
       this.target.y = this.floor(this.target.x, this.target.z);
     }
@@ -220,6 +330,12 @@ export class CityControls {
     camera.lookAt(this.target);
     camera.near =
       camera.position.y - this.floor(camera.position.x, camera.position.z) < 30 ? 0.3 : 2;
+    camera.far =
+      this.box === undefined
+        ? MIN_FAR
+        : farPlane(this.citySize, Math.max(this.farthest(), this.distance));
+    this.lastTarget = { x: this.target.x, z: this.target.z };
+    this.lastEye = { x: camera.position.x, z: camera.position.z };
     camera.updateProjectionMatrix();
   }
 }

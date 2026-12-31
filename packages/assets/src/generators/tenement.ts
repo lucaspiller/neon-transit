@@ -1,13 +1,4 @@
-import {
-  bladeSign,
-  chimney,
-  antenna,
-  dish,
-  acUnit,
-  poster,
-  rotateX,
-  shopfront,
-} from '../components.ts';
+import { bladeSign, chimney, antenna, dish, acUnit, poster, shopfront } from '../components.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
@@ -20,6 +11,9 @@ import { rollFrontStyle, streetFront } from './facade-detail.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 import { slopePanels } from '../roofs.ts';
+import { ROOF_KINDS } from '../roof-cover.ts';
+import type { RoofKind } from '../roof-cover.ts';
+import { entrance, wallLook } from './house-trim.ts';
 import type { BuildingInput } from './building.ts';
 import {
   AssetBuilder,
@@ -44,17 +38,18 @@ const PLASTERS = [
 ] as const;
 /** Roof forms a quarter can share. */
 const ROOF_FORMS = ['mansard', 'pitched', 'pitched', 'mansard'] as const;
-/** Roof coverings: slate and tile on the roof material, zinc and copper as metal. */
+/** Roof coverings: slate and tile, zinc and copper as standing seams (see roof-cover.ts). */
 interface Covering {
   readonly color: number;
-  readonly metal: boolean;
+  readonly kind: RoofKind;
 }
-const SLATE: Covering = { color: 0x2c3138, metal: false };
-const TILE: Covering = { color: 0x5a2618, metal: false };
-const ZINC: Covering = { color: 0x737c84, metal: true };
-const DARK_ZINC: Covering = { color: 0x3c434b, metal: true };
-const PATINA: Covering = { color: 0x3f7666, metal: true };
-const COPPER: Covering = { color: 0x7a4630, metal: true };
+// Warm greys, not blue ones: the moonlight is blue and would make them glow.
+const SLATE: Covering = { color: 0x4a4540, kind: 'slate' };
+const TILE: Covering = { color: 0x5a2618, kind: 'clay' };
+const ZINC: Covering = { color: 0x625d56, kind: 'seam' };
+const DARK_ZINC: Covering = { color: 0x403c38, kind: 'seam' };
+const PATINA: Covering = { color: 0x35615a, kind: 'seam' };
+const COPPER: Covering = { color: 0x7a4630, kind: 'seam' };
 /** A quarter's coverings. */
 const ROOF_COLORS = [
   [SLATE, ZINC, PATINA, DARK_ZINC],
@@ -92,10 +87,14 @@ export function tenement(input: BuildingInput): AssetBuild {
   const floorH = random.range(3.1, 3.5);
   const ground = input.retail ? random.range(3.8, 4.4) : floorH;
   const wallTop = ground + (floors - 1) * floorH;
-  const plaster = scale(
+  const old = scale(
     srgb(random.chance(0.75) ? random.pick(plasters) : random.pick(PLASTER)),
     random.range(0.85, 1.15),
   );
+  // Flats are brick or render, their own to each building (a stream of its own).
+  const homes = input.use === 'homes';
+  const look = wallLook(new Random(input.seed * 71 + 3));
+  const plaster = homes ? look.color : old;
   const grid = {
     bay: random.range(2.3, 3),
     floor: floorH,
@@ -103,6 +102,7 @@ export function tenement(input: BuildingInput): AssetBuild {
     winW: random.range(0.4, 0.5),
     winH: random.range(0.5, 0.62),
     lit: random.range(0.28, 0.48),
+    style: homes ? look.style : 0,
   };
   const paint = facadePaint(plaster, grid, input, random.seed());
   const rustic: Paint = { color: scale(plaster, 0.6) };
@@ -143,6 +143,10 @@ export function tenement(input: BuildingInput): AssetBuild {
     const t = random.pick([0.2, 0.5, 0.8]);
     if (edgeLength(lot, front) > 4 && showsGlow(1.3, 2.4)) {
       b.add('glow', box(1.3, 0.06, 2.4, { color: door }), edgeFrame(lot, front, t, 0, 0.03));
+      // A canopy over it with a downlight, and the number.
+      if (homes) {
+        entrance(b, lot, front, t, new Random(input.seed * 17 + 9), false);
+      }
     }
   }
   // The ledge over the ground floor: 12 cm proud, gone in the facade from far off.
@@ -164,7 +168,7 @@ export function tenement(input: BuildingInput): AssetBuild {
   // The street front in relief: recessed windows, sills, hoods, balconies.
   const detail = new Random(input.seed * 13 + 5);
   const style = rollFrontStyle(detail, ['lintel', 'cornice', 'pediment', 'cornice', 'none']);
-  streetFront(b, detail, lot, front, ground, wallTop, grid, plaster, style);
+  streetFront(b, detail, lot, front, ground, wallTop, grid, blank(paint), style);
 
   if (input.retail) {
     const width = edgeLength(lot, front);
@@ -202,10 +206,15 @@ export function tenement(input: BuildingInput): AssetBuild {
   const eaves = shows(0.3) ? wallTop + 0.4 : wallTop;
 
   const covering = random.pick(roofColors);
-  const slate: Paint = { color: scale(srgb(covering.color), random.range(0.8, 1.2)) };
-  const roofMat: MaterialName = covering.metal ? 'metal' : 'roof';
-  const seam: Paint = { color: scale(slate.color, 1.35) };
-  const litShare = paint.windows?.[2] ?? 0.3;
+  const tone = scale(srgb(covering.color), random.range(0.8, 1.2));
+  const slate: Paint = {
+    color: tone,
+    windows: [ROOF_KINDS[covering.kind], (input.seed * 7) % 90, 0, 0],
+  };
+  const roofMat: MaterialName = 'roof';
+  const seam: Paint = { color: scale(tone, 1.35) };
+  // The dormers' own share: not the brightened one, which would shift the roll after them.
+  const litShare = grid.lit;
   const solar = random.chance(solarShare);
   let flatTop: Polygon;
   let flatZ: number;
@@ -236,7 +245,7 @@ export function tenement(input: BuildingInput): AssetBuild {
         slate,
       ),
     );
-    roofSeams(b, lot, front, eaves, run + 0.2, rise, covering.metal, seam, true);
+    roofSeams(b, lot, front, eaves, run + 0.2, rise, seam, true);
     if (solar) {
       // The slope that looks most south gets flush panels.
       for (let i = 0; i < eavesRing.length; i++) {
@@ -271,8 +280,8 @@ export function tenement(input: BuildingInput): AssetBuild {
         slate,
       ),
     );
-    b.add('roof', cap(topRing, eaves + rise, { color: scale(slate.color, 0.8) }));
-    roofSeams(b, lot, front, eaves, d + 0.2, rise, covering.metal, seam, false);
+    b.add('roof', cap(topRing, eaves + rise, { color: scale(tone, 0.8) }));
+    roofSeams(b, lot, front, eaves, d + 0.2, rise, seam, false);
     flatTop = topRing;
     flatZ = eaves + rise;
     dormerRun = d;
@@ -287,7 +296,7 @@ export function tenement(input: BuildingInput): AssetBuild {
   const gabled = random.chance(0.55);
   const dormerW = Math.min(1.5, (frontLength / bays) * 0.7);
   const dormerH = Math.min(1.7, dormerRise * 0.6);
-  const dormerFace: Paint = { color: scale(slate.color, 0.85) };
+  const dormerFace: Paint = { color: scale(tone, 0.85) };
   for (let i = every === 2 ? 1 : 0; i < bays; i += every) {
     const t = (i + 0.5) / bays;
     const frame = edgeFrame(lot, front, t, eaves + dormerRise * 0.2, -dormerRun * 0.3);
@@ -425,9 +434,9 @@ export function tenement(input: BuildingInput): AssetBuild {
 }
 
 /**
- * Standing seams up the street slope of a metal roof, 1.4 m apart, and a
- * ridge cap: they catch the light where a plain slope would be one flat
- * shade. `run` is how far in the slope goes, `rise` how far up.
+ * The ridge cap along a pitched roof's street edge: it catches the light where
+ * a plain slope would be one flat shade. `run` is how far in the slope goes,
+ * `rise` how far up. The seams and tile courses are the roof shader's.
  */
 function roofSeams(
   b: AssetBuilder,
@@ -436,28 +445,13 @@ function roofSeams(
   eaves: number,
   run: number,
   rise: number,
-  metal: boolean,
   paint: Paint,
   ridge: boolean,
 ): void {
-  if (!metal) {
-    return;
-  }
-  const length = edgeLength(lot, front);
-  const slope = Math.hypot(run, rise);
-  const angle = Math.atan2(rise, run);
-  const tilt = (x: number): ReturnType<typeof place> =>
-    edgeFrame(lot, front, x / length, eaves + rise / 2, 0.2 - run / 2).multiply(rotateX(-angle));
-  if (showsLine(0.06)) {
-    const count = Math.floor(length / 1.4);
-    for (let i = 1; i < count; i++) {
-      b.add('metal', box(0.06, slope, 0.06, paint), tilt((i * length) / count));
-    }
-  }
   if (ridge && showsLine(0.2)) {
     b.add(
-      'metal',
-      box(length + 0.4, 0.3, 0.12, paint),
+      'roof',
+      box(edgeLength(lot, front) + 0.4, 0.3, 0.12, paint),
       edgeFrame(lot, front, 0.5, eaves + rise - 0.04, 0.2 - run),
     );
   }

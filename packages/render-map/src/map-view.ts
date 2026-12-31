@@ -149,6 +149,8 @@ export interface MapView {
   setSelection(selection: MapSelection): void;
   /** Outlines the lots a depot would take, or none. */
   setDepotGhost(ghost: MapDepotGhost | undefined): void;
+  /** Outlines the lots a depot could go on, faintly, or none. */
+  setDepotOpen(lots: readonly number[] | undefined): void;
   readonly backend: string;
   dispose(): void;
 }
@@ -287,6 +289,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
     setDraft: transit.setDraft,
     setSelection: transit.setSelection,
     setDepotGhost: transit.setDepotGhost,
+    setDepotOpen: transit.setDepotOpen,
     // three's WebGLRenderer is WebGL 2 only.
     backend: 'webgl2',
     dispose() {

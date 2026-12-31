@@ -1,19 +1,24 @@
-import type { LightSpec } from '@neon-transit/assets';
-import { srgb } from '@neon-transit/assets';
+import type { DepotRgb, LightSpec, MaterialName, MeshData } from '@neon-transit/assets';
+import {
+  buildShed,
+  buildYard,
+  clockMatrix,
+  clockTurns,
+  DOOR_IDLE,
+  SHED_LEVEL_FROM,
+  srgb,
+} from '@neon-transit/assets';
+import { TICKS_PER_HOUR } from '@neon-transit/core';
 import { KERB_HALF, STREET_WIDTH, StreetKind, lotRing, lotsOutline } from '@neon-transit/core';
 import { DoubleSide, Group, LOD, Mesh, MeshBasicNodeMaterial } from 'three/webgpu';
 import { attribute, uniform } from 'three/tsl';
-import type { Rgb } from './depot-shed.ts';
-import { buildShed } from './depot-shed.ts';
-import { buildYard } from './depot-yard.ts';
 import { MeshBatch } from './pack.ts';
 import { packedGeometry } from './packed-geometry.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
 import {
   DEPOT_COLOUR,
   DEPOT_GHOST,
-  DOOR_IDLE,
-  SHED_FAR,
+  DEPOT_OPEN_DIM,
   ROUTE_STEP,
   STOP_MARKED,
 } from './transit-parts.ts';
@@ -44,6 +49,16 @@ export class DepotPieces {
       door.material.dispose();
     }
     this.w.doors = [];
+    this.w.clocks = [];
+  }
+
+  /** Turns every shed's clock to the time of day at `tick`. */
+  setClocks(tick: number): void {
+    const turns = clockTurns(tick / TICKS_PER_HOUR);
+    for (const { clock, origin, hour, minute } of this.w.clocks) {
+      hour.matrix.copy(clockMatrix(clock, turns.hour, origin));
+      minute.matrix.copy(clockMatrix(clock, turns.minute, origin));
+    }
   }
 
   /** A glowing band round the lots, `half` either side of their outline, just over the ground. */
@@ -71,9 +86,9 @@ export class DepotPieces {
   }
 
   /**
-   * Each depot: its lots ringed in light, a garage on them with its bay
-   * door on its access road, the road running on in through it,
-   * the picked one's band pink.
+   * Each depot: a garage on its lots with its bay door on its access
+   * road, the road running on in through it; the picked one's lots
+   * ringed pink.
    */
   buildDepots(frame: TransitFrame): void {
     this.clearDepots();
@@ -85,9 +100,10 @@ export class DepotPieces {
     const lights: LightSpec[] = [];
     const colours = new Map(frame.transit.lines.map((line) => [line.id, line.colour]));
     for (const depot of list) {
-      const marked = depot.id === this.w.selection.depot;
-      const colour = srgb(marked ? STOP_MARKED : DEPOT_COLOUR);
-      this.lotBand(out, depot.lots, 0.6, colour);
+      // Only the picked depot is ringed: the yard's wall marks the others' lots.
+      if (depot.id === this.w.selection.depot) {
+        this.lotBand(out, depot.lots, 0.6, srgb(STOP_MARKED));
+      }
       // The shed's neon is its first home line's colour.
       const home = depot.lines?.find((line) => colours.has(line));
       const neon = srgb(home === undefined ? DEPOT_COLOUR : (colours.get(home) ?? DEPOT_COLOUR));
@@ -102,9 +118,10 @@ export class DepotPieces {
   /**
    * The depot's garage and yard: the sim's shed rectangle, its door the road's width across the
    * access road short of its end, its body running back into the lots, the yard round it. Near,
-   * every pier and window; past SHED_FAR a lit box. Returns the lights its yard casts.
+   * every pier and window, then fewer level by level (SHED_LEVEL_FROM), its clock telling the
+   * sim's time. Returns the lights its yard casts.
    */
-  private buildShed(depot: FrameDepot, neon: Rgb): LightSpec[] {
+  private buildShed(depot: FrameDepot, neon: DepotRgb): LightSpec[] {
     const { city } = this.w;
     const { x, y } = depot.shed;
     // From the shed's back to its door, out to the street.
@@ -136,12 +153,16 @@ export class DepotPieces {
       }
     }
     const district = city.districts.name[city.lots.district[depot.lot] ?? -1] ?? '';
-    const built = buildShed(fit, { x, y, z, ux, uy, base }, {
-      mode: depot.mode ?? 'bus',
-      district,
-      neon,
-      seed: depot.id * 7919 + depot.lot,
-    });
+    const built = buildShed(
+      fit,
+      { x, y, z, ux, uy, base },
+      {
+        mode: depot.mode ?? 'bus',
+        district,
+        neon,
+        seed: depot.id * 7919 + depot.lot,
+      },
+    );
     const gateLength = Math.hypot(depot.endX - depot.gateX, depot.endY - depot.gateY) || 1;
     const lights = buildYard(
       {
@@ -153,8 +174,7 @@ export class DepotPieces {
         shed: { x, y, ux, uy, halfLength: fit.halfLength, halfWidth: fit.halfWidth },
         ground: (gx, gy) => ground(city, gx, gy),
       },
-      built.near,
-      built.far,
+      built.levels,
     );
     const level = uniform(DOOR_IDLE);
     const doorMaterial = new MeshBasicNodeMaterial();
@@ -165,30 +185,51 @@ export class DepotPieces {
     lod.name = 'depot';
     lod.position.set(x, y, z);
     const levels: Group[] = [];
-    for (const parts of [built.near, built.far]) {
+    const drawn = (
+      mesh: MeshData,
+      material: MaterialName,
+      dx: number,
+      dy: number,
+      dz: number,
+    ): Mesh => {
+      const batch = new MeshBatch(material);
+      batch.add(mesh, dx, dy, dz);
+      const out = new Mesh(packedGeometry(batch.pack()), this.w.depotMaterials[material].material);
+      out.name = `depot-${material}`;
+      this.w.shedMeshes.push(out);
+      return out;
+    };
+    for (const parts of built.levels) {
       const group = new Group();
       for (const [mesh, material] of [
         [parts.stone, 'stone'],
         [parts.glow, 'glow'],
       ] as const) {
-        if (mesh.vertexCount === 0) {
-          continue;
+        if (mesh.vertexCount > 0) {
+          group.add(drawn(mesh, material, -x, -y, -z));
         }
-        const batch = new MeshBatch(material);
-        batch.add(mesh, -x, -y, -z);
-        const drawn = new Mesh(packedGeometry(batch.pack()), this.w.depotMaterials[material].material);
-        drawn.name = `depot-${material}`;
-        group.add(drawn);
-        this.w.shedMeshes.push(drawn);
       }
       levels.push(group);
+    }
+    if (built.clock !== undefined) {
+      // The hands, built about the clock's centre, placed and turned by their matrices.
+      const [hour, minute] = [built.clock.hour, built.clock.minute].map((hand) => {
+        const mesh = drawn(hand, 'glow', 0, 0, 0);
+        mesh.name = 'depot-clock-hand';
+        mesh.matrixAutoUpdate = false;
+        levels[0]?.add(mesh);
+        return mesh;
+      });
+      if (hour !== undefined && minute !== undefined) {
+        this.w.clocks.push({ clock: built.clock, origin: [x, y, z], hour, minute });
+      }
     }
     const door = new Mesh(trianglesGeometry(built.door), doorMaterial);
     door.name = 'depot-door';
     door.position.set(-x, -y, -z);
     levels[0]?.add(door);
     this.w.shedMeshes.push(door);
-    levels.forEach((group, k) => lod.addLevel(group, k === 0 ? 0 : SHED_FAR));
+    levels.forEach((group, k) => lod.addLevel(group, SHED_LEVEL_FROM[k] ?? 0));
     this.w.sheds.add(lod);
     this.w.doors.push({ x: built.doorX, y: built.doorY, level, material: doorMaterial });
     return lights;
@@ -200,6 +241,34 @@ export class DepotPieces {
       this.w.depotLights = lights;
       this.w.depotLightsVersion++;
     }
+  }
+
+  /** Rings the lots a depot could go on, faintly, while the Depot tool is out; undefined hides them. */
+  setDepotOpen(lots: readonly number[] | undefined): void {
+    const key = lots?.join(',');
+    if (key === this.w.openKey) {
+      return;
+    }
+    this.w.openKey = key;
+    if (this.w.depotOpen !== undefined) {
+      this.w.root.remove(this.w.depotOpen);
+      this.w.depotOpen.geometry.dispose();
+      this.w.depotOpen = undefined;
+    }
+    if (lots === undefined || lots.length === 0) {
+      return;
+    }
+    const out = new RibbonWriter();
+    this.lotBand(
+      out,
+      lots,
+      0.45,
+      srgb(DEPOT_GHOST).map((c) => c * DEPOT_OPEN_DIM),
+    );
+    this.w.depotOpen = out.mesh(this.w.draftMaterial);
+    this.w.depotOpen.name = 'depot-open';
+    this.w.depotOpen.renderOrder = 9;
+    this.w.root.add(this.w.depotOpen);
   }
 
   /** Rings the lots the Depot tool would take; undefined hides it. */

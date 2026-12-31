@@ -75,19 +75,39 @@ export function sampleLot(random: Random, frontage: number, depth: number): Poly
 /** The facade paint: wall colour and the window grid. */
 export function facadePaint(
   color: Vec3,
-  grid: { bay: number; floor: number; ground: number; winW: number; winH: number; lit: number },
+  grid: {
+    bay: number;
+    floor: number;
+    ground: number;
+    winW: number;
+    winH: number;
+    lit: number;
+    /** The wall's dressing: brick courses, render (see facade-dress.ts). Plain when absent. */
+    style?: number;
+  },
   input: Pick<BuildingInput, 'use' | 'secondUse'>,
   seed: number,
 ): Paint {
   return {
     color,
     facade: [grid.bay, grid.floor, grid.ground, seed],
-    windows: [grid.winW, grid.winH, grid.lit, usePair(input.use, input.secondUse)],
+    // A dressed wall is a home's: more of its windows are lit in the evening.
+    windows: [
+      grid.winW,
+      grid.winH,
+      (grid.style ?? 0) > 0 ? 0.14 + grid.lit : grid.lit,
+      usePair(input.use, input.secondUse, grid.style),
+    ],
   };
 }
 
 /** The same paint with no windows: party walls, ground floors, parapets. */
 export function blank(paint: Paint): Paint {
+  // A dressed wall keeps its brick or render where it has no windows.
+  const style = paint.windows?.[3] ?? 0;
+  if (style >= 64 && paint.facade !== undefined) {
+    return { color: paint.color, facade: paint.facade, windows: [0, 0, 0, style] };
+  }
   return { color: paint.color };
 }
 

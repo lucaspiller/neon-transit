@@ -14,6 +14,7 @@ import {
   float,
   floor,
   fract,
+  fwidth,
   hash,
   length,
   max,
@@ -39,6 +40,9 @@ import {
 import { LAND_USES } from '@neon-transit/core';
 import type { AssetBuild, MaterialName } from './kit/build.ts';
 import { blade } from './blade-sign.ts';
+import { dressedWall, FRAME, footLight, splitPair } from './facade-dress.ts';
+import { darkGlass, glazingBars, litRoom } from './facade-glass.ts';
+import { roofCovering } from './roof-cover.ts';
 import { hash3 } from './material-nodes.ts';
 import { light, srgb, USE_HEX } from './palette.ts';
 
@@ -136,14 +140,17 @@ function facade(): AssetMaterial {
 
   // Lit windows cluster: a flat or an office floor spans a few bays, so the
   // decision is mostly per group of 3 bays and partly per window.
+  const { pair, style } = splitPair(w.w);
+  const dressed = step(0.5, style);
+  // Homes are lit window by window more than flat by flat.
+  const group = mix(float(0.7), float(0.35), dressed);
   const h1 = hash3(floor(cx.div(3)), cy, seed.add(1))
-    .mul(0.7)
-    .add(hash3(cx, cy, seed).mul(0.3));
+    .mul(group)
+    .add(hash3(cx, cy, seed).mul(float(1).sub(group)));
   const h2 = hash3(cx.add(57), cy, seed);
   const h3 = hash3(cx.add(113), cy, seed);
   const darkFloor = step(hash3(float(7), cy, seed), 0.08);
   const lit = step(h1, w.z.mul(1.15)).mul(float(1).sub(darkFloor)).mul(inWindow);
-  const pair = w.w;
   const first = pair.sub(floor(pair.div(8)).mul(8));
   const second = floor(pair.div(8));
   const useIdx = select(h2.lessThan(0.82), first, second);
@@ -154,22 +161,74 @@ function facade(): AssetMaterial {
   const level = select(h2.fract().mul(7).fract().lessThan(0.5), float(1), float(WINDOW_DIM));
   const brightness = level.mul(curtain).mul(area);
   // Warm windows stay amber: a deeper pale tone and less light, so none blow to white.
-  const warmTone = select(h2.lessThan(0.55), vec3(...srgb(0xffb45a)), vec3(...srgb(0xffbc6e)));
+  const amber = select(h2.lessThan(0.55), vec3(...srgb(0xffb45a)), vec3(...srgb(0xffbc6e)));
+  // Homes at night: mostly ambers, some warm white, a few rose curtains and TV blue.
+  const hue = fract(h3.mul(13));
+  const tv = vec3(...srgb(0x8fb4ff));
+  const homeTone = select(
+    hue.lessThan(0.1),
+    tv,
+    select(
+      hue.lessThan(0.2),
+      vec3(...srgb(0xffa078)),
+      select(
+        hue.lessThan(0.42),
+        vec3(...srgb(0xffc890)).mul(0.9),
+        select(hue.greaterThan(0.9), vec3(...srgb(0xffc27a)).mul(0.95), amber),
+      ),
+    ),
+  );
+  const warmTone = mix(amber, homeTone, dressed);
+  // A TV's pane is dimmer and cool; the rest as bright as before.
+  const tvPane = dressed.mul(step(hue, 0.1));
+  const paneLevel = float(1).sub(tvPane.mul(0.3));
   const accent = h3.greaterThan(0.9);
-  const emissive = select(
+  // The pane in its own terms: a room behind lit glass, a sky in dark glass, bars across both.
+  const wide = w.x.mul(bay);
+  const tall = w.y.mul(floorHeight);
+  const px = max(fwidth(p.x), fwidth(p.y));
+  const pane = {
+    // Max'd so a wall with no windows has no division by zero to spread NaN.
+    across: fx.sub(0.5).div(halfW.mul(2).max(0.001)).add(0.5),
+    up: fy.sub(float(0.55).sub(halfH)).div(halfH.mul(2).max(0.001)),
+    wide,
+    tall,
+    px,
+    roll: hash3(cx.add(401), cy, seed),
+  };
+  const bars = glazingBars(pane).mul(dressed).mul(inWindow);
+  // Near enough to read, a lamp stands in some lit panes.
+  const seen = smoothstep(0.05, 0.025, fwidth(p.y)).mul(dressed);
+  const light = select(
     accent,
     useColor(useIdx).mul(WINDOW_LIGHT),
     warmTone.mul(WARM_WINDOW_LIGHT),
-  ).mul(lit.mul(brightness));
+  ).mul(brightness.mul(paneLevel));
+  const emissive = litRoom(pane, light, seen)
+    .mul(lit)
+    .add(darkGlass(pane, nightAmount()).mul(inWindow).mul(float(1).sub(lit)))
+    .mul(float(1).sub(bars))
+    .add(footLight(p, style, ground, seed));
 
   const base = vertexColor().mul(WALL_ALBEDO);
   const groundDarken = mix(float(0.55), float(1), smoothstep(0, 3, p.y));
-  const wall = base
+  const wall = dressedWall(base, p, style, floorHeight, ground)
     .mul(stains(0.15))
     .mul(groundDarken)
     .mul(float(1).sub(belowSill.mul(streak).mul(0.35)));
   const glass = vec3(0.012, 0.014, 0.02);
-  const color = mix(mix(wall, wall.mul(0.45), inFrame), glass, inWindow);
+  // The reveal is darkest where it meets the glass.
+  const inner = max(dx.sub(halfW).mul(bay), dy.sub(halfH).mul(floorHeight));
+  const shaded = mix(float(0.55), float(1), smoothstep(0, 0.1, inner));
+  // A dressed wall's windows have a painted frame and a stone sill under them.
+  const sillTop = float(0.55).sub(halfH);
+  const sill = step(sillTop.sub(float(0.12).div(floorHeight)), fy)
+    .mul(step(fy, sillTop))
+    .mul(step(dx, halfW.add(float(0.1).div(bay))))
+    .mul(hasWindows);
+  const frame = mix(wall.mul(0.45), FRAME.mul(stains(0.5)), dressed).mul(shaded);
+  const trimmed = mix(mix(wall, FRAME.mul(0.85), sill.mul(dressed)), frame, inFrame);
+  const color = mix(mix(trimmed, glass, inWindow), FRAME.mul(0.9), bars);
   const wet = smoothstep(0.6, 0, p.y);
   const roughness = mix(mix(float(0.85), float(0.35), wet), float(0.2), inWindow);
   const metalness = inWindow.mul(0.4);
@@ -179,15 +238,23 @@ function facade(): AssetMaterial {
 /** Wet roofs and paving: puddles of low roughness. */
 function roof(): AssetMaterial {
   const p = uv();
-  const puddle = smoothstep(0.25, 0.5, mx_noise_float(vec3(p.x.mul(0.12), p.y.mul(0.12), 1.7)));
-  const color = vertexColor()
-    .mul(ROOF_ALBEDO)
-    .mul(stains(0.3))
-    .mul(mix(float(1), float(0.6), puddle));
+  const w = windowParams();
+  // A pitched roof's covering rides in windows.x (see roof-cover.ts); flat roofs have none.
+  const cover = roofCovering(vertexColor().mul(ROOF_ALBEDO), p, floor(w.x.add(0.5)), w.y);
+  const puddle = smoothstep(0.25, 0.5, mx_noise_float(vec3(p.x.mul(0.12), p.y.mul(0.12), 1.7))).mul(
+    float(1).sub(cover.covered),
+  );
+  const color = mix(
+    vertexColor().mul(ROOF_ALBEDO).mul(stains(0.3)),
+    cover.color,
+    cover.covered,
+  ).mul(mix(float(1), float(0.6), puddle));
+  // The night fill is blue and a roof faces the sky: warm the albedo to cancel it, so grey stays grey.
+  const warm = mix(vec3(1, 1, 1), vec3(1, 0.72, 0.4), nightAmount());
   return standard({
-    color,
+    color: color.mul(warm),
     emissive: vec3(0, 0, 0),
-    roughness: mix(float(0.8), float(0.4), puddle),
+    roughness: mix(mix(float(0.8), float(0.4), puddle), cover.roughness, cover.covered),
     metalness: float(0),
   });
 }

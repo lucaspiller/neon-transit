@@ -40,9 +40,13 @@ export function useIndex(use: LandUse): number {
   return LAND_USES.indexOf(use);
 }
 
-/** The facade shader's land-use pair: most windows get `first`, some `second`. */
-export function usePair(first: LandUse, second: LandUse = first): number {
-  return useIndex(first) + 8 * useIndex(second);
+/**
+ * The facade shader's land-use pair: most windows get `first`, some `second`.
+ * `style` is the wall's dressing (WALL_STYLES in facade-dress.ts, 0 plain),
+ * carried 64 above the pair.
+ */
+export function usePair(first: LandUse, second: LandUse = first, style = 0): number {
+  return useIndex(first) + 8 * useIndex(second) + 64 * style;
 }
 
 /** Named colours from the style bible, as sRGB hex. */

@@ -77,16 +77,15 @@ export function addPools(
 }
 
 /**
- * Bakes the pools again over `area` (an edit's, city metres) grown by the widest pool, from
- * `unlit`, the map and its half floats before any pool. Exact where the pools that changed lie
- * inside `area`: one it didn't change lights the texels outside as it did. The map must hold no
- * AddedLight there.
+ * Bakes the pools again over `area` (an edit's, city metres) grown by the widest pool, from no
+ * light: pools only add light, so the ground heights in alpha are as groundLightMap left them.
+ * Exact where the pools that changed lie inside `area`: one it didn't change lights the texels
+ * outside as it did. The map must hold no AddedLight there.
  */
 export function rebakePools(
   city: City,
   map: LightMap,
   half: Uint16Array,
-  unlit: { readonly data: Float32Array; readonly half: Uint16Array },
   pools: readonly Pool[],
   area: Area,
 ): void {
@@ -101,10 +100,10 @@ export function rebakePools(
   ];
   const [i0, i1, j0, j1] = clip;
   for (let j = j0; j <= j1; j++) {
-    const from = (j * size + i0) * 4;
-    const to = (j * size + i1 + 1) * 4;
-    data.set(unlit.data.subarray(from, to), from);
-    half.set(unlit.half.subarray(from, to), from);
+    for (let at = (j * size + i0) * 4; at <= (j * size + i1) * 4; at += 4) {
+      data.fill(0, at, at + 3);
+      half.fill(0, at, at + 3);
+    }
   }
   sumPools(data, size, texel, pools, clip);
   for (let j = j0; j <= j1; j++) {
@@ -124,7 +123,11 @@ export class AddedLight {
   private readonly city: City;
   private readonly map: LightMap;
   private readonly half: Uint16Array;
-  private readonly baked: Float32Array;
+  /**
+   * The bake's light at each texel a set has lit, kept the first time: a copy of the whole map
+   * would hold 64 MB for the few thousand texels depots' yards light.
+   */
+  private readonly baked = new Map<number, Float32Array>();
   private last: readonly Pool[] = [];
 
   /** Call once the map holds every pool it is baked with. */
@@ -132,7 +135,6 @@ export class AddedLight {
     this.city = city;
     this.map = map;
     this.half = half;
-    this.baked = map.data.slice();
   }
 
   /** Replaces the pools added last with these; true if any texel changed. */
@@ -151,7 +153,12 @@ export class AddedLight {
           const t = j * size + i;
           if (touched[t] === 0) {
             touched[t] = 1;
-            uncap(this.baked, data, t * 4);
+            let bake = this.baked.get(t);
+            if (bake === undefined) {
+              bake = data.slice(t * 4, t * 4 + 3);
+              this.baked.set(t, bake);
+            }
+            uncap(bake, data, t * 4);
           }
         }
       }
@@ -268,11 +275,11 @@ function cap(data: Float32Array, at: number): void {
   data[at + 2] = b * k;
 }
 
-/** Into `data`, one texel of `from` as it was before cap rolled it off. */
+/** Into `data` at `at`, the light `from` (RGB) as it was before cap rolled it off. */
 function uncap(from: Float32Array, data: Float32Array, at: number): void {
-  const r = from[at] ?? 0;
-  const g = from[at + 1] ?? 0;
-  const b = from[at + 2] ?? 0;
+  const r = from[0] ?? 0;
+  const g = from[1] ?? 0;
+  const b = from[2] ?? 0;
   const peak = Math.max(r, g, b);
   // cap's roll-off, undone: rolled = KNEE + over / (1 + over / span).
   const span = CEILING - KNEE;

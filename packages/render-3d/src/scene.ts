@@ -177,8 +177,6 @@ export async function createCityScene(
   let lamps = placeLamps(city);
   const lightMap = groundLightMap(city);
   const half = halfFloats(lightMap);
-  // The ground's own light, before any pool: an edit bakes the pools again over it.
-  const unlit = { data: lightMap.data.slice(), half: half.slice() };
   // The city now: an edit replaces it.
   let current = city;
   const { parts, workers: built } = await building;
@@ -401,7 +399,6 @@ export async function createCityScene(
       next,
       lightMap,
       half,
-      unlit,
       [...lightPools(tileLights, { signs: options.signSpill ?? true }), ...lampPools(lamps)],
       area,
     );

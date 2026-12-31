@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { TEST_MAPS } from '@neon-transit/sim';
 import type { Area } from './city-change.ts';
 import type { Pool } from './lamps.ts';
-import { addPools, groundLightMap, halfFloats, rebakePools } from './lightmap.ts';
+import { addPools, AddedLight, groundLightMap, halfFloats, rebakePools } from './lightmap.ts';
 
 const city = TEST_MAPS.grid();
 const SIZE = 256;
@@ -36,11 +36,28 @@ describe('rebakePools', () => {
 
     const map = groundLightMap(city, SIZE);
     const half = halfFloats(map);
-    const unlit = { data: map.data.slice(), half: half.slice() };
     addPools(city, map, before, half);
-    rebakePools(city, map, half, unlit, after, area);
+    rebakePools(city, map, half, after, area);
 
     expect(map.data).toEqual(whole.data);
     expect(half).toEqual(wholeHalf);
+  });
+});
+
+describe('AddedLight', () => {
+  test('goes back to the bake when its lights go, and swaps one set for another', () => {
+    const yard = (x: number): Pool => ({ x, y: city.size * 0.4, radius: 16, color: [4, 3, 2] });
+    const map = groundLightMap(city, SIZE);
+    const half = halfFloats(map);
+    addPools(city, map, poolsOf([]), half);
+    const bake = { data: map.data.slice(), half: half.slice() };
+    const added = new AddedLight(city, map, half);
+
+    expect(added.set([yard(city.size * 0.45)])).toBe(true);
+    expect(map.data).not.toEqual(bake.data);
+    added.set([yard(city.size * 0.5)]);
+    added.set([]);
+    expect(map.data).toEqual(bake.data);
+    expect(half).toEqual(bake.half);
   });
 });

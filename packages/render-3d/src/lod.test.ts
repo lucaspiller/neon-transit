@@ -50,4 +50,44 @@ describe('LodWorkers', () => {
     expect(worker.sent).toHaveLength(1);
     expect(workers.settled).toBe(true);
   });
+
+  test("an edit's jobs go first, and a level built before the edit is dropped", () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    const worker = new FakeWorker();
+    const workers = new LodWorkers({} as City, [worker as unknown as Worker], 1);
+    const made: number[] = [];
+    const units = new LodUnits(
+      new Object3D(),
+      {
+        from: [0, 100],
+        make: (_u, level) => {
+          made.push(level);
+          return new Object3D();
+        },
+      },
+      workers,
+    );
+    const coarse = new Object3D();
+    units.add(
+      [0, 0, 0, 1, 1, 1],
+      [undefined, coarse],
+      (level) => ({ kind: 'terrain', chunk: 0, level }),
+      7,
+    );
+    expect(units.find(7)).toBe(0);
+    units.update([0, 0, 0]);
+    workers.dispatch();
+    expect(worker.sent).toEqual([{ lod: { kind: 'terrain', chunk: 0, level: 0 } }]);
+
+    // The city is edited while the fine level builds: the edit's job waits for the worker.
+    const edited = new Object3D();
+    void workers.run({ kind: 'terrain', chunk: 0, level: 1 });
+    units.replace(0, [0, 0, 0, 1, 1, 1], [undefined, edited]);
+    expect(coarse.parent).toBeNull();
+    expect(edited.visible).toBe(true);
+    worker.onmessage?.({ data: { lod: { kind: 'terrain', chunk: {} } } });
+    // The old city's fine level isn't made; the edit's job went next.
+    expect(made).toEqual([]);
+    expect(worker.sent.at(-1)).toEqual({ lod: { kind: 'terrain', chunk: 0, level: 1 } });
+  });
 });

@@ -1,7 +1,7 @@
-import type { LodDone, LodJob } from './lod.ts';
+import type { LodDone } from './lod.ts';
 import type { FromSceneWorker, LayerJobs, PartDone, PartJobs, ToSceneWorker } from './parts.ts';
 import { packedBuffers } from './pack.ts';
-import { layerJobs, partJobs } from './parts.ts';
+import { buildLod, layerJobs, partJobs } from './parts.ts';
 import { roadBuffers } from './roads.ts';
 
 /**
@@ -21,8 +21,9 @@ let layers: LayerJobs | undefined;
 scope.onmessage = ({ data }) => {
   if ('city' in data) {
     layers = layerJobs(data.city);
-    const parts = partJobs(data.city, layers);
+    // Without a queue, an edited city: only finer levels and an edit's parts come.
     if (data.queue !== undefined) {
+      const parts = partJobs(data.city, layers);
       scope.postMessage({ count: parts.count, buildings: parts.buildings }, []);
       takeParts(parts, data.queue);
     }
@@ -50,16 +51,6 @@ function takeParts(parts: PartJobs, queue: MessagePort): void {
   queue.postMessage(null);
 }
 
-function buildLod(layers: LayerJobs, job: LodJob): LodDone {
-  if (job.kind === 'tile') {
-    return { kind: 'tile', meshes: layers.tiles.buildAt(job.tile, job.detail) };
-  }
-  if (job.kind === 'terrain') {
-    return { kind: 'terrain', chunk: layers.terrain.chunk(job.chunk, job.level) };
-  }
-  return { kind: 'road', block: layers.roads(job.level).build(job.i, job.j) };
-}
-
 /** Every typed array's buffer in a part, once each, to hand over rather than copy. */
 function partBuffers(part: PartDone): ArrayBuffer[] {
   if (part.kind === 'terrain') {
@@ -76,6 +67,9 @@ function partBuffers(part: PartDone): ArrayBuffer[] {
 function lodBuffers(done: LodDone): ArrayBuffer[] {
   if (done.kind === 'tile') {
     return packedBuffers(done.meshes.values());
+  }
+  if (done.kind === 'tilePart') {
+    return partBuffers({ kind: 'tile', done: done.done });
   }
   if (done.kind === 'road') {
     return roadBuffers(done.block);

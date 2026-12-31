@@ -99,6 +99,20 @@ export function partJobs(
   return { count, buildings: tiles.buildings, build, order };
 }
 
+/** Builds a level of detail, or an edit's tile, from a city's layer jobs. */
+export function buildLod(layers: LayerJobs, job: LodJob): LodDone {
+  if (job.kind === 'tile') {
+    return { kind: 'tile', meshes: layers.tiles.buildAt(job.tile, job.detail) };
+  }
+  if (job.kind === 'tilePart') {
+    return { kind: 'tilePart', done: layers.tiles.build(job.tile) };
+  }
+  if (job.kind === 'terrain') {
+    return { kind: 'terrain', chunk: layers.terrain.chunk(job.chunk, job.level) };
+  }
+  return { kind: 'road', block: layers.roads(job.level).build(job.i, job.j) };
+}
+
 /** Puts finished jobs, in job order, together into the scene's parts. */
 function assemble(buildings: number, done: readonly PartDone[]): SceneParts {
   const terrain: TerrainChunk[] = [];

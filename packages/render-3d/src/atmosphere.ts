@@ -39,6 +39,13 @@ const DAY_HAZE = 0.25;
 const FILL_SKY = new Color(0x7480a0);
 const FILL_GROUND = new Color(0x2a2e3a);
 const FILL_INTENSITY = 6;
+/**
+ * How bright the night's glow is at strength 1, as a share of the sky, haze and fill above: a
+ * darker night, so the city's own lights carry it.
+ */
+const NIGHT_LEVEL = 0.7;
+/** The horizon's warm band at sunset and sunrise, linear, at full twilight. */
+const TWILIGHT_HORIZON = new Color(0xff7a40).multiplyScalar(0.14);
 /** By day the same light is the sky's: pale blue from above, warm grey off the ground. */
 const DAY_FILL_SKY = new Color(0xdde8ff);
 const DAY_FILL_GROUND = new Color(0x807060);
@@ -72,6 +79,8 @@ export interface SkyGlow {
   setStrength(strength: number): void;
   /** 0 night's glow, 1 a daytime sky and haze; in between, dusk or dawn. */
   setDaylight(amount: number): void;
+  /** 0 to 1: the warm band low in the sky while the sun is near the horizon. */
+  setTwilight(amount: number): void;
   /**
    * The scene's fog worked out by hand, for a material that turns the scene's off (`fog = false`)
    * to thin it with `thin` (1 is the scene's own, 0 none): it takes the colour a fragment would
@@ -86,14 +95,18 @@ function vec3Of(color: Color): Node<'vec3'> {
 
 /** Sets the scene's background and fog, and returns the fill light to add. */
 export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
-  const glow = uniform(strength);
+  const glow = uniform(strength * NIGHT_LEVEL);
   const day = uniform(0);
+  const twilight = uniform(0);
   const zenith = vec3Of(ZENITH);
   const horizon = vec3Of(HORIZON);
   const skyAt = (up: Node<'float'>): Node<'vec3'> => {
     const blend = smoothstep(0, 0.55, up);
     const night = mix(horizon, zenith, blend).mul(glow);
-    return mix(night, mix(vec3Of(DAY_HORIZON), vec3Of(DAY_ZENITH), blend), day);
+    const sky = mix(night, mix(vec3Of(DAY_HORIZON), vec3Of(DAY_ZENITH), blend), day);
+    // Sunset's band hugs the horizon, above and below it: gone a quarter of the way up or down.
+    const band = smoothstep(0.25, 0, abs(up)).mul(twilight);
+    return sky.add(vec3Of(TWILIGHT_HORIZON).mul(band));
   };
 
   scene.backgroundNode = skyAt(positionWorldDirection.y);
@@ -111,7 +124,9 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const rise = b.sub(a);
   const level = abs(rise).lessThan(1);
   const mean = select(level, ea, ea.sub(eb).mul(FOG_SCALE_HEIGHT).div(rise));
-  const haze = mix(glow.sqrt(), float(DAY_HAZE), day);
+  // The haze keeps near its daytime thinness till it's nearly dark: lit by a bright dusk sky, the
+  // night's thick haze would wash the city out.
+  const haze = mix(glow.sqrt(), float(DAY_HAZE), day.pow(0.35));
   const depth = mean.mul(FOG_GROUND).add(FOG_THIN).mul(distance).mul(haze);
   const low = smoothstep(LOW_WARM_TOP, 0, positionWorld.y)
     .mul(LOW_WARM_SHARE)
@@ -126,7 +141,7 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   let shown = strength;
   let daylight = 0;
   const update = (): void => {
-    const night = FILL_INTENSITY * shown * (1 - daylight);
+    const night = FILL_INTENSITY * NIGHT_LEVEL * shown * (1 - daylight);
     const sunlit = DAY_FILL_INTENSITY * daylight;
     fill.color
       .copy(FILL_SKY)
@@ -142,7 +157,7 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
     fill,
     setStrength(next) {
       shown = next;
-      glow.value = next;
+      glow.value = next * NIGHT_LEVEL;
       update();
     },
     hazed: (color, thin) => mix(color, haze2, float(1).sub(exp(depth.mul(thin).negate()))),
@@ -150,6 +165,9 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
       daylight = Math.min(1, Math.max(0, amount));
       day.value = daylight;
       update();
+    },
+    setTwilight(amount) {
+      twilight.value = amount;
     },
   };
 }

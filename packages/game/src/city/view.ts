@@ -88,6 +88,21 @@ const BOUNCE_COLOR = new Color(0xff9a3c);
 const BOUNCE_INTENSITY = 0.35;
 const BOUNCE_FROM = new Vector3(0.4, -0.6, 1);
 
+/**
+ * Daylight to light level: day is about this many times brighter than night, and through dusk the
+ * light falls by the same factor in each step, as it does outside. So the sky, haze, fill and
+ * the street's day colours (all driven by the light level) darken steadily instead of holding
+ * bright till the very end.
+ */
+const DAY_OVER_NIGHT = 12;
+/** Daylight where the sunset's warm band in the sky is strongest, and how far either side it lasts. */
+const TWILIGHT_AT = 0.52;
+const TWILIGHT_SPAN = 0.22;
+
+function lightLevel(daylight: number): number {
+  return (DAY_OVER_NIGHT ** daylight - 1) / (DAY_OVER_NIGHT - 1);
+}
+
 /** Eased 0 to 1: flat at both ends, so the lights settle into day and night. */
 function smooth(x: number): number {
   return x * x * (3 - 2 * x);
@@ -143,6 +158,8 @@ export class CityView {
   private readonly bounce = new DirectionalLight(BOUNCE_COLOR, 0);
   /** 0 night to 1 day. */
   private daylight: number;
+  /** The moonlight's share of its tuned strength (?moon=). */
+  private readonly moon: number;
   private seeThroughOn: boolean;
   private detailTintOn: boolean;
   /**
@@ -209,6 +226,13 @@ export class CityView {
     this.detailTintOn = params.get('lod') === '1';
     this.showroomOn = params.get('showroom') !== '0';
     this.daylight = (options.day ?? params.get('night') !== '1') ? 1 : 0;
+    // Debug: ?daylight=0..1 starts at dusk or dawn; ?moon=0..1 scales the moonlight.
+    const daylight = Number(params.get('daylight') ?? 'NaN');
+    if (Number.isFinite(daylight)) {
+      this.daylight = daylight;
+    }
+    const moon = Number(params.get('moon') ?? 'NaN');
+    this.moon = Number.isFinite(moon) ? moon : 1;
     this.seeThroughOn = options.seeThrough ?? params.get('solid') === '0';
     // Debug: ?bloom=0, ?fog=0, ?scale=0.75 (render smaller and scale up).
     this.bloomOn = params.get('bloom') !== '0';
@@ -393,14 +417,16 @@ export class CityView {
     } else {
       const up = smooth((0.5 - t) * 2);
       this.key.color.copy(MOON_COLOR);
-      this.key.intensity = MOON_INTENSITY * up;
+      this.key.intensity = MOON_INTENSITY * this.moon * up;
       this.key.position.copy(MOON_FROM);
     }
     this.bounce.intensity = BOUNCE_INTENSITY * (1 - smooth(t));
-    carReflectionLevel.value = 0.3 + 0.7 * t;
-    this.glow.setDaylight(t);
-    this.current?.built.setDaylight(t);
-    this.elevated?.setDaylight(t);
+    const light = lightLevel(t);
+    carReflectionLevel.value = 0.3 + 0.7 * light;
+    this.glow.setDaylight(light);
+    this.glow.setTwilight(smooth(Math.max(0, 1 - Math.abs(t - TWILIGHT_AT) / TWILIGHT_SPAN)));
+    this.current?.built.setDaylight(light);
+    this.elevated?.setDaylight(light);
     this.skyline?.setDay(this.day);
     if (this.current !== undefined) {
       this.current.agents.day = this.day;

@@ -30,6 +30,8 @@ export interface Pose {
   readonly time?: string;
   /** At night rather than by day; wins over `time`. Else the run's --night. */
   readonly night?: boolean;
+  /** 0 night to 1 day, dusk and dawn between; wins over `night` and `time`. */
+  readonly daylight?: number;
 }
 
 function vec3(value: unknown, where: string): Vec3 {
@@ -60,7 +62,7 @@ export function parsePoses(text: string): Pose[] {
     if (typeof item !== 'object' || item === null) {
       throw new Error(`${where} must be an object`);
     }
-    const { name, eye, target, time, night } = item as Record<string, unknown>;
+    const { name, eye, target, time, night, daylight } = item as Record<string, unknown>;
     if (typeof name !== 'string' || !/^[\w.-]+$/.test(name)) {
       throw new Error(`${where}: name must be letters, digits, . _ or -`);
     }
@@ -74,12 +76,16 @@ export function parsePoses(text: string): Pose[] {
     if (night !== undefined && typeof night !== 'boolean') {
       throw new Error(`${where}: night must be true or false`);
     }
+    if (daylight !== undefined && (typeof daylight !== 'number' || daylight < 0 || daylight > 1)) {
+      throw new Error(`${where}: daylight must be 0 to 1`);
+    }
     return {
       name,
       eye: vec3(eye, `${where}: eye`),
       target: vec3(target, `${where}: target`),
       ...(time === undefined ? {} : { time }),
       ...(night === undefined ? {} : { night }),
+      ...(daylight === undefined ? {} : { daylight }),
     };
   });
 }
@@ -182,7 +188,11 @@ async function shootAll(
 }
 
 async function shoot(page: Page, pose: Pose, night: boolean): Promise<Buffer> {
-  await page.evaluate(`cityPage.setDay(${String(!night)})`);
+  await page.evaluate(
+    pose.daylight === undefined
+      ? `cityPage.setDay(${String(!night)})`
+      : `cityPage.setDaylight(${String(pose.daylight)})`,
+  );
   await page.evaluate(`cityPage.look(${JSON.stringify(pose.eye)}, ${JSON.stringify(pose.target)})`);
   return page.screenshot();
 }
@@ -193,7 +203,11 @@ function caption(shot: Shot, side?: string): string {
   return [
     `<b>${shot.pose.name}</b>`,
     ...(side === undefined ? [] : [`<b>${side}</b>`]),
-    shot.pose.time === undefined ? look : `${shot.pose.time} ${look}`,
+    shot.pose.daylight !== undefined
+      ? `daylight ${shot.pose.daylight.toFixed(2)}`
+      : shot.pose.time === undefined
+        ? look
+        : `${shot.pose.time} ${look}`,
     `eye ${at(shot.pose.eye)} → ${at(shot.pose.target)}`,
   ].join(' · ');
 }

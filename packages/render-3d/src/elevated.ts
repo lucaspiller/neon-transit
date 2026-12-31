@@ -530,7 +530,7 @@ export function createElevatedLine(city: City, options: ElevatedOptions): Elevat
     update,
     trains: (seconds) => timetables.map((tt) => trainAt(seconds, tt)),
     setDaylight(amount) {
-      poolMesh.visible = amount < 0.5;
+      poolMesh.visible = amount < 0.3;
       warmth.value = 1 - 0.75 * amount;
     },
     dispose() {

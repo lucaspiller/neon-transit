@@ -12,14 +12,17 @@ type Float = Node<'float'>;
 
 /** Metres across a neighbourhood that switches together. */
 export const LAMP_CELL = 200;
-/** Daylight (1 day, 0 night) at which the first neighbourhood's lamps come on at dusk. */
-export const LAMPS_FIRST_ON = 0.75;
-/** Daylight by which every lamp is on. */
-export const LAMPS_ALL_ON = 0.5;
-/** Daylight a lamp takes to go from off to on: small, so it snaps rather than fades. */
-export const LAMP_RAMP = 0.02;
-/** Daylight over which a sodium head, once on, warms from dim red to its orange. */
-export const LAMP_WARM_UP = 0.06;
+/**
+ * Light level (the day uniform: 1 day, 0 night, falling fast through dusk; see CityView's
+ * setDaylight) at which the first neighbourhood's lamps come on at dusk: about when the sun sets.
+ */
+export const LAMPS_FIRST_ON = 0.38;
+/** Light level by which every lamp is on. */
+export const LAMPS_ALL_ON = 0.17;
+/** Light level a lamp takes to go from off to on: small, so it snaps rather than fades. */
+export const LAMP_RAMP = 0.008;
+/** Light level over which a sodium head, once on, warms from dim red to its orange. */
+export const LAMP_WARM_UP = 0.03;
 
 /** The daylight at which the cell holding three-space (x, z) switches. */
 function switchPoint(x: Float, z: Float): Float {

@@ -34,7 +34,7 @@ export interface Surroundings {
   readonly landscape: Landscape;
   /** Where the villages' lights stand. */
   readonly villages: readonly (readonly [number, number])[];
-  /** 0 night to 1 day: the grass blends, the villages' lights show below 0.5. */
+  /** 0 night to 1 day: the grass blends, the villages' lights show below 0.3, with the lamps. */
   setDaylight(amount: number): void;
   dispose(): void;
   readonly stats: { readonly triangles: number; readonly draws: number; readonly trees: number };
@@ -102,7 +102,7 @@ export function createSurroundings(
     villages: villages.centres,
     setDaylight(amount) {
       day.value = amount;
-      villages.setDay(amount >= 0.5);
+      villages.setDay(amount >= 0.3);
     },
     dispose() {
       for (const o of owned) {

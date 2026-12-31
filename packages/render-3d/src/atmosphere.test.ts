@@ -11,8 +11,8 @@ describe('sky glow', () => {
   test('one fill light is the night fill at 0 and the day sky light at 1, never hidden', () => {
     const glow = addSkyGlow(new Scene());
     glow.setDaylight(0);
-    expect(glow.fill.color.toArray()).toEqual(shines(0x7480a0, 6));
-    expect(glow.fill.groundColor.toArray()).toEqual(shines(0x2a2e3a, 6));
+    expect(glow.fill.color.toArray()).toEqual(shines(0x7480a0, 6 * 0.7));
+    expect(glow.fill.groundColor.toArray()).toEqual(shines(0x2a2e3a, 6 * 0.7));
     glow.setDaylight(1);
     expect(glow.fill.color.toArray()).toEqual(shines(0xdde8ff, 1.2));
     expect(glow.fill.groundColor.toArray()).toEqual(shines(0x807060, 1.2));

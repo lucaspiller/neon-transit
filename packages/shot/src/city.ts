@@ -53,7 +53,7 @@ const USAGE = [
   '         [--traffic N] [--traffic-steps N] [--car-lights 0|1] [--night] [--solid]',
   '         [--wet 0..1] [--reflect 0|1] [--moving-lights 0|1] [--signs off|spill|reflect]',
   '         [--elevated 0|1] [--train still|run|<seconds>]',
-  '         [--exposure N] [--bloom 0|1] [--out <png>]',
+  '         [--exposure N] [--bloom 0|1] [--daylight 0..1] [--moon 0..1] [--glow N] [--out <png>]',
   '         [--poses poses.json [--compare <other worktree>] [--out <dir>]]',
   '  poses.json: [{ name, eye: [x,y,z], target: [x,y,z], time?: "HH:MM", night?: bool }] in city',
   '  metres, z up. time only picks day or night (night before 07:00 and from 19:00).',
@@ -201,6 +201,9 @@ export async function city(args: string[]): Promise<void> {
       compare: { type: 'string' },
       out: { type: 'string' },
       'car-finish': { type: 'string' },
+      daylight: { type: 'string' },
+      moon: { type: 'string' },
+      glow: { type: 'string' },
     },
   });
   const [saveArg] = positionals;
@@ -236,6 +239,9 @@ export async function city(args: string[]): Promise<void> {
     ['exposure', 'exposure'],
     ['bloom', 'bloom'],
     ['car-finish', 'carfinish'],
+    ['daylight', 'daylight'],
+    ['moon', 'moon'],
+    ['glow', 'glow'],
   ] as const) {
     const value = values[flag];
     if (value !== undefined) {

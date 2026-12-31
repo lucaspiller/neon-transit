@@ -90,6 +90,8 @@ export interface CityScene {
   /** Wires the detail tint into the building materials: call after anything else that changes them. */
   paintDetail(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
   setDetailTint(on: boolean): void;
+  /** The showroom finish on buildings at full detail; false without CitySceneOptions.showroom. */
+  showroomBuildings: boolean;
   /** The stops' build-outs: the pavement out over the parking strip, in the road coats' materials. */
   setBuildOuts(outs: readonly BuildOut[]): void;
   /** Lots a depot has cleared: their cafés' sitters go with the terrace. */
@@ -106,6 +108,11 @@ export interface CitySceneOptions {
   readonly signSpill?: boolean;
   /** The car list for moving reflections (CarLights' highlights), filled by the agent layer. */
   readonly highlights?: MovingHighlights;
+  /**
+   * createMaterials({ automotive: true }): the car finishes' chrome and glass on buildings at
+   * full detail (CityScene.showroomBuildings). Not lit by the lamps: the reflection is its light.
+   */
+  readonly showroom?: Readonly<Record<MaterialName, AssetMaterial>>;
 }
 
 /** How much of a see-through building shows. */
@@ -212,6 +219,7 @@ export async function createCityScene(
     frontMaterials,
     packedGeometry,
     workers,
+    options.showroom,
   );
   root.add(buildingLayer.root);
   owned.push(buildingLayer);
@@ -301,11 +309,16 @@ export async function createCityScene(
     drawables,
     buildMs: Math.round(performance.now() - started),
   };
+  const seeThroughSets =
+    options.showroom === undefined ? [materials] : [materials, options.showroom];
   const solid = new Map(
-    MATERIALS.map((name) => {
-      const { transparent, opacity, depthWrite } = materials[name].material;
-      return [name, { transparent, opacity, depthWrite }];
-    }),
+    seeThroughSets.flatMap((set) =>
+      MATERIALS.map((name) => {
+        const { material } = set[name];
+        const { transparent, opacity, depthWrite } = material;
+        return [material, { transparent, opacity, depthWrite }] as const;
+      }),
+    ),
   );
   let wetness: number | undefined;
   const applyWet = (): void => {
@@ -368,6 +381,15 @@ export async function createCityScene(
       buildingLayer.paintDetail(materials);
       // Frontages draw in their own set, so they stay solid when buildings don't.
       buildingLayer.paintDetail(frontMaterials);
+      if (options.showroom !== undefined) {
+        buildingLayer.paintDetail(options.showroom);
+      }
+    },
+    get showroomBuildings() {
+      return buildingLayer.showroomBuildings;
+    },
+    set showroomBuildings(on) {
+      buildingLayer.showroomBuildings = on;
     },
     setDetailTint(on) {
       terrain.detailTint = on;
@@ -390,12 +412,7 @@ export async function createCityScene(
       lightBuildings(set, lit);
     },
     setSeeThrough(on) {
-      for (const name of MATERIALS) {
-        const { material } = materials[name];
-        const own = solid.get(name);
-        if (own === undefined) {
-          continue;
-        }
+      for (const [material, own] of solid) {
         material.transparent = on || own.transparent;
         material.opacity = on ? Math.min(own.opacity, SEE_THROUGH) : own.opacity;
         material.depthWrite = on ? false : own.depthWrite;

@@ -189,7 +189,7 @@ export const state = {
   placeLit: undefined as { person: number; lot: number } | undefined,
   lastFrame: performance.now(),
   cityViewReady: undefined as Promise<CityView> | undefined,
-  building: undefined as { city: City; done: Promise<void> } | undefined,
+  building: undefined as { city: City; done: Promise<void>; over: boolean } | undefined,
   press: undefined as { x: number; y: number } | undefined,
 };
 

@@ -361,12 +361,16 @@ export async function createCityScene(
       return;
     }
     workers.setCity(next);
+    // The buildings first: a tile's jobs are the longest.
+    const tilesRebuilt = buildingLayer.rebuild(area, workers);
     const rebuilt = Promise.all([
       terrain.rebuild(area, workers),
       roads.rebuild(area, next.size, workers),
-      buildingLayer.rebuild(area, workers),
+      tilesRebuilt,
     ]);
-    // Meanwhile, here: the lamps, the lawns and the traffic lights.
+    // Meanwhile, here: the lamps, the lawns and the traffic lights, once the caller (the map
+    // view) is done with the thread, so the jobs go out first.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     const nextLamps = placeLamps(next);
     const nextLawns = lawnMask(next);
     const lights = placeTrafficLights(next, laidTrack);
@@ -405,6 +409,7 @@ export async function createCityScene(
     }
   };
   let editing = Promise.resolve();
+  let edits = 0;
   const setSignalTime = (seconds: number): void => {
     signalSeconds = seconds;
     const shown = signals.setTime(seconds);
@@ -471,7 +476,14 @@ export async function createCityScene(
       putSignals(signalsWith(laid));
     },
     async editCity(next) {
-      editing = editing.then(async () => edit(next));
+      // The workers start on it now, while an earlier edit and the caller still have the thread.
+      workers.setCity(next);
+      // With none under way, it starts now: its jobs go to the workers before the caller goes on.
+      const started = edits === 0 ? edit(next) : editing.then(async () => edit(next));
+      edits++;
+      editing = started.finally(() => {
+        edits--;
+      });
       return editing;
     },
     setMovingHighlights(on) {

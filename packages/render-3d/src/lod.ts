@@ -163,6 +163,9 @@ export class LodWorkers {
    * hand still comes back from the old city; the layers drop those of units the edit rebuilt.
    */
   setCity(city: City): void {
+    if (city === this.city) {
+      return;
+    }
     this.city = city;
     this.local = undefined;
     for (const worker of this.workers) {

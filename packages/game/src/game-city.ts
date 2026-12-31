@@ -69,16 +69,21 @@ export async function buildCity3d(city: City): Promise<void> {
     // before whatever the caller does next (the map view) takes the thread.
     const made = state.city3d;
     // One build at a time: a city edited while one is building waits its turn.
-    const before = state.building?.done.catch(() => undefined);
-    state.building = {
+    const before = state.building?.over === false ? state.building.done : undefined;
+    const building = {
       city,
       done:
         before !== undefined
-          ? before.then(async () => buildOn(await cityView(), city))
+          ? before.catch(() => undefined).then(async () => buildOn(await cityView(), city))
           : made === undefined
             ? cityView().then(async (view3d) => buildOn(view3d, city))
             : buildOn(made, city),
+      over: false,
     };
+    state.building = building;
+    void building.done.finally(() => {
+      building.over = true;
+    });
   }
   return state.building.done;
 }
@@ -206,6 +211,10 @@ export function replaceCity(city: City): void {
   // Its arrays are per street of the old city; the output that goes with this one is next.
   state.lastOutput = undefined;
   tools.cityChanged();
+  if (state.mode === 'city') {
+    // Before the map view takes the thread: the 3D scene's workers start on the new city.
+    void buildCity3d(city).catch(reportError);
+  }
   show(city, state.citySummary?.generateMs ?? null);
 }
 

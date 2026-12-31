@@ -12,7 +12,8 @@ export class Connectors {
     this.w = w;
   }
 
-  readonly connectors = new Map<string, Connector>();
+  /** Per edge pair (from, then d), per leave and enter offset: the connectors made so far. Numbers, not a string key: looked up for every car drawn. */
+  readonly connectors = new Map<number, Map<number, Map<number, Connector>>>();
 
   /** Connectors made so far, for their ids. */
   made = 0;
@@ -35,8 +36,18 @@ export class Connectors {
     if (from < 0 || from === d) {
       return NO_CONNECTOR;
     }
-    const key = `${String(from)}>${String(d)}:${String(leave)}:${String(enter)}`;
-    const cached = this.connectors.get(key);
+    const pair = from * 0x100000 + d;
+    let byLeave = this.connectors.get(pair);
+    if (byLeave === undefined) {
+      byLeave = new Map();
+      this.connectors.set(pair, byLeave);
+    }
+    let byEnter = byLeave.get(leave);
+    if (byEnter === undefined) {
+      byEnter = new Map();
+      byLeave.set(leave, byEnter);
+    }
+    const cached = byEnter.get(enter);
     if (cached !== undefined) {
       return cached;
     }
@@ -59,7 +70,7 @@ export class Connectors {
       y,
       s,
     };
-    this.connectors.set(key, connector);
+    byEnter.set(enter, connector);
     return connector;
   }
 

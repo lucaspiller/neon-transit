@@ -48,6 +48,17 @@ describe('parsePlayScript', () => {
     ]);
   });
 
+  it('reads profile steps', () => {
+    expect(
+      parsePlayScript('profile start\nprofile start trace\nprofile stop depot', 'x.play'),
+    ).toEqual([
+      { kind: 'profile', start: true, trace: false },
+      { kind: 'profile', start: true, trace: true },
+      { kind: 'profile', start: false, name: 'depot' },
+    ]);
+    expect(() => parsePlayScript('profile go', 'x.play')).toThrow('profile must be start or stop');
+  });
+
   it('names the line of a bad step', () => {
     expect(() => parsePlayScript('tool line\nfly 3', 'x.play')).toThrow(
       'x.play:2: "fly" isn\'t a step',

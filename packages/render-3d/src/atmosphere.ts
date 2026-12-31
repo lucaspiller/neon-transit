@@ -55,6 +55,8 @@ const FOG_SCALE_HEIGHT = 90;
 const LOW_WARM = new Color(0x6a4a36).multiplyScalar(1.5);
 const LOW_WARM_SHARE = 0.55;
 const LOW_WARM_TOP = 45;
+/** The night haze as it lies on the ground, linear: what far things at street height dissolve into. */
+export const GROUND_HAZE = HORIZON.clone().lerp(LOW_WARM, LOW_WARM_SHARE);
 
 export interface SkyGlow {
   readonly fill: HemisphereLight;

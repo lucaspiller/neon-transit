@@ -1,7 +1,8 @@
 import type { Paint } from '@neon-transit/assets';
 import { place, Random, shapes, srgb, toGeometry } from '@neon-transit/assets';
 import { Color, Group, Mesh, MeshBasicNodeMaterial } from 'three/webgpu';
-import { float, mix, positionWorld, smoothstep, vec3 } from 'three/tsl';
+import { cameraPosition, float, mix, positionWorld, smoothstep, vec3 } from 'three/tsl';
+import { GROUND_HAZE } from './atmosphere.ts';
 import { Parts } from './elevated-models.ts';
 
 /**
@@ -28,6 +29,18 @@ const FOOT = 0.86;
 const TOP = 0.5;
 /** Metres up over which the outline darkens from FOOT to TOP. */
 const RISE = 220;
+/**
+ * The ring stands in the haze: from the water line (where it meets the far ground, which the
+ * fog has turned the colour of GROUND_HAZE) up to this many metres, it takes that colour, so
+ * rooftops rise out of the mist instead of hanging above it, whatever height they are seen from.
+ */
+const MIST_FROM = -5;
+const MIST_TOP = 170;
+/** And more of it the higher the eye: looking down through more haze, only the tallest things clear it. */
+const MIST_PER_EYE_METRE = 1;
+/** Seen from higher than this the ring thins out, and is gone by FADE_TO: from the air it is no horizon. */
+const FADE_FROM = 450;
+const FADE_TO = 1100;
 
 /** A dome's outline (radius, height) at the reference radius. */
 const DOME: readonly (readonly [number, number])[] = [
@@ -125,9 +138,16 @@ export function createSkyline(size: number, ground = 10): Skyline {
   // One flat colour, darker up the outline, out of the fog.
   const material = new MeshBasicNodeMaterial();
   material.fog = false;
+  material.transparent = true;
+  material.opacityNode = float(1).sub(
+    smoothstep(float(FADE_FROM), float(FADE_TO), cameraPosition.y),
+  );
   const lift = smoothstep(float(ground), float(ground + RISE), positionWorld.y);
   const base = vec3(HORIZON.r, HORIZON.g, HORIZON.b);
-  material.colorNode = base.mul(mix(float(FOOT), float(TOP), lift));
+  const outline = base.mul(mix(float(FOOT), float(TOP), lift));
+  const mist = vec3(GROUND_HAZE.r, GROUND_HAZE.g, GROUND_HAZE.b);
+  const mistTop = float(MIST_TOP).add(cameraPosition.y.max(0).mul(MIST_PER_EYE_METRE));
+  material.colorNode = mix(mist, outline, smoothstep(float(MIST_FROM), mistTop, positionWorld.y));
 
   const root = new Group();
   root.name = 'skyline';

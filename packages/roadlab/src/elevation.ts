@@ -12,27 +12,10 @@ export type { Box, Surface } from './elevation-surfaces.ts';
 export type { Pad, Planned } from './elevation-pads.ts';
 
 import { groundLine } from './elevation-ground.ts';
-import type {
-  Pad,
-  Planned,
-  Seam,
-  Streets} from './elevation-pads.ts';
-import {
-  edgesOf,
-  padHeight,
-  plane,
-  sameTerrain,
-} from './elevation-pads.ts';
-import type {
-  Box,
-  Surface} from './elevation-surfaces.ts';
-import {
-  heightOn,
-  nodeKey,
-  project,
-  roadKey,
-  surfaces,
-} from './elevation-surfaces.ts';
+import type { Pad, Planned, Seam, Streets } from './elevation-pads.ts';
+import { edgesOf, padHeight, plane, sameTerrain } from './elevation-pads.ts';
+import type { Box, Surface } from './elevation-surfaces.ts';
+import { heightOn, nodeKey, project, roadKey, surfaces } from './elevation-surfaces.ts';
 import { PointMemo, boxOf, edgeDistance, inBox } from './elevation-layers.ts';
 
 // Heights. Every node has a height, and every road a height line between its two nodes: a smooth
@@ -685,10 +668,15 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
       if (!raised) return 0;
       const rows = required(layout.samples[road]);
       const line = required(lines[road]);
-      const i = Math.max(
-        1,
-        rows.findIndex((row) => row.t >= t),
-      );
+      // The first row at or past t (rows run by t), as findIndex would, by halves: asked for every car drawn.
+      let lo = 0;
+      let hi = rows.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (required(rows[mid]).t >= t) hi = mid;
+        else lo = mid + 1;
+      }
+      const i = Math.max(1, lo < rows.length ? lo : -1);
       const a = required(rows[i - 1]);
       const b = required(rows[i] ?? a);
       const u = b.t === a.t ? 0 : (t - a.t) / (b.t - a.t);

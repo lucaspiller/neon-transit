@@ -170,7 +170,7 @@ function doorOptions(options?: GenerateOptions): {
 
 /** Every vehicle's levels, as the trucks have them, and where each takes over. */
 export const VEHICLE_DETAILS = ['ultra', 'high', 'standard', 'low', 'lowest'] as const;
-const VEHICLE_DETAIL_FROM = [0, 20, 80, 200, 300];
+const VEHICLE_DETAIL_FROM = [0, 50, 100, 200, 300];
 export type VehicleDetail = (typeof VEHICLE_DETAILS)[number];
 
 /** One of VEHICLE_DETAILS, else standard. */

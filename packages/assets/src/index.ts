@@ -73,7 +73,13 @@ export {
   VEHICLE_DETAILS,
 } from './registry.ts';
 export type { AssetMaterial, MaterialNodes } from './materials.ts';
-export { carReflectionLevel, createMaterials, nightPaint, setCarBody } from './materials.ts';
+export {
+  carPaint,
+  carReflectionLevel,
+  createMaterials,
+  nightPaint,
+  setCarBody,
+} from './materials.ts';
 export { faceLight, SIGN_INTENSITY, SIGN_LIT_SHARE } from './components.ts';
 export { toGeometry, toObject3D } from './object.ts';
 export { Random } from './random.ts';

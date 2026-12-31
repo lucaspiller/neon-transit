@@ -10,6 +10,8 @@ import { FakeTraffic, surfaceAt } from '@neon-transit/render-3d';
 import { decodeSave, isTestMap, TEST_MAPS } from '@neon-transit/sim';
 import { GPUTimer, InstancedMesh, Mesh } from 'three/webgpu';
 import { CityView, ground } from './view.ts';
+import { DebugPanel } from './debug-panel.ts';
+import '../style.css';
 
 /** Named camera positions, so shots of different cities frame the same way. */
 const VIEWS = [
@@ -96,6 +98,8 @@ interface CityPageApi {
   setSignalTime(seconds: number): void;
   /** Shows or hides the traffic lights, to measure what they cost. */
   setTrafficLights(on: boolean): void;
+  /** Car finish on the nearest levels: 0 none, 1 ultra, 2 ultra and high (needs ?carfinish=). */
+  setCarFinish(levels: number): void;
   /** Tram track for the traffic lights (no rails drawn): the sim's TrackState. */
   setTrack(track: Parameters<CityScene['setTrack']>[0]): void;
   /** Visible meshes (draws before culling) and their triangles, instances counted. */
@@ -148,6 +152,10 @@ let traffic: FakeTraffic | undefined;
 /** The sim posts output about this often; made-up traffic does the same. */
 const TRAFFIC_STEP_MS = 100;
 let trafficAt = 0;
+/** Made-up traffic stops stepping (the debug panel's pause); the cars finish their glide and stand. */
+let trafficPaused = false;
+/** Milliseconds the live loop spent stepping traffic and updating the agents, summed for the panel. */
+const loopTimes = { sim: 0, agents: 0, render: 0, frames: 0 };
 
 /** Moves made-up traffic on when a step is due, and the agents to `now`. */
 function moveTraffic(now: number): void {
@@ -155,11 +163,16 @@ function moveTraffic(now: number): void {
   if (traffic === undefined || agents === undefined) {
     return;
   }
-  if (now - trafficAt >= TRAFFIC_STEP_MS) {
-    agents.setFrame(traffic.step(TRAFFIC_STEP_MS / 1000), now);
+  if (!trafficPaused && now - trafficAt >= TRAFFIC_STEP_MS) {
+    const began = performance.now();
+    const frame = traffic.step(TRAFFIC_STEP_MS / 1000);
+    loopTimes.sim += performance.now() - began;
+    agents.setFrame(frame, now);
     trafficAt = now;
   }
+  const began = performance.now();
   agents.update(now, view3d.eye());
+  loopTimes.agents += performance.now() - began;
 }
 
 /** For stills: agents exactly where the last frame put them, no glide. */
@@ -611,6 +624,11 @@ async function start(): Promise<void> {
       });
       return { drawCalls, triangles: view3d.sceneTriangles() };
     },
+    setCarFinish: (levels) => {
+      if (view3d.agents !== undefined) {
+        view3d.agents.carFinish = levels;
+      }
+    },
     setTrafficLights: (on) => {
       const lights = view3d.scene.getObjectByName('traffic-lights');
       if (lights !== undefined) {
@@ -625,13 +643,47 @@ async function start(): Promise<void> {
   document.documentElement.dataset['ready'] = 'true';
 
   if (!scripted) {
+    // The game's debug panel (frame and GPU time, draws, cars per level); ` or ?debug=0 hides it.
+    const debugPanel = new DebugPanel(element('#debug-panel', HTMLDivElement), {
+      label: 'Pause traffic (p)',
+      get: () => trafficPaused,
+      set: (on) => {
+        trafficPaused = on;
+      },
+    });
+    debugPanel.shown = params.get('debug') !== '0';
     let last = performance.now();
+    let nextDue = 0;
     const loop = (now: number): void => {
+      if (debugPanel.limitFps) {
+        // As the game's loop: at most 60 a second, on a 60 fps grid.
+        if (now < nextDue - 1) {
+          requestAnimationFrame(loop);
+          return;
+        }
+        nextDue = now - nextDue > 1000 / 60 ? now + 1000 / 60 : nextDue + 1000 / 60;
+      }
       controls.update(Math.min(0.1, (now - last) / 1000));
       last = now;
       moveTraffic(now);
       built.setSignalTime(now / 1000);
+      const began = performance.now();
       view3d.render();
+      loopTimes.render += performance.now() - began;
+      loopTimes.frames++;
+      debugPanel.update(view3d, now, () => {
+        const per = (ms: number): string => `${(ms / Math.max(1, loopTimes.frames)).toFixed(2)} ms`;
+        const rows: [string, string][] = [
+          ['sim', trafficPaused ? 'paused' : per(loopTimes.sim)],
+          ['agents', per(loopTimes.agents)],
+          ['render cpu', per(loopTimes.render)],
+        ];
+        loopTimes.sim = 0;
+        loopTimes.agents = 0;
+        loopTimes.render = 0;
+        loopTimes.frames = 0;
+        return rows;
+      });
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
@@ -649,6 +701,10 @@ async function start(): Promise<void> {
       } else if (event.key === 'l') {
         view3d.setDetailTint(!view3d.detailTint);
         hud(built.stats, 'live');
+      } else if (event.key === '`') {
+        debugPanel.shown = !debugPanel.shown;
+      } else if (event.key === 'p') {
+        trafficPaused = !trafficPaused;
       }
     });
   }

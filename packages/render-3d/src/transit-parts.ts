@@ -122,9 +122,10 @@ export const SIGN_GLOW = 1.6;
 /** A bus with no line (driving home from one removed). */
 export const NO_LINE = 0x8a8fa3;
 
-/** The shed's lit trim, and its door light idle and with a bus in the doorway. */
-export const SHED_GLOW = 1.4;
+/** Metres from a depot past which it's drawn as a lit box. */
+export const SHED_FAR = 350;
 
+/** The shed's door light idle and with a bus in the doorway. */
 export const DOOR_IDLE = 0.8;
 
 /** Hazard lights: blinks a second, and how much brighter than off they are when lit. */

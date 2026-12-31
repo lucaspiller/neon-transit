@@ -1,13 +1,11 @@
 import type { BuildOut } from './build-outs.ts';
 import { BuildOutLayer } from './build-outs.ts';
-import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
+import type { AssetBuild, AssetMaterial, LightSpec, MaterialName } from '@neon-transit/assets';
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import type { Node } from 'three/webgpu';
 import { heightAt, WATER_SURFACE } from '@neon-transit/core';
 import {
-  BufferAttribute,
-  BufferGeometry,
   DataTexture,
   Group,
   HalfFloatType,
@@ -20,7 +18,8 @@ import type { BuildingStats } from './buildings.ts';
 import type { Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps, signSources } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
-import { addPools, groundLightMap, halfFloats } from './lightmap.ts';
+import { packedGeometry } from './packed-geometry.ts';
+import { addPools, AddedLight, groundLightMap, halfFloats } from './lightmap.ts';
 import { RoadLayer } from './road-lod.ts';
 import { buildPartsInWorkers } from './parts.ts';
 import { BuildingLayer } from './building-layer.ts';
@@ -95,6 +94,10 @@ export interface CityScene {
   setBuildOuts(outs: readonly BuildOut[]): void;
   /** Lots a depot has cleared: their cafés' sitters go with the terrace. */
   setClearedLots(lots: readonly number[]): void;
+  /** Lights of things built during play (depots' floodlit yards), baked over the lamps; each set replaces the last. */
+  setAddedLights(lights: readonly LightSpec[]): void;
+  /** Lights a set of materials as the buildings are, by the light map: for what stands among them. */
+  lightMaterials(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
   dispose(): void;
 }
 
@@ -110,23 +113,6 @@ const SEE_THROUGH = 0.18;
 
 /** Extra water beyond the city edge, so the overview doesn't end in a cliff. */
 const WATER_MARGIN = 4000;
-
-function geometryOf(packed: PackedMesh): BufferGeometry {
-  const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new BufferAttribute(packed.positions, 3));
-  geometry.setAttribute('normal', new BufferAttribute(packed.normals, 3));
-  geometry.setAttribute('uv', new BufferAttribute(packed.uvs, 2));
-  geometry.setAttribute('color', new BufferAttribute(packed.colors, 3));
-  // Every mesh in the city's materials has one, since the overlay reads it.
-  const vertices = packed.positions.length / 3;
-  geometry.setAttribute('lot', new BufferAttribute(packed.lots ?? new Float32Array(vertices), 1));
-  if (packed.facade !== undefined && packed.windows !== undefined) {
-    geometry.setAttribute('facade', new BufferAttribute(packed.facade, 4));
-    geometry.setAttribute('windows', new BufferAttribute(packed.windows, 4));
-  }
-  geometry.computeBoundingSphere();
-  return geometry;
-}
 
 function packMesh(build: AssetBuild, material: MaterialName): PackedMesh | undefined {
   const mesh = build.parts.get(material);
@@ -224,7 +210,7 @@ export async function createCityScene(
     Math.ceil(city.size / TILE_SIZE),
     materials,
     frontMaterials,
-    geometryOf,
+    packedGeometry,
     workers,
   );
   root.add(buildingLayer.root);
@@ -237,7 +223,7 @@ export async function createCityScene(
   // Street lamps: each drawn at the level of detail for its distance.
   const lampLayer = new LampLayer(lamps, lit, (build, name) => {
     const packed = packMesh(build, name);
-    return packed === undefined ? undefined : geometryOf(packed);
+    return packed === undefined ? undefined : packedGeometry(packed);
   });
   root.add(lampLayer.root);
   owned.push(lampLayer);
@@ -249,7 +235,7 @@ export async function createCityScene(
   const signalsWith = (track?: RailTrack): TrafficLightLayer =>
     new TrafficLightLayer(placeTrafficLights(city, track), lit, (build, name) => {
       const packed = packMesh(build, name);
-      return packed === undefined ? undefined : geometryOf(packed);
+      return packed === undefined ? undefined : packedGeometry(packed);
     });
   let signals = signalsWith();
   root.add(signals.root);
@@ -276,6 +262,8 @@ export async function createCityScene(
   lightTexture.needsUpdate = true;
   owned.push(lightTexture);
   const lightMapMs = Math.round(performance.now() - lightStarted);
+  // Lights built during play (depots' yards) go on top of the bake.
+  const added = new AddedLight(city, lightMap, half);
   // What the wet roads reflect: lamp heads and signs, binned by cell.
   const fixedSources = [
     ...lampSources(lamps),
@@ -392,6 +380,14 @@ export async function createCityScene(
     },
     setClearedLots(lots) {
       sitters.setCleared(lots);
+    },
+    setAddedLights(lights) {
+      if (added.set(lightPools(lights, { signs: options.signSpill ?? true }))) {
+        lightTexture.needsUpdate = true;
+      }
+    },
+    lightMaterials(set) {
+      lightBuildings(set, lit);
     },
     setSeeThrough(on) {
       for (const name of MATERIALS) {

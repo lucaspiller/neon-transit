@@ -2,7 +2,13 @@ import { insertSorted, seconds, stopBuildOut, stopStretch } from './transit-shar
 import type { StopView } from './transit-shared.ts';
 import { CitizenFlag, Phase } from './citizens.ts';
 import { reservedTrack, tramFreeSpeed } from './tram-track.ts';
-import type { LineState, StopState, TransitInputs, TransitLineInput } from './transit.ts';
+import type {
+  LineState,
+  SavedTransitInputs,
+  StopState,
+  TransitInputs,
+  TransitLineInput,
+} from './transit.ts';
 import { BusMode, PLANNED_DWELL, busFreeSpeed, legSeconds, stopNode } from './transit.ts';
 import type { KerbStretch } from './parking.ts';
 import { MAX_STOP_WAIT, WORN_RIDE_PENALTY } from './tuning.ts';
@@ -304,6 +310,47 @@ export class TransitRiders {
       stopNode: Int32Array.from(this.w.stops, (s) => stopNode(net, s)),
       stopX: Float64Array.from(this.w.stops, (s) => net.lanes.centre(s.edge, s.t).x),
       stopY: Float64Array.from(this.w.stops, (s) => net.lanes.centre(s.edge, s.t).y),
+      lines,
+    };
+  }
+
+  /** `inputs`, the ones the route table in use was built from, for a save. */
+  save(inputs: TransitInputs): SavedTransitInputs {
+    const { lines } = inputs;
+    return {
+      stopIds: Int32Array.from(inputs.stopIds),
+      stopNode: Int32Array.from(inputs.stopNode),
+      stopX: Float64Array.from(inputs.stopX),
+      stopY: Float64Array.from(inputs.stopY),
+      lineIds: Int32Array.from(lines, (l) => l.id),
+      visits: lines.map((l) => Int32Array.from(l.visits)),
+      legs: lines.map((l) => Float64Array.from(l.legs)),
+      headways: Float64Array.from(lines, (l) => l.headway),
+      roundTrips: Float64Array.from(lines, (l) => this.w.headways.get(l.id)?.roundTrip ?? Infinity),
+      fares: Float64Array.from(lines, (l) => l.fare),
+    };
+  }
+
+  /** A save's inputs back, with the lines' headways and round trips as they were when it was made. */
+  restore(saved: SavedTransitInputs): TransitInputs {
+    const lines: TransitLineInput[] = [];
+    this.w.headways = new Map();
+    saved.lineIds.forEach((id, i) => {
+      const headway = saved.headways[i] ?? Infinity;
+      this.w.headways.set(id, { headway, roundTrip: saved.roundTrips[i] ?? Infinity });
+      lines.push({
+        id,
+        visits: saved.visits[i] ?? new Int32Array(0),
+        legs: saved.legs[i] ?? new Float64Array(0),
+        headway,
+        fare: saved.fares[i] ?? 0,
+      });
+    });
+    return {
+      stopIds: saved.stopIds,
+      stopNode: saved.stopNode,
+      stopX: saved.stopX,
+      stopY: saved.stopY,
       lines,
     };
   }

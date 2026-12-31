@@ -211,6 +211,8 @@ describe('two lines that cross on the corridor', () => {
     expect(sim.output().notices).toEqual([]);
     expect(sim.output().transit.lines).toHaveLength(2);
     const changed = log.trips.filter((t) => t.rides >= 2);
-    expect(changed.length).toBeGreaterThan(20);
+    // Line 1's depot, by the change (the corridor's only other spot with room for one), takes the
+    // lots there and moves the people on them away: few are left to change.
+    expect(changed.length).toBeGreaterThan(5);
   });
 });

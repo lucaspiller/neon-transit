@@ -142,7 +142,7 @@ export function hover(target: HTMLCanvasElement, event: MouseEvent): void {
   }
 }
 
-/** With the Depot tool: outlines the lot a click would take with the road it would get, and says what it costs or why not. */
+/** With the Depot tool: outlines the lots a click would take with the road it would get, and says what they hold and cost, or why not. */
 export function showDepotGhost(hit: CursorHit | undefined): void {
   if (tools.tool !== 'depot' || hit === undefined || state.currentCity === undefined) {
     state.view?.setDepotGhost(undefined);
@@ -155,13 +155,13 @@ export function showDepotGhost(hit: CursorHit | undefined): void {
   const onDepot = tools.depotNear(hit, pickRadius());
   const spot =
     onDepot === undefined
-      ? depotSpot(state.currentCity, hit.x, hit.y, tools.depotLots())
+      ? depotSpot(state.currentCity, hit.x, hit.y, tools.depotLots(), tools.vehicle)
       : undefined;
   const found = spot === undefined || 'reason' in spot ? undefined : spot;
   const ghost =
     found === undefined
       ? undefined
-      : { lot: found.site.lot, junction: found.junction, end: found.end };
+      : { lots: found.lots, junction: found.junction, end: found.end };
   state.view?.setDepotGhost(ghost);
   state.city3d?.setDepotGhost(ghost);
   state.dirty = true;
@@ -171,8 +171,9 @@ export function showDepotGhost(hit: CursorHit | undefined): void {
     // Refused here: the reason is the hint (the sim's last check, once the road is laid out, may still refuse).
     hintText.textContent = spot !== undefined && 'reason' in spot ? spot.reason : '';
   } else {
-    const afford = (state.lastOutput?.economy.money ?? 0) >= found.site.cost;
-    hintText.textContent = `Depot here: ${money(found.site.cost)}${afford ? '' : ' (more than you have)'}`;
+    const afford = (state.lastOutput?.economy.money ?? 0) >= found.cost;
+    const holds = `${String(found.capacity)} ${tools.vehicle === 'tram' ? 'trams' : 'buses'}`;
+    hintText.textContent = `Depot here: holds ${holds} · ${money(found.cost)}${afford ? '' : ' (more than you have)'}`;
   }
 }
 

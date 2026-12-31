@@ -8,7 +8,7 @@ import { tinyCity } from './test-city.ts';
 import { BusMode, allocateBuses } from './transit.ts';
 import { BUS_COST, BUS_RESALE } from './tuning.ts';
 
-/** A straight street east along y = 60 in six 150 m blocks, with two lots big enough for a depot, and a small one that isn't. */
+/** A straight street east along y = 60 in six 150 m blocks, with two yards big enough for a depot (each two lots side by side), and a small lot that isn't. */
 function street(): City {
   const nodes: [number, number, number][] = Array.from({ length: 7 }, (_, i) => [
     75 + 150 * i,
@@ -19,9 +19,12 @@ function street(): City {
     nodes,
     Array.from({ length: 6 }, (_, i) => ({ from: i, to: i + 1 })),
     [
-      { x: 450, y: 30, front: 2, uses: { industry: 5 }, side: 30 },
+      { x: 435, y: 10, front: 2, uses: { industry: 5 }, side: 30, sideY: 70 },
       { x: 250, y: 30, front: 1, uses: { industry: 5 }, side: 12 },
-      { x: 750, y: 30, front: 4, uses: { industry: 5 }, side: 30 },
+      { x: 735, y: 10, front: 4, uses: { industry: 5 }, side: 30, sideY: 70 },
+      // The neighbours the two yards take with them now.
+      { x: 465, y: 10, front: 2, uses: { industry: 5 }, side: 30, sideY: 70 },
+      { x: 765, y: 10, front: 4, uses: { industry: 5 }, side: 30, sideY: 70 },
     ],
   );
 }

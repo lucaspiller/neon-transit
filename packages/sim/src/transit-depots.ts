@@ -112,20 +112,9 @@ export class TransitDepots {
     return this.w.host.crossings.gate(this.into(depot), this.w.running.body(i));
   }
 
-  /** Where buses park: the depot lot's centre, on the ground there. */
+  /** Where buses park: the middle of the depot's shed, on the ground there. */
   shed(depot: DepotState): { x: number; y: number; z: number } {
-    const lots = this.w.host.city.lots.polygons;
-    let x = 0;
-    let y = 0;
-    const a = lots.start[depot.lot] ?? 0;
-    const e = lots.start[depot.lot + 1] ?? 0;
-    for (let k = a; k < e; k++) {
-      x += lots.x[k] ?? 0;
-      y += lots.y[k] ?? 0;
-    }
-    const corners = Math.max(e - a, 1);
-    x /= corners;
-    y /= corners;
+    const { x, y } = depot.shed;
     return { x, y, z: Math.max(heightAt(this.w.host.city, x, y), SEA_LEVEL) };
   }
 

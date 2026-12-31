@@ -18,8 +18,10 @@ export interface TinyLot {
   readonly front: number;
   readonly uses: Partial<Record<LandUse, number>>;
   readonly density?: number;
-  /** Side of the square, metres. */
+  /** Side of the square, metres: its width (along x) when `sideY` is set. */
   readonly side?: number;
+  /** Metres along y, for a lot that is a rectangle rather than a square. */
+  readonly sideY?: number;
 }
 
 /** A hand-built city for tests: a few streets and lots on flat dry ground. */
@@ -75,7 +77,9 @@ export function tinyCity(
           lots.flatMap((lot) => corners.map(([dx]) => lot.x + dx * (lot.side ?? 10))),
         ),
         y: Float64Array.from(
-          lots.flatMap((lot) => corners.map(([, dy]) => lot.y + dy * (lot.side ?? 10))),
+          lots.flatMap((lot) =>
+            corners.map(([, dy]) => lot.y + dy * (lot.sideY ?? lot.side ?? 10)),
+          ),
         ),
       },
       block: new Int32Array(lots.length),

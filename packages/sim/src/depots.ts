@@ -8,15 +8,22 @@ import {
 } from '@neon-transit/core';
 import { MinHeap } from './heap.ts';
 import type { RoadNetwork } from './network.ts';
+import type { VehicleMode } from './commands.ts';
 import type { LineState } from './transit.ts';
 import {
+  BUS_BODY,
   DEPOT_ACCESS_COST,
   DEPOT_BASE_COST,
+  DEPOT_BUS_LANE_WIDTH,
   DEPOT_MIN_AREA,
+  DEPOT_MIN_BUSES,
+  DEPOT_MIN_TRAMS,
   DEPOT_SNAP,
+  DEPOT_TRAM_TRACK_WIDTH,
   MAX_HEADWAY,
   MIN_HEADWAY,
   SERVICE_HOURS,
+  TRAM_BODY,
 } from './tuning.ts';
 
 /** What a depot click at a point would get: the lot, its price, or why not. */
@@ -26,8 +33,41 @@ export interface DepotSite {
   readonly x: number;
   readonly y: number;
   readonly cost: number;
-  /** The street it fronts: where its buses come and go. */
+  /** The street it fronts. */
   readonly edge: number;
+}
+
+/**
+ * A depot's shed: a rectangle from its door, at the end of the access road, back into its
+ * lots. Worked out once when the depot is placed, so the drawings and the capacity agree.
+ */
+export interface ShedRect {
+  /** The middle of the shed, metres. */
+  readonly x: number;
+  readonly y: number;
+  /** Unit vector from the door into the shed (square to the street). */
+  readonly dx: number;
+  readonly dy: number;
+  /** Metres across the shed, and from its door to its back wall. */
+  readonly width: number;
+  readonly depth: number;
+}
+
+/**
+ * Vehicles a shed holds: the lanes (or tracks) that fit across it, each as many deep as fit
+ * end to end. A bus lane is DEPOT_BUS_LANE_WIDTH wide and a bus BUS_BODY long; a tram track
+ * is DEPOT_TRAM_TRACK_WIDTH wide and a tram TRAM_BODY long.
+ */
+export function depotCapacity(mode: VehicleMode, width: number, depth: number): number {
+  const tram = mode === 'tram';
+  const lanes = Math.floor(width / (tram ? DEPOT_TRAM_TRACK_WIDTH : DEPOT_BUS_LANE_WIDTH));
+  const length = tram ? TRAM_BODY.back : BUS_BODY.front + BUS_BODY.back;
+  return lanes * Math.floor(depth / length);
+}
+
+/** Fewest vehicles a depot for `mode` must hold. */
+export function depotMinimum(mode: VehicleMode): number {
+  return mode === 'tram' ? DEPOT_MIN_TRAMS : DEPOT_MIN_BUSES;
 }
 
 /**

@@ -28,7 +28,7 @@ function square(): City {
     [
       { x: 200, y: 130, front: 0, uses: { homes: 10 } },
       { x: 300, y: 470, front: 2, uses: { homes: 10 } },
-      { x: 300, y: 140, front: 0, uses: { industry: 5 }, side: 30 },
+      { x: 300, y: 155, front: 0, uses: { industry: 5 }, side: 50, sideY: 60 },
     ],
   );
 }

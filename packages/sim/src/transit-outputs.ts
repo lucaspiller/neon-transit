@@ -132,6 +132,8 @@ export class TransitOutputs {
         id: d.id,
         mode: d.mode ?? 'bus',
         lot: d.lot,
+        lots: d.lots,
+        shed: d.shed,
         ...centre,
         road: d.road,
         gateX: junction[0],

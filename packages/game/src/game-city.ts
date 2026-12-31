@@ -1,7 +1,6 @@
 import './style.css';
 import { StreetIndex } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
-import { fitShed } from '@neon-transit/render-3d';
 import type { MapOverlay } from '@neon-transit/render-map';
 import { createMapView } from '@neon-transit/render-map';
 import type { CityPoint } from './city/view.ts';
@@ -178,7 +177,7 @@ export function show(city: City, generateMs: number | null): void {
   state.streets = new StreetIndex(city);
   state.planner = undefined;
   state.view?.dispose();
-  state.view = createMapView(canvas, city, { shedFit: fitShed });
+  state.view = createMapView(canvas, city);
   state.view.setOverlay(state.overlay ?? 'landuse');
   state.view.setFocus(state.focus);
   if (state.lastOutput !== undefined) {

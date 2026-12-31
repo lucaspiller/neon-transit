@@ -8,14 +8,19 @@ import {
   fromRoadLab,
   heightAt,
   polygonCount,
-  polygonRange,
+  corners,
+  lotRing,
+  middle,
 } from '@neon-transit/core';
 import type { Problem } from '@neon-transit/roadlab/geometry.ts';
 import { inside } from '@neon-transit/roadlab/math.ts';
 import type { Point } from '@neon-transit/roadlab/math.ts';
-import type { DepotSite } from './depots.ts';
-import { depotSite } from './depots.ts';
-import { DEPOT_SHED_DEPTH } from './tuning.ts';
+import type { DepotLots, Refused } from './depot-lots.ts';
+import { depotLots } from './depot-lots.ts';
+import type { DepotSite, ShedRect } from './depots.ts';
+import { depotCapacity, depotMinimum } from './depots.ts';
+import { BUS_BODY, DEPOT_SHED_MARGIN, TRAM_BODY } from './tuning.ts';
+import type { VehicleMode } from './commands.ts';
 
 /** A street split for a depot's road (see depotJunction). */
 export interface DepotJunction {
@@ -29,33 +34,36 @@ export interface DepotJunction {
   /** New edge ids: the rest of the split street (junction → old `to`), and the access road (junction → end). */
   readonly rest: number;
   readonly road: number;
+  /** Lots the edit takes out of use for the depot (see removeLots): the callers do that to the snapshot. */
+  readonly takenLots: readonly number[];
 }
 
-/** Where a depot's road would go: the junction on the street and the end of the road inside the lot, metres. */
+/** What a depot at a point would take and hold, and where its road would go, metres. */
 export interface DepotSpot {
   readonly site: DepotSite;
+  /** Every lot it takes, the one nearest the point first. */
+  readonly lots: readonly number[];
+  /** The lots' price together. */
+  readonly cost: number;
+  /** The shed it would hold, and how many vehicles fit in it. */
+  readonly shed: ShedRect;
+  readonly capacity: number;
   readonly junction: { readonly x: number; readonly y: number };
   readonly end: { readonly x: number; readonly y: number };
 }
 
 /** What a depot at a point would take: the edited city, or why the street can't have it. */
 export type DepotJunctionResult =
-  | {
+  | (Omit<DepotSpot, 'junction' | 'end'> & {
       readonly city: City;
       readonly junction: DepotJunction;
-      readonly site: DepotSite;
-    }
+    })
   | Refused;
-
-/** Why a depot can't go somewhere, short enough for the player to read. */
-export interface Refused {
-  readonly reason: string;
-}
 
 /** The street kind of a depot's road. */
 export const DEPOT_ROAD_KIND = StreetKind.street;
-/** Metres a depot's road runs inside its lot, from the lot's street side to its end. */
-export const DEPOT_ROAD_INSET = 10;
+/** Metres a depot's road runs inside its lots, from their street side to its end: the forecourt before the shed's door. */
+export const DEPOT_ROAD_INSET = 8;
 /** Least length of a depot's road, junction to end: Road Lab trims 10 m at the junction, and a bus needs some road left. */
 export const DEPOT_ROAD_MIN = 22;
 /** Metres of street a T junction with the depot's road takes up each side of it, at most (Road Lab trims 10 m). */
@@ -67,7 +75,7 @@ const PAVEMENT_GAP = 5;
 /** A lot may come this far (metres) onto a road's pavement before it counts as in the way. */
 const KERB_SLACK = 0.5;
 
-/** The road's centre line, metres, with the way into the lot (a unit vector) and the lot's reach along it. */
+/** The road's centre line, metres, with the way into the lots (a unit vector), the shed it leads to and what that holds. */
 interface Plan {
   readonly edge: number;
   /** Metres from the edge's `from` node to the junction, and the edge's length. */
@@ -77,43 +85,51 @@ interface Plan {
   readonly jy: number;
   readonly nx: number;
   readonly ny: number;
-  /** Metres from the junction to the road's end. */
+  /** Metres from the junction to the road's end, the shed's door. */
   readonly reach: number;
+  readonly shed: ShedRect;
+  readonly capacity: number;
 }
 
 const HALF_WIDTH = STREET_WIDTH[DEPOT_ROAD_KIND] / 2;
 
 /**
- * Where a depot at a point would put its road, or why it can't: the cheap checks of
- * depotJunction (no road layout), for the game to show under the cursor. The junction
- * is the point on the lot's street nearest the middle of the lot's street side, kept
- * DEPOT_JUNCTION_TRIM from nodes; the road runs straight in, square to the street,
- * DEPOT_ROAD_INSET metres inside the lot. A spot that passes here can still be refused
- * by depotJunction, once Road Lab lays the new city out.
+ * Where a depot at a point would put its road and what it would take, or why it can't: the
+ * cheap checks of depotJunction (no road layout), for the game to show under the cursor.
+ * The depot takes whole lots along one street (see depotLots). The junction is the point on
+ * their street nearest the middle of their frontage, kept DEPOT_JUNCTION_TRIM from nodes; the
+ * road runs straight in, square to the street, DEPOT_ROAD_INSET metres inside the lots, to the
+ * door of the shed that fills the rest of them. A spot that passes here can still be refused by
+ * depotJunction, once Road Lab lays the new city out.
  */
 export function depotSpot(
   city: City,
   x: number,
   y: number,
   taken: ReadonlySet<number> = new Set(),
+  mode: VehicleMode = 'bus',
 ): DepotSpot | Refused {
-  const found = planDepot(city, x, y, taken);
+  const found = planDepot(city, x, y, taken, mode);
   if ('reason' in found) {
     return found;
   }
-  const { site, plan } = found;
+  const { chosen, plan } = found;
   return {
-    site,
+    site: chosen.site,
+    lots: chosen.lots,
+    cost: chosen.cost,
+    shed: plan.shed,
+    capacity: plan.capacity,
     junction: { x: plan.jx, y: plan.jy },
     end: { x: plan.jx + plan.nx * plan.reach, y: plan.jy + plan.ny * plan.reach },
   };
 }
 
 /**
- * The city with a depot's road at the lot nearest a point: the lot's front street is
- * split where the road leaves it (see DepotJunction), and the road, a short dead end
- * flagged StreetFlag.depot, runs into the lot. A new city: the old one isn't touched.
- * Refused, with a short reason for the player, where the lot can't hold the road,
+ * The city with a depot's road at the lots nearest a point: their street is split where the
+ * road leaves it (see DepotJunction), and the road, a short dead end flagged StreetFlag.depot,
+ * runs into the lots. A new city: the old one isn't touched. Refused, with a short reason for
+ * the player, where the lots can't hold the road and a shed big enough for `mode`'s vehicles,
  * another lot or street is in the way, or Road Lab's rules break near the new junction.
  * Lays the whole city out again: about a quarter of a second on a full city.
  */
@@ -122,40 +138,50 @@ export function depotJunction(
   x: number,
   y: number,
   taken: ReadonlySet<number> = new Set(),
+  mode: VehicleMode = 'bus',
 ): DepotJunctionResult {
-  const found = planDepot(city, x, y, taken);
+  const found = planDepot(city, x, y, taken, mode);
   if ('reason' in found) {
     return found;
   }
-  const { site, plan } = found;
-  const { city: next, junction } = splitStreet(city, site.lot, plan);
-  const reason = refuse(city, next, junction, site.lot);
-  return reason === undefined ? { city: next, junction, site } : { reason };
+  const { chosen, plan } = found;
+  const { city: next, junction } = splitStreet(city, chosen.lots, plan);
+  const reason = refuse(city, next, junction, chosen.lots);
+  return reason === undefined
+    ? {
+        city: next,
+        junction,
+        site: chosen.site,
+        lots: chosen.lots,
+        cost: chosen.cost,
+        shed: plan.shed,
+        capacity: plan.capacity,
+      }
+    : { reason };
 }
 
-/** The lot nearest a point and the road it would take, or why not. */
+/** The lots nearest a point and the road and shed they would take, or why not. */
 function planDepot(
   city: City,
   x: number,
   y: number,
   taken: ReadonlySet<number>,
-): { site: DepotSite; plan: Plan } | Refused {
-  const site = depotSite(city, x, y, taken);
-  if (site === undefined) {
-    return { reason: 'No lot for a depot here' };
+  mode: VehicleMode,
+): { chosen: DepotLots; plan: Plan } | Refused {
+  const chosen = depotLots(city, x, y, taken);
+  if ('reason' in chosen) {
+    return chosen;
   }
-  const plan = planRoad(city, site);
-  return 'reason' in plan ? plan : { site, plan };
+  const plan = planRoad(city, chosen, mode);
+  return 'reason' in plan ? plan : { chosen, plan };
 }
 
-/** The road for a site: where it leaves the street and how far it runs, or why there's no room. */
-function planRoad(city: City, site: DepotSite): Plan | Refused {
+/** The road for some lots: where it leaves the street and how far it runs, and the shed at its end; or why there's no room. */
+function planRoad(city: City, chosen: DepotLots, mode: VehicleMode): Plan | Refused {
   const { edges, nodes } = city;
+  const { site, lots, ax, ay, sx, sy, nx, ny } = chosen;
   const edge = site.edge;
-  const a = edges.from[edge] ?? 0;
   const b = edges.to[edge] ?? 0;
-  const ax = nodes.x[a] ?? 0;
-  const ay = nodes.y[a] ?? 0;
   const length = Math.hypot((nodes.x[b] ?? 0) - ax, (nodes.y[b] ?? 0) - ay);
   // Room for the junction: what's left of the street between the junctions at its ends.
   const rows = cityRoads(city).layout.streets[edge]?.rows ?? [];
@@ -166,62 +192,86 @@ function planRoad(city: City, site: DepotSite): Plan | Refused {
   if (highest < lowest) {
     return { reason: 'Street too short for a junction' };
   }
-  const sx = ((nodes.x[b] ?? 0) - ax) / length;
-  const sy = ((nodes.y[b] ?? 0) - ay) / length;
-  const ring = lotRing(city, site.lot);
-  // The middle of the lot's side nearest the street: where the road should meet it.
-  let mx = site.x;
-  let my = site.y;
-  let near = Infinity;
-  for (let i = 0; i < ring.length; i++) {
-    const [p, q] = corners(ring, i);
-    const cx = (p.x + q.x) / 2;
-    const cy = (p.y + q.y) / 2;
-    const d = Math.abs((cx - ax) * -sy + (cy - ay) * sx);
-    if (d < near) {
-      near = d;
-      mx = cx;
-      my = cy;
-    }
-  }
-  const along = Math.min(Math.max((mx - ax) * sx + (my - ay) * sy, lowest), highest);
+  // Half way along the frontage, as near as the street's ends allow.
+  const along = Math.min(Math.max((chosen.from + chosen.to) / 2, lowest), highest);
   const jx = ax + sx * along;
   const jy = ay + sy * along;
-  // Square to the street, towards the lot.
-  const side = (site.x - jx) * -sy + (site.y - jy) * sx >= 0 ? 1 : -1;
-  const nx = -sy * side;
-  const ny = sx * side;
-  const span = crossing(ring, jx, jy, nx, ny);
+  const rings = lots.map((lot) => lotRing(city, lot));
+  const span = rings.map((ring) => crossing(ring, jx, jy, nx, ny)).find((s) => s !== undefined);
   if (span === undefined) {
-    return { reason: "Lot too narrow for the depot's road" };
+    return { reason: "Lots too narrow for the depot's road" };
   }
   const reach = Math.max(span.enter + DEPOT_ROAD_INSET, DEPOT_ROAD_MIN);
-  if (span.exit - reach < DEPOT_SHED_DEPTH) {
-    return { reason: "Lot too shallow for the depot's road" };
+  // The shed fills the lots behind the road's end: as deep as the shallowest of them, centred on the road.
+  let back = Infinity;
+  for (const ring of rings) {
+    back = Math.min(back, Math.max(...ring.map((p) => (p.x - jx) * nx + (p.y - jy) * ny)));
   }
-  const plan: Plan = { edge, along, length, jx, jy, nx, ny, reach };
-  const reason = crowded(city, plan, site.lot);
+  let half = Math.min(along - chosen.from, chosen.to - along) - DEPOT_SHED_MARGIN;
+  let depth = back - DEPOT_SHED_MARGIN - reach;
+  // Lots that aren't squares to the street can leave a corner out: shrink till the shed's inside them.
+  let fits = false;
+  for (let i = 0; i < 16 && half > 0 && depth > 0 && !fits; i++) {
+    const corners = [
+      [-half, reach],
+      [half, reach],
+      [-half, reach + depth],
+      [half, reach + depth],
+    ].map(([u = 0, v = 0]) => ({ x: jx + sx * u + nx * v, y: jy + sy * u + ny * v }));
+    fits = corners.every((p) =>
+      rings.some((ring) => inside(p, ring) || boundaryDistance(ring, p) <= KERB_SLACK),
+    );
+    if (!fits) {
+      half *= 0.92;
+      depth *= 0.95;
+    }
+  }
+  const width = fits ? half * 2 : 0;
+  depth = fits ? depth : 0;
+  const capacity = depotCapacity(mode, width, depth);
+  const need = depotMinimum(mode);
+  if (capacity < need) {
+    const vehicles = mode === 'tram' ? 'a tram' : 'a bus';
+    return {
+      reason:
+        depth < (mode === 'tram' ? TRAM_BODY.back : BUS_BODY.front + BUS_BODY.back)
+          ? `Lots too shallow for ${vehicles} depot`
+          : `Lots too small for ${vehicles} depot`,
+    };
+  }
+  const shed: ShedRect = {
+    x: jx + nx * (reach + depth / 2),
+    y: jy + ny * (reach + depth / 2),
+    dx: nx,
+    dy: ny,
+    width,
+    depth,
+  };
+  const plan: Plan = { edge, along, length, jx, jy, nx, ny, reach, shed, capacity };
+  const reason = crowded(city, plan, lots);
   return reason === undefined ? plan : { reason };
 }
 
 /** Why the road can't go where the plan puts it, judged by distances alone; undefined when it can. */
-function crowded(city: City, plan: Plan, lot: number): string | undefined {
+function crowded(city: City, plan: Plan, depot: readonly number[]): string | undefined {
   const { nodes, edges } = city;
   const footprints = [roadStrip(plan), mouth(plan)];
-  const ring = lotRing(city, lot);
-  // The road's far end, a pavement wide, must be inside the lot.
+  const rings = depot.map((lot) => lotRing(city, lot));
+  // The road's far end, a pavement wide, must be inside the lots.
   const ex = plan.jx + plan.nx * plan.reach;
   const ey = plan.jy + plan.ny * plan.reach;
   for (const s of [-1, 1]) {
     const corner = { x: ex - plan.ny * HALF_WIDTH * s, y: ey + plan.nx * HALF_WIDTH * s };
-    if (!inside(corner, ring) && boundaryDistance(ring, corner) > KERB_SLACK) {
-      return "Lot too narrow for the depot's road";
+    if (
+      !rings.some((ring) => inside(corner, ring) || boundaryDistance(ring, corner) <= KERB_SLACK)
+    ) {
+      return "Lots too narrow for the depot's road";
     }
   }
   const lots = city.lots.polygons;
   for (let other = 0; other < polygonCount(lots); other++) {
     const ring = lotRing(city, other);
-    if (other !== lot && footprints.some((f) => penetration(ring, f) > KERB_SLACK)) {
+    if (!depot.includes(other) && footprints.some((f) => penetration(ring, f) > KERB_SLACK)) {
       return 'Another lot is in the way';
     }
   }
@@ -252,7 +302,11 @@ function crowded(city: City, plan: Plan, lot: number): string | undefined {
 }
 
 /** The new city, and the split that made it. */
-function splitStreet(city: City, lot: number, plan: Plan): { city: City; junction: DepotJunction } {
+function splitStreet(
+  city: City,
+  depot: readonly number[],
+  plan: Plan,
+): { city: City; junction: DepotJunction } {
   const { nodes, edges, lots } = city;
   const n = nodes.x.length;
   const m = edges.from.length;
@@ -296,10 +350,10 @@ function splitStreet(city: City, lot: number, plan: Plan): { city: City; junctio
   const sx = ((nodes.x[b] ?? 0) - ax) / plan.length;
   const sy = ((nodes.y[b] ?? 0) - ay) / plan.length;
   for (let l = 0; l < frontEdge.length; l++) {
-    if (l === lot || frontEdge[l] !== e) {
+    if (depot.includes(l) || frontEdge[l] !== e) {
       continue;
     }
-    const [cx, cy] = centre(city, l);
+    const [cx, cy] = middle(city, l);
     if ((cx - ax) * sx + (cy - ay) * sy > plan.along) {
       frontEdge[l] = m;
     }
@@ -312,7 +366,7 @@ function splitStreet(city: City, lot: number, plan: Plan): { city: City; junctio
       edges: { from, to, kind, flags },
       lots: { ...lots, frontEdge },
     },
-    junction: { split: e, t, junction: n, end: n + 1, rest: m, road: m + 1 },
+    junction: { split: e, t, junction: n, end: n + 1, rest: m, road: m + 1, takenLots: depot },
   };
 }
 
@@ -321,7 +375,12 @@ function splitStreet(city: City, lot: number, plan: Plan): { city: City; junctio
  * at the new junction or road (or more than before at the streets it split), or a lot other than
  * the depot's reaches onto the road's pavement or the new junction's.
  */
-function refuse(city: City, next: City, junction: DepotJunction, lot: number): string | undefined {
+function refuse(
+  city: City,
+  next: City,
+  junction: DepotJunction,
+  depot: readonly number[],
+): string | undefined {
   const { edges } = next;
   const ends = [edges.from[junction.split] ?? -1, edges.to[junction.rest] ?? -1];
   const concerns = (p: Problem): boolean =>
@@ -351,7 +410,10 @@ function refuse(city: City, next: City, junction: DepotJunction, lot: number): s
   const lots = next.lots.polygons;
   for (let l = 0; l < polygonCount(lots); l++) {
     const ring = lotRing(next, l);
-    if (l !== lot && surfaces.some((pavement) => penetration(ring, pavement) > KERB_SLACK)) {
+    if (
+      !depot.includes(l) &&
+      surfaces.some((pavement) => penetration(ring, pavement) > KERB_SLACK)
+    ) {
       return 'Another lot is in the way';
     }
   }
@@ -385,29 +447,6 @@ function mouth(plan: Plan): Point[] {
     { x: plan.jx + px + ox, y: plan.jy + py + oy },
     { x: plan.jx + px, y: plan.jy + py },
   ];
-}
-
-/** The ring's i-th side, as its two corners. */
-function corners(ring: readonly Point[], i: number): [Point, Point] {
-  const origin = { x: 0, y: 0 };
-  return [ring[i] ?? origin, ring[(i + 1) % ring.length] ?? origin];
-}
-
-/** A lot's outline as points. */
-function lotRing(city: City, lot: number): Point[] {
-  const { polygons } = city.lots;
-  const [from, to] = polygonRange(polygons, lot);
-  const ring: Point[] = [];
-  for (let v = from; v < to; v++) {
-    ring.push({ x: polygons.x[v] ?? 0, y: polygons.y[v] ?? 0 });
-  }
-  return ring;
-}
-
-function centre(city: City, lot: number): [number, number] {
-  const ring = lotRing(city, lot);
-  const n = Math.max(ring.length, 1);
-  return [ring.reduce((s, p) => s + p.x, 0) / n, ring.reduce((s, p) => s + p.y, 0) / n];
 }
 
 /** Where the line from (x, y) along a unit vector enters and leaves a convex ring, metres along it. */

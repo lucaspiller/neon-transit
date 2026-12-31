@@ -27,7 +27,7 @@ function gridWithLine(): Simulation {
     { type: 'placeStop', x: 510, y: 250, side: -1 },
     { type: 'placeStop', x: 325, y: 250, side: -1 },
     { type: 'placeStop', x: 140, y: 250, side: -1 },
-    { type: 'placeDepot', x: 175, y: 250 },
+    { type: 'placeDepot', x: 175, y: 220 },
     { type: 'buyBuses', depot: 0, count: 4 },
     { type: 'createLine', stops: [0, 1, 2, 3, 4, 5] },
     { type: 'setLineHeadway', line: 0, headway: 100 },

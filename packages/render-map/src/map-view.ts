@@ -38,11 +38,19 @@ export interface MapTransitState {
       /** The street centre line the buses drive, x, y, z triples. */
       readonly points: Float32Array;
     }[];
-    /** Depots: the lot taken, its centre, and the two ends of its access road: the gate on the street and the shed's door. */
+    /** Depots: the lots taken, the shed's rectangle, its centre, and the two ends of its access road: the gate on the street and the shed's door. */
     readonly depots?:
       | readonly {
           readonly id: number;
-          readonly lot: number;
+          readonly lots: readonly number[];
+          readonly shed: {
+            readonly x: number;
+            readonly y: number;
+            readonly dx: number;
+            readonly dy: number;
+            readonly width: number;
+            readonly depth: number;
+          };
           readonly x: number;
           readonly y: number;
           readonly gateX: number;
@@ -73,9 +81,9 @@ export interface MapTransitState {
   readonly busCondition?: Float32Array | undefined;
 }
 
-/** The lot the Depot tool would take, and where its access road would run (metres), if known. */
+/** The lots the Depot tool would take, and where its access road would run (metres), if known. */
 export interface MapDepotGhost {
-  readonly lot: number;
+  readonly lots: readonly number[];
   /** Where the road would leave the street, and where it would end inside the lot. */
   readonly junction?: { readonly x: number; readonly y: number } | undefined;
   readonly end?: { readonly x: number; readonly y: number } | undefined;
@@ -138,35 +146,13 @@ export interface MapView {
   setDraft(draft: MapDraft | undefined): void;
   /** Brings one line forward and dims the others, or none; marks a stop or a depot, or none. */
   setSelection(selection: MapSelection): void;
-  /** Outlines the lot a depot would take, or none. */
+  /** Outlines the lots a depot would take, or none. */
   setDepotGhost(ghost: MapDepotGhost | undefined): void;
   readonly backend: string;
   dispose(): void;
 }
 
-/**
- * How big a depot's garage is, from its lot outline, its door (the end of
- * its access road) and the unit direction from the garage's back through
- * the door: render-3d's fitShed, passed in so the map and the 3D view draw
- * the same shed.
- */
-export type ShedFitter = (
-  ring: readonly (readonly [number, number])[],
-  dx: number,
-  dy: number,
-  ux: number,
-  uy: number,
-) => { readonly halfLength: number; readonly halfWidth: number };
-
-export interface MapViewOptions {
-  readonly shedFit?: ShedFitter | undefined;
-}
-
-export function createMapView(
-  canvas: HTMLCanvasElement,
-  city: City,
-  options: MapViewOptions = {},
-): MapView {
+export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
   const renderer = new WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(window.devicePixelRatio);
   renderer.setClearColor(BACKGROUND);
@@ -192,7 +178,7 @@ export function createMapView(
   const demand = createDemand(city);
   const traffic = createTraffic(streetGeometry);
   const agents = createAgents();
-  const transit = createTransit(city, options.shedFit);
+  const transit = createTransit(city);
   const layers = [
     ground,
     blocks,

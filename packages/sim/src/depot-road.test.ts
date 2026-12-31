@@ -6,7 +6,7 @@ import { Simulation } from './simulation.ts';
 import { tinyCity } from './test-city.ts';
 import { BusMode } from './transit.ts';
 
-/** A straight street east along y = 60 in six 150 m blocks, with a lot south of the third block big enough for a depot. */
+/** A straight street east along y = 60 in six 150 m blocks, with two lots north of the third block, side by side, big enough for a depot. */
 function street(): City {
   const nodes: [number, number, number][] = Array.from({ length: 7 }, (_, i) => [
     75 + 150 * i,
@@ -16,7 +16,10 @@ function street(): City {
   return tinyCity(
     nodes,
     Array.from({ length: 6 }, (_, i) => ({ from: i, to: i + 1 })),
-    [{ x: 450, y: 30, front: 2, uses: { industry: 5 }, side: 30 }],
+    [
+      { x: 435, y: 10, front: 2, uses: { industry: 5 }, side: 30, sideY: 70 },
+      { x: 465, y: 10, front: 2, uses: { industry: 5 }, side: 30, sideY: 70 },
+    ],
   );
 }
 
@@ -33,7 +36,7 @@ function withLine(count: number, headway: number): Simulation {
   run(sim, [
     { type: 'placeStop', x: 150, y: 62, side: -1 },
     { type: 'placeStop', x: 900, y: 62, side: -1 },
-    { type: 'placeDepot', x: 450, y: 30 },
+    { type: 'placeDepot', x: 450, y: 10 },
     { type: 'buyBuses', depot: 0, count },
     { type: 'createLine', stops: [0, 1] },
     { type: 'setLineHeadway', line: 0, headway, periods: [headway, headway, headway, headway] },

@@ -79,6 +79,19 @@ export const TEST_MAPS = {
         }
       }
     }
+    // Two depot yards: each a pair of lots side by side, as deep as the block allows. North of the
+    // avenue's west block (a bus depot: lots 12 and 14), and west of the boulevard (a tram depot:
+    // lots 65 and 67, 60 m deep).
+    const yard = (lot: number, x: number, y: number, side: number, sideY: number): void => {
+      const old = lots[lot];
+      if (old !== undefined) {
+        lots[lot] = { ...old, x, y, side, sideY };
+      }
+    };
+    yard(12, 160, 195, 30, 70);
+    yard(14, 190, 195, 30, 70);
+    yard(65, 495, 311, 70, 30);
+    yard(67, 495, 341, 70, 30);
     return tinyCity(nodes, edges, lots, 650);
   },
   /**
@@ -162,6 +175,19 @@ export const TEST_MAPS = {
         }
       }
     }
+    // Depot yards where the ridership tests put theirs: by the avenue's west end, and on the street
+    // at x = 1300 north of the avenue. The lots either side of each street, grown to touch each
+    // other and 40 m deep, so the depot goes on whichever is nearer.
+    lots.forEach((lot, i) => {
+      const [x, y] = [Math.round(lot.x), Math.round(lot.y)];
+      const avenue = [157, 193].includes(x) && (y === 218 || y === 282);
+      const cross = [1268, 1332].includes(x) && [157, 193].includes(y);
+      if (avenue) {
+        lots[i] = { ...lot, side: 36, sideY: 40, y: y < 250 ? 212 : 288 };
+      } else if (cross) {
+        lots[i] = { ...lot, side: 40, sideY: 36, x: x < 1300 ? 1260 : 1340 };
+      }
+    });
     return tinyCity(nodes, edges, lots, 2700);
   },
   /**
@@ -318,9 +344,13 @@ export const TEST_MAPS = {
       lots.push({ x, y: 200, front: 0, uses, side: 24 });
       lots.push({ x, y: 400, front: 3, uses, side: 24 });
     }
-    // Yards inside the square for the depots.
-    lots.push({ x: 300, y: 140, front: 0, uses: { industry: 5 }, side: 30 });
-    lots.push({ x: 300, y: 460, front: 3, uses: { industry: 5 }, side: 30 });
+    // Yards inside the square for the depots: 50 m wide and 60 deep, 25 m back from their streets
+    // (room for a tram shed, and wide enough to be a depot on their own).
+    lots.push({ x: 300, y: 155, front: 0, uses: { industry: 5 }, side: 50, sideY: 60 });
+    lots.push({ x: 300, y: 445, front: 3, uses: { industry: 5 }, side: 50, sideY: 60 });
+    // A spare yard off the west street, two lots side by side, for tests that place another depot.
+    lots.push({ x: 150, y: 336, front: 4, uses: { industry: 5 }, side: 50, sideY: 22 });
+    lots.push({ x: 150, y: 358, front: 4, uses: { industry: 5 }, side: 50, sideY: 22 });
     // Ground rising 12 m across the map, about 7 m across the square.
     const terrain = { samples: 2, heights: Float32Array.of(10, 10, 22, 22) };
     return { ...tinyCity(nodes, edges, lots, 650), terrain };
@@ -475,7 +505,7 @@ const BUS: Command[] = [
   { type: 'placeStop', x: 170, y: 250, side: 1 },
   { type: 'placeStop', x: 475, y: 100, side: -1 },
   { type: 'placeStop', x: 175, y: 100, side: -1 },
-  { type: 'placeDepot', x: 157, y: 218 },
+  { type: 'placeDepot', x: 160, y: 195 },
   { type: 'createLine', stops: [0, 1, 2] },
   { type: 'buyBuses', depot: 0, count: 6 },
   // Often at the morning peak, seldom after: spare buses go back to the depot at 10:00, out again at 16:00.
@@ -489,7 +519,7 @@ const TRAM: Command[] = [
   { type: 'linkTrack', from: { road: 15, lane: 0, t: 0 }, to: { road: 5, lane: 2, t: 0 } },
   { type: 'placeStop', x: 475, y: 250, side: 1 },
   { type: 'placeStop', x: 475, y: 400, side: -1 },
-  { type: 'placeDepot', x: 518, y: 307, mode: 'tram' },
+  { type: 'placeDepot', x: 495, y: 311, mode: 'tram' },
   { type: 'createLine', stops: [3, 4], mode: 'tram' },
   { type: 'buyBuses', depot: 1, count: 3 },
   { type: 'setLineHeadway', line: 1, headway: 45, periods: [45, 400, 400, 400] },

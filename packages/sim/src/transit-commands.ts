@@ -9,7 +9,6 @@ import {
   BUS_COST,
   DEFAULT_FARE,
   DEFAULT_HEADWAY,
-  DEPOT_SPACES,
   LINE_COLOURS,
   MAX_FARE,
   MAX_HEADWAY,
@@ -312,16 +311,17 @@ export class TransitCommands {
   }
 
   /**
-   * Places a depot: cuts its road into the lot's street (the city is swapped by the host once
+   * Places a depot: cuts its road into its lots' street (the city is swapped by the host once
    * this command is done) and adds it. A tram depot needs track on the street, and the road
    * linked to it both ways.
    */
   placeDepot(x: number, y: number, mode: VehicleMode): boolean {
-    const result = depotJunction(this.w.host.city, x, y, new Set(this.w.depots.map((d) => d.lot)));
+    const taken = new Set(this.w.depots.flatMap((d) => d.lots));
+    const result = depotJunction(this.w.host.city, x, y, taken, mode);
     if ('reason' in result) {
       return this.refuse(result.reason);
     }
-    const { city, junction, site } = result;
+    const { city, junction, site, lots, cost, shed, capacity } = result;
     if (mode === 'tram') {
       if (!this.w.tram.fronts(junction.split)) {
         return this.refuse('A tram depot must front a street with track');
@@ -330,15 +330,17 @@ export class TransitCommands {
         return this.refuse("The street's track can't be linked to a depot there");
       }
     }
-    if (!this.spend(site.cost)) {
+    if (!this.spend(cost)) {
       return false;
     }
     const id = this.w.nextDepotId++;
     this.w.depots.push({
       id,
       lot: site.lot,
+      lots,
+      shed,
       road: junction.road,
-      spaces: DEPOT_SPACES,
+      spaces: capacity,
       ...(mode === 'tram' && { mode }),
     });
     this.w.lines = this.w.lines.map((l) =>

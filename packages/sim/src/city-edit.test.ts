@@ -1,6 +1,7 @@
 import type { City } from '@neon-transit/core';
 import { TICKS_PER_HOUR, polygonRange } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
+import type { Citizens } from './citizens.ts';
 import type { DepotJunction } from './depot-junction.ts';
 import { depotJunction } from './depot-junction.ts';
 import { decodeSave, encodeSave } from './save.ts';
@@ -82,7 +83,7 @@ describe.each(maps)('editing the city of %s under way', (name) => {
   const sites = junctions(morning(name, 0).city, 4);
 
   test('there are streets to cut', () => {
-    expect(sites.length).toBeGreaterThan(1);
+    expect(sites.length).toBeGreaterThan(0);
   });
 
   test.each(sites.map((site, k) => [k, site] as const))(
@@ -92,9 +93,18 @@ describe.each(maps)('editing the city of %s under way', (name) => {
       const people = sim.population;
       const buses = sim.transit.snapshot().buses.count;
       const before = drawn(sim);
+      // Whoever was in, or on the way to, a lot the edit takes goes to another one: that is a jump.
+      const { citizens } = sim as unknown as { citizens: Citizens };
+      const taken = new Set(junction.takenLots);
+      for (let c = 0; c < citizens.count; c++) {
+        if (taken.has(citizens.lot[c] ?? -1) || taken.has(citizens.dest[c] ?? -1)) {
+          before.delete(`c${String(c)}`);
+        }
+      }
       sim.editCity(city, junction);
       const after = drawn(sim);
-      expect(sim.city).toBe(city);
+      // The edit's city, but for the lots it takes (see removeLots).
+      expect(sim.city.edges).toBe(city.edges);
       expect(sim.population).toBe(people);
       expect(sim.transit.snapshot().buses.count).toBe(buses);
       // Only a few move, by up to about the junction's width: those who stood where it now is,

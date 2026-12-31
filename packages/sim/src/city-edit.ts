@@ -512,6 +512,8 @@ export function remapSnapshot(
     claims: _claims,
     load: _load,
     carPlans: _carPlans,
+    // Its stops' nodes are the old city's: the edited network's transit is taken again.
+    transitInputs: _transitInputs,
     nextRouteInputs: next,
     ...kept
   } = snapshot;

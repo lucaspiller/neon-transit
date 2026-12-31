@@ -67,6 +67,8 @@ export interface NeonTransitApi {
     depots: {
       id: number;
       lot: number;
+      lots: number[];
+      spaces: number;
       x: number;
       y: number;
       buses: number;

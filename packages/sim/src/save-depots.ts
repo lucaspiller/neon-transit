@@ -1,7 +1,8 @@
+import { middle } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
-import { polygonRange } from '@neon-transit/core';
 import { remapSnapshot } from './city-edit.ts';
 import { depotJunction } from './depot-junction.ts';
+import { removeLots } from './lot-removal.ts';
 import type { SimSnapshot } from './simulation.ts';
 import { Simulation } from './simulation.ts';
 import type { Buses, DepotState } from './transit.ts';
@@ -15,20 +16,6 @@ interface FrontedDepot {
   readonly edge: number;
   readonly spaces: number;
   readonly mode?: DepotState['mode'];
-}
-
-/** The middle of a lot, metres: the point depotJunction takes for the lot itself. */
-function lotMiddle(city: City, lot: number): { x: number; y: number } {
-  const { polygons } = city.lots;
-  const [from, to] = polygonRange(polygons, lot);
-  let x = 0;
-  let y = 0;
-  for (let i = from; i < to; i++) {
-    x += polygons.x[i] ?? 0;
-    y += polygons.y[i] ?? 0;
-  }
-  const n = Math.max(to - from, 1);
-  return { x: x / n, y: y / n };
 }
 
 /**
@@ -75,7 +62,8 @@ function parkInDepots(sim: SimSnapshot): SimSnapshot {
 
 /**
  * Brings a save from before depots had roads (version 15 and older) up to date: each
- * depot's road is cut into the city at its lot, one after the other, each on the city the
+ * depot's road is cut into the city at its lot (and the lots beside it that it now takes: their people
+ * move elsewhere, see removeLots), one after the other, each on the city the
  * last one made, and the snapshot follows every edit (see remapSnapshot). Vehicles out or
  * mid-yard are parked in their depots. A depot whose lot can't take a road any more (or a
  * tram depot whose track can't reach it) is closed: its buses are sold, and its lines
@@ -91,9 +79,9 @@ export function withDepotRoads(city: City, sim: SimSnapshot): { city: City; sim:
   const taken = new Set<number>();
   const lost: number[] = [];
   const depots = old.map((depot): DepotState => {
-    const { id, lot, spaces, mode } = depot;
-    const { x, y } = lotMiddle(now, lot);
-    const found = depotJunction(now, x, y, taken);
+    const { id, lot, mode } = depot;
+    const [x, y] = middle(now, lot);
+    const found = depotJunction(now, x, y, taken, mode ?? 'bus');
     const track = snapshot.transit.track;
     const placed =
       !('reason' in found) &&
@@ -103,7 +91,16 @@ export function withDepotRoads(city: City, sim: SimSnapshot): { city: City; sim:
     if (!placed) {
       lost.push(id);
       // Stands in till the depot is closed below.
-      return { id, lot, road: depot.edge, spaces, ...(mode && { mode }) };
+      const shed = { x, y, dx: 0, dy: 1, width: 0, depth: 0 };
+      return {
+        id,
+        lot,
+        lots: [lot],
+        shed,
+        road: depot.edge,
+        spaces: depot.spaces,
+        ...(mode && { mode }),
+      };
     }
     snapshot = remapSnapshot(snapshot, now, found.city, found.junction);
     const laid = snapshot.transit.track;
@@ -116,9 +113,26 @@ export function withDepotRoads(city: City, sim: SimSnapshot): { city: City; sim:
         },
       };
     }
-    now = found.city;
-    taken.add(lot);
-    return { id, lot, road: found.junction.road, spaces, ...(mode && { mode }) };
+    // The depot's lots are no longer anyone's home or job.
+    const cleared = removeLots(found.city, snapshot, found.junction.takenLots);
+    now = cleared.city;
+    snapshot = cleared.snapshot;
+    for (const taking of found.lots) {
+      taken.add(taking);
+    }
+    // It holds what fits its shed, and the buses it already had at least.
+    const owned = (sim.transit.buses.depot.slice(0, sim.transit.buses.count) as Int32Array).filter(
+      (d) => d === id,
+    ).length;
+    return {
+      id,
+      lot,
+      lots: found.lots,
+      shed: found.shed,
+      road: found.junction.road,
+      spaces: Math.max(found.capacity, owned),
+      ...(mode && { mode }),
+    };
   });
   const migrated = { ...snapshot, transit: { ...snapshot.transit, depots } };
   if (lost.length === 0) {

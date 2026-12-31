@@ -50,6 +50,8 @@ function depot(id: number, x: number, y: number): DepotView {
   return {
     id,
     lot: 100 + id,
+    lots: [100 + id, 200 + id],
+    shed: { x, y, dx: 0, dy: 1, width: 30, depth: 20 },
     mode: 'bus',
     x,
     y,
@@ -181,7 +183,7 @@ describe('the depot tool', () => {
     expect(tools.click(at(500, 500), false, 10)).toEqual([{ type: 'placeDepot', x: 500, y: 500 }]);
     tools.update(network([], [], 2, [depot(0, 0, 0), depot(1, 510, 490)]));
     expect(tools.selectedDepot()?.id).toBe(1);
-    expect(tools.depotLots()).toEqual(new Set([100, 101]));
+    expect(tools.depotLots()).toEqual(new Set([100, 200, 101, 201]));
   });
 
   test('a click on a depot selects it, and shift-click closes it', () => {

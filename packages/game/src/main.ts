@@ -132,6 +132,8 @@ window.neonTransit = {
       depots: (o?.transit.depots ?? []).map((d) => ({
         id: d.id,
         lot: d.lot,
+        lots: [...d.lots],
+        spaces: d.spaces,
         x: d.x,
         y: d.y,
         buses: d.buses,

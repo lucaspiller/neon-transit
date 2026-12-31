@@ -52,14 +52,15 @@ function street(blocks: number, z: (i: number) => number = () => 0): City {
         front: i,
         uses: { homes: 10 },
       })),
-      // A yard south of the first street, big enough for a depot.
-      { x: 450, y: 30, front: 2, uses: { industry: 5 }, side: 30 },
+      // A yard north of the third block, two lots side by side, big enough for a depot.
+      { x: 435, y: 10, front: 2, uses: { industry: 5 }, side: 30, sideY: 70 },
+      { x: 465, y: 10, front: 2, uses: { industry: 5 }, side: 30, sideY: 70 },
     ],
   );
 }
 
-/** A depot on the yard south of the third block. */
-const DEPOT: Command = { type: 'placeDepot', x: 450, y: 30 };
+/** A depot on the yard north of the third block: its two lots, so twice the base cost. */
+const DEPOT: Command = { type: 'placeDepot', x: 450, y: 10 };
 
 /**
  * A version 5 save of a sim with lines and no depots: `buses` buses on
@@ -334,7 +335,7 @@ describe('buses', () => {
   test('cost money to buy and keep, and give some back when sold', () => {
     const sim = new Simulation(street(6), undefined, { population: 0 });
     run(sim, [DEPOT, { type: 'buyBuses', depot: 0, count: 3 }]);
-    const bought = START_MONEY - DEPOT_BASE_COST - 3 * BUS_COST;
+    const bought = START_MONEY - 2 * DEPOT_BASE_COST - 3 * BUS_COST;
     expect(sim.output().economy.money).toBeCloseTo(bought, 0);
     const before = sim.output().economy.money;
     sim.runUntil(sim.tick + TICKS_PER_HOUR);
@@ -346,7 +347,7 @@ describe('buses', () => {
     run(sim, [{ type: 'sellBuses', depot: 0, count: 2 }]);
     expect(sim.output().transit.depots[0]?.buses).toBe(1);
     expect(sim.output().economy.stats.capitalSpent).toBeCloseTo(
-      DEPOT_BASE_COST + 3 * BUS_COST - 2 * BUS_COST * BUS_RESALE,
+      2 * DEPOT_BASE_COST + 3 * BUS_COST - 2 * BUS_COST * BUS_RESALE,
       0,
     );
   });
@@ -356,7 +357,7 @@ describe('buses', () => {
     run(sim, [DEPOT, { type: 'buyBuses', depot: 0, count: 20 }]);
     const output = sim.output();
     expect(output.transit.depots[0]?.buses).toBe(20);
-    expect(output.economy.money).toBeCloseTo(START_MONEY - DEPOT_BASE_COST - 20 * BUS_COST, -1);
+    expect(output.economy.money).toBeCloseTo(START_MONEY - 2 * DEPOT_BASE_COST - 20 * BUS_COST, -1);
     expect(output.economy.locked).toBe(false);
   });
 
@@ -387,10 +388,10 @@ describe('depots', () => {
 
   test('only big enough lots on a bus street take one', () => {
     const city = street(6);
-    expect(depotSite(city, 450, 30)?.lot).toBe(6);
+    expect(depotSite(city, 450, 10)?.lot).toBe(6);
     // The homes are 10 m squares: too small.
     expect(depotSite(city, 300, 75)).toBeUndefined();
-    expect(depotSite(city, 450, 30, new Set([6]))).toBeUndefined();
+    expect(depotSite(city, 450, 10, new Set([6, 7]))).toBeUndefined();
   });
 
   test('a line with no depot waits for one', () => {
@@ -642,7 +643,8 @@ describe('changes between stops', () => {
         { x: 600, y: -40, front: 0, uses: { homes: 30 } },
         { x: 1840, y: 1700, front: 3, uses: { office: 30 } },
         { x: 1840, y: 1900, front: 3, uses: { office: 30 } },
-        { x: 1300, y: -30, front: 1, uses: { industry: 5 }, side: 30 },
+        { x: 1285, y: -50, front: 1, uses: { industry: 5 }, side: 30, sideY: 70 },
+        { x: 1315, y: -50, front: 1, uses: { industry: 5 }, side: 30, sideY: 70 },
       ],
     );
   }
@@ -728,7 +730,7 @@ describe('changes between stops', () => {
     const sim = new Simulation(corner(150, true), undefined, { population: 300 });
     run(sim, [
       ...STOPS(150),
-      { type: 'placeDepot', x: 1300, y: -30 },
+      { type: 'placeDepot', x: 1300, y: -50 },
       { type: 'buyBuses', depot: 0, count: 8 },
       { type: 'createLine', stops: [0, 1] },
       { type: 'createLine', stops: [2, 3] },
@@ -837,8 +839,9 @@ describe('changes between stops', () => {
         { x: 140, y: 470, front: 2, uses: { office: 40 } },
         { x: 1900, y: 60, front: 6, uses: { homes: 30 } },
         { x: 2100, y: 60, front: 6, uses: { homes: 30 } },
-        { x: 300, y: 140, front: 0, uses: { industry: 5 }, side: 30 },
-        { x: 1100, y: 70, front: 5, uses: { industry: 5 }, side: 30 },
+        { x: 300, y: 155, front: 0, uses: { industry: 5 }, side: 50, sideY: 60 },
+        { x: 1085, y: 50, front: 5, uses: { industry: 5 }, side: 30, sideY: 70 },
+        { x: 1115, y: 50, front: 5, uses: { industry: 5 }, side: 30, sideY: 70 },
       ],
     );
   }
@@ -859,7 +862,7 @@ describe('changes between stops', () => {
       { type: 'placeStop', x: 2200, y: 102, side: -1 },
       { type: 'placeStop', x: 700, y: 102, side: -1 },
       { type: 'placeDepot', x: 300, y: 140, mode: 'tram' },
-      { type: 'placeDepot', x: 1100, y: 70 },
+      { type: 'placeDepot', x: 1100, y: 50 },
       { type: 'buyBuses', depot: 0, count: 2 },
       { type: 'buyBuses', depot: 1, count: 6 },
       { type: 'createLine', stops: [0, 1], mode: 'tram' },

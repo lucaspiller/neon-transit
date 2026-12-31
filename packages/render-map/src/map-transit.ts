@@ -1,15 +1,9 @@
 import type { City } from '@neon-transit/core';
-import { cityRoads, polygonRange } from '@neon-transit/core';
+import { cityRoads, lotsOutline } from '@neon-transit/core';
 import { linkTrack, visibleLaneTrack } from '@neon-transit/roadlab/tram.ts';
 import type { Mesh, Vector3 } from 'three';
 import { BufferAttribute, BufferGeometry, Group, Points, ShaderMaterial } from 'three';
-import type {
-  MapDepotGhost,
-  MapDraft,
-  MapSelection,
-  MapTransitState,
-  ShedFitter,
-} from './map-view.ts';
+import type { MapDepotGhost, MapDraft, MapSelection, MapTransitState } from './map-view.ts';
 import { rgb, setUniform } from './map-style.ts';
 import type { Segment } from './map-streets.ts';
 import { TRACK_COLOUR, createSegments } from './map-streets.ts';
@@ -39,10 +33,7 @@ export const OFF_LINE_DIM = 0.45;
  * stroke in its colour, stops as rings that swell with the queue, buses as
  * small oriented bodies that fill up from the back as they load.
  */
-export function createTransit(
-  city: City,
-  shedFit: ShedFitter | undefined,
-): {
+export function createTransit(city: City): {
   group: Group;
   set: (state: MapTransitState) => void;
   setDraft: (draft: MapDraft | undefined) => void;
@@ -205,25 +196,23 @@ export function createTransit(
     buses.renderOrder = 100 + n;
   }
 
-  /** The lot's outline as segments. */
-  function lotOutline(lot: number, color: Vector3, width: number, dashed: boolean): Segment[] {
-    const { polygons } = city.lots;
-    const [begin, end] = polygonRange(polygons, lot);
-    const out: Segment[] = [];
-    for (let k = begin; k < end; k++) {
-      const j = k + 1 < end ? k + 1 : begin;
-      out.push({
-        ax: polygons.x[k] ?? 0,
-        ay: polygons.y[k] ?? 0,
-        bx: polygons.x[j] ?? 0,
-        by: polygons.y[j] ?? 0,
-        width,
-        minPixels: 2,
-        color,
-        dashed,
-      });
-    }
-    return out;
+  /** The outline round some lots standing together, as segments. */
+  function lotOutline(
+    lots: readonly number[],
+    color: Vector3,
+    width: number,
+    dashed: boolean,
+  ): Segment[] {
+    return lotsOutline(city, lots).map(([ax, ay, bx, by]) => ({
+      ax,
+      ay,
+      bx,
+      by,
+      width,
+      minPixels: 2,
+      color,
+      dashed,
+    }));
   }
 
   /**
@@ -236,25 +225,17 @@ export function createTransit(
     color: Vector3,
     out: Segment[],
   ): void {
-    if (shedFit === undefined) {
-      return;
-    }
     // From the shed's back to its door, out to the street.
-    const len = Math.hypot(depot.gateX - depot.doorX, depot.gateY - depot.doorY) || 1;
-    const ux = (depot.gateX - depot.doorX) / len;
-    const uy = (depot.gateY - depot.doorY) / len;
-    const { polygons } = city.lots;
-    const [begin, end] = polygonRange(polygons, depot.lot);
-    const ring: [number, number][] = [];
-    for (let k = begin; k < end; k++) {
-      ring.push([polygons.x[k] ?? 0, polygons.y[k] ?? 0]);
-    }
-    const { halfLength: L, halfWidth: W } = shedFit(ring, depot.doorX, depot.doorY, ux, uy);
+    const { shed } = depot;
+    const ux = -shed.dx;
+    const uy = -shed.dy;
+    const L = shed.depth / 2;
+    const W = shed.width / 2;
     const door = Math.min(SHED_DOOR / 2, W - 1);
-    // Relative to the shed's centre, half its length back from the door.
+    // Relative to the shed's centre.
     const at = (a: number, c: number): [number, number] => [
-      depot.doorX - ux * L + ux * a - uy * c,
-      depot.doorY - uy * L + uy * a + ux * c,
+      shed.x + ux * a - uy * c,
+      shed.y + uy * a + ux * c,
     ];
     const wall = color.clone().multiplyScalar(0.75);
     const line = (p: [number, number], q: [number, number], c: Vector3, width: number): void => {
@@ -294,8 +275,8 @@ export function createTransit(
     const tint = new Float32Array(list.length * 3);
     list.forEach((depot, i) => {
       const color = rgb(depot.id === selectedDepot ? DEPOT_MARKED : DEPOT_COLOR);
-      glows.push(...lotOutline(depot.lot, color.clone().multiplyScalar(0.45), 8, false));
-      cores.push(...lotOutline(depot.lot, color, 1.6, false));
+      glows.push(...lotOutline(depot.lots, color.clone().multiplyScalar(0.45), 8, false));
+      cores.push(...lotOutline(depot.lots, color, 1.6, false));
       shedOutline(depot, color, cores);
       positions.set([depot.x, depot.y, 0], i * 3);
       tint.set([color.x, color.y, color.z], i * 3);
@@ -504,7 +485,7 @@ export function createTransit(
       if (ghost === undefined) {
         return;
       }
-      const segments = lotOutline(ghost.lot, rgb(DEPOT_GHOST), 2.5, true);
+      const segments = lotOutline(ghost.lots, rgb(DEPOT_GHOST), 2.5, true);
       if (ghost.junction !== undefined && ghost.end !== undefined) {
         // The planned access road, dashed like the lot.
         segments.push({

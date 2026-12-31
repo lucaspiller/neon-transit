@@ -18,6 +18,7 @@ import { CITIZEN_FIELD_NAMES, CitizenFlag, Phase, copyCitizens, populate } from 
 import type { Command, StampedCommand } from './commands.ts';
 import { commandNumbers } from './commands.ts';
 import { remapSnapshot } from './city-edit.ts';
+import { removeLots } from './lot-removal.ts';
 import { Crossings } from './crossings.ts';
 import type { DepotJunction } from './depot-junction.ts';
 import { MinHeap } from './heap.ts';
@@ -29,7 +30,7 @@ import { RouteRefresh } from './route-refresh.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
 import { RouteBuild, buildRouteTable } from './router.ts';
 import { Traffic } from './traffic.ts';
-import type { TransitSnapshot } from './transit.ts';
+import type { SavedTransitInputs, TransitInputs, TransitSnapshot } from './transit.ts';
 import { emptyTransit } from './transit.ts';
 import {
   CAR_BODY,
@@ -104,6 +105,8 @@ export interface SimSnapshot {
   readonly demandIn: Float32Array;
   /** What the route table in use was built from. */
   readonly routeInputs: RouteInputs;
+  /** And its transit part. Old saves have none: it is taken again from the network as it is. */
+  readonly transitInputs?: SavedTransitInputs;
   /** Per directed edge: cars' average seconds on it, and the tick the last one left it (-1 none). Old saves have neither. */
   readonly driveSeconds?: Float32Array;
   readonly driveLeft?: Int32Array;
@@ -162,6 +165,8 @@ export class Simulation {
   driveSeconds!: Float32Array;
   driveLeft!: Int32Array;
   routes!: RouteTable;
+  /** The transit part of what `routes` was built from, kept for saves. */
+  private transitInputs!: TransitInputs;
   private refresh!: RouteRefresh;
   private rebuildNow = false;
   /** City edits the bus network asked for while a command applied; made once it has (see apply). */
@@ -298,7 +303,12 @@ export class Simulation {
       snapshot?.transit ?? emptyTransit(START_MONEY),
     );
     this.closeStopKerbs();
-    this.routes = this.build(this.routeInputs);
+    this.routes = this.build(
+      this.routeInputs,
+      snapshot?.transitInputs === undefined
+        ? undefined
+        : this.transit.restoreInputs(snapshot.transitInputs),
+    );
     this.routesBuilt++;
     this.refresh = new RouteRefresh(
       nextRouteTick,
@@ -411,7 +421,8 @@ export class Simulation {
       const done = this.refresh.step(this.tickNow, () => this.captureRouteInputs());
       if (done !== undefined) {
         this.routeInputs = done.inputs;
-        this.routes = done.finish(this.transit.inputs(done.inputs.driveTime));
+        this.transitInputs = this.transit.inputs(done.inputs.driveTime);
+        this.routes = done.finish(this.transitInputs);
         this.routesBuilt++;
         this.plans.keepOnStreet(this.citizens, this.routesBuilt);
         this.kerbEdge.fill(-1);
@@ -478,6 +489,7 @@ export class Simulation {
         driveTime: Float32Array.from(this.routeInputs.driveTime),
         parkingPenalty: Float32Array.from(this.routeInputs.parkingPenalty),
       },
+      transitInputs: this.transit.saveInputs(this.transitInputs),
       driveSeconds: Float32Array.from(this.driveSeconds),
       driveLeft: Int32Array.from(this.driveLeft),
       nextRouteTick: this.refresh.nextTick,
@@ -644,13 +656,14 @@ export class Simulation {
   /**
    * Swaps in `city`, this one with a depot's junction cut into a street (see
    * DepotJunction), and carries everyone over: cars, walkers, buses, stops,
-   * lines, kerb parking. The simulation is rebuilt in place, so the objects
+   * lines, kerb parking. The lots the edit takes are removed (see removeLots). The simulation is rebuilt in place, so the objects
    * it holds (network, zones, citizens, transit...) are new ones: read them
    * from it again, don't keep them.
    */
   editCity(city: City, edit: DepotJunction): void {
-    const snapshot = remapSnapshot(this.snapshot(), this.city, city, edit);
-    this.init(city, snapshot, {});
+    const remapped = remapSnapshot(this.snapshot(), this.city, city, edit);
+    const taken = removeLots(city, remapped, edit.takenLots);
+    this.init(taken.city, taken.snapshot, {});
   }
 
   /** Closes kerb parking at every stop, for its build-out, and opens it where a stop has gone. */
@@ -801,14 +814,10 @@ export class Simulation {
     return { driveTime, parkingPenalty: parkingPenaltyByZone };
   }
 
-  private build(inputs: RouteInputs): RouteTable {
-    return buildRouteTable(
-      this.network,
-      this.walkTrees(),
-      this.zones,
-      inputs,
-      this.transit.inputs(inputs.driveTime),
-    );
+  /** The route table from `inputs`, with `transit` or the network's transit as it is now. */
+  private build(inputs: RouteInputs, transit = this.transit.inputs(inputs.driveTime)): RouteTable {
+    this.transitInputs = transit;
+    return buildRouteTable(this.network, this.walkTrees(), this.zones, inputs, transit);
   }
 
   /** The route table in use. */

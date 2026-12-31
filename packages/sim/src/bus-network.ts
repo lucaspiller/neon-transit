@@ -33,6 +33,7 @@ import type {
   LineLedger,
   LinePath,
   LineState,
+  SavedTransitInputs,
   StopGaveUp,
   StopState,
   TransitInputs,
@@ -533,6 +534,16 @@ export class BusNetwork {
 
   inputs(driveTime: Float32Array): TransitInputs {
     return this.passengers.inputs(driveTime);
+  }
+
+  /** See TransitRiders.save. */
+  saveInputs(inputs: TransitInputs): SavedTransitInputs {
+    return this.passengers.save(inputs);
+  }
+
+  /** See TransitRiders.restore. */
+  restoreInputs(saved: SavedTransitInputs): TransitInputs {
+    return this.passengers.restore(saved);
   }
 
   transitView(): TransitView {

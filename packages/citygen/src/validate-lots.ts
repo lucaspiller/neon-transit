@@ -71,11 +71,25 @@ export function checkLotsTouchStreets(city: City, report: Report): void {
       atNode.set(s.id, [...(atNode.get(s.id) ?? []), s]);
     }
   });
-  // A depot's road runs into its lot: the road and its junction are the lot's own.
+  // A depot's road runs into its lots: the road and its junction are the lots' own, however many
+  // of them it takes. The road may run along the line between two of them, so points to
+  // either side of its length (inside its pavement) count too (the street end of it, within the kerb, is nobody's).
   const depotEnds = new Map<string, number[]>();
   for (let e = 0; e < edges.from.length; e++) {
     if (((edges.flags[e] ?? 0) & StreetFlag.depot) !== 0) {
-      const end = [city.nodes.x[edges.to[e] ?? 0] ?? 0, city.nodes.y[edges.to[e] ?? 0] ?? 0];
+      const a = edges.from[e] ?? 0;
+      const b = edges.to[e] ?? 0;
+      const ex = city.nodes.x[b] ?? 0;
+      const ey = city.nodes.y[b] ?? 0;
+      const length = Math.hypot(ex - (city.nodes.x[a] ?? 0), ey - (city.nodes.y[a] ?? 0)) || 1;
+      const dx = (ex - (city.nodes.x[a] ?? 0)) / length;
+      const dy = (ey - (city.nodes.y[a] ?? 0)) / length;
+      const end: number[] = [];
+      for (let back = 0; back < length - 3; back += 2) {
+        for (const aside of [-6, 0, 6]) {
+          end.push(ex - dx * back - dy * aside, ey - dy * back + dx * aside);
+        }
+      }
       for (const key of [
         `road ${String(e)}`,
         `node ${String(edges.from[e])}`,

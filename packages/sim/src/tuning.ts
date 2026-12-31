@@ -392,20 +392,28 @@ export const DEFAULT_PROFILE = [1, 1.5, 2, 3] as const;
 export const MIN_DISPATCH_SHARE = 0.25;
 /** Speed, m/s, a bus or tram creeps into its shed over the end of the access road, and out of it from rest. */
 export const SHED_SPEED = 3;
-/** Buses a new depot holds. */
-export const DEPOT_SPACES = 20;
-/** A depot site's price: this plus DEPOT_ACCESS_COST × the lot's accessibility (0 to 1). */
+/**
+ * Combined street frontage, metres, a depot takes: whole lots along one street, nearest the cursor
+ * first, until they add up to at least this. A depot is never part of a lot.
+ */
+export const DEPOT_TARGET_WIDTH = 40;
+/** Width, metres, of a bus lane in a depot's shed: how many buses stand side by side. */
+export const DEPOT_BUS_LANE_WIDTH = 4;
+/** Width, metres, of a tram track in a depot's shed. */
+export const DEPOT_TRAM_TRACK_WIDTH = 5;
+/** Fewest buses a bus depot's shed must hold, or the lots are too small for one. */
+export const DEPOT_MIN_BUSES = 4;
+/** Fewest trams a tram depot's shed must hold. */
+export const DEPOT_MIN_TRAMS = 2;
+/** Metres kept between a depot's shed and the edge of its lots. */
+export const DEPOT_SHED_MARGIN = 1.5;
+/** A depot lot's price: this plus DEPOT_ACCESS_COST × the lot's accessibility (0 to 1). A depot pays for each lot it takes. */
 export const DEPOT_BASE_COST = 8_000;
 export const DEPOT_ACCESS_COST = 16_000;
 /** Smallest lot a depot fits on, m². */
 export const DEPOT_MIN_AREA = 500;
 /** A depot click picks the eligible lot with its centre nearest, within this many metres. */
 export const DEPOT_SNAP = 80;
-/**
- * Metres of lot behind the end of a depot's road, for its shed: a bus body (BUS_BODY, 12 m) can
- * stand half through the door, and the shed must hide all of it, plus a couple of metres.
- */
-export const DEPOT_SHED_DEPTH = BUS_BODY.front + BUS_BODY.back + 2;
 /**
  * Condition a bus loses per km on the flat, empty. Climbs (over the speed
  * they cost) and load add to it. Tuned so a bus that runs from the morning

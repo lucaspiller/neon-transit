@@ -43,6 +43,8 @@ function depot(id: number, spares = 0): DepotView {
   return {
     id,
     lot: id,
+    lots: [id],
+    shed: { x: 0, y: 0, dx: 0, dy: 1, width: 30, depth: 20 },
     mode: 'bus',
     x: 0,
     y: 0,

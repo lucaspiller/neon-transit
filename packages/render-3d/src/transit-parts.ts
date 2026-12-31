@@ -107,22 +107,20 @@ export const DEPOT_COLOUR = 0xf4f8ff;
 
 export const DEPOT_GHOST = 0xffd400;
 
+/** How bright the lots a depot could go on glow, as a share of DEPOT_GHOST. */
+export const DEPOT_OPEN_DIM = 0.35;
+
 export const DEPOT_GLOW = 1.3;
 
 /** A bus with no line (driving home from one removed). */
 export const NO_LINE = 0x8a8fa3;
-
-/** Metres from a depot past which it's drawn as a lit box. */
-export const SHED_FAR = 350;
-
-/** The shed's door light idle and with a bus in the doorway. */
-export const DOOR_IDLE = 0.8;
 
 /** Hazard lights: blinks a second, and how much brighter than off they are when lit. */
 export const HAZARD_HZ = 1.4;
 
 export const HAZARD_ON = 3 / HAZARD_OFF;
 
+/** The shed's door light with a bus in the doorway (idle, it's the assets' DOOR_IDLE). */
 export const DOOR_BUSY = 2.6;
 
 /** A bus this near the door, metres, is in the doorway. */

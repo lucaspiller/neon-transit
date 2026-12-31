@@ -20,6 +20,9 @@ export const DEPOT_MARKED = 0xff40d8;
 
 export const DEPOT_GHOST = 0xffd400;
 
+/** How strongly the lots a depot could go on are outlined. */
+const DEPOT_OPEN_OPACITY = 0.4;
+
 /** A bus with no line (driving home from one removed). */
 export const NO_LINE = 0x8a8fa3;
 
@@ -37,6 +40,7 @@ export function createTransit(city: City): {
   setDraft: (draft: MapDraft | undefined) => void;
   setSelection: (selection: MapSelection) => void;
   setDepotGhost: (ghost: MapDepotGhost | undefined) => void;
+  setDepotOpen: (lots: readonly number[] | undefined) => void;
   resize: (metresPerPixel: number, pixelRatio: number) => void;
   dispose: () => void;
 } {
@@ -46,6 +50,9 @@ export function createTransit(city: City): {
   let depotGhost: Mesh<BufferGeometry, ShaderMaterial> | undefined;
   /** What the ghost shows now (its lot and road), so an unchanged one isn't rebuilt. */
   let ghostKey: string | undefined;
+  /** The lots a depot could go on, outlined faintly while the Depot tool is out, and which they are. */
+  let depotOpen: Mesh<BufferGeometry, ShaderMaterial> | undefined;
+  let openKey: string | undefined;
   let version = -1;
   let selectedLine: number | undefined;
   let selectedStop: number | undefined;
@@ -182,6 +189,9 @@ export function createTransit(city: City): {
     }
     for (const mesh of depotLines) {
       mesh.renderOrder = 100 + n++;
+    }
+    if (depotOpen !== undefined) {
+      depotOpen.renderOrder = 100 + n++;
     }
     if (depotGhost !== undefined) {
       depotGhost.renderOrder = 100 + n++;
@@ -507,13 +517,40 @@ export function createTransit(city: City): {
       group.add(depotGhost);
       order();
     },
+    setDepotOpen(lots) {
+      const key = lots?.join(',');
+      if (key === openKey) {
+        return;
+      }
+      openKey = key;
+      if (depotOpen !== undefined) {
+        group.remove(depotOpen);
+        depotOpen.geometry.dispose();
+        depotOpen.material.dispose();
+        depotOpen = undefined;
+      }
+      if (lots === undefined || lots.length === 0) {
+        return;
+      }
+      depotOpen = createSegments(lotOutline(lots, rgb(DEPOT_GHOST), 1.5, false), {
+        profile: 'solid',
+        widthScale: 1,
+        opacity: DEPOT_OPEN_OPACITY,
+        cap: 1,
+      });
+      setUniform(depotOpen.material, 'metresPerPixel', scale.metresPerPixel);
+      group.add(depotOpen);
+      order();
+    },
     resize(metresPerPixel, pixelRatio) {
       scale = { metresPerPixel, pixelRatio };
       for (const mesh of [...routes, ...depotLines, ...(draft === undefined ? [] : [draft])]) {
         setUniform(mesh.material, 'metresPerPixel', metresPerPixel);
       }
-      if (depotGhost !== undefined) {
-        setUniform(depotGhost.material, 'metresPerPixel', metresPerPixel);
+      for (const mesh of [depotGhost, depotOpen]) {
+        if (mesh !== undefined) {
+          setUniform(mesh.material, 'metresPerPixel', metresPerPixel);
+        }
       }
       for (const material of [stopMaterial, busMaterial, depotMaterial]) {
         setUniform(material, 'metresPerPixel', metresPerPixel);
@@ -526,6 +563,7 @@ export function createTransit(city: City): {
         ...depotLines,
         ...(draft === undefined ? [] : [draft]),
         ...(depotGhost === undefined ? [] : [depotGhost]),
+        ...(depotOpen === undefined ? [] : [depotOpen]),
       ]) {
         mesh.geometry.dispose();
         mesh.material.dispose();

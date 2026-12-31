@@ -11,6 +11,26 @@ export { tenement } from './generators/tenement.ts';
 export { tower } from './generators/tower.ts';
 export { house } from './generators/house.ts';
 export { shed } from './generators/shed.ts';
+export type {
+  Rgb as DepotRgb,
+  Triangles as ShedTriangles,
+  ShedClock,
+  ShedFit,
+  ShedLook,
+  ShedMesh,
+  ShedParts,
+  ShedPlace,
+} from './generators/depot-shed.ts';
+export {
+  buildShed,
+  clockMatrix,
+  clockTurns,
+  DOOR_IDLE,
+  SHED_LEVEL_FROM,
+  SHED_LEVELS,
+} from './generators/depot-shed.ts';
+export type { YardInput } from './generators/depot-yard.ts';
+export { buildYard } from './generators/depot-yard.ts';
 export { airliner, AIRLINER_LENGTH, AIRLINER_SPAN } from './generators/airliner.ts';
 export { terminal } from './generators/terminal.ts';
 export type { FrontageFlight, FrontageInput, FrontageStyle } from './generators/frontage.ts';

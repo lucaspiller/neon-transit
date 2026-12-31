@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import type { ShedMesh, ShedParts } from './depot-shed.ts';
 import { buildShed, DOOR_HEIGHT, letterable } from './depot-shed.ts';
 import { buildYard } from './depot-yard.ts';
 
@@ -17,6 +18,15 @@ function triangles(t: { readonly positions: readonly number[] }): [number, numbe
   return out;
 }
 
+/** A shed's full level. */
+function full(shed: ShedMesh): ShedParts {
+  const [level] = shed.levels;
+  if (level === undefined) {
+    throw new Error('no levels');
+  }
+  return level;
+}
+
 describe('the depot shed', () => {
   test('puts its door on the front of the rectangle it is given, wherever that faces', () => {
     const fit = { halfLength: 15, halfWidth: 10, doorHalfWidth: 6, roadInside: 10 };
@@ -33,7 +43,7 @@ describe('the depot shed', () => {
     const fit = { halfLength: 15, halfWidth: 10, doorHalfWidth: 6, roadInside: 10 };
     const shed = buildShed(fit, { x: 100, y: 200, z: 5, ux: 0, uy: 1, base: 4 }, LOOK);
     // No body triangle has its centre in the door opening.
-    const blocking = triangles(shed.near.stone).filter((t) => {
+    const blocking = triangles(full(shed).stone).filter((t) => {
       const cx = t.reduce((s, p) => s + p[0], 0) / 3;
       const cy = t.reduce((s, p) => s + p[1], 0) / 3;
       const cz = t.reduce((s, p) => s + p[2], 0) / 3;
@@ -47,7 +57,7 @@ describe('the depot shed', () => {
     expect(blocking).toEqual([]);
     // The walls reach down to the lowest ground.
     const lowest = Math.min(
-      ...triangles(shed.near.stone)
+      ...triangles(full(shed).stone)
         .flat()
         .map((p) => p[2]),
     );
@@ -57,7 +67,9 @@ describe('the depot shed', () => {
   test('leaves the road bare of its floor where it runs on in through the door', () => {
     const fit = { halfLength: 15, halfWidth: 10, doorHalfWidth: 6, roadInside: 10 };
     const shed = buildShed(fit, { x: 100, y: 200, z: 5, ux: 0, uy: 1, base: 4 }, LOOK);
-    const floor = triangles(shed.near.stone).filter((t) => t.every((p) => Math.abs(p[2] - 5.05) < 0.01));
+    const floor = triangles(full(shed).stone).filter((t) =>
+      t.every((p) => Math.abs(p[2] - 5.05) < 0.01),
+    );
     const over = (x: number, y: number): boolean =>
       floor.some((t) => {
         const [a, b, c] = t.map((p) => [p[0], p[1]] as const);
@@ -75,7 +87,7 @@ describe('the depot shed', () => {
     expect(over(100, 203)).toBe(true);
   });
 
-  test('keeps a big depot with its yard under budget near, and a box far off', () => {
+  test('keeps a big depot with its yard under budget near, and lighter level by level', () => {
     // 40 m of frontage, 70 m deep: the shed on the back 60 m, the road in from the street at y = 0.
     const fit = { halfLength: 30, halfWidth: 18, doorHalfWidth: 6, roadInside: 10 };
     const place = { x: 20, y: 40, z: 0, ux: 0, uy: -1, base: 0 };
@@ -101,13 +113,16 @@ describe('the depot shed', () => {
         shed: { x: 20, y: 40, ux: 0, uy: -1, halfLength: 30, halfWidth: 18 },
         ground: () => 0,
       },
-      shed.near,
-      shed.far,
+      shed.levels,
     );
-    const near = shed.near.stone.triangleCount + shed.near.glow.triangleCount;
-    const far = shed.far.stone.triangleCount + shed.far.glow.triangleCount;
+    const near = full(shed).stone.triangleCount + full(shed).glow.triangleCount;
+    const counts = shed.levels.map((l) => l.stone.triangleCount + l.glow.triangleCount);
     expect(near).toBeLessThan(6000);
-    expect(far).toBeLessThan(200);
+    // Each level lighter than the one before, the furthest a few hundred triangles.
+    for (const [k, n] of counts.slice(1).entries()) {
+      expect(n).toBeLessThan(counts[k] ?? 0);
+    }
+    expect(counts.at(-1)).toBeLessThan(400);
     // Two gate lamps, the gatehouse's window and at least two masts.
     expect(lights.length).toBeGreaterThanOrEqual(5);
   });

@@ -29,6 +29,7 @@ import { BRAND_BOARD_DETAILS, brandBoard } from './generators/brandBoard.ts';
 import { sfera, sferaPaints } from './generators/sfera.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
+import { depot, DEPOT_MODES } from './generators/depot.ts';
 import { sampleTerminal, terminal } from './generators/terminal.ts';
 import { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
@@ -223,6 +224,16 @@ export const GENERATORS: readonly AssetGenerator[] = [
     front: 25,
     ...CITY_BUILDING,
     generate: fittedGenerator(sampleShed, shed),
+  },
+  {
+    name: 'depot',
+    kind: 'kit',
+    summary: 'Bus or tram depot: brick shed, saw-tooth roof, lettered gable, floodlit yard',
+    front: 20,
+    variants: DEPOT_MODES,
+    ...CITY_BUILDING,
+    detail: 'full',
+    generate: (seed, options) => depot(seed, options?.variant, options?.detail),
   },
   {
     name: 'terminal',

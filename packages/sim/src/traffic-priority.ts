@@ -238,6 +238,12 @@ export class Priority {
     if (inside) {
       return true;
     }
+    const { planOf, phaseOf } = lanes.signals;
+    const plan = planOf[d] ?? -1;
+    if (plan >= 0 && plan === planOf[a] && phaseOf[d] !== phaseOf[a]) {
+      // Under lights, someone coming on another phase has red: it stops for it, not s for them.
+      return false;
+    }
     // Who goes first: trams, then buses, then the priority road, then whoever has the other on their left.
     const kindMe = this.w.kind[s] ?? VehicleKind.car;
     const kindThem = this.w.kind[t] ?? VehicleKind.car;

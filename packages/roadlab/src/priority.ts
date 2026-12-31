@@ -278,8 +278,11 @@ const demand: Record<RoadType, number> = {
 };
 // Cars per hour a queue drains from one lane on green.
 const saturation = 1800;
-// Seconds lost at each change of phase: amber, all-red and the slow start.
-const lostPerPhase = 4;
+// Seconds of amber, then of red all round, at the end of each phase's green. Together they are
+// the time lost at each change of phase (with the slow start folded in).
+export const AMBER = 3;
+export const ALL_RED = 1;
+const lostPerPhase = AMBER + ALL_RED;
 const [shortestCycle, longestCycle] = [40, 120];
 const shortestGreen = 7;
 // Pedestrians cross an arm while a phase that doesn't serve it runs, at this pace in m/s.

@@ -1,5 +1,5 @@
 import type { DriveStyle } from './tuning.ts';
-import { BUS_DRIVE, CAR_DRIVE, LANE_CHANGE_MIN, TRAM_DRIVE } from './tuning.ts';
+import { BUS_DRIVE, CAR_DRIVE, LANE_CHANGE_MIN, LANE_CHANGE_TIME, TRAM_DRIVE } from './tuning.ts';
 
 /** Every lane, as a mask of ranks. */
 export const ALL = -1;
@@ -57,6 +57,7 @@ export const Held = {
   noRoom: 4,
   stop: 5,
   giveWay: 6,
+  signal: 7,
 } as const;
 
 /** Who goes first at a junction, by VehicleKind: trams, then buses, then cars. */
@@ -75,4 +76,19 @@ export function idm(v: number, v0: number, gap: number, dv: number, style: Drive
   const free = Math.max(-style.brake / style.accel, 1 - r * r * r * r);
   const q = want / s;
   return style.accel * (free - q * q);
+}
+
+/** Metres over which a vehicle at speed v moves over a lane, no more than `room` (but at least a little). */
+export function changeSpan(v: number, room: number): number {
+  const span = Math.max(LANE_CHANGE_MIN, v * LANE_CHANGE_TIME);
+  return room > 3 ? Math.min(span, room) : Math.min(span, 3);
+}
+
+/** The free road term of the model: towards v0, braking comfortably when over it. */
+export function freeAcc(v: number, v0: number, style: DriveStyle): number {
+  if (v0 <= 0.01) {
+    return -style.brake;
+  }
+  const r = v / v0;
+  return Math.max(-style.brake, style.accel * (1 - r * r * r * r));
 }

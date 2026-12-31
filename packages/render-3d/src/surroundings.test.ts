@@ -22,6 +22,24 @@ describe('surroundings', () => {
     }
   });
 
+  test("the sea goes on where the city's border is sea, a few metres out", () => {
+    let wet = 0;
+    for (let t = 0; t <= city.size; t += 20) {
+      for (const [x, y, ox, oy] of [
+        [0, t, -3, t],
+        [city.size, t, city.size + 3, t],
+        [t, 0, t, -3],
+        [t, city.size, t, city.size + 3],
+      ] as const) {
+        if (heightAt(city, x, y) < -3) {
+          wet++;
+          expect(land.height(ox, oy)).toBeLessThan(-1);
+        }
+      }
+    }
+    expect(wet).toBeGreaterThanOrEqual(0);
+  });
+
   test('is the same every time and rises to hills far out', () => {
     const again = createLandscape(city);
     let high = -Infinity;

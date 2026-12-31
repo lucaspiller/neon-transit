@@ -36,7 +36,21 @@ const HOLD_SIGMA = 120;
 const HOLD_LAND_FROM = 400;
 const HOLD_LAND_TO = 1500;
 /** How far a shallow sea's bed takes to dive from the border's depth to the floor, metres. */
-const DIVE = 150;
+const DIVE = 0.5;
+/**
+ * Where the city's coast meets its border, the landscape's coast carries on in the coast's own
+ * direction (measured this deep inside the border), and turns away from it over CARRY_TURN
+ * metres, the way the shore's slope fades to nothing.
+ */
+const COAST_DEPTHS = [120, 60, 30, 15, 8];
+const CARRY_TURN = 1200;
+/** Steepest a carried coast may run, sideways metres per metre out. */
+const CARRY_SLOPE = 2.5;
+/** How wide, along the border, a carried coast pulls the shore with it: metres, plus this much per metre it has moved. */
+const CARRY_WIDTH = 200;
+const CARRY_WIDEN = 1.2;
+/** Samples along a border when looking for where the coast crosses it, metres apart. */
+const BORDER_STEP = 6;
 /** Where the sea's floor settles, metres: far below the water, never seen. */
 const SEA_FLOOR = -40;
 
@@ -62,6 +76,99 @@ export function createLandscape(city: Cityish): Landscape {
     Math.hypot(Math.max(-x, 0, x - size), Math.max(-y, 0, y - size));
   const edge = (x: number, y: number): number => heightAt(city, clamp(x), clamp(y));
   const rivers = findRivers(city);
+
+  /** The border's four sides: the point `depth` metres inside, `t` metres along. */
+  const sidePoint = (side: number, t: number, depth: number): [number, number] =>
+    side === 0
+      ? [depth, t]
+      : side === 1
+        ? [size - depth, t]
+        : side === 2
+          ? [t, depth]
+          : [t, size - depth];
+  /** Where the border's height changes sign near `t0` (within `reach`), nearest first; undefined if nowhere. */
+  const crossingsOf = (side: number, depth: number, from: number, to: number): number[] => {
+    const out: number[] = [];
+    let prev: number | undefined;
+    let prevT = from;
+    for (let t = Math.max(0, from); t <= Math.min(size, to) + 1e-6; t += BORDER_STEP) {
+      const [x, y] = sidePoint(side, t, depth);
+      const h = heightAt(city, x, y);
+      if (prev !== undefined && prev < 0 !== h < 0) {
+        out.push(prevT + (BORDER_STEP * prev) / (prev - h));
+      }
+      prev = h;
+      prevT = t;
+    }
+    return out;
+  };
+  /** How far a carried coast has moved sideways by `d` metres out, per unit slope. */
+  const turned = (d: number): number => {
+    const x = Math.min(1, d / CARRY_TURN);
+    return d - CARRY_TURN * (x ** 3 - x ** 4 / 2);
+  };
+  /**
+   * The steepest slope a coast leaving the border `room` metres from its end can run without
+   * passing the corner's diagonal, where the next side's own shore takes over.
+   */
+  const steepest = (room: number): number => {
+    let cap = CARRY_SLOPE;
+    for (let d = 25; d <= CARRY_TURN * 1.5; d += 25) {
+      cap = Math.min(cap, (room + d) / Math.max(turned(d), 1e-6));
+    }
+    return cap;
+  };
+  /** Per side, each place the city's coast crosses the border and how it runs on: [t, slope]. */
+  const carries: (readonly (readonly [number, number])[])[] = [0, 1, 2, 3].map((side) =>
+    crossingsOf(side, 0, 0, size).map((t) => {
+      // How the coast runs: from where it is this deep inside, the deepest it can be found.
+      for (const depth of COAST_DEPTHS) {
+        const reach = depth * CARRY_SLOPE + 40;
+        const inner = crossingsOf(side, depth, t - reach, t + reach).sort(
+          (a, b) => Math.abs(a - t) - Math.abs(b - t),
+        )[0];
+        if (inner !== undefined) {
+          const slope = (t - inner) / depth;
+          const cap = steepest(slope < 0 ? t : size - t);
+          return [t, Math.max(-cap, Math.min(cap, slope))] as const;
+        }
+      }
+      return [t, 0] as const;
+    }),
+  );
+  /**
+   * The point of the border (x, y) takes its shore from, sheared so the city's coast carries on
+   * straight out of the border, curving away over the first kilometre. `at` is where the shore is
+   * judged (it may be bent), (x, y) the query itself, which says which side and how far out.
+   */
+  const carried = (at: readonly [number, number], x: number, y: number): [number, number] => {
+    const dx = Math.max(-x, 0, x - size);
+    const dy = Math.max(-y, 0, y - size);
+    const d = Math.max(dx, dy);
+    if (d === 0) {
+      return [at[0], at[1]];
+    }
+    const side = dx >= dy ? (x < 0 ? 0 : 1) : y < 0 ? 2 : 3;
+    const list = carries[side] ?? [];
+    if (list.length === 0) {
+      return [at[0], at[1]];
+    }
+    const g = turned(d);
+    const t = side < 2 ? at[1] : at[0];
+    const shift = (u: number): number => {
+      let sum = 0;
+      for (const [tc, m] of list) {
+        const w = CARRY_WIDTH + CARRY_WIDEN * Math.abs(m) * g;
+        sum += m * g * Math.exp(-0.5 * ((u - tc) / w) ** 2);
+      }
+      return sum;
+    };
+    let u = t;
+    for (let k = 0; k < 5; k++) {
+      u = t - shift(u);
+    }
+    return side < 2 ? [at[0], u] : [u, at[1]];
+  };
 
   /** How wet the city's edge is at the point nearest (x, y): 1 under water, 0 dry. */
   const wet = (x: number, y: number): number => smoothstep(1, -1, edge(x, y));
@@ -129,7 +236,7 @@ export function createLandscape(city: Cityish): Landscape {
     if (d < 1) {
       return wet(x, y);
     }
-    const [bx, by] = bent(x, y, d);
+    const [bx, by] = carried(bent(x, y, d), x, y);
     return pinned(blurred(bx, by, 1500), bx, by, d);
   };
 
@@ -146,10 +253,11 @@ export function createLandscape(city: Cityish): Landscape {
       if (d === 0) {
         return edge(x, y);
       }
-      const qx = clamp(x);
-      const qy = clamp(y);
+      const [cx, cy] = carried([x, y], x, y);
+      const qx = clamp(cx);
+      const qy = clamp(cy);
       const e = edge(qx, qy);
-      const [bx, by] = bent(x, y, d);
+      const [bx, by] = carried(bent(x, y, d), x, y);
       const shore = pinned(blurred(bx, by, SHORE_BLUR + SHORE_BLUR_PER_METRE * d), bx, by, d);
       // The wide look at the sea, for keeping hills and mountains off the coast.
       const wide = d < 100 ? shore : pinned(blurred(bx, by, 1500), bx, by, d);

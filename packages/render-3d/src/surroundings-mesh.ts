@@ -23,6 +23,8 @@ export const BANDS: readonly { readonly reach: number; readonly cell: number }[]
   { reach: 8200, cell: 320 },
 ];
 
+/** The thin cell along the city's border, metres. */
+const EDGE_CELL = 1;
 /** How far a skirt hangs, metres. */
 const SKIRT = 30;
 /** The edge's mismatch with the drawn ground (earthworks) fades out over this many metres. */
@@ -115,7 +117,14 @@ export function meshEdgeFix(
 }
 
 /** Grid lines from `a` to `b` and `b` to `c`, to `d`, each stretch with cells of about `cell` metres. */
-function axis(a: number, b: number, c: number, d: number, cell: number): number[] {
+function axis(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  cell: number,
+  edgeCell: number,
+): number[] {
   const out: number[] = [];
   const stretch = (from: number, to: number): void => {
     const n = Math.max(1, Math.ceil((to - from) / cell - 1e-6));
@@ -123,9 +132,15 @@ function axis(a: number, b: number, c: number, d: number, cell: number): number[
       out.push(from + ((to - from) * i) / n);
     }
   };
-  stretch(a, b);
+  // Where the ring meets the city's border itself, a thin cell either side: the sea bed there
+  // dives from the border's depth to the deep within a metre, so no strip of it shows above
+  // the water along the shore.
+  const t = edgeCell !== 0 ? Math.min(edgeCell, (b - a) / 2) : 0;
+  stretch(a, b - t);
+  if (t > 0) stretch(b - t, b);
   stretch(b, c);
-  stretch(c, d);
+  if (t > 0) stretch(c, c + t);
+  stretch(c + t, d);
   out.push(d);
   return out;
 }
@@ -174,7 +189,7 @@ export function ringMesh(
   outer1: number,
   cell: number,
 ): RingMesh {
-  const xs = axis(outer0, inner0, inner1, outer1, cell);
+  const xs = axis(outer0, inner0, inner1, outer1, cell, inner0 === 0 ? EDGE_CELL : 0);
   const n = xs.length - 1;
   const eps = 1e-6;
   const inside = (i: number, j: number): boolean =>
@@ -196,7 +211,11 @@ export function ringMesh(
     const x = xs[i] ?? 0;
     const y = xs[j] ?? 0;
     const id = pos.length / 3;
-    pos.push(x, y, land.height(x, y) + fix(x, y));
+    const z = land.height(x, y) + fix(x, y);
+    // Along the city's border itself the shallow shelf is let down under the water (as far as a
+    // shelf is let down by the time it is 2.5 m deep), so no strip of bed shows along the shore.
+    const t = Math.min(1, Math.max(0, -z / 2.5));
+    pos.push(x, y, land.outside(x, y) === 0 ? z - 4 * t * t * (3 - 2 * t) : z);
     ids.set(key, id);
     return id;
   };

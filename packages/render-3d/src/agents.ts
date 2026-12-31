@@ -19,6 +19,7 @@ import { STREET_LIFT, surfaceAt } from './streets.ts';
 import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { vehicleShadowShape } from './vehicle-shadow.ts';
 import { Walkers } from './walkers.ts';
+import { measuredPitch, pitchOf } from './grade.ts';
 import { carGlow, carPaint } from './agents-paint.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
@@ -107,8 +108,11 @@ const BRAKE_SPEED = 1.5;
 const SNAP_DISTANCE = 40;
 /** Sine of the smallest heading change, about 6 degrees, that bends a glide. */
 const MIN_BEND = 0.1;
-/** Look the street surface up again after moving this far, metres. */
-const SURFACE_REFRESH = 8;
+/** Look the street surface up again after moving this far, metres: further and a car climbs a slope in steps. */
+const SURFACE_REFRESH = 1;
+/** Half a car's length, metres: where a car seen for the first time looks the street up ahead and behind. */
+const GRADE_REACH = 2;
+
 /** How far an agent can be from a street's centre line and still be on it. */
 const ON_STREET = 7;
 /** The car whose contact shadow (see vehicle-shadow.ts) every car's is scaled from. */
@@ -191,6 +195,13 @@ export class AgentLayer {
   private surfaceX = new Float32Array(0);
   private surfaceY = new Float32Array(0);
   private surfaceZ = new Float32Array(0);
+  /** A car's tilt along its heading, radians nose up: drawn easing from `fromPitch` to `toPitch`. */
+  private fromPitch = new Float32Array(0);
+  private toPitch = new Float32Array(0);
+  /** Where a car's grade was last measured from (see measureGrade). */
+  private gradeX = new Float32Array(0);
+  private gradeY = new Float32Array(0);
+  private gradeZ = new Float32Array(0);
 
   private active = new Int32Array(0);
   private activeCount = 0;
@@ -399,6 +410,9 @@ export class AgentLayer {
       if (!continuing) {
         this.fromH[id] = heading;
       }
+      if (isCar(kind)) {
+        this.measureGrade(id, continuing, alpha, x, y, z, heading);
+      }
       this.toX[id] = x;
       this.toY[id] = y;
       this.toZ[id] = z;
@@ -467,11 +481,11 @@ export class AgentLayer {
           dropped++;
           continue;
         }
-        writeMatrix(batch.matrices.array, n, x, y, z, Math.cos(h), Math.sin(h));
+        const pitch = lerp(this.fromPitch[id] ?? 0, this.toPitch[id] ?? 0, alpha);
+        writeMatrix(batch.matrices.array, n, x, y, z, h, pitch);
         // Day and night: by night the dark patch keeps a car on the wet, mirror-bright road.
         if (shadows < shadowRoom) {
-          const k = this.carShadowScale[v] ?? 1;
-          writeMatrix(shadowArray, shadows++, x, y, z, k * Math.cos(h), k * Math.sin(h));
+          writeMatrix(shadowArray, shadows++, x, y, z, h, pitch, this.carShadowScale[v] ?? 1);
         }
         this.writeLooks(batch, v, level, n, id);
         carCounts[slot] = n + 1;
@@ -485,7 +499,7 @@ export class AgentLayer {
           continue;
         }
         if (this.dayOn && walkers < this.walkerShadows.instanceMatrix.count) {
-          writeMatrix(walkerShadowArray, walkers, x, y, z, Math.cos(h), Math.sin(h));
+          writeMatrix(walkerShadowArray, walkers, x, y, z, h, 0);
           walkers++;
         }
       }
@@ -666,6 +680,59 @@ export class AgentLayer {
     return Math.min(Math.max((now - this.frameTime) / this.frameGap, 0), 1);
   }
 
+  /**
+   * Tilts car `id` to the grade of the road under it (see grade.ts). Seen for
+   * the first time (parked, or out of a garage) the street is looked up ahead
+   * of and behind it.
+   */
+  private measureGrade(
+    id: number,
+    continuing: boolean,
+    alpha: number,
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+  ): void {
+    if (!continuing) {
+      const ux = Math.cos(heading) * GRADE_REACH;
+      const uy = Math.sin(heading) * GRADE_REACH;
+      const ahead = this.surfaceAt(x + ux, y + uy);
+      const behind = this.surfaceAt(x - ux, y - uy);
+      const pitch = pitchOf(ahead - behind, 2 * GRADE_REACH);
+      this.fromPitch[id] = pitch;
+      this.toPitch[id] = pitch;
+      this.gradeX[id] = x;
+      this.gradeY[id] = y;
+      this.gradeZ[id] = z;
+      return;
+    }
+    this.fromPitch[id] = lerp(this.fromPitch[id] ?? 0, this.toPitch[id] ?? 0, alpha);
+    const pitch = measuredPitch(
+      x - (this.gradeX[id] ?? 0),
+      y - (this.gradeY[id] ?? 0),
+      z - (this.gradeZ[id] ?? 0),
+      heading,
+    );
+    if (pitch === undefined) {
+      return;
+    }
+    if (!Number.isNaN(pitch)) {
+      this.toPitch[id] = pitch;
+    }
+    this.gradeX[id] = x;
+    this.gradeY[id] = y;
+    this.gradeZ[id] = z;
+  }
+
+  /** The street surface (or ground) at a point, without the lift. */
+  private surfaceAt(x: number, y: number): number {
+    const hit = this.streets.nearest(x, y, ON_STREET);
+    return hit === undefined
+      ? Math.max(heightAt(this.city, x, y), WATER_SURFACE)
+      : surfaceAt(this.city, hit.edge, hit.t, x, y);
+  }
+
   /** The street surface (or ground) under an agent, looked up again only when it has moved. */
   private surface(id: number, x: number, y: number): number {
     const sx = this.surfaceX[id] ?? 0;
@@ -726,6 +793,11 @@ export class AgentLayer {
     this.surfaceX = f32(this.surfaceX);
     this.surfaceY = f32(this.surfaceY);
     this.surfaceZ = f32(this.surfaceZ);
+    this.fromPitch = f32(this.fromPitch);
+    this.toPitch = f32(this.toPitch);
+    this.gradeX = f32(this.gradeX);
+    this.gradeY = f32(this.gradeY);
+    this.gradeZ = f32(this.gradeZ);
     this.speedOf = f32(this.speedOf);
     this.walkers.reserve(size);
     const details = new Uint8Array(size);
@@ -800,29 +872,35 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + d * t;
 }
 
-/** A turn about z by (cos, sin), then a move: column-major, as Three stores it. */
+/** A turn about z by `heading`, a tilt nose up by `pitch`, then a move: column-major, as Three stores it. */
 function writeMatrix(
   out: Float32Array | ArrayLike<number>,
   index: number,
   x: number,
   y: number,
   z: number,
-  c: number,
-  s: number,
+  heading: number,
+  pitch: number,
+  scale = 1,
 ): void {
   const m = out as Float32Array;
   const o = index * 16;
-  m[o] = c;
-  m[o + 1] = s;
-  m[o + 2] = 0;
+  const c = Math.cos(heading);
+  const s = Math.sin(heading);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  // Columns: forward (tilted nose up by pitch), left (level), up; forward and left scaled.
+  m[o] = scale * c * cp;
+  m[o + 1] = scale * s * cp;
+  m[o + 2] = scale * sp;
   m[o + 3] = 0;
-  m[o + 4] = -s;
-  m[o + 5] = c;
+  m[o + 4] = -scale * s;
+  m[o + 5] = scale * c;
   m[o + 6] = 0;
   m[o + 7] = 0;
-  m[o + 8] = 0;
-  m[o + 9] = 0;
-  m[o + 10] = 1;
+  m[o + 8] = -c * sp;
+  m[o + 9] = -s * sp;
+  m[o + 10] = cp;
   m[o + 11] = 0;
   m[o + 12] = x;
   m[o + 13] = y;

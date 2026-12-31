@@ -54,7 +54,10 @@ export interface LanePlace {
   readonly dx: number;
   readonly dy: number;
   readonly heading: number;
-  /** The street under it and the share along it from `from` to `to`, for its height. */
+  /**
+   * The street under it and the share along it from `from` to `to`, for its height: below 0 or
+   * above 1 when run on straight past a node (see surfaceAt).
+   */
   readonly edge: number;
   readonly t: number;
 }

@@ -118,6 +118,13 @@ export interface Glide {
   ty: number;
   tz: number;
   th: number;
+  /** Tilt nose up, radians (see grade.ts): drawn easing from `fp` to `tp`. */
+  fp: number;
+  tp: number;
+  /** Where its grade was last measured from. */
+  gx: number;
+  gy: number;
+  gz: number;
   line: number;
   seen: number;
   /** Standing at a stop: hazard lights on, doors open. */

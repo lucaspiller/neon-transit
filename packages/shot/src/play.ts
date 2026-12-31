@@ -405,6 +405,8 @@ export async function play(args: string[]): Promise<void> {
       const end = await state();
       return { lines, end, errors: game.errors, hash: await game.hash() };
     },
+    // The 3D city on the headless shell's software GL takes over a second a frame.
+    { webgpu: steps.some((step) => step.kind === 'mode' && step.mode === 'city') },
   );
 
   const out = [

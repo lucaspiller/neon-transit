@@ -192,8 +192,9 @@ export async function openGamePage(
 export async function withGamePage<T>(
   options: OpenOptions | OpenSeedOptions,
   use: (game: GamePage) => Promise<T>,
+  harnessOptions: HarnessOptions = {},
 ): Promise<T> {
-  const harness = await startHarness();
+  const harness = await startHarness(harnessOptions);
   try {
     return await use(await harness.open(options));
   } finally {

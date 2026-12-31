@@ -11,10 +11,11 @@ import {
 } from '@neon-transit/assets';
 import type { BufferGeometry, Node } from 'three/webgpu';
 import { DynamicDrawUsage, Group, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three/webgpu';
-import { mix, uniform, vec3 } from 'three/tsl';
+import { float, max, mix, positionWorld, select, uniform, vec3 } from 'three/tsl';
 import type { Lamp } from './lamps.ts';
 import type { StreetLight } from './surfaces.ts';
-import { lightBuildings } from './surfaces.ts';
+import { DAY_GLOW, lightBuildings } from './surfaces.ts';
+import { lampOn, lampWarm } from './lamp-switch.ts';
 import { DETAIL_TINT } from './lod.ts';
 
 const LAMP = findGenerator('lamp');
@@ -22,6 +23,9 @@ const LAMP = findGenerator('lamp');
 const LEVELS: readonly string[] = LAMP?.details ?? ['medium'];
 /** Metres from the camera at which each level takes over: the generator's, judged in the asset viewer. */
 const DETAIL_FROM: readonly number[] = LAMP?.detailFrom ?? [0];
+/** A sodium head just switched on: dim and red, before it warms to orange (lamp-switch.ts). */
+const SODIUM_COLD = vec3(0.55, 0.12, 0.08);
+
 /** Until a camera is given, every lamp is drawn at the level the city always used. */
 const DEFAULT_LEVEL = Math.max(0, LEVELS.indexOf(LAMP?.detail ?? 'medium'));
 /** A lamp switches level only this far past the line, so one on it doesn't flicker. */
@@ -88,6 +92,15 @@ export class LampLayer {
     this.materials = LEVELS.map((_, level) => {
       const materials = createMaterials();
       lightBuildings(materials, lit);
+      // The heads come on by neighbourhood, not all together (lamp-switch.ts); by day as before.
+      const glass = materials.glow;
+      const on = lampOn(lit.day, positionWorld.x, positionWorld.z);
+      const warm = max(lampWarm(lit.day, positionWorld.x, positionWorld.z), float(1).sub(on));
+      const e = glass.nodes.emissive;
+      // Sodium glass is the orange one: next to no blue.
+      const sodium = e.z.lessThan(e.x.mul(0.5));
+      const tint = select(sodium, mix(SODIUM_COLD, vec3(1, 1, 1), warm), vec3(1, 1, 1));
+      glass.material.emissiveNode = e.mul(tint).mul(mix(float(DAY_GLOW), float(1), on));
       // Debug: the level's colour, lit up so it shows by night too.
       const paint = vec3(...(DETAIL_TINT[level] ?? [1, 1, 1]));
       for (const name of MATERIALS) {

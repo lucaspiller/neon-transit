@@ -33,6 +33,7 @@ import {
   interleavedGradientNoise,
   screenCoordinate,
 } from 'three/tsl';
+import { anyLampOn, lampOn } from './lamp-switch.ts';
 
 /**
  * Wet roads reflecting what's lit beside them: shop signs, street lamps and
@@ -449,7 +450,13 @@ export class WetRoads {
     const fn = Fn(() => {
       const total = vec3(0, 0, 0).toVar();
       const near = float(1).sub(smoothstep(FAR_FROM, FAR_TO, footprint));
-      const weight = near.mul(wet).mul(reflectOn).mul(night).mul(float(1).sub(off));
+      // Street lamps switch by neighbourhood (lamp-switch.ts); signs and cars fade with the night.
+      const day = float(1).sub(night);
+      const weight = near
+        .mul(wet)
+        .mul(reflectOn)
+        .mul(max(night, anyLampOn(day)))
+        .mul(float(1).sub(off));
       If(weight.greaterThan(0.002), () => {
         const X = positionWorld;
         const V = normalize(cameraPosition.sub(X));
@@ -587,7 +594,11 @@ export class WetRoads {
             const b = textureLoad(sourceB, at2);
             const c = textureLoad(sourceC, at2);
             If(length(a.xz.sub(X.xz)).lessThan(a.w), () => {
-              total.addAssign(shine(a.xyz, b.xyz, b.w, c.w, c.rgb, a.w, float(1), at, ab));
+              // Lamp heads shine straight down; everything else (signs, signals) faces sideways.
+              const shown = select(b.y.lessThan(-0.9), lampOn(day, a.x, a.z), night);
+              total.addAssign(
+                shine(a.xyz, b.xyz, b.w, c.w, c.rgb, a.w, float(1), at, ab).mul(shown),
+              );
             });
           });
         };
@@ -649,7 +660,7 @@ export class WetRoads {
             cars.addAssign(lit.mul(q.z));
           });
         });
-        total.addAssign(cars.mul(moving.on));
+        total.addAssign(cars.mul(moving.on).mul(night));
         // Rolls off rather than clipping, so a lamp right below the eye doesn't flood the bloom.
         const lit = total.mul(weight.mul(GAIN));
         const peak = max(max(lit.x, lit.y), lit.z);

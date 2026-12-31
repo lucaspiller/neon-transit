@@ -9,6 +9,8 @@ import {
   NO_LANE,
   PICK_LANE,
   STYLES,
+  changeSpan,
+  freeAcc,
   idm,
 } from './traffic-shared.ts';
 import { LaneBooks } from './traffic-lanes.ts';
@@ -18,8 +20,8 @@ import { Priority } from './traffic-priority.ts';
 import type { Body, Crossings } from './crossings.ts';
 import type { StreetLanes } from './lanes.ts';
 import { Turn } from './lanes.ts';
+import { rushFor, type Signals, stopFor } from './signals.ts';
 import type { RoadNetwork } from './network.ts';
-import type { DriveStyle } from './tuning.ts';
 import {
   CAR_DRIVE,
   COURTESY_BRAKE,
@@ -31,7 +33,6 @@ import {
   LANE_CHANGE_MIN,
   LANE_CHANGE_SAFE,
   LANE_CHANGE_TIGHT_GAP,
-  LANE_CHANGE_TIME,
   LANE_CHANGE_URGENT,
   STOPPED_SPEED,
   WRONG_LANE_WAIT,
@@ -39,6 +40,7 @@ import {
 } from './tuning.ts';
 
 export {
+  changeSpan,
   Held,
   MAX_AHEAD,
   NO_LANE,
@@ -134,6 +136,8 @@ export class Traffic {
   readonly priority: Priority;
   readonly net: RoadNetwork;
   readonly lanes: StreetLanes;
+  /** The lights with the laid tram track (trackSignals), handed over by transit each tick. */
+  signals: Signals;
   readonly crossings: Crossings;
   /** Fill in, then add(). */
   readonly spec: VehicleSpec = {
@@ -197,7 +201,8 @@ export class Traffic {
   afters = new Int32Array(0);
   afterCount = new Uint8Array(0);
   driveTime: Float32Array = new Float32Array(0);
-  driveFrom: Float32Array = new Float32Array(0);
+  driveAfter: Float32Array = new Float32Array(0);
+  nextAfter: Int32Array = new Int32Array(0);
   /** -1 or 1: the way it needs to move over (rank down or up), 0 for not. */
   want = new Int8Array(0);
 
@@ -265,6 +270,7 @@ export class Traffic {
     this.priority = new Priority(this);
     this.net = net;
     this.lanes = net.lanes;
+    this.signals = net.lanes.signals;
     this.crossings = crossings;
     const n = this.lanes.laneCount;
     this.laneStart = new Int32Array(n + 1);
@@ -336,10 +342,10 @@ export class Traffic {
 
     // How fast it would go with the road to itself: the street, its own top, round corners.
     // On its own track (rank NO_LANE) a tram keeps its own speed.
+    // Amber ahead and the line in reach: a driver who rushes puts its foot down (rushFor).
     let v0 =
-      rank === NO_LANE
-        ? (this.top[s] ?? 0)
-        : Math.min(this.top[s] ?? Infinity, net.carSpeed[d] ?? 0);
+      rushFor(this.signals.light(d, this.tick * DT), v, gate - along, style) *
+      Math.min(this.top[s] ?? 0, rank === NO_LANE ? Infinity : (net.carSpeed[d] ?? 0));
     let crossAt = Infinity;
     let crossP = 0;
     if (along < 0 && from >= 0 && !fixed && rank >= 0) {
@@ -366,7 +372,7 @@ export class Traffic {
           v < STOPPED_SPEED &&
           along >= gate - LANE_CHANGE_MIN - 1))
     ) {
-      const other = this.ahead.otherTurn(d, leaveRank);
+      const other = this.ahead.otherTurn(s, d, leaveRank);
       if (other >= 0) {
         next = other;
         this.next[s] = other;
@@ -559,6 +565,10 @@ export class Traffic {
       }
     }
 
+    // Traffic lights (stopFor). Every car judges them, not only the first: one close behind a car that
+    // made it on amber stops too, and so does one with no way on yet (it picks one at the line).
+    const forLight = stopFor(this.signals.light(d, this.tick * DT), v, gate - along, style);
+
     // A stop line ahead: the junction's, a bus stop, a walker on the crossing inside the junction.
     let stopAt = Infinity;
     let why: number = Held.free;
@@ -585,6 +595,10 @@ export class Traffic {
             x.claim(next);
           }
           why = Held.walkers;
+        } else if (forLight > 0) {
+          stopAt = gate;
+          hard = forLight > 1;
+          why = Held.signal;
         } else if (!room && canStop) {
           stopAt = gate;
           why = Held.noRoom;
@@ -636,6 +650,9 @@ export class Traffic {
         // Not there yet: nothing ahead but the end of the street, where it may yet have to stop.
         stopAt = Infinity;
       }
+    }
+    if (forLight > 0 && !go && gate < stopAt) {
+      [stopAt, hard, why] = [gate, forLight > 1, Held.signal];
     }
     const own = this.stop[s] ?? Infinity;
     if (own < Infinity) {
@@ -773,8 +790,9 @@ export class Traffic {
       }
       x.occupy(d, next, x1, conn, body);
     } else if (next >= 0 && x1 > gate) {
+      // Held at the line: no faster than it got there, so it doesn't stand still at speed.
       x1 = Math.max(along, gate);
-      v1 = Math.min(v1, v);
+      v1 = Math.min(v1, v, (x1 - along) / DT);
     }
     this.outEdge[s] = edge;
     this.outAlong[s] = x1;
@@ -902,8 +920,8 @@ export class Traffic {
     return this.books.pullOutAt(d, rank, along, body);
   }
 
-  useRoutes(driveTime: Float32Array, driveFrom: Float32Array): void {
-    this.ahead.useRoutes(driveTime, driveFrom);
+  useRoutes(driveTime: Float32Array, driveAfter: Float32Array, nextAfter: Int32Array): void {
+    this.ahead.useRoutes(driveTime, driveAfter, nextAfter);
   }
 
   yieldsTo(
@@ -917,19 +935,4 @@ export class Traffic {
   ): boolean {
     return this.priority.yieldsTo(s, d, n, t, a, b, inside);
   }
-}
-
-/** Metres over which a vehicle at speed v moves over a lane, no more than `room` (but at least a little). */
-export function changeSpan(v: number, room: number): number {
-  const span = Math.max(LANE_CHANGE_MIN, v * LANE_CHANGE_TIME);
-  return room > 3 ? Math.min(span, room) : Math.min(span, 3);
-}
-
-/** The free road term of the model: towards v0, braking comfortably when over it. */
-function freeAcc(v: number, v0: number, style: DriveStyle): number {
-  if (v0 <= 0.01) {
-    return -style.brake;
-  }
-  const r = v / v0;
-  return Math.max(-style.brake, style.accel * (1 - r * r * r * r));
 }

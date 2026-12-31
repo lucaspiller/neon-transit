@@ -1,6 +1,6 @@
 import type { Traffic } from './traffic.ts';
 import { insertSorted, seconds } from './transit-shared.ts';
-import { MAX_AHEAD, NO_LANE, PICK_LANE, SHORT_STREET, VehicleKind } from './traffic.ts';
+import { Held, MAX_AHEAD, NO_LANE, PICK_LANE, SHORT_STREET, VehicleKind } from './traffic.ts';
 import { SECONDS_PER_TICK, TICKS_PER_DAY, TICKS_PER_HOUR } from '@neon-transit/core';
 import type { Body, Crossings } from './crossings.ts';
 import { CitizenFlag, Phase } from './citizens.ts';
@@ -398,7 +398,8 @@ export class TransitRunning {
     b.lane[i] = traffic.outLane[slot] ?? -1;
     b.laneTo[i] = traffic.outLaneTo[slot] ?? -1;
     b.shift[i] = traffic.outShift[slot] ?? 0;
-    b.wait[i] = speed < CREEP_SPEED ? (b.wait[i] ?? 0) + 1 : 0;
+    b.wait[i] =
+      speed < CREEP_SPEED && traffic.outHeld[slot] !== Held.signal ? (b.wait[i] ?? 0) + 1 : 0;
     if (to !== d) {
       // Through a junction, onto the next segment.
       this.w.fleet.moveLoad(d, to, i);

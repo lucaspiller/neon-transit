@@ -3,7 +3,8 @@ import { StopPieces } from './transit-stops.ts';
 import { RoutePieces } from './transit-routes.ts';
 import { Fleets } from './transit-fleets.ts';
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
-import { INTERIOR_RANGE, busStop, srgb } from '@neon-transit/assets';
+import { boundsOf, busStop, srgb } from '@neon-transit/assets';
+import type { Footprint } from './marker.ts';
 import type { City, StreetKind } from '@neon-transit/core';
 import { KERB_HALF } from '@neon-transit/core';
 import { routeLine, streetLanes } from '@neon-transit/sim';
@@ -54,7 +55,12 @@ import {
   SIGN_GLOW,
   TRAM_CARS,
   TRAM_CAR_LENGTH,
+  BUS_LENGTH,
   TRAM_KEY,
+  LEVEL_KEY,
+  TRANSIT_DEFAULT_DETAIL,
+  TRANSIT_INTERIOR_DETAIL,
+  transitDetail,
   TRAM_PER_KIND,
 } from './transit-parts.ts';
 import type { PathPoint } from './transit-draw.ts';
@@ -217,6 +223,7 @@ export class TransitLayer {
   readonly ringMaterial: MeshBasicNodeMaterial;
   readonly ringGeometry = new RingGeometry(0.78, 1, 32);
   readonly shelterModel: AssetBuild;
+  shelterBox: ReturnType<typeof boundsOf> | undefined;
   routes: Mesh | undefined;
   rails: Mesh | undefined;
   readonly railMaterial: MeshBasicNodeMaterial;
@@ -438,6 +445,68 @@ export class TransitLayer {
     }
   }
 
+  /** A bus or tram's footprint at `now` for the selection marker; undefined when it isn't on the road. */
+  footprintOf(id: number, now: number): Footprint | undefined {
+    const g = this.glides.get(id);
+    if (g === undefined) {
+      return undefined;
+    }
+    const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
+    const ct = g.ct;
+    const cf = g.cf ?? ct;
+    if (ct !== undefined && cf !== undefined && ct.length >= 8) {
+      const n = Math.floor(ct.length / 4);
+      const car = (c: number, k: number) => lerp(cf[c * 4 + k] ?? 0, ct[c * 4 + k] ?? 0, alpha);
+      const ax = car(0, 0);
+      const ay = car(0, 1);
+      const bx = car(n - 1, 0);
+      const by = car(n - 1, 1);
+      return {
+        x: (ax + bx) / 2,
+        y: (ay + by) / 2,
+        z: (car(0, 2) + car(n - 1, 2)) / 2,
+        h: Math.atan2(ay - by, ax - bx),
+        length: Math.hypot(ax - bx, ay - by) + TRAM_CAR_LENGTH,
+        width: 2.65,
+        height: 3.6,
+      };
+    }
+    return {
+      x: lerp(g.fx, g.tx, alpha),
+      y: lerp(g.fy, g.ty, alpha),
+      z: lerp(g.fz, g.tz, alpha),
+      h: g.fh + angleTo(g.fh, g.th) * alpha,
+      length: BUS_LENGTH,
+      width: 2.55,
+      height: 3.3,
+    };
+  }
+
+  /** A stop's shelter footprint, by stop id. */
+  stopFootprint(id: number): Footprint | undefined {
+    const stop = this.last?.transit.stops.find((s) => s.id === id);
+    if (stop === undefined) {
+      return undefined;
+    }
+    this.shelterAt(stop.edge, stop.t, stop.x, stop.y, stop.side, this.matrix);
+    const e = this.matrix.elements;
+    this.shelterBox ??= boundsOf(this.shelterModel);
+    const { min, max } = this.shelterBox;
+    const h = Math.atan2(e[1], e[0]);
+    // The model's box may sit off its origin: centre on the box.
+    const mx = (min[0] + max[0]) / 2;
+    const my = (min[1] + max[1]) / 2;
+    return {
+      x: e[12] + mx * Math.cos(h) - my * Math.sin(h),
+      y: e[13] + mx * Math.sin(h) + my * Math.cos(h),
+      z: e[14],
+      h,
+      length: max[0] - min[0],
+      width: max[1] - min[1],
+      height: max[2] - min[2],
+    };
+  }
+
   /** Where a bus is drawn at `now`, city space; undefined when it isn't on the road. */
   busAt(id: number, now: number): [number, number, number] | undefined {
     const g = this.glides.get(id);
@@ -483,12 +552,10 @@ export class TransitLayer {
     }
     const seen = eye ?? this.eye;
     this.eye = seen;
-    const near = (x: number, y: number, z: number): boolean =>
-      seen !== undefined && Math.hypot(x - seen[0], y - seen[1], z - seen[2]) < INTERIOR_RANGE;
     const used = new Map<number, number>();
     this.drawn.length = 0;
     const picked = this.selectedBus === undefined ? undefined : this.glides.get(this.selectedBus);
-    this.busRing.visible = picked !== undefined;
+    this.busRing.visible = false;
     if (picked !== undefined) {
       this.busRing.position.set(
         lerp(picked.fx, picked.tx, alpha),
@@ -496,9 +563,25 @@ export class TransitLayer {
         lerp(picked.fz, picked.tz, alpha) + BUS_RING_LIFT,
       );
     }
+    this.stopsOf.updateBadges(seen);
     this.neonUsed = 0;
-    for (const [id, g] of this.glides) {
-      const key = g.ct === undefined ? g.line : TRAM_KEY + g.line;
+    for (const g of this.glides.values()) {
+      if (seen !== undefined) {
+        // A tram is as close as its nearest car.
+        let d = Math.hypot(g.tx - seen[0], g.ty - seen[1], g.tz - seen[2]);
+        for (let c = 0; g.ct !== undefined && c + 2 < g.ct.length; c += 4) {
+          const x = g.ct[c] ?? 0;
+          const y = g.ct[c + 1] ?? 0;
+          const z = g.ct[c + 2] ?? 0;
+          d = Math.min(d, Math.hypot(x - seen[0], y - seen[1], z - seen[2]));
+        }
+        g.level = transitDetail(d, g.level);
+      }
+      const level = g.level ?? TRANSIT_DEFAULT_DETAIL;
+      const far = g.ct !== undefined ? TRAM_KEY + g.line : g.line;
+      const key = level * LEVEL_KEY + far;
+      // Interiors through open doors only at high and nearer.
+      const near = level <= TRANSIT_INTERIOR_DETAIL;
       const fleet = this.fleets.get(key);
       if (fleet === undefined) {
         continue;
@@ -512,9 +595,8 @@ export class TransitLayer {
         hazard.array[slot] = g.hazard ? 1 : 0;
       }
       g.open = Math.min(1, Math.max(0, g.open + ((g.hazard ? 1 : -1) * dt) / DOOR_SECONDS));
-      const marked = id === this.marked;
       if (g.ct !== undefined && fleet.cars !== undefined) {
-        this.placeTram(g, fleet, slot, alpha, near, marked);
+        this.placeTram(g, fleet, slot, alpha, near, false);
         continue;
       }
       const h = g.fh + angleTo(g.fh, g.th) * alpha;
@@ -523,10 +605,7 @@ export class TransitLayer {
       this.drawn.push(this.at.x, this.at.y);
       this.matrix.compose(this.at, this.turn, this.one);
       fleet.meshes[0]?.setMatrixAt(slot, this.matrix);
-      if (marked) {
-        this.routesOf.shell(fleet.bodies[0]);
-      }
-      fleet.doors[0]?.add(this.matrix, g.open, -1, near(this.at.x, this.at.y, this.at.z));
+      fleet.doors[0]?.add(this.matrix, g.open, -1, near);
     }
     this.neon.children.forEach((mesh, k) => {
       mesh.visible = k < this.neonUsed;
@@ -568,7 +647,7 @@ export class TransitLayer {
     fleet: Fleet,
     slot: number,
     alpha: number,
-    near: (x: number, y: number, z: number) => boolean,
+    near: boolean,
     marked: boolean,
   ): void {
     const from = g.cf ?? g.ct;
@@ -600,7 +679,7 @@ export class TransitLayer {
       if (marked) {
         this.routesOf.shell(fleet.bodies[kind]);
       }
-      fleet.doors[kind]?.add(this.matrix, g.open, -1, near(this.at.x, this.at.y, this.at.z));
+      fleet.doors[kind]?.add(this.matrix, g.open, -1, near);
     }
     // Each joint sits between the back of one car and the front of the next, turned halfway.
     const half = TRAM_CAR_LENGTH / 2;

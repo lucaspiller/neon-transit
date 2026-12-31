@@ -141,4 +141,87 @@ describe('pickTree', () => {
     expect(share('wild', ['pine', 'spruce', 'birch'])).toBeGreaterThan(0.75);
     expect(share('street', ['pine', 'spruce'])).toBe(0);
   });
+
+  test('winter: a bare crown is branches and twigs, a thin one fewer lobes, same height', () => {
+    for (const species of ['birch', 'linden', 'maple', 'oak'] as const) {
+      for (let i = 0; i < 6; i++) {
+        const summer: TreeSpec = { species, height: 6 + i, seed: 77 + i * 131 };
+        const full = tree(summer);
+        const thin = tree({ ...summer, foliage: 0.45 });
+        const bare = tree({ ...summer, foliage: 0 });
+        const label = `${species} ${String(i)}`;
+        expect(bare.parts.get('roof'), label).toBeUndefined();
+        expect(triangleCount(bare), label).toBeLessThanOrEqual(BUDGET.full);
+        expect(triangleCount(bare), label).toBeGreaterThan(triangleCount(full) * 0.4);
+        const leaves = (b: AssetBuild): number => b.parts.get('roof')?.triangleCount ?? 0;
+        expect(leaves(thin), label).toBeLessThan(leaves(full));
+        expect(leaves(thin), label).toBeGreaterThan(0);
+        for (const b of [thin, bare]) {
+          expect(boundsOf(b).max[2], label).toBeLessThanOrEqual(summer.height + 0.01);
+          expect(reachOf(b), label).toBeLessThanOrEqual(treeSize(summer).crownRadius * TREE_REACH);
+        }
+      }
+    }
+  });
+
+  test('a winter tree is as bare or thin at every level as it is up close', () => {
+    for (const species of ['birch', 'linden', 'maple', 'oak'] as const) {
+      for (let i = 0; i < 4; i++) {
+        const summer: TreeSpec = { species, height: 6 + i * 2, seed: 311 + i * 97 };
+        for (const detail of ['full', 'medium', 'low', 'lowest'] as const) {
+          const label = `${species} ${String(i)} ${detail}`;
+          const at = (foliage: number): AssetBuild =>
+            atDetail(detail, () => tree({ ...summer, foliage }));
+          const leaves = (b: AssetBuild): number => b.parts.get('roof')?.triangleCount ?? 0;
+          const width = (b: AssetBuild): number => {
+            const roof = b.parts.get('roof');
+            let r = 0;
+            for (let v = 0; roof !== undefined && v < roof.positions.length; v += 3) {
+              r = Math.max(r, Math.hypot(roof.positions[v] ?? 0, roof.positions[v + 1] ?? 0));
+            }
+            return r;
+          };
+          // Bare: no leaves at any level, but still a trunk to see.
+          expect(leaves(at(0)), label).toBe(0);
+          expect(at(0).parts.get('stone')?.triangleCount ?? 0, label).toBeGreaterThan(0);
+          // Thin: a smaller crown than in leaf, never none.
+          expect(leaves(at(0.45)), label).toBeGreaterThan(0);
+          expect(leaves(at(0.45)), label).toBeLessThanOrEqual(leaves(at(1)));
+          if (detail === 'low' || detail === 'lowest') {
+            expect(width(at(0.45)), label).toBeLessThan(width(at(1)));
+          }
+        }
+      }
+    }
+  });
+
+  test('a crown is no brighter far off than up close', () => {
+    const brightness = (spec: TreeSpec, detail: string): number => {
+      const colors = atDetail(detail, () => tree(spec)).parts.get('roof')?.colors ?? [];
+      let sum = 0;
+      for (let i = 0; i + 2 < colors.length; i += 3) {
+        sum +=
+          0.2126 * (colors[i] ?? 0) + 0.7152 * (colors[i + 1] ?? 0) + 0.0722 * (colors[i + 2] ?? 0);
+      }
+      return sum / Math.max(1, colors.length / 3);
+    };
+    for (const species of TREE_SPECIES) {
+      for (let i = 0; i < 4; i++) {
+        const spec: TreeSpec = { species, height: 9, seed: 500 + i * 211 };
+        const near = brightness(spec, 'full');
+        for (const detail of ['low', 'lowest']) {
+          expect(brightness(spec, detail), `${species} ${String(i)} ${detail}`).toBeLessThan(
+            near * 1.4,
+          );
+        }
+      }
+    }
+  });
+
+  test('conifers keep their needles in winter', () => {
+    for (const species of ['pine', 'spruce'] as const) {
+      const spec: TreeSpec = { species, height: 10, seed: 5 };
+      expect(hashBuild(tree({ ...spec, foliage: 0 }))).toBe(hashBuild(tree(spec)));
+    }
+  });
 });

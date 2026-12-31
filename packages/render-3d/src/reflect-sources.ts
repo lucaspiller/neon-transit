@@ -50,6 +50,13 @@ const SIGN_MIN_REACH = 14;
  */
 const SIGN_LIFT_REACH = 2.2;
 const SIGN_MAX_REACH = 80;
+/** Wide faces reflect as strips this far apart, at most this many, each at most this half wide. */
+const STRIP_SPACING = 1.4;
+const MAX_STRIPS = 4;
+const STRIP_HALF_WIDTH = 0.3;
+/** Faces mounted lower than this (shop windows) reflect this share of their light. */
+const LOW_FACE = 2.6;
+const LOW_FACE_SHARE = 0.7;
 
 /**
  * Signs' lit faces (signSources in lamps.ts) as reflected sources; `ground`
@@ -59,17 +66,36 @@ export function signReflections(
   signs: readonly SignSource[],
   ground: (x: number, y: number) => number = () => 0,
 ): ReflectSource[] {
-  return signs.map((s) => ({
-    x: s.x,
-    y: s.y,
-    z: s.z,
-    normal: [s.nx, s.ny, s.nz],
-    halfWidth: s.width / 2,
-    halfHeight: s.height / 2,
-    color: s.color,
-    reach: Math.min(
+  const out: ReflectSource[] = [];
+  for (const s of signs) {
+    const lift = s.z - ground(s.x, s.y);
+    const reach = Math.min(
       SIGN_MAX_REACH,
-      Math.max(SIGN_MIN_REACH, s.range * SIGN_REACH, (s.z - ground(s.x, s.y)) * SIGN_LIFT_REACH),
-    ),
-  }));
+      Math.max(SIGN_MIN_REACH, s.range * SIGN_REACH, lift * SIGN_LIFT_REACH),
+    );
+    // A wide face reflects as a few narrow strips across it, each its own streak, rather than
+    // one sheet as wide as the face that floods the lane.
+    const strips = Math.min(MAX_STRIPS, Math.max(1, Math.round(s.width / STRIP_SPACING)));
+    const pitch = s.width / strips;
+    // Along the face: its normal turned a quarter about z.
+    const flat = Math.hypot(s.nx, s.ny);
+    const ax = flat > 1e-6 ? -s.ny / flat : 1;
+    const ay = flat > 1e-6 ? s.nx / flat : 0;
+    // Shop windows, low and wide, smear more softly than the signs above them.
+    const k = (lift < LOW_FACE ? LOW_FACE_SHARE : 1) / strips;
+    for (let i = 0; i < strips; i++) {
+      const along = (i + 0.5) * pitch - s.width / 2;
+      out.push({
+        x: s.x + ax * along,
+        y: s.y + ay * along,
+        z: s.z,
+        normal: [s.nx, s.ny, s.nz],
+        halfWidth: Math.min(pitch / 2, STRIP_HALF_WIDTH),
+        halfHeight: s.height / 2,
+        color: [s.color[0] * k, s.color[1] * k, s.color[2] * k],
+        reach,
+      });
+    }
+  }
+  return out;
 }

@@ -4,11 +4,11 @@
 // like a city builder (see controls.ts).
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
-import { cityRoads, heightAt, StreetKind } from '@neon-transit/core';
-import type { AgentStats, CitySceneStats } from '@neon-transit/render-3d';
+import { BlockKind, cityRoads, heightAt, polygonRange, StreetKind } from '@neon-transit/core';
+import type { AgentStats, CityScene, CitySceneStats } from '@neon-transit/render-3d';
 import { FakeTraffic, surfaceAt } from '@neon-transit/render-3d';
 import { decodeSave, isTestMap, TEST_MAPS } from '@neon-transit/sim';
-import { GPUTimer } from 'three/webgpu';
+import { GPUTimer, InstancedMesh, Mesh } from 'three/webgpu';
 import { CityView, ground } from './view.ts';
 
 /** Named camera positions, so shots of different cities frame the same way. */
@@ -21,6 +21,9 @@ const VIEWS = [
   'avenue-street',
   'avenue-high',
   'avenue-close',
+  'airport',
+  'airport-close',
+  'airport-top',
 ] as const;
 type View = (typeof VIEWS)[number];
 
@@ -89,6 +92,14 @@ interface CityPageApi {
   setWetness(wetness: number | undefined): void;
   setReflections(on: boolean): void;
   setMovingHighlights(on: boolean): void;
+  /** Sets the traffic lights to `seconds` on their clock; left alone, they run on the page's. */
+  setSignalTime(seconds: number): void;
+  /** Shows or hides the traffic lights, to measure what they cost. */
+  setTrafficLights(on: boolean): void;
+  /** Tram track for the traffic lights (no rails drawn): the sim's TrackState. */
+  setTrack(track: Parameters<CityScene['setTrack']>[0]): void;
+  /** Visible meshes (draws before culling) and their triangles, instances counted. */
+  shown(): { drawCalls: number; triangles: number };
   /** Made-up traffic drawn last frame (?traffic=N); zeros without it. */
   readonly agents: AgentStats;
 }
@@ -193,6 +204,32 @@ function mainStreet(city: City, cx: number, cy: number): { e: number; a: number;
 }
 
 /** The lowest point near the middle third of the city: usually the river. */
+/** The terminal lot's middle and the airport block's, or the city's middle when there is none. */
+function airportAim(city: City): { t: readonly [number, number]; c: readonly [number, number] } {
+  const mid = [city.size / 2, city.size / 2] as const;
+  const block = Array.from(city.blocks.kind).indexOf(BlockKind.airport);
+  if (block < 0) {
+    return { t: mid, c: mid };
+  }
+  const middle = (polygons: City['lots']['polygons'], i: number): readonly [number, number] => {
+    const [begin, end] = polygonRange(polygons, i);
+    let x = 0;
+    let y = 0;
+    for (let k = begin; k < end; k++) {
+      x += (polygons.x[k] ?? 0) / (end - begin);
+      y += (polygons.y[k] ?? 0) / (end - begin);
+    }
+    return [x, y];
+  };
+  const c = middle(city.blocks.polygons, block);
+  for (let lot = 0; lot < city.lots.block.length; lot++) {
+    if (city.lots.block[lot] === block && (city.lots.uses.retail[lot] ?? 0) > 0) {
+      return { t: middle(city.lots.polygons, lot), c };
+    }
+  }
+  return { t: c, c };
+}
+
 function lowPoint(city: City): readonly [number, number] {
   let best: readonly [number, number] = [city.size / 2, city.size / 2];
   let bestHeight = Infinity;
@@ -308,6 +345,33 @@ function poseFor(city: City, view: View): CameraPose {
           : { at: avenueJunction(city), heading: 20 };
       const g = ground(city, aim.at[0], aim.at[1]);
       return avenuePose(aim, g, 56, 35);
+    }
+    case 'airport-top': {
+      // Straight down on the terminal and the apron in front of it.
+      const { t, c } = airportAim(city);
+      const len = Math.max(1, Math.hypot(c[0] - t[0], c[1] - t[1]));
+      const x = t[0] + ((c[0] - t[0]) / len) * 50;
+      const y = t[1] + ((c[1] - t[1]) / len) * 50;
+      const g = ground(city, x, y);
+      return { eye: [x, y - 1, g + 260], target: [x, y, g] };
+    }
+    case 'airport':
+    case 'airport-close': {
+      // From behind the terminal over the field, or from the apron back at the terminal.
+      const { t, c } = airportAim(city);
+      const len = Math.max(1, Math.hypot(c[0] - t[0], c[1] - t[1]));
+      const dx = (c[0] - t[0]) / len;
+      const dy = (c[1] - t[1]) / len;
+      const g = ground(city, t[0], t[1]);
+      return view === 'airport'
+        ? {
+            eye: [t[0] - dx * 220 + dy * 120, t[1] - dy * 220 - dx * 120, g + 170],
+            target: [t[0] + dx * 60, t[1] + dy * 60, g],
+          }
+        : {
+            eye: [t[0] + dx * 110 + dy * 50, t[1] + dy * 110 - dx * 50, g + 30],
+            target: [t[0], t[1], g + 8],
+          };
     }
     case 'avenue-street': {
       // At a bus window's height on the near pavement, looking up the avenue at the junction.
@@ -532,6 +596,27 @@ async function start(): Promise<void> {
     setMovingHighlights: (on) => {
       view3d.setMovingHighlights(on);
     },
+    setSignalTime: (seconds) => {
+      built.setSignalTime(seconds);
+    },
+    setTrack: (track) => {
+      built.setTrack(track);
+    },
+    shown: () => {
+      let drawCalls = 0;
+      view3d.scene.traverseVisible((object) => {
+        if (object instanceof Mesh && !(object instanceof InstancedMesh && object.count === 0)) {
+          drawCalls++;
+        }
+      });
+      return { drawCalls, triangles: view3d.sceneTriangles() };
+    },
+    setTrafficLights: (on) => {
+      const lights = view3d.scene.getObjectByName('traffic-lights');
+      if (lights !== undefined) {
+        lights.visible = on;
+      }
+    },
     get agents() {
       return view3d.agents?.stats ?? { cars: 0, carsByDetail: [], walkers: 0, dropped: 0 };
     },
@@ -545,6 +630,7 @@ async function start(): Promise<void> {
       controls.update(Math.min(0.1, (now - last) / 1000));
       last = now;
       moveTraffic(now);
+      built.setSignalTime(now / 1000);
       view3d.render();
       requestAnimationFrame(loop);
     };

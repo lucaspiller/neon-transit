@@ -6,7 +6,7 @@ import { joinTram, planTramLink, trackConnection } from '@neon-transit/roadlab/t
 import type { TramLane, TramLink } from '@neon-transit/roadlab/network.ts';
 import { travelDirection, types } from '@neon-transit/roadlab/network.ts';
 import type { TrackState } from './tram-track.ts';
-import { TramTrack, railPaths, roadTypes } from './tram-track.ts';
+import { TramTrack, railPaths, roadTypes, trackSignals } from './tram-track.ts';
 import { TRACK_COST_PER_METRE, TRACK_RESALE } from './tuning.ts';
 import type { Connector } from './lanes.ts';
 import { railKey } from './lanes.ts';
@@ -66,6 +66,7 @@ export class TransitTrack {
     this.w.track = track;
     this.w.tram = new TramTrack(this.w.host.network, track);
     this.w.rails = railPaths(this.w.host.city, this.w.track);
+    this.w.signals = trackSignals(this.w.host.city, this.w.track);
     this.w.meets.clear();
     this.w.commands.replanAll();
     this.w.commands.changed();

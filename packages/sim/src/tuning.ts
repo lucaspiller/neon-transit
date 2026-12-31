@@ -63,6 +63,8 @@ export interface DriveStyle {
   readonly gap: number;
   /** Seconds kept to the vehicle ahead when moving. */
   readonly headway: number;
+  /** On amber, how much over its usual speed it puts its foot down to make the line; without, it never rushes. */
+  readonly rush?: number;
 }
 const SPED = MOVEMENT_SPEED * MOVEMENT_SPEED;
 export const CAR_DRIVE: DriveStyle = {
@@ -71,6 +73,7 @@ export const CAR_DRIVE: DriveStyle = {
   hardBrake: 8 * SPED,
   gap: 1.5,
   headway: 0.8 / MOVEMENT_SPEED,
+  rush: 1.3,
 };
 export const BUS_DRIVE: DriveStyle = {
   accel: 1.2 * SPED,
@@ -152,6 +155,14 @@ export const DRIVE_MEMORY_HOURS = 0.25;
 /** A detour is taken only if the way on from it is at most this many times as long as the way it wanted, plus DETOUR_EXTRA seconds. */
 export const DETOUR_STRETCH = 1.3;
 export const DETOUR_EXTRA = 20 / MOVEMENT_SPEED;
+/** Streets a detour's way on is followed for: one that comes back through the junction it avoids within them isn't taken. */
+export const DETOUR_LOOK = 8;
+/**
+ * Seconds routes count for turning round at a dead end, on top of driving
+ * there and back: a driver goes round the block rather than into a dead end
+ * to turn, unless round the block is that much longer.
+ */
+export const DEAD_END_TURN = 30 / MOVEMENT_SPEED;
 /**
  * A driver waiting this many seconds at the kerb to pull out gets let in:
  * drivers coming along leave a gap at the start of the street for it.

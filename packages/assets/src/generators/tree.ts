@@ -5,6 +5,11 @@ import type { Paint, Vec3 } from '../kit/mesh.ts';
 import { faceNormal, MeshData } from '../kit/mesh.ts';
 import { mixColor, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
+import type { TreeSetting, TreeSpecies } from './tree-forms.ts';
+import { FORMS, HEIGHTS, MIX, TREE_SETTINGS } from './tree-forms.ts';
+
+export type { TreeSetting, TreeSpecies } from './tree-forms.ts';
+export { TREE_SETTINGS, TREE_SPECIES } from './tree-forms.ts';
 
 /**
  * Procedural trees of a Northern European city: the same models in parks,
@@ -30,35 +35,18 @@ import { Random } from '../random.ts';
  * planter or park that holds the tree.
  */
 
-export const TREE_SPECIES = [
-  'birch',
-  'pine',
-  'spruce',
-  'oak',
-  'linden',
-  'maple',
-  'alder',
-  'rowan',
-] as const;
-export type TreeSpecies = (typeof TREE_SPECIES)[number];
-
-/**
- * Where a tree grows, which sets its species mix and height:
- * - `park`: mixed broadleaves with a few conifers, 6 to 14 m.
- * - `square`: street-tree broadleaves on paving, 5 to 8 m.
- * - `street`: verges along roads, 6 to 12 m.
- * - `wild`: open ground and wooded slopes, conifer-heavy, 8 to 18 m.
- * - `wet`: by water: alder and birch, 6 to 14 m.
- */
-export const TREE_SETTINGS = ['park', 'square', 'street', 'wild', 'wet'] as const;
-export type TreeSetting = (typeof TREE_SETTINGS)[number];
-
 export interface TreeSpec {
   readonly species: TreeSpecies;
   /** Metres from the ground to the crown's top. */
   readonly height: number;
   /** Lean, crown shape and colours. */
   readonly seed: number;
+  /**
+   * Share of the crown in leaf: 1 (the default) summer, down to 0 for a bare
+   * winter tree of branches and twigs. Draws nothing, so a spec keeps its
+   * shape whatever its foliage.
+   */
+  readonly foliage?: number;
 }
 
 /** A tree stood in the city: `z` is the ground at the trunk's foot. */
@@ -78,141 +66,6 @@ export interface TreeSize {
   readonly trunkRadius: number;
 }
 
-interface Form {
-  /** Crown radius over height. */
-  readonly reach: readonly [number, number];
-  /** Crown base over height. */
-  readonly base: readonly [number, number];
-  /** Trunk radius over height. */
-  readonly trunk: number;
-  /** Where in a setting's height range it falls: below 1 tall, above 1 short. */
-  readonly stature: number;
-  readonly leaves: readonly number[];
-  readonly bark: number;
-}
-
-const FORMS: Readonly<Record<TreeSpecies, Form>> = {
-  // Narrow, open, hanging crown on a white trunk banded black.
-  birch: {
-    reach: [0.2, 0.26],
-    base: [0.3, 0.42],
-    trunk: 0.014,
-    stature: 1,
-    leaves: [0x3b4a24, 0x41502a, 0x364620],
-    bark: 0xb8b4aa,
-  },
-  // Tall bare stem, orange high up; a flat, broken crown at the top.
-  pine: {
-    reach: [0.2, 0.28],
-    base: [0.55, 0.68],
-    trunk: 0.018,
-    stature: 0.7,
-    leaves: [0x223421, 0x263a24, 0x1f3020],
-    bark: 0x6e4a32,
-  },
-  // A dark, dense cone of drooping tiers down to the ground.
-  spruce: {
-    reach: [0.17, 0.22],
-    base: [0.04, 0.1],
-    trunk: 0.016,
-    stature: 0.75,
-    leaves: [0x15261b, 0x18291c, 0x132419],
-    bark: 0x352a22,
-  },
-  // Broad, lumpy and wide, on a thick short trunk.
-  oak: {
-    reach: [0.38, 0.48],
-    base: [0.22, 0.32],
-    trunk: 0.03,
-    stature: 1,
-    leaves: [0x2a381c, 0x2e3c1e, 0x26351b],
-    bark: 0x36302a,
-  },
-  // A tall, regular dome, pointed a little at the top.
-  linden: {
-    reach: [0.27, 0.33],
-    base: [0.22, 0.3],
-    trunk: 0.022,
-    stature: 0.85,
-    leaves: [0x2b4220, 0x2f4623, 0x283d1e],
-    bark: 0x2e2a25,
-  },
-  // A round, dense head on a short trunk.
-  maple: {
-    reach: [0.33, 0.4],
-    base: [0.24, 0.32],
-    trunk: 0.024,
-    stature: 1.1,
-    leaves: [0x30451f, 0x344a22, 0x2c401c],
-    bark: 0x2c2822,
-  },
-  // A dark, loose cone-ish oval; by water.
-  alder: {
-    reach: [0.22, 0.28],
-    base: [0.18, 0.26],
-    trunk: 0.018,
-    stature: 1,
-    leaves: [0x1f3319, 0x22371b, 0x1c2f17],
-    bark: 0x3a3834,
-  },
-  // Small, open and feathery, a little paler.
-  rowan: {
-    reach: [0.3, 0.37],
-    base: [0.28, 0.38],
-    trunk: 0.017,
-    stature: 1.8,
-    leaves: [0x354823, 0x394c26, 0x324420],
-    bark: 0x48443e,
-  },
-};
-
-const MIX: Readonly<Record<TreeSetting, readonly (readonly [TreeSpecies, number])[]>> = {
-  park: [
-    ['linden', 4],
-    ['maple', 3],
-    ['oak', 3],
-    ['birch', 3],
-    ['rowan', 1],
-    ['spruce', 1],
-    ['pine', 1],
-  ],
-  square: [
-    ['linden', 4],
-    ['maple', 3],
-    ['rowan', 2],
-    ['birch', 1],
-  ],
-  street: [
-    ['linden', 5],
-    ['maple', 4],
-    ['birch', 2],
-    ['rowan', 2],
-    ['oak', 1],
-  ],
-  wild: [
-    ['pine', 5],
-    ['spruce', 5],
-    ['birch', 4],
-    ['oak', 1],
-    ['alder', 1],
-    ['rowan', 1],
-  ],
-  wet: [
-    ['alder', 5],
-    ['birch', 3],
-    ['spruce', 1],
-    ['rowan', 1],
-  ],
-};
-
-const HEIGHTS: Readonly<Record<TreeSetting, readonly [number, number]>> = {
-  park: [6, 14],
-  square: [5, 8],
-  street: [6, 12],
-  wild: [8, 18],
-  wet: [6, 14],
-};
-
 /** Per setting, the tallest tree and widest crown radius `pickTree` can give, metres. */
 export const TREE_LIMITS: Readonly<
   Record<TreeSetting, { readonly maxHeight: number; readonly maxCrownRadius: number }>
@@ -226,7 +79,8 @@ export const TREE_LIMITS: Readonly<
 
 /**
  * A tree for a setting: species by the setting's mix, height in its range.
- * Draws exactly 3 numbers from `random`, whatever it picks.
+ * Draws exactly 3 numbers from `random`, whatever it picks. A winter share of
+ * the broadleaves come bare or thinning, decided by the tree's own seed.
  */
 export function pickTree(random: Random, setting: TreeSetting): TreeSpec {
   const mix = MIX[setting];
@@ -243,7 +97,24 @@ export function pickTree(random: Random, setting: TreeSetting): TreeSpec {
   const [low, high] = HEIGHTS[setting];
   const height = low + (high - low) * random.float() ** FORMS[species].stature;
   const seed = random.int(1, 0x7fffffff);
-  return { species, height, seed };
+  const foliage = winterFoliage(species, seed);
+  return foliage === 1 ? { species, height, seed } : { species, height, seed, foliage };
+}
+
+/** Share of broadleaves left bare in winter, and share thinning. */
+const BARE = 0.08;
+const THIN = 0.18;
+
+/** A tree's foliage from its seed alone: bare, thinning (0.4 to 0.65), or 1. Conifers keep theirs. */
+function winterFoliage(species: TreeSpecies, seed: number): number {
+  if (species === 'pine' || species === 'spruce') {
+    return 1;
+  }
+  const roll = (Math.imul(seed, 2654435761) >>> 0) / 4294967296;
+  if (roll < BARE) {
+    return 0;
+  }
+  return roll < BARE + THIN ? 0.4 + ((roll - BARE) / THIN) * 0.25 : 1;
 }
 
 /** The tree's size without building it: for spacing and clearances. */
@@ -273,6 +144,8 @@ export function plantTrees(builder: AssetBuilder, trees: readonly PlantedTree[])
 // ---- Plan: every random draw, before any level is looked at ------------
 
 interface Lobe {
+  /** The core mass that fills a dense crown, rather than a lobe on its surface. */
+  readonly core: boolean;
   readonly centre: Vec3;
   readonly radii: Vec3;
   readonly turn: number;
@@ -283,6 +156,8 @@ interface Lobe {
 interface Branch {
   readonly path: readonly Vec3[];
   readonly radius: number;
+  /** For its twigs, so a bare tree draws nothing from the plan's stream. */
+  readonly seed: number;
 }
 
 interface Tier {
@@ -388,6 +263,7 @@ function plan(spec: TreeSpec): Plan {
     // birch and rowan stay open, their branches showing between lobes.
     const coreUp = Math.min(above, below) * 0.75;
     const core: Lobe = {
+      core: true,
       centre: [lx, ly, cz],
       radii: [R * 0.7, R * 0.7, coreUp],
       turn: random.range(0, Math.PI * 2),
@@ -414,6 +290,7 @@ function plan(spec: TreeSpec): Plan {
       ];
       const up = (centre[2] - cb) / crownH;
       lobes.push({
+        core: false,
         centre,
         radii: [r, r * random.range(0.85, 1), rz],
         turn: random.range(0, Math.PI * 2),
@@ -433,7 +310,11 @@ function plan(spec: TreeSpec): Plan {
         (start[1] + end[1]) / 2 + random.range(-0.3, 0.3),
         (start[2] + end[2]) / 2 + (shape.droop > 0 ? -0.2 : 0.25) * r,
       ];
-      branches.push({ path: [start, mid, end], radius: tr * random.range(0.3, 0.45) });
+      branches.push({
+        path: [start, mid, end],
+        radius: tr * random.range(0.3, 0.45),
+        seed: lobes.at(-1)?.seed ?? i,
+      });
     }
     waist = cb + crownH * shape.centre;
   }
@@ -448,7 +329,8 @@ function plan(spec: TreeSpec): Plan {
     branches,
     lobes,
     tiers,
-    leaf: scale(leaf, 0.95),
+    // The coarse levels' one crown greys toward bark as the leaves thin.
+    leaf: mixColor(scale(leaf, 0.95), scale(bark, 0.6), (1 - foliageOf(spec)) * 0.6),
     bark,
     waist,
   };
@@ -545,6 +427,62 @@ const LOBES: Readonly<Record<Exclude<TreeSpecies, 'spruce'>, LobeShape>> = {
   },
 };
 
+/** The spec's foliage, 0 to 1; pines and spruces keep their needles. */
+function foliageOf(spec: TreeSpec): number {
+  if (spec.species === 'pine' || spec.species === 'spruce') {
+    return 1;
+  }
+  const foliage = Math.min(1, Math.max(0, spec.foliage ?? 1));
+  return foliage < BARE_BELOW ? 0 : foliage;
+}
+
+/** Whether a lobe is still in leaf: the core goes first, then lobes by their seed. */
+function keepsLobe(lobe: Lobe, foliage: number): boolean {
+  return lobe.core ? foliage >= 0.7 : (lobe.seed % 997) / 997 < foliage;
+}
+
+/** Below this foliage a tree is bare: no crown at any level. */
+const BARE_BELOW = 0.2;
+
+/** How much smaller a thinning crown's leaves are than a full one's, 0.6 to 1. */
+function leafShrink(foliage: number): number {
+  return 0.6 + 0.4 * foliage;
+}
+
+/** A thinning crown's lobe: smaller, so branches show through. */
+function thinLobe(lobe: Lobe, foliage: number): Lobe {
+  const k = leafShrink(foliage);
+  return { ...lobe, radii: [lobe.radii[0] * k, lobe.radii[1] * k, lobe.radii[2] * k] };
+}
+
+/** Two or three twigs forking out and up from a branch's end, for a bare or thin crown. */
+function twigs(mesh: MeshData, branch: Branch, p: Plan): void {
+  const random = new Random(branch.seed);
+  const [start, , end] = branch.path;
+  if (start === undefined || end === undefined) {
+    return;
+  }
+  const heading = Math.atan2(end[1] - start[1], end[0] - start[0]);
+  const count = random.int(2, 3);
+  for (let k = 0; k < count; k++) {
+    const turn = heading + (k - (count - 1) / 2) * 0.7 + random.range(-0.2, 0.2);
+    const length = p.size.crownRadius * random.range(0.22, 0.34);
+    const rise = random.range(0.35, 0.8);
+    const tip: Vec3 = [
+      end[0] + Math.cos(turn) * length,
+      end[1] + Math.sin(turn) * length,
+      Math.min(p.size.height - 0.2, end[2] + length * rise),
+    ];
+    const mid: Vec3 = [
+      (end[0] + tip[0]) / 2 + random.range(-0.15, 0.15),
+      (end[1] + tip[1]) / 2 + random.range(-0.15, 0.15),
+      (end[2] + tip[2]) / 2 + length * 0.12,
+    ];
+    const r = branch.radius;
+    stem(mesh, [end, mid, tip], [r * 0.45, r * 0.28, r * 0.1], [p.bark, p.bark, p.bark], 3, 0);
+  }
+}
+
 function smooth(t: number): number {
   const c = Math.min(1, Math.max(0, t));
   return c * c * (3 - 2 * c);
@@ -558,18 +496,30 @@ export function tree(spec: TreeSpec): AssetBuild {
   const level = detailLevel();
   const wood = new MeshData();
   const leaves = new MeshData();
-  if (level >= 3) {
-    kite(leaves, p);
-  } else if (level === 2) {
-    stem(
-      wood,
-      [p.trunk[0] ?? [0, 0, -0.4], p.trunk.at(-1) ?? [0, 0, 1]],
-      [p.size.trunkRadius, p.size.trunkRadius * 0.6],
-      [p.bark, p.bark],
-      3,
-      p.yaw,
-    );
-    crown(leaves, p);
+  const foliage = foliageOf(spec);
+  if (level >= 2) {
+    // A bare tree draws no crown at any level, only its trunk, so it never fills in with distance.
+    const bare = foliage < BARE_BELOW;
+    if (level === 2 || bare) {
+      stem(
+        wood,
+        [p.trunk[0] ?? [0, 0, -0.4], p.trunk.at(-1) ?? [0, 0, 1]],
+        [p.size.trunkRadius, p.size.trunkRadius * 0.6],
+        [p.bark, p.bark],
+        3,
+        p.yaw,
+      );
+    }
+    if (!bare) {
+      // A thin crown is as much smaller as the near levels' lobes are.
+      const k = leafShrink(foliage);
+      const far = k < 1 ? { ...p, size: { ...p.size, crownRadius: p.size.crownRadius * k } } : p;
+      if (level >= 3) {
+        kite(leaves, far);
+      } else {
+        crown(leaves, far);
+      }
+    }
   } else if (p.conifer) {
     trunk(wood, p, level);
     const tiers = level === 0 ? p.tiers : thin(p.tiers, 4);
@@ -579,7 +529,9 @@ export function tree(spec: TreeSpec): AssetBuild {
   } else {
     trunk(wood, p, level);
     if (level === 0) {
-      for (const branch of p.branches.filter((_, i) => i % 2 === 0)) {
+      // In leaf, every other branch shows between the lobes; thinning, all of them.
+      const shown = foliage < 1 ? p.branches : p.branches.filter((_, i) => i % 2 === 0);
+      for (const branch of shown) {
         stem(
           wood,
           branch.path,
@@ -589,17 +541,50 @@ export function tree(spec: TreeSpec): AssetBuild {
           0,
         );
       }
+      if (foliage < 0.35) {
+        for (const branch of p.branches) {
+          twigs(wood, branch, p);
+        }
+      }
     }
     for (const lobe of p.lobes) {
-      blob(leaves, lobe, p, level === 0);
+      if (keepsLobe(lobe, foliage)) {
+        blob(leaves, foliage < 1 ? thinLobe(lobe, foliage) : lobe, p, level === 0);
+      }
     }
   }
   const b = new AssetBuilder();
   if (wood.vertexCount > 0) {
     b.add('stone', wood);
   }
-  b.add('roof', leaves);
+  if (leaves.vertexCount > 0) {
+    if (spec.species !== 'pine' && spec.species !== 'spruce') {
+      lateLeaves(leaves.colors);
+    }
+    b.add('roof', leaves);
+  }
   return b.build();
+}
+
+/** Broadleaves' brightness over the species' own greens, and how far they go toward grey. */
+const LATE_LEAF = 1.1;
+const LATE_GREY = 0.4;
+
+/**
+ * A late-autumn crown: lighter and greyer-olive than the summer green, so
+ * under sodium light it reads as a muted mass rather than a lit green one.
+ * Edits linear RGB triples in place.
+ */
+function lateLeaves(colors: number[]): void {
+  for (let i = 0; i + 2 < colors.length; i += 3) {
+    const r = colors[i] ?? 0;
+    const g = colors[i + 1] ?? 0;
+    const b = colors[i + 2] ?? 0;
+    const y = luma([r, g, b]);
+    colors[i] = (r + (y - r) * LATE_GREY) * LATE_LEAF;
+    colors[i + 1] = (g + (y - g) * LATE_GREY) * LATE_LEAF;
+    colors[i + 2] = (b + (y - b) * LATE_GREY) * LATE_LEAF;
+  }
 }
 
 /** The trunk: as planned near, from 3 of its points with 4 sides at medium. */
@@ -846,12 +831,18 @@ function crown(mesh: MeshData, p: Plan): void {
 }
 
 /**
- * The far levels' leaf colour: the crown's own, lifted toward a fresh mid
- * green so it reads against the grey-green ground and the haze rather than
- * as a dark blob. Conifers stay darker than broadleaves.
+ * How far the far levels' leaves are lifted toward a fresh mid green. A
+ * crown must not turn brighter as the camera backs off, or it reads as more
+ * trees than stand there: only a touch, for a coarse crown's missing shading.
+ */
+const FAR_LIFT = 0.1;
+
+/**
+ * The far levels' leaf colour: the crown's own, lifted a little toward a
+ * fresh mid green. Conifers stay darker than broadleaves.
  */
 function farLeaf(p: Plan): Vec3 {
-  const lifted = mixColor(p.leaf, srgb(0x4f7a34), 0.55);
+  const lifted = mixColor(p.leaf, srgb(0x4f7a34), FAR_LIFT);
   // Keep each species' darkness relative to a birch, softened.
   return scale(lifted, Math.min(1.1, Math.sqrt(luma(p.leaf) / BIRCH_LUMA)));
 }

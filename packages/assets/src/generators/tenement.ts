@@ -1,22 +1,33 @@
-import { bladeSign, chimney, antenna, dish, acUnit, poster, shopfront } from '../components.ts';
+import {
+  bladeSign,
+  chimney,
+  antenna,
+  dish,
+  acUnit,
+  poster,
+  rotateX,
+  shopfront,
+} from '../components.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
 import type { Polygon, Vec2 } from '../kit/polygon.ts';
 import { alongEdge, ccw, centroid, edgeLength, edgeNormal, inset } from '../kit/polygon.ts';
-import { shows, showsGlow } from '../kit/detail.ts';
+import { shows, showsGlow, showsLine } from '../kit/detail.ts';
 import { box, cap, extrude, loft, walls } from '../kit/shapes.ts';
+import type { MaterialName } from '../kit/build.ts';
+import { rollFrontStyle, streetFront } from './facade-detail.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
-import { roofTone, slopePanels, solarArray } from '../roofs.ts';
+import { slopePanels } from '../roofs.ts';
 import type { BuildingInput } from './building.ts';
 import {
   AssetBuilder,
   backEdge,
   blank,
   facadePaint,
-  flatRoof,
   place,
+  quarterNeon,
   quarterRandom,
   safeInset,
   sampleLot,
@@ -24,23 +35,32 @@ import {
 } from './building.ts';
 
 /** Dark plaster colours of the old core, before stains. */
-const PLASTER = [0x4a3a28, 0x4a2e30, 0x26393b, 0x3c3a38, 0x4c463c, 0x3e2c24, 0x33303d];
+const PLASTER = [0x5a2a1e, 0x4e2a22, 0x63321f, 0x4a3a28, 0x5c4a2c, 0x3c3a38, 0x552820];
 /** A quarter's plasters: warm ochres and reds, cool greys and greens, or a mix. */
 const PLASTERS = [
-  [0x4a3a28, 0x4c463c, 0x3e2c24, 0x4a2e30],
-  [0x26393b, 0x3c3a38, 0x33303d, 0x2e3436],
-  [0x4a3a28, 0x26393b, 0x3c3a38, 0x4a2e30],
+  [0x5a2a1e, 0x63321f, 0x4e2a22, 0x5c4a2c],
+  [0x552820, 0x5a2a1e, 0x3c3a38, 0x4a3a28],
+  [0x63321f, 0x5c4a2c, 0x4e2a22, 0x2e3436],
 ] as const;
 /** Roof forms a quarter can share. */
-const ROOF_FORMS = ['mansard', 'mansard', 'pitched', 'flat'] as const;
-/** Roof coverings: slate, zinc and old copper, or tile. */
+const ROOF_FORMS = ['mansard', 'pitched', 'pitched', 'mansard'] as const;
+/** Roof coverings: slate and tile on the roof material, zinc and copper as metal. */
+interface Covering {
+  readonly color: number;
+  readonly metal: boolean;
+}
+const SLATE: Covering = { color: 0x2c3138, metal: false };
+const TILE: Covering = { color: 0x5a2618, metal: false };
+const ZINC: Covering = { color: 0x737c84, metal: true };
+const DARK_ZINC: Covering = { color: 0x3c434b, metal: true };
+const PATINA: Covering = { color: 0x3f7666, metal: true };
+const COPPER: Covering = { color: 0x7a4630, metal: true };
+/** A quarter's coverings. */
 const ROOF_COLORS = [
-  [0x1e2128, 0x1a1c22, 0x22252c],
-  [0x2a3034, 0x262b2f, 0x22332f],
-  [0x3a2219, 0x34201a, 0x2a1d18],
+  [SLATE, ZINC, PATINA, DARK_ZINC],
+  [TILE, DARK_ZINC, SLATE, TILE],
+  [ZINC, PATINA, COPPER, DARK_ZINC],
 ] as const;
-/** Neon for shop signs: retail magenta most of the time. */
-const SIGN = [0xff2bd6, 0xff2bd6, 0x24e1ff, 0xb4ff2b, 0xffa63d, 0xff4a1c];
 
 /**
  * An old-core tenement: narrow, 4 to 7 floors, shop or a lit door on the
@@ -61,6 +81,7 @@ export function tenement(input: BuildingInput): AssetBuild {
   const usualRoof = quarter.pick(ROOF_FORMS);
   const roofColors = quarter.pick(ROOF_COLORS);
   const plasters = quarter.pick(PLASTERS);
+  const neon = quarterNeon(input);
   const solarShare = quarter.pick([0, 0.1, 0.25]);
   const tall = quarter.int(-1, 1);
 
@@ -140,11 +161,19 @@ export function tenement(input: BuildingInput): AssetBuild {
     }
   }
 
+  // The street front in relief: recessed windows, sills, hoods, balconies.
+  const detail = new Random(input.seed * 13 + 5);
+  const style = rollFrontStyle(detail, ['lintel', 'cornice', 'pediment', 'cornice', 'none']);
+  streetFront(b, detail, lot, front, ground, wallTop, grid, plaster, style);
+
   if (input.retail) {
     const width = edgeLength(lot, front);
     const shopW = Math.max(2, width - random.range(1, 1.8));
-    const signColor = light(random.pick(SIGN), 1);
-    b.include(shopfront(random, shopW, ground - 0.25, signColor), edgeFrame(lot, front, 0.5, 0));
+    const signColor = light(random.pick(neon), 1);
+    b.include(
+      shopfront(random, shopW, ground - 0.25, signColor, detail),
+      edgeFrame(lot, front, 0.5, 0),
+    );
     // Piers either side of the shop and a back wall behind the glass.
     const pier = (width - shopW) / 2;
     if (recessed) {
@@ -172,20 +201,17 @@ export function tenement(input: BuildingInput): AssetBuild {
   // Without the cornice, the roof sits on the walls.
   const eaves = shows(0.3) ? wallTop + 0.4 : wallTop;
 
-  const slate: Paint = { color: scale(srgb(random.pick(roofColors)), random.range(0.8, 1.2)) };
+  const covering = random.pick(roofColors);
+  const slate: Paint = { color: scale(srgb(covering.color), random.range(0.8, 1.2)) };
+  const roofMat: MaterialName = covering.metal ? 'metal' : 'roof';
+  const seam: Paint = { color: scale(slate.color, 1.35) };
   const litShare = paint.windows?.[2] ?? 0.3;
   const solar = random.chance(solarShare);
   let flatTop: Polygon;
   let flatZ: number;
-  let dormerRun = 0;
-  let dormerRise = 0;
-  if (roofForm === 'flat') {
-    // A flat roof behind a parapet, with plant and, on some, panels.
-    const parapet = random.range(0.7, 1.1);
-    flatRoof(b, lot, eaves, blank(paint), roofTone(random, 2), parapet);
-    flatTop = inset(lot, 0.3);
-    flatZ = eaves;
-  } else if (roofForm === 'pitched') {
+  let dormerRun: number;
+  let dormerRise: number;
+  if (roofForm === 'pitched') {
     // A pitched roof, its ridge along the street, gable ends on the party walls.
     const pitch = random.range(0.55, 0.75);
     const shape = ccw(lot);
@@ -201,7 +227,7 @@ export function tenement(input: BuildingInput): AssetBuild {
     });
     const eavesRing = inset(lot, -0.2);
     b.add(
-      'roof',
+      roofMat,
       loft(
         [
           { polygon: eavesRing, z: eaves },
@@ -210,6 +236,7 @@ export function tenement(input: BuildingInput): AssetBuild {
         slate,
       ),
     );
+    roofSeams(b, lot, front, eaves, run + 0.2, rise, covering.metal, seam, true);
     if (solar) {
       // The slope that looks most south gets flush panels.
       for (let i = 0; i < eavesRing.length; i++) {
@@ -235,7 +262,7 @@ export function tenement(input: BuildingInput): AssetBuild {
     const rise = random.range(2.6, 3.4);
     const topRing = inset(lot, d);
     b.add(
-      'roof',
+      roofMat,
       loft(
         [
           { polygon: inset(lot, -0.2), z: eaves },
@@ -245,39 +272,68 @@ export function tenement(input: BuildingInput): AssetBuild {
       ),
     );
     b.add('roof', cap(topRing, eaves + rise, { color: scale(slate.color, 0.8) }));
+    roofSeams(b, lot, front, eaves, d + 0.2, rise, covering.metal, seam, false);
     flatTop = topRing;
     flatZ = eaves + rise;
     dormerRun = d;
     dormerRise = rise;
   }
 
-  // Dormers on the front slope, lit like the windows below.
+  // Dormers on the front slope over the window columns below, lit like
+  // them: gabled or flat-topped, on every bay or every other.
   const frontLength = edgeLength(lot, front);
-  const dormers = Math.max(1, Math.floor(frontLength / random.range(2.6, 3.4)));
-  for (let i = 0; i < (roofForm === 'flat' ? 0 : dormers); i++) {
-    const t = (i + 0.5) / dormers;
-    const frame = edgeFrame(lot, front, t, eaves + dormerRise * 0.25, -dormerRun * 0.45 - 0.2);
+  const bays = Math.max(1, Math.round(frontLength / grid.bay));
+  const every = bays >= 4 && random.chance(0.5) ? 2 : 1;
+  const gabled = random.chance(0.55);
+  const dormerW = Math.min(1.5, (frontLength / bays) * 0.7);
+  const dormerH = Math.min(1.7, dormerRise * 0.6);
+  const dormerFace: Paint = { color: scale(slate.color, 0.85) };
+  for (let i = every === 2 ? 1 : 0; i < bays; i += every) {
+    const t = (i + 0.5) / bays;
+    const frame = edgeFrame(lot, front, t, eaves + dormerRise * 0.2, -dormerRun * 0.3);
     const dormer = shows(1.2);
-    if (dormer) {
-      b.add(
-        'stone',
-        box(1.2, 1.3, 1.5, { color: cornice }),
-        frame.clone().multiply(place(0, -0.65, 0)),
-      );
-    }
-    // The roof overhangs the dormer by 10 cm.
-    if (dormer && shows(0.1)) {
-      b.add('roof', box(1.4, 1.5, 0.15, slate), frame.clone().multiply(place(0, -0.65, 1.5)));
-    }
     const glass: Paint = random.chance(litShare)
       ? { color: light(0xffa63d, random.range(1.5, 2.6)) }
       : { color: srgb(HEX.glass) };
+    if (dormer) {
+      b.add(
+        roofMat,
+        box(dormerW, 1.4, dormerH, dormerFace),
+        frame.clone().multiply(place(0, -0.7, 0)),
+      );
+      // A pale frame round the window.
+      b.add(
+        'stone',
+        box(dormerW * 0.72, 0.06, dormerH * 0.72, { color: cornice }),
+        frame.clone().multiply(place(0, 0.02, dormerH * 0.12)),
+      );
+    }
+    if (dormer && shows(0.1)) {
+      if (gabled) {
+        for (const side of [-1, 1]) {
+          b.add(
+            roofMat,
+            box(dormerW * 0.62, 1.6, 0.1, slate),
+            frame
+              .clone()
+              .multiply(place(side * dormerW * 0.25, -0.72, dormerH + 0.12))
+              .multiply(rotY(side * -0.6)),
+          );
+        }
+      } else {
+        b.add(
+          roofMat,
+          box(dormerW + 0.2, 1.6, 0.12, slate),
+          frame.clone().multiply(place(0, -0.7, dormerH)),
+        );
+      }
+    }
     const lit = glass.color[0] > 0.5;
-    if (lit ? showsGlow(0.7, 0.9) : dormer) {
+    if (lit ? showsGlow(dormerW * 0.55, dormerH * 0.55) : dormer) {
       b.add(
         lit ? 'glow' : 'glass',
-        box(0.7, 0.04, 0.9, glass),
-        frame.clone().multiply(place(0, 0.01, 0.3)),
+        box(dormerW * 0.55, 0.04, dormerH * 0.55, glass),
+        frame.clone().multiply(place(0, 0.05, dormerH * 0.2)),
       );
     }
   }
@@ -317,17 +373,14 @@ export function tenement(input: BuildingInput): AssetBuild {
         b.include(antenna(random, random.range(2, 4), false), at);
       }
     }
-    if (roofForm === 'flat' && solar) {
-      solarArray(b, random, lot, flatZ, spots, { clearance: 1.1, margin: 0.6 });
-    }
   }
 
   // A blade sign on the street side, high up, on about half of them.
-  if (random.chance(input.retail ? 0.55 : 0.2)) {
+  if (random.chance(input.retail ? 0.95 : 0.45)) {
     const t = random.pick([0.12, 0.88]);
-    const height = Math.min(wallTop - ground - 1, random.range(3, 6));
+    const height = Math.min(wallTop - ground - 1, random.range(6, 10));
     b.include(
-      bladeSign(random, height, light(random.pick(SIGN), 1)),
+      bladeSign(random, height, light(random.pick(neon), 1)),
       edgeFrame(lot, front, t, ground + 0.8),
     );
   }
@@ -358,7 +411,7 @@ export function tenement(input: BuildingInput): AssetBuild {
   if (
     sides.length > 0 &&
     wallTop - ground > 6 &&
-    accents.chance(openWalls.length > 0 ? 0.8 : 0.35)
+    accents.chance(openWalls.length > 0 ? 0.3 : 0.08)
   ) {
     const side = accents.pick(sides);
     const width = Math.min(edgeLength(lot, side) * 0.65, accents.range(5, 8));
@@ -369,6 +422,51 @@ export function tenement(input: BuildingInput): AssetBuild {
     );
   }
   return b.build();
+}
+
+/**
+ * Standing seams up the street slope of a metal roof, 1.4 m apart, and a
+ * ridge cap: they catch the light where a plain slope would be one flat
+ * shade. `run` is how far in the slope goes, `rise` how far up.
+ */
+function roofSeams(
+  b: AssetBuilder,
+  lot: Polygon,
+  front: number,
+  eaves: number,
+  run: number,
+  rise: number,
+  metal: boolean,
+  paint: Paint,
+  ridge: boolean,
+): void {
+  if (!metal) {
+    return;
+  }
+  const length = edgeLength(lot, front);
+  const slope = Math.hypot(run, rise);
+  const angle = Math.atan2(rise, run);
+  const tilt = (x: number): ReturnType<typeof place> =>
+    edgeFrame(lot, front, x / length, eaves + rise / 2, 0.2 - run / 2).multiply(rotateX(-angle));
+  if (showsLine(0.06)) {
+    const count = Math.floor(length / 1.4);
+    for (let i = 1; i < count; i++) {
+      b.add('metal', box(0.06, slope, 0.06, paint), tilt((i * length) / count));
+    }
+  }
+  if (ridge && showsLine(0.2)) {
+    b.add(
+      'metal',
+      box(length + 0.4, 0.3, 0.12, paint),
+      edgeFrame(lot, front, 0.5, eaves + rise - 0.04, 0.2 - run),
+    );
+  }
+}
+
+function rotY(angle: number): ReturnType<typeof place> {
+  const m = place(0, 0, 0);
+  m.makeRotationY(angle);
+  return m;
 }
 
 function allBut(n: number, skip: number): number[] {

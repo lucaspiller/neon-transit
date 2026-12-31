@@ -75,6 +75,20 @@ Surfaces are mostly dark and a bit rough. Wetness lowers roughness on horizontal
 - **Metal** (fittings, vehicles, poles): dark, mid roughness, worn brighter on edges.
 - **Painted** (vehicles and signs): muted, readable colour with lighter safety markings where needed. Use wear sparingly at exposed edges and working parts.
 
+## The night street
+
+How the game now looks at street level and from just above it, after the port of the Baltic night study. Values are the ones in the code, so change them there first.
+
+- **Ground and pavement.** Roads stay near black and wet (asphalt `#0a0b0e`), with pavement and kerbs paler (`#4c4a47`, `#5e5c58`) so the road reads as a dark band between them from above. Bare earth is a dark damp `#141318` to `#161a14`. Lamp pools sit on top as warm patches. The pavement is the one place the "close to black" rule bends, on purpose.
+- **Warm windows.** Lit homes are mostly `#ffb45a`, with `#ffbc6e` for the paler ones (about 55 to 45), always at the two intensity levels above. The odd accent window takes the district's colour.
+- **Neon by quarter.** Every quarter picks one of five sets of three sign colours (`quarterNeon`), shared by all its shopfronts and blade signs, so a street keeps one look and a different street gets another. No fourth colour on a building.
+- **Shopfronts have moods.** Most are an amber room, some a dim orange bar, and goods shops are sometimes a cool white pharmacy. Cafés carry a back-lit menu board of short lines with prices. Interiors stay dim (the emissive budget), with stock on lit back shelves.
+- **Blade signs** are columns of neon tube letters in a frame, often with a bent-tube pictogram (a cup, a bed, a cross). Past the distance where a letter is a pixel, they fall back to an even glow.
+- **Winter trees.** Streets and squares are mostly linden and maple, parks add oak, birch, rowan and a few conifers, wild ground and slopes are pine and spruce. About 8% of broadleaves stand bare and 18% thin, picked by each tree's own seed; conifers keep their needles.
+- **People.** Nine types (commuter, parka, umbrella, elder, kid, bag, pram, dog, sitter) in muted winter coats, with now and then a yellow, red or orange one. They are die-cast figures with three levels of detail, changing at 70 m and 240 m from the camera, one draw per type and level. Sitters take café chairs and benches.
+- **Skyline.** A faint ring of made-up rooftops, spires and chimneys 1.7 km or more out, in one flat colour just under the horizon glow and dissolving into the ground haze. It is an outline for depth, never detail, and it fades out from the air.
+- **Wet streaks.** Wet roads reflect lamps, signs and car lights as broken streaks that point at the light and slide as the camera moves. Close to the road they are long and thin; from high up they stop being drawn at all.
+
 ## Vehicles
 
 Vehicles should look like European road vehicles adapted over time, not generic sci-fi boxes. Start with a recognisable cab, wheels and working body. Add technology as a distinct fitted part, such as a sensor housing, charging equipment or a replacement light bar. A few old and new designs should sit comfortably in the same fleet.

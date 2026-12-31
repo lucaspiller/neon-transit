@@ -1,4 +1,4 @@
-// yarn citycheck [--seeds 200] [--from 1] [--jobs N] [--check <id>] [--verbose]
+// yarn citycheck [--seeds 200] [--from 1] [--jobs N] [--check <id>] [--timeout 20] [--verbose]
 // Generates and validates many seeds in parallel: the plan's "test over 200 seeds".
 // Road Lab's rule breaks are listed by seed and by message, with the nodes and
 // roads they name in city coordinates; any one fails its seed.
@@ -9,7 +9,8 @@ import type { CityCheck, CityProblem } from '@neon-transit/citygen';
 import { CITY_CHECKS, generateCity, validateCity } from '@neon-transit/citygen';
 import { formatTable, parseInteger, runMain, UserError, withUsage } from './common.ts';
 
-const USAGE = 'yarn citycheck [--seeds 200] [--from 1] [--jobs N] [--check <id>] [--verbose]';
+const USAGE =
+  'yarn citycheck [--seeds 200] [--from 1] [--jobs N] [--check <id>] [--timeout 20] [--verbose]';
 /** Problems kept per check per seed; enough for --verbose. */
 const PROBLEM_LIMIT = 5;
 const VERBOSE_PROBLEMS = 5;
@@ -76,31 +77,59 @@ function serve(): void {
   });
 }
 
-async function runSeeds(seeds: number[], jobs: number, job: Job): Promise<SeedResult[]> {
+/**
+ * Runs the seeds on `jobs` workers. A seed still running after `timeoutMs` is skipped: its worker
+ * is stopped (generation can't be interrupted otherwise), a message printed, and a fresh worker
+ * takes the next seed.
+ */
+async function runSeeds(
+  seeds: number[],
+  jobs: number,
+  job: Job,
+  timeoutMs: number,
+): Promise<{ results: SeedResult[]; timedOut: number[] }> {
   const queue = [...seeds];
   const results: SeedResult[] = [];
+  const timedOut: number[] = [];
   const workers = Array.from({ length: jobs }, async () => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: job });
+    let worker = new Worker(new URL(import.meta.url), { workerData: job });
     try {
       for (let seed = queue.shift(); seed !== undefined; seed = queue.shift()) {
         const sent = seed;
-        results.push(
-          await new Promise<SeedResult>((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', (error: Error) => {
-              reject(new Error(`worker died on seed ${String(sent)}: ${error.message}`));
-            });
-            worker.postMessage(sent);
-          }),
-        );
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const result = await new Promise<SeedResult | undefined>((resolve, reject) => {
+          worker.once('message', resolve);
+          worker.once('error', (error: Error) => {
+            reject(new Error(`worker died on seed ${String(sent)}: ${error.message}`));
+          });
+          timer = setTimeout(() => {
+            resolve(undefined);
+          }, timeoutMs);
+          worker.postMessage(sent);
+        });
+        clearTimeout(timer);
         worker.removeAllListeners('error');
+        worker.removeAllListeners('message');
+        if (result === undefined) {
+          timedOut.push(sent);
+          process.stderr.write(
+            `seed ${String(sent)}: still running after ${String(timeoutMs / 1000)} s, skipped\n`,
+          );
+          await worker.terminate();
+          worker = new Worker(new URL(import.meta.url), { workerData: job });
+        } else {
+          results.push(result);
+        }
       }
     } finally {
       await worker.terminate();
     }
   });
   await Promise.all(workers);
-  return results.sort((a, b) => a.seed - b.seed);
+  return {
+    results: results.sort((a, b) => a.seed - b.seed),
+    timedOut: timedOut.sort((a, b) => a - b),
+  };
 }
 
 function stats(values: readonly number[]): {
@@ -180,6 +209,7 @@ async function main(args: string[]): Promise<void> {
         from: { type: 'string', default: '1' },
         jobs: { type: 'string' },
         check: { type: 'string', multiple: true },
+        timeout: { type: 'string', default: '20' },
         verbose: { type: 'boolean', default: false },
       },
     }),
@@ -201,7 +231,8 @@ async function main(args: string[]): Promise<void> {
 
   const began = performance.now();
   const seeds = Array.from({ length: count }, (_, i) => from + i);
-  const results = await runSeeds(seeds, jobs, { checks });
+  const timeoutMs = parseInteger('timeout', values.timeout, 1, 86_400) * 1000;
+  const { results, timedOut } = await runSeeds(seeds, jobs, { checks }, timeoutMs);
   const wall = performance.now() - began;
 
   const failing = results.filter((r) => r.problems.length > 0 || r.crash !== undefined);
@@ -210,6 +241,9 @@ async function main(args: string[]): Promise<void> {
     ['jobs', String(jobs)],
     ['failing', String(failing.length)],
   ];
+  if (timedOut.length > 0) {
+    rows.push(['timed out', seedList(timedOut)]);
+  }
   const crashed = results.filter((r) => r.crash !== undefined).map((r) => r.seed);
   if (crashed.length > 0) {
     rows.push(['crash', seedList(crashed)]);

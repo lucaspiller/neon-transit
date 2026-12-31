@@ -1,6 +1,6 @@
 import type { AssetBuild, BuildingInput, Detail, Polygon, Vec2 } from '@neon-transit/assets';
 import { atDetail } from '@neon-transit/assets';
-import { house, midrise, polygon, shed, tenement, tower } from '@neon-transit/assets';
+import { house, midrise, polygon, shed, tenement, terminal, tower } from '@neon-transit/assets';
 import type { City, LandUse } from '@neon-transit/core';
 import {
   BlockKind,
@@ -18,7 +18,7 @@ import {
  * to its centroid and placed back afterwards.
  */
 
-export const ARCHETYPES = ['house', 'tenement', 'midrise', 'tower', 'shed'] as const;
+export const ARCHETYPES = ['house', 'tenement', 'midrise', 'tower', 'shed', 'terminal'] as const;
 export type Archetype = (typeof ARCHETYPES)[number];
 
 const GENERATE: Readonly<Record<Archetype, (input: BuildingInput) => AssetBuild>> = {
@@ -27,6 +27,7 @@ const GENERATE: Readonly<Record<Archetype, (input: BuildingInput) => AssetBuild>
   midrise,
   tower,
   shed,
+  terminal,
 };
 
 /**
@@ -39,6 +40,8 @@ const MAX_AREA: Readonly<Record<Archetype, number>> = {
   midrise: 900,
   tower: 1100,
   shed: 4000,
+  // The whole lot: the generator sets the hall on the airside edge and fills the front with forecourt.
+  terminal: Infinity,
 };
 
 /** A lot ready for a generator. */
@@ -182,7 +185,12 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
   let front = frontEdge(city, ring, lot);
   const area = polygon.signedArea(ring);
   const density = city.lots.density[lot] ?? 0;
-  const archetype = chooseArchetype(use, density, area, polygon.edgeLength(ring, front));
+  // The airport's terminal: the one airport lot with shops.
+  const airport = city.blocks.kind[city.lots.block[lot] ?? -1] === BlockKind.airport;
+  const archetype =
+    airport && (city.lots.uses.retail[lot] ?? 0) > 0
+      ? 'terminal'
+      : chooseArchetype(use, density, area, polygon.edgeLength(ring, front));
 
   // Back from the street where the lot's kind of building stands back.
   const [ax, ay] = ring[front] ?? [0, 0];

@@ -1,5 +1,7 @@
 import type { StreetLanes } from './lanes.ts';
 import { ZEBRA_STOP_GAP } from './lanes.ts';
+import type { Signals } from './signals.ts';
+import { Light } from './signals.ts';
 
 /**
  * Who has the pedestrian crossings. Every place walkers cross a street at a
@@ -27,6 +29,10 @@ import { ZEBRA_STOP_GAP } from './lanes.ts';
  * of Half (never 0, so 0 is none): both from the kerb to the middle, then
  * just the half still ahead of them.
  *
+ * At traffic lights walkers have their own: they cross the arm while its
+ * traffic has red, and stay at the kerb otherwise. Drivers with green go
+ * on past those waiting there, but still give way to anyone on the road.
+ *
  * Counts only: rebuilt from citizens and buses each tick, and kept up as
  * they move within it, so nothing here goes into a snapshot.
  */
@@ -47,6 +53,8 @@ export class Crossings {
   private readonly driving: Int32Array;
   /** Per arm: claimed by a driver who has waited its turn (claim), carried into the next tick. */
   readonly claims: Uint8Array;
+  /** Per arm: 1 while its walkers' light is red (see setLights). */
+  private readonly dontWalk: Uint8Array;
 
   constructor(lanes: StreetLanes) {
     this.lanes = lanes;
@@ -54,6 +62,18 @@ export class Crossings {
     this.kerb = new Int32Array(4 * lanes.edgeCount);
     this.driving = new Int32Array(2 * lanes.edgeCount);
     this.claims = new Uint8Array(2 * lanes.edgeCount);
+    this.dontWalk = new Uint8Array(2 * lanes.edgeCount);
+  }
+
+  /**
+   * The walkers' lights `seconds` into the simulation (Signals.walk): green over an arm while
+   * the traffic coming in along it (arm ^ 1) has red, till its clearance before that red ends.
+   */
+  setLights(signals: Signals, seconds: number): void {
+    for (let arm = 0; arm < this.dontWalk.length; arm++) {
+      const shown = signals.walk(arm, seconds);
+      this.dontWalk[arm] = shown === Light.none || shown === Light.green ? 0 : 1;
+    }
   }
 
   clear(): void {
@@ -139,13 +159,15 @@ export class Crossings {
       return false;
     }
     const at = 2 * (d ^ 1);
-    return (this.walkers[at] ?? 0) - (firm ? (this.kerb[at] ?? 0) : 0) > 0;
+    const kerb = firm || this.dontWalk[d ^ 1] === 1 ? (this.kerb[at] ?? 0) : 0;
+    return (this.walkers[at] ?? 0) - kerb > 0;
   }
 
   /** Whether walkers hold the half of arm n a vehicle going onto n crosses (`firm` as blockedIn). */
   blockedOut(n: number, firm = false): boolean {
     const at = 2 * n + 1;
-    return (this.walkers[at] ?? 0) - (firm ? (this.kerb[at] ?? 0) : 0) > 0;
+    const kerb = firm || this.dontWalk[n] === 1 ? (this.kerb[at] ?? 0) : 0;
+    return (this.walkers[at] ?? 0) - kerb > 0;
   }
 
   /** A vehicle is on or committed to arm `arm` from now. */
@@ -236,8 +258,8 @@ export class Crossings {
     return (this.driving[arm] ?? 0) > 0;
   }
 
-  /** Whether a walker at arm's kerb may step out: no vehicle is on it or committed to it. */
+  /** Whether a walker at arm's kerb may step out: no red man, and no vehicle on it or committed to it. */
   free(arm: number): boolean {
-    return (this.driving[arm] ?? 0) === 0;
+    return this.dontWalk[arm] !== 1 && (this.driving[arm] ?? 0) === 0;
   }
 }

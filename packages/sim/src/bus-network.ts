@@ -22,8 +22,9 @@ import type { Crossings } from './crossings.ts';
 import { Phase } from './citizens.ts';
 import type { Command } from './commands.ts';
 import type { DepotJunction } from './depot-junction.ts';
+import type { Signals } from './signals.ts';
 import type { TrackState } from './tram-track.ts';
-import { NO_TRACK, TramTrack, railPaths, trackOffsets } from './tram-track.ts';
+import { NO_TRACK, TramTrack, railPaths, trackOffsets, trackSignals } from './tram-track.ts';
 import type { RoadNetwork } from './network.ts';
 import type { RouteTable } from './router.ts';
 import type {
@@ -142,6 +143,8 @@ export class BusNetwork {
   tram: TramTrack;
   /** Paths through junctions along the rails (see railPaths). */
   rails: Map<string, Connector>;
+  /** The traffic lights with this track (see trackSignals); traffic takes them each tick. */
+  signals: Signals;
   /** Trips of buses driving out or back, by bus id. */
   readonly trips = new Map<number, BusTrip>();
   profile: [number, number, number, number];
@@ -194,6 +197,7 @@ export class BusNetwork {
     this.track = snapshot.track ?? NO_TRACK;
     this.tram = new TramTrack(host.network, this.track);
     this.rails = railPaths(this.host.city, this.track);
+    this.signals = trackSignals(this.host.city, this.track);
     for (const trip of snapshot.trips) {
       this.trips.set(trip.bus, { ...trip, edges: Int32Array.from(trip.edges) });
     }
@@ -493,6 +497,7 @@ export class BusNetwork {
   }
 
   addTraffic(traffic: Traffic): void {
+    traffic.signals = this.signals;
     this.running.addTraffic(traffic);
   }
 

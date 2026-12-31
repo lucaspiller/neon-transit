@@ -17,7 +17,7 @@ import { CitizenFlag, Phase } from './citizens.ts';
 import { MinHeap } from './heap.ts';
 import { Space } from './parking.ts';
 import type { Connector } from './lanes.ts';
-import { MAX_AHEAD, PICK_LANE, SHORT_STREET, VehicleKind } from './traffic.ts';
+import { Held, MAX_AHEAD, PICK_LANE, SHORT_STREET, VehicleKind } from './traffic.ts';
 import {
   CAR_BODY,
   CAR_WALK,
@@ -35,6 +35,7 @@ import {
   SIT_SECONDS,
   STOPPED_SPEED,
 } from './tuning.ts';
+import { firstDrive } from './router.ts';
 import { walkState } from './walk-routes.ts';
 import { DRIVEWAY_TURN, clampLane, smooth } from './sim-output.ts';
 import type { Simulation } from './simulation.ts';
@@ -143,9 +144,10 @@ export class Driving {
   }
 
   /**
-   * The directed edge citizen c drives on after e. Routes are kept per
-   * node, so they can say to go back the way the car came (after a detour,
-   * or when routes are rebuilt): then the best other way on, unless there's none.
+   * The directed edge citizen c drives on after e. Routes go by the turns
+   * cars can make, so they say to go back the way the car came only at a dead
+   * end; aiming at a street in its zone (see routeOn) they can, and then it's
+   * the best other way on, unless there's none.
    */
   wayOn(c: number, e: number): number {
     const net = this.w.network;
@@ -158,14 +160,14 @@ export class Driving {
         return best;
       }
     }
-    const way = this.routeOn(c, node);
+    const way = this.routeOn(c, node, e);
     if (way !== (e ^ 1)) {
       return way;
     }
     const dz = this.driveZone(c);
     const driveTime = this.w.routeInputs.driveTime;
-    const driveFrom = this.w.routes.driveFrom;
-    const nodes = net.nodeCount;
+    const after = this.w.routes.driveAfter;
+    const D = 2 * net.edgeCount;
     let best = way;
     let bestCost = Infinity;
     for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
@@ -176,7 +178,7 @@ export class Driving {
       const head = net.head[n] ?? 0;
       const cost =
         (driveTime[n] ?? Infinity) +
-        (this.w.zones.nodeZone[head] === dz ? 0 : (driveFrom[dz * nodes + head] ?? Infinity));
+        (this.w.zones.nodeZone[head] === dz ? 0 : (after[dz * D + n] ?? Infinity));
       if (cost < bestCost) {
         bestCost = cost;
         best = n;
@@ -284,11 +286,12 @@ export class Driving {
   }
 
   /**
-   * The directed edge citizen c drives on from node `at`, or -1 there (their
-   * destination's zone) or with no way on. Aiming for a street to park on
-   * (`aim`): onto it from its tail; in its zone, the way on nearest its tail.
+   * The directed edge citizen c drives on from node `at`, having come along
+   * directed edge `via` (-1: starting there, so any way out), or -1 there
+   * (their destination's zone) or with no way on. Aiming for a street to park
+   * on (`aim`): onto it from its tail; in its zone, the way on nearest its tail.
    */
-  routeOn(c: number, at: number): number {
+  routeOn(c: number, at: number, via = -1): number {
     const net = this.w.network;
     const aim = (this.w.citizens.aim[c] ?? 0) - 1;
     const dz = this.driveZone(c);
@@ -314,7 +317,10 @@ export class Driving {
     } else if (this.w.zones.nodeZone[at] === dz) {
       return -1;
     }
-    return this.w.routes.nextDrive[dz * net.nodeCount + at] ?? -1;
+    if (via >= 0) {
+      return this.w.routes.nextAfter[dz * 2 * net.edgeCount + via] ?? -1;
+    }
+    return firstDrive(this.w.routes, net, dz, at);
   }
 
   driveStep(c: number): void {
@@ -346,7 +352,9 @@ export class Driving {
     ctz.lane[c] = t.outLane[slot] ?? -1;
     ctz.laneTo[c] = t.outLaneTo[slot] ?? -1;
     ctz.laneShift[c] = t.outShift[slot] ?? 0;
-    const waited = speed < CREEP_SPEED ? (ctz.wait[c] ?? 0) + 1 : 0;
+    // Waiting at a red light isn't being stuck: it neither pushes in nor gives up for it.
+    const waited =
+      speed < CREEP_SPEED && t.outHeld[slot] !== Held.signal ? (ctz.wait[c] ?? 0) + 1 : 0;
     ctz.wait[c] = waited;
     const goal = ctz.goal[c] ?? 0;
     const park = ctz.park[c] ?? 0;
@@ -418,7 +426,7 @@ export class Driving {
     if ((ctz.along[c] ?? 0) >= this.w.crossings.gate(e, CAR_BODY)) {
       // The end of the street with nowhere on: there, or no way on from here.
       const at = net.head[e] ?? 0;
-      if (this.routeOn(c, at) < 0) {
+      if (this.routeOn(c, at, e) < 0) {
         const dz = this.w.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
         if (this.w.zones.nodeZone[at] === dz) {
           // By the destination with nowhere to park yet: on to the nearest free space.

@@ -1,8 +1,10 @@
 import type { MeshData } from '@neon-transit/assets';
 import {
+  bus,
   busHazards,
   busModel,
   toGeometry,
+  tramCar,
   tramCarModel,
   tramHazards,
   tramJoint,
@@ -15,6 +17,9 @@ import { DoorSet } from './vehicle-doors.ts';
 import type { Fleet } from './transit-parts.ts';
 import {
   BUS_LENGTH,
+  lineOfKey,
+  LEVEL_KEY,
+  TRANSIT_DETAILS,
   NO_LINE,
   SNAP_DISTANCE,
   TRAM_CARS,
@@ -26,6 +31,14 @@ import {
 } from './transit-parts.ts';
 import { angleTo, dropFleet, lerp } from './transit-draw.ts';
 import type { TransitFrame, TransitLayer } from './transit.ts';
+
+/** Low and lowest: plain builds with no doors that open. */
+type FarDetail = 'low' | 'lowest';
+
+function farDetail(level: number): FarDetail | undefined {
+  const detail = TRANSIT_DETAILS[level];
+  return detail === 'low' || detail === 'lowest' ? detail : undefined;
+}
 
 /** The buses and tram cars: their meshes, hazards and where each one is this frame. */
 export class Fleets {
@@ -42,8 +55,12 @@ export class Fleets {
     this.w.fleets.clear();
   }
 
-  /** The bus model in each line's livery, with room for its buses. */
-  fleetFor(line: number, colour: number, needed: number): Fleet | undefined {
+  /**
+   * The bus model in each line's livery at one detail level (an index into
+   * TRANSIT_DETAILS), with room for its buses. `key` is the line's plus the level's LEVEL_KEY.
+   */
+  fleetFor(key: number, colour: number, needed: number, level: number): Fleet | undefined {
+    const line = key;
     const existing = this.w.fleets.get(line);
     if (existing !== undefined && existing.capacity >= needed) {
       return existing;
@@ -52,8 +69,15 @@ export class Fleets {
       dropFleet(existing);
     }
     const capacity = Math.max(8, Math.ceil(needed * 1.5));
-    const model = busModel({ seed: 11, lineColor: colour, length: BUS_LENGTH, doors: 2 });
-    const build = model.body;
+    const detail = TRANSIT_DETAILS[level] ?? 'standard';
+    const far = farDetail(level);
+    const options = { seed: 11, lineColor: colour, length: BUS_LENGTH, doors: 2 as const };
+    const model =
+      far === undefined
+        ? busModel({ ...options, ultra: detail === 'ultra', high: detail === 'high' })
+        : undefined;
+    const build = model?.body ?? bus({ ...options, detail: far ?? 'low' });
+    const tag = `bus-${detail}-${String(lineOfKey(line))}`;
     const meshes: InstancedMesh[] = [];
     for (const [name, mesh] of build.parts) {
       if (mesh.vertexCount === 0) {
@@ -73,7 +97,7 @@ export class Fleets {
       }
       instanced.count = 0;
       instanced.frustumCulled = false;
-      instanced.name = `bus-${String(line)}-${name}`;
+      instanced.name = `${tag}-${name}`;
       meshes.push(instanced);
       this.w.root.add(instanced);
     }
@@ -83,7 +107,7 @@ export class Fleets {
     if (first !== undefined) {
       meshes.push(this.w.shadowFor(build, first.instanceMatrix, capacity));
       const lamps = this.hazardsFor(busHazards(BUS_LENGTH), first, capacity);
-      lamps.name = `bus-${String(line)}-hazard`;
+      lamps.name = `${tag}-hazard`;
       meshes.push(lamps);
       hazards.push(lamps.geometry.getAttribute('hazard') as InstancedBufferAttribute);
     }
@@ -97,27 +121,35 @@ export class Fleets {
       splats.instanceMatrix = first.instanceMatrix;
       splats.count = 0;
       splats.frustumCulled = false;
-      splats.name = `bus-${String(line)}-light`;
+      splats.name = `${tag}-light`;
       meshes.push(splats);
       this.w.lights.add(splats);
     }
-    const doors = new DoorSet(
-      model,
-      capacity,
-      this.w.materials,
-      this.w.root,
-      `bus-${String(line)}`,
-      this.w.carLights,
-      this.w.lights,
-    );
-    const fleet = { meshes, capacity, hazards, doors: [doors], bodies };
+    const doors =
+      model === undefined
+        ? []
+        : [
+            new DoorSet(
+              model,
+              capacity,
+              this.w.materials,
+              this.w.root,
+              tag,
+              this.w.carLights,
+              this.w.lights,
+            ),
+          ];
+    const fleet = { meshes, capacity, hazards, doors, bodies };
     this.w.fleets.set(line, fleet);
     return fleet;
   }
 
-  /** The tram cars in a line's livery, a set of meshes per kind of car, with room for `needed` trams. */
-  tramFleetFor(line: number, colour: number, needed: number): Fleet | undefined {
-    const key = TRAM_KEY + line;
+  /** The tram cars in a line's livery at one detail level, a set of meshes per kind of car, with room for `needed` trams. */
+  tramFleetFor(line: number, colour: number, needed: number, level: number): Fleet | undefined {
+    const key = level * LEVEL_KEY + TRAM_KEY + line;
+    const detail = TRANSIT_DETAILS[level] ?? 'standard';
+    const far = farDetail(level);
+    const ultra = detail === 'ultra';
     const existing = this.w.fleets.get(key);
     if (existing !== undefined && existing.capacity >= needed) {
       return existing;
@@ -131,11 +163,13 @@ export class Fleets {
     const bodies: BufferGeometry[][] = [];
     const cars = TRAM_KINDS.map((end, kind) => {
       const count = capacity * (TRAM_PER_KIND[kind] ?? 1);
+      const options = { seed: 7, lineColor: colour, length: TRAM_CAR_LENGTH };
       const model =
+        end === 'joint' || far !== undefined ? undefined : tramCarModel({ ...options, end, ultra });
+      const build =
         end === 'joint'
-          ? undefined
-          : tramCarModel({ seed: 7, lineColor: colour, end, length: TRAM_CAR_LENGTH });
-      const build = model?.body ?? tramJoint({ length: TRAM_JOINT_LENGTH });
+          ? tramJoint({ length: TRAM_JOINT_LENGTH, ultra, ...(far === undefined ? {} : { far }) })
+          : (model?.body ?? tramCar({ ...options, end, detail: far ?? 'low' }));
       if (model !== undefined) {
         doors.push(
           new DoorSet(
@@ -143,7 +177,7 @@ export class Fleets {
             count,
             this.w.materials,
             this.w.root,
-            `tram-${String(line)}-${end}`,
+            `tram-${detail}-${String(line)}-${end}`,
             this.w.carLights,
             this.w.lights,
           ),
@@ -168,7 +202,7 @@ export class Fleets {
         }
         instanced.count = 0;
         instanced.frustumCulled = false;
-        instanced.name = `tram-${String(line)}-${end}-${name}`;
+        instanced.name = `tram-${detail}-${String(line)}-${end}-${name}`;
         meshes.push(instanced);
         this.w.root.add(instanced);
       }
@@ -178,7 +212,7 @@ export class Fleets {
       }
       if (first !== undefined && (end === 'front' || end === 'rear')) {
         const lamps = this.hazardsFor(tramHazards(TRAM_CAR_LENGTH, end), first, count);
-        lamps.name = `tram-${String(line)}-${end}-hazard`;
+        lamps.name = `tram-${detail}-${String(line)}-${end}-hazard`;
         meshes.push(lamps);
         hazards.push(lamps.geometry.getAttribute('hazard') as InstancedBufferAttribute);
       }
@@ -195,7 +229,7 @@ export class Fleets {
         splats.instanceMatrix = first.instanceMatrix;
         splats.count = 0;
         splats.frustumCulled = false;
-        splats.name = `tram-${String(line)}-${end}-light`;
+        splats.name = `tram-${detail}-${String(line)}-${end}-light`;
         meshes.push(splats);
         this.w.lights.add(splats);
       }
@@ -238,15 +272,23 @@ export class Fleets {
     const colours = new Map(frame.transit.lines.map((l) => [l.id, l.colour]));
     colours.set(-1, NO_LINE);
     for (const [key, count] of perLine) {
-      if (key >= TRAM_KEY - 1) {
-        const line = key - TRAM_KEY;
-        this.tramFleetFor(line, colours.get(line) ?? 0xffffff, count);
-      } else {
-        this.fleetFor(key, colours.get(key) ?? 0xffffff, count);
+      // Any of them may be at any distance from the camera.
+      for (let level = 0; level < TRANSIT_DETAILS.length; level++) {
+        if (key >= TRAM_KEY - 1) {
+          const line = key - TRAM_KEY;
+          this.tramFleetFor(line, colours.get(line) ?? 0xffffff, count, level);
+        } else {
+          this.fleetFor(level * LEVEL_KEY + key, colours.get(key) ?? 0xffffff, count, level);
+        }
+      }
+    }
+    for (const [key, count] of [...perLine]) {
+      for (let level = 1; level < TRANSIT_DETAILS.length; level++) {
+        perLine.set(level * LEVEL_KEY + key, count);
       }
     }
     for (const line of [...this.w.fleets.keys()]) {
-      const own = line >= TRAM_KEY - 1 ? line - TRAM_KEY : line;
+      const own = lineOfKey(line);
       if (!perLine.has(line) || !colours.has(own)) {
         const fleet = this.w.fleets.get(line);
         if (fleet !== undefined) {

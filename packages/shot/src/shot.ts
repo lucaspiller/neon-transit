@@ -1,5 +1,6 @@
 // yarn shot map <save> | --seed N [--overlay O] [--view x,y,span] [--time HH:MM] [--tick N] [--out <png>] [--size WxH]
 // yarn shot city <save> | --seed N [--view overview] [--frames 120]
+// yarn shot city <save> | --seed N | --map NAME --poses poses.json [--compare <worktree>]
 // yarn shot play <save> <script> [--size WxH] [--out <dir>]
 // yarn shot sheet [--seeds 1-20] [--tile 600] [--cols 5] [--overlay landuse] [--out <png>]
 import { mkdir, readFile } from 'node:fs/promises';
@@ -29,7 +30,9 @@ const USAGE = [
   '                     [--time HH:MM] [--tick N] [--out <png>] [--size WxH]',
   '       yarn shot sheet [--seeds 1-20] [--tile 600] [--cols 5] [--overlay landuse] [--out <png>]',
   '       yarn shot asset <name> [--seed N] [--sheet N | --seeds 1-20 | --turntable N | --views] [--view beauty]',
+  '       yarn shot asset <name> --review [--details ultra,high] [--yaws 0,-35,35] [--headlight 0.3] [--out <dir>]',
   '       yarn shot city <save> | --seed N [--view overview|district|street|river|all] [--frames 120]',
+  '       yarn shot city <save> | --seed N | --map NAME --poses poses.json [--compare <other worktree>] [--out <dir>]',
   '       yarn shot play <save> <script> [--size WxH] [--out <dir>]',
 ].join('\n');
 

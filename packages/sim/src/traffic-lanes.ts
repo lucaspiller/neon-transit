@@ -16,6 +16,15 @@ import type { Traffic } from './traffic.ts';
 export class LaneBooks {
   private readonly w: Traffic;
 
+  /** index's scratch: each vehicle's lane entries before they're sorted into lanes. */
+  private stageKey = new Int32Array(0);
+  private stageSlot = new Int32Array(0);
+  private stagePos = new Float64Array(0);
+  private stageGhost = new Uint8Array(0);
+
+  /** Per lane key, the tick (plus one) something was last kept in it (keepAt): most lanes have nothing, and skip the lookup. */
+  private keptTick = new Int32Array(0);
+
   constructor(w: Traffic) {
     this.w = w;
   }
@@ -28,6 +37,12 @@ export class LaneBooks {
   keepAt(d: number, rank: number, along: number, body: Body, firm = false): void {
     const key = this.w.lanes.key(d, rank);
     const kept = firm ? this.w.keptHard : this.w.kept;
+    if (key >= this.keptTick.length) {
+      const grown = new Int32Array(Math.max(256, 2 * key + 2));
+      grown.set(this.keptTick);
+      this.keptTick = grown;
+    }
+    this.keptTick[key] = this.w.tick + 1;
     const list = kept.get(key);
     const back = along - body.back - CAR_DRIVE.gap;
     // Firm: where it starts and ends, so that a car already inside stops too (see keptInside).
@@ -41,6 +56,9 @@ export class LaneBooks {
 
   /** The nearest place a car at the kerb is let out from (keepAt) ahead of a front `head` metres into lane key, Infinity for none. */
   keptAhead(key: number, head: number, firm = false): number {
+    if (this.keptTick[key] !== this.w.tick + 1) {
+      return Infinity;
+    }
     const list = (firm ? this.w.keptHard : this.w.kept).get(key);
     let best = Infinity;
     if (list !== undefined) {
@@ -56,6 +74,9 @@ export class LaneBooks {
 
   /** Whether a front `head` metres into lane key is already inside a firmly kept stretch (keepAt). */
   keptInside(key: number, head: number): boolean {
+    if (this.keptTick[key] !== this.w.tick + 1) {
+      return false;
+    }
     const list = this.w.keptHard.get(key);
     if (list !== undefined) {
       for (let i = 0; i + 1 < list.length; i += 2) {
@@ -175,179 +196,186 @@ export class LaneBooks {
 
   /** Sorts the vehicles added into their lanes. Call once, after every add. */
   index(): void {
-    const lanes = this.w.lanes;
-    const n = this.w.count;
-    const start = this.w.laneStart;
+    const w = this.w;
+    w.junctions.round++;
+    const lanes = w.lanes;
+    const junctions = w.junctions;
+    const n = w.count;
+    const start = w.laneStart;
+    const fill = w.laneFill;
+    const touched = w.touched;
+    const laneOf = w.lane;
+    const laneTo = w.laneTo;
+    const edge = w.edge;
+    const along = w.along;
+    const from = w.from;
+    const fromLane = w.fromLane;
     // Clear what the last tick touched.
-    for (let k = 0; k < this.w.touchedCount; k++) {
-      const key = this.w.touched[k] ?? 0;
+    for (let k = 0; k < w.touchedCount; k++) {
+      const key = touched[k] ?? 0;
       start[key] = 0;
-      this.w.laneFill[key] = 0;
+      fill[key] = 0;
     }
-    this.w.touchedCount = 0;
+    let touchedCount = 0;
+    // Each vehicle's entries (up to three: its lane, the one it moves to, and the
+    // one it left while its back is still in the junction), worked out once.
+    if (this.stageSlot.length < 3 * n) {
+      const size = Math.max(256, 3 * n * 2);
+      this.stageKey = new Int32Array(size);
+      this.stageSlot = new Int32Array(size);
+      this.stagePos = new Float64Array(size);
+      this.stageGhost = new Uint8Array(size);
+    }
+    const sKey = this.stageKey;
+    const sSlot = this.stageSlot;
+    const sPos = this.stagePos;
+    const sGhost = this.stageGhost;
     let entries = 0;
-    const touch = (key: number): void => {
-      if ((start[key] ?? 0) === 0) {
-        this.w.touched[this.w.touchedCount++] = key;
+    const stage = (key: number, slot: number, pos: number, ghost: number): void => {
+      const c = start[key] ?? 0;
+      if (c === 0) {
+        touched[touchedCount++] = key;
       }
-      start[key] = (start[key] ?? 0) + 1;
+      start[key] = c + 1;
+      sKey[entries] = key;
+      sSlot[entries] = slot;
+      sPos[entries] = pos;
+      sGhost[entries] = ghost;
       entries++;
     };
     for (let s = 0; s < n; s++) {
-      const lane = this.w.lane[s] ?? -1;
-      if (lane < 0) {
-        // A tram gone onto its own track still stands in the lane it left, back to its tail.
-        if (this.w.junctions.ghosted(s)) {
-          touch(lanes.key(this.w.from[s] ?? 0, this.w.fromLane[s] ?? 0));
+      const lane = laneOf[s] ?? -1;
+      const x = along[s] ?? 0;
+      if (lane >= 0) {
+        const d = edge[s] ?? 0;
+        stage(lanes.key(d, lane), s, x, 0);
+        const to = laneTo[s] ?? lane;
+        if (to !== lane) {
+          stage(lanes.key(d, to), s, x, 0);
         }
-        continue;
       }
-      const d = this.w.edge[s] ?? 0;
-      touch(lanes.key(d, lane));
-      const to = this.w.laneTo[s] ?? lane;
-      if (to !== lane) {
-        touch(lanes.key(d, to));
-      }
-      if (this.w.junctions.ghosted(s)) {
-        touch(lanes.key(this.w.from[s] ?? 0, this.w.fromLane[s] ?? 0));
+      // A tram gone onto its own track (lane < 0) still stands in the lane it left, back to its tail.
+      if (junctions.ghosted(s)) {
+        const f = from[s] ?? 0;
+        const pos = lanes.laneLength(f) + junctions.connFrom(s) + x;
+        stage(lanes.key(f, fromLane[s] ?? 0), s, pos, 1);
       }
     }
-    if (this.w.entrySlot.length < entries) {
+    w.touchedCount = touchedCount;
+    if (w.entrySlot.length < entries) {
       const size = Math.ceil(entries * 1.5);
-      this.w.entrySlot = new Int32Array(size);
-      this.w.entryPos = new Float64Array(size);
-      this.w.entryGhost = new Uint8Array(size);
+      w.entrySlot = new Int32Array(size);
+      w.entryPos = new Float64Array(size);
+      w.entryGhost = new Uint8Array(size);
     }
-    // Counts into starts, lane by lane in key order so lists sit in that order.
-    const keys = this.w.touched.subarray(0, this.w.touchedCount);
+    // Counts into starts. Each lane's list is sorted below, so the order they sit in doesn't matter.
+    const keys = touched.subarray(0, touchedCount);
     let at = 0;
     for (const key of keys) {
       const c = start[key] ?? 0;
       start[key] = at;
-      this.w.laneFill[key] = at;
+      fill[key] = at;
       at += c;
     }
-    const place = (key: number, s: number, pos: number, ghost: number): void => {
-      const e = this.w.laneFill[key] ?? 0;
-      this.w.laneFill[key] = e + 1;
-      this.w.entrySlot[e] = s;
-      this.w.entryPos[e] = pos;
-      this.w.entryGhost[e] = ghost;
-    };
-    for (let s = 0; s < n; s++) {
-      const lane = this.w.lane[s] ?? -1;
-      if (lane < 0) {
-        if (this.w.junctions.ghosted(s)) {
-          const from = this.w.from[s] ?? 0;
-          const pos =
-            lanes.laneLength(from) + this.w.junctions.connFrom(s) + (this.w.along[s] ?? 0);
-          place(lanes.key(from, this.w.fromLane[s] ?? 0), s, pos, 1);
-        }
-        continue;
-      }
-      const d = this.w.edge[s] ?? 0;
-      const x = this.w.along[s] ?? 0;
-      place(lanes.key(d, lane), s, x, 0);
-      const to = this.w.laneTo[s] ?? lane;
-      if (to !== lane) {
-        place(lanes.key(d, to), s, x, 0);
-      }
-      if (this.w.junctions.ghosted(s)) {
-        const from = this.w.from[s] ?? 0;
-        const leave = this.w.fromLane[s] ?? 0;
-        const pos = lanes.laneLength(from) + this.w.junctions.connFrom(s) + x;
-        place(lanes.key(from, leave), s, pos, 1);
-      }
+    const entrySlot = w.entrySlot;
+    const entryPos = w.entryPos;
+    const entryGhost = w.entryGhost;
+    for (let i = 0; i < entries; i++) {
+      const key = sKey[i] ?? 0;
+      const e = fill[key] ?? 0;
+      fill[key] = e + 1;
+      entrySlot[e] = sSlot[i] ?? 0;
+      entryPos[e] = sPos[i] ?? 0;
+      entryGhost[e] = sGhost[i] ?? 0;
     }
     // Front first in each lane (insertion sort: lanes are short), then who is where.
-    this.w.slotEntry2.fill(-1, 0, n);
+    w.slotEntry2.fill(-1, 0, n);
     // Off the lanes (trams on their own track): checked separately for giving way.
-    this.w.loose.length = 0;
-    this.w.trams.length = 0;
-    for (const node of this.w.junctionsUsed) {
-      const list = this.w.inJunction[node];
+    w.loose.length = 0;
+    w.trams.length = 0;
+    for (const node of w.junctionsUsed) {
+      const list = w.inJunction[node];
       if (list !== undefined) {
         list.length = 0;
       }
     }
-    this.w.junctionsUsed.length = 0;
+    w.junctionsUsed.length = 0;
     for (let s = 0; s < n; s++) {
-      if ((this.w.kind[s] ?? 0) === VehicleKind.tram) {
-        this.w.trams.push(s);
+      if ((w.kind[s] ?? 0) === VehicleKind.tram) {
+        w.trams.push(s);
       }
-      if ((this.w.lane[s] ?? -1) === NO_LANE) {
-        this.w.loose.push(s);
-      } else if (this.w.junctions.pathOf(s) !== null) {
-        const node = this.w.net.head[this.w.from[s] ?? 0] ?? 0;
-        let list = this.w.inJunction[node];
+      if ((w.lane[s] ?? -1) === NO_LANE) {
+        w.loose.push(s);
+      } else if (junctions.pathOf(s) !== null) {
+        const node = w.net.head[w.from[s] ?? 0] ?? 0;
+        let list = w.inJunction[node];
         if (list === undefined) {
           list = [];
-          this.w.inJunction[node] = list;
+          w.inJunction[node] = list;
         }
         if (list.length === 0) {
-          this.w.junctionsUsed.push(node);
+          w.junctionsUsed.push(node);
         }
         list.push(s);
       }
     }
     for (const key of keys) {
       const a = start[key] ?? 0;
-      const b = this.w.laneFill[key] ?? a;
+      const b = w.laneFill[key] ?? a;
       for (let i = a + 1; i < b; i++) {
-        const slot = this.w.entrySlot[i] ?? 0;
-        const pos = this.w.entryPos[i] ?? 0;
-        const ghost = this.w.entryGhost[i] ?? 0;
+        const slot = entrySlot[i] ?? 0;
+        const pos = entryPos[i] ?? 0;
+        const ghost = entryGhost[i] ?? 0;
         let j = i - 1;
         while (
           j >= a &&
-          ((this.w.entryPos[j] ?? 0) < pos ||
-            ((this.w.entryPos[j] ?? 0) === pos && (this.w.entrySlot[j] ?? 0) > slot))
+          ((entryPos[j] ?? 0) < pos || ((entryPos[j] ?? 0) === pos && (entrySlot[j] ?? 0) > slot))
         ) {
-          this.w.entrySlot[j + 1] = this.w.entrySlot[j] ?? 0;
-          this.w.entryPos[j + 1] = this.w.entryPos[j] ?? 0;
-          this.w.entryGhost[j + 1] = this.w.entryGhost[j] ?? 0;
+          entrySlot[j + 1] = entrySlot[j] ?? 0;
+          entryPos[j + 1] = entryPos[j] ?? 0;
+          entryGhost[j + 1] = entryGhost[j] ?? 0;
           j--;
         }
-        this.w.entrySlot[j + 1] = slot;
-        this.w.entryPos[j + 1] = pos;
-        this.w.entryGhost[j + 1] = ghost;
+        entrySlot[j + 1] = slot;
+        entryPos[j + 1] = pos;
+        entryGhost[j + 1] = ghost;
       }
       let used = 0;
       for (let i = a; i < b; i++) {
-        if (this.w.entryGhost[i] === 1) {
+        if (entryGhost[i] === 1) {
           continue;
         }
-        const slot = this.w.entrySlot[i] ?? 0;
-        const style = STYLES[this.w.kind[slot] ?? 0] ?? CAR_DRIVE;
-        used += (this.w.front[slot] ?? 0) + (this.w.back[slot] ?? 0) + style.gap;
-        if (this.w.lane[slot] === key - lanes.key(this.w.edge[slot] ?? 0, 0)) {
-          this.w.slotEntry[slot] = i;
+        const slot = entrySlot[i] ?? 0;
+        const style = STYLES[w.kind[slot] ?? 0] ?? CAR_DRIVE;
+        used += (w.front[slot] ?? 0) + (w.back[slot] ?? 0) + style.gap;
+        if (w.lane[slot] === key - lanes.key(w.edge[slot] ?? 0, 0)) {
+          w.slotEntry[slot] = i;
         } else {
-          this.w.slotEntry2[slot] = i;
+          w.slotEntry2[slot] = i;
         }
       }
       this.setUsed(key, used);
     }
     // Who must move over before the end of their street, for the drivers beside them.
     for (let s = 0; s < n; s++) {
-      const lane = this.w.lane[s] ?? -1;
-      if (lane < 0 || this.w.laneTo[s] !== lane || (this.w.flags[s] ?? 0) & 4) {
+      const lane = w.lane[s] ?? -1;
+      if (lane < 0 || w.laneTo[s] !== lane || (w.flags[s] ?? 0) & 4) {
         continue;
       }
-      const mask = this.w.mask[s] ?? ALL;
+      const mask = w.mask[s] ?? ALL;
       if ((mask & (1 << lane)) !== 0) {
         continue;
       }
-      const d = this.w.edge[s] ?? 0;
-      const gate = Math.max(0, this.w.lanes.laneLength(d) - (this.w.front[s] ?? 0));
-      if (gate - LANE_CHANGE_MIN - (this.w.along[s] ?? 0) > LANE_CHANGE_LOOK) {
+      const d = w.edge[s] ?? 0;
+      const gate = Math.max(0, w.lanes.laneLength(d) - (w.front[s] ?? 0));
+      if (gate - LANE_CHANGE_MIN - (w.along[s] ?? 0) > LANE_CHANGE_LOOK) {
         continue;
       }
-      const way = this.w.junctions.towards(mask, lane, lanes.lanes(d));
+      const way = junctions.towards(mask, lane, lanes.lanes(d));
       if (way !== 0) {
-        this.w.want[s] = way;
+        w.want[s] = way;
         const key = lanes.key(d, lane + way);
-        this.w.wantInto[key] = this.w.tick;
+        w.wantInto[key] = w.tick;
       }
     }
   }

@@ -1,5 +1,5 @@
 import { Matrix4 } from 'three';
-import type { AssetBuild } from '../kit/build.ts';
+import type { AssetBuild, MaterialName } from '../kit/build.ts';
 import { AssetBuilder, place } from '../kit/build.ts';
 import { markPrisms } from '../kit/hidden.ts';
 import type { Paint, Vec3 } from '../kit/mesh.ts';
@@ -222,6 +222,7 @@ export function doorwayShell(
   doorways: readonly Doorway[],
   halfWidth: number,
   interior: Vec3,
+  glass: MaterialName = 'glow',
 ): void {
   const frame: Paint = { color: srgb(HEX.rubber) };
   for (const d of doorways) {
@@ -244,7 +245,7 @@ export function doorwayShell(
       const side = d.sides[0] ?? -1;
       const y = -side * (halfWidth - WALL - 0.01);
       b.add(
-        'glow',
+        glass,
         box(d.width, 0.02, 1.0, { color: scale(interior, 0.8) }),
         place(d.x, y, d.top - 1.15),
       );
@@ -262,6 +263,8 @@ export function doorwayInterior(
   doorways: readonly Doorway[],
   halfWidth: number,
   interior: Vec3,
+  glass: MaterialName = 'glow',
+  poleSides = 8,
 ): AssetBuild {
   const b = new AssetBuilder();
   const floor: Paint = { color: srgb(0x3a3e46) };
@@ -283,7 +286,7 @@ export function doorwayInterior(
       for (const s of [-1, 1]) {
         b.add(
           'metal',
-          cylinder(0.02, h, yellow, 8),
+          cylinder(0.02, h, yellow, poleSides),
           place(d.x + s * (d.width / 2 - 0.08), side * (inner - 0.25), d.sill),
         );
       }
@@ -295,7 +298,7 @@ export function doorwayInterior(
     }
     // A pole down the middle of a through-doorway, where people stand.
     if (both) {
-      b.add('metal', cylinder(0.02, h, yellow, 8), place(d.x, 0, d.sill));
+      b.add('metal', cylinder(0.02, h, yellow, poleSides), place(d.x, 0, d.sill));
     }
     // Seats against both ends of the vestibule, facing in, on the far side.
     const seatY = both ? 0 : -near * (inner - 0.3);
@@ -317,7 +320,7 @@ export function doorwayInterior(
     );
     // The ceiling's under side, a little brighter round the light.
     b.add(
-      'glow',
+      glass,
       box(d.width, 2 * inner - 0.6, 0.01, { color: scale(interior, 0.5) }),
       place(d.x, 0, d.top - 0.01),
     );
@@ -325,21 +328,38 @@ export function doorwayInterior(
   return b.build();
 }
 
+/** Optional looks for a door leaf; every field defaults to the original dark leaf. */
+export interface DoorLeafStyle {
+  /** Height of the panel below the glass, metres; 0.75 by default. */
+  readonly panel?: number;
+  /** Paint the panel (and, with `header`, the bar over the glass) in body paint instead of dark rubber. */
+  readonly bodyPaint?: Paint;
+  /** Height of the bar over the glass, metres; twice the frame by default. */
+  readonly header?: number;
+  /** The glass's material; `glow` by default, `cabin` for glass dark by day. */
+  readonly glass?: MaterialName;
+}
+
 /**
  * One leaf of a double door, `width` wide: a dark kick panel below, lit
- * glass above in a dark frame, centred on x and y, base at z = 0.
+ * glass above in a dark frame, centred on x and y, base at z = 0. `style`
+ * gives a body-coloured panel and header instead (see DoorLeafStyle).
  */
-export function doorLeaf(width: number, height: number, glass: Vec3): AssetBuild {
+export function doorLeaf(
+  width: number,
+  height: number,
+  glass: Vec3,
+  style: DoorLeafStyle = {},
+): AssetBuild {
   const b = new AssetBuilder();
   const frame: Paint = { color: srgb(HEX.rubber) };
-  const panel = 0.75;
+  const panel = style.panel ?? 0.75;
+  const header = style.header ?? LEAF_FRAME * 2;
+  const trim = style.bodyPaint ?? frame;
+  const trimMaterial = style.bodyPaint === undefined ? 'rubber' : 'paint';
   // The frame as bars round the glass, so the glass shows from inside the vehicle too.
-  b.add('rubber', box(width, LEAF_DEPTH, panel, frame), place(0, 0, 0));
-  b.add(
-    'rubber',
-    box(width, LEAF_DEPTH, LEAF_FRAME * 2, frame),
-    place(0, 0, height - LEAF_FRAME * 2),
-  );
+  b.add(trimMaterial, box(width, LEAF_DEPTH, panel, trim), place(0, 0, 0));
+  b.add(trimMaterial, box(width, LEAF_DEPTH, header, trim), place(0, 0, height - header));
   for (const s of [-1, 1]) {
     b.add(
       'rubber',
@@ -348,8 +368,8 @@ export function doorLeaf(width: number, height: number, glass: Vec3): AssetBuild
     );
   }
   b.add(
-    'glow',
-    box(width - 2 * LEAF_FRAME, LEAF_DEPTH * 0.6, height - panel - 2 * LEAF_FRAME, {
+    style.glass ?? 'glow',
+    box(width - 2 * LEAF_FRAME, LEAF_DEPTH * 0.6, height - panel - header, {
       color: glass,
     }),
     place(0, 0, panel),

@@ -5,6 +5,8 @@ export interface Tile {
   readonly png?: Buffer;
   readonly caption: string;
   readonly error?: string;
+  /** Scaled to the tile without smoothing: a far shot's pixels stay as the city drew them. */
+  readonly pixelated?: boolean;
 }
 
 const GAP = 12;
@@ -31,7 +33,7 @@ export async function compose(
     const image =
       t.png === undefined
         ? `<div class="missing">${escape(t.error ?? 'no image')}</div>`
-        : `<img src="data:image/png;base64,${t.png.toString('base64')}">`;
+        : `<img${t.pixelated === true ? ' class="px"' : ''} src="data:image/png;base64,${t.png.toString('base64')}">`;
     const bad = t.error === undefined ? '' : ` · <span class="bad">${escape(t.error)}</span>`;
     return `<figure>${image}<figcaption>${t.caption}${bad}</figcaption></figure>`;
   });
@@ -44,6 +46,8 @@ export async function compose(
       gap: ${String(GAP)}px; padding: ${String(GAP)}px; }
     figure { margin: 0; }
     img, .missing { display: block; width: ${String(options.width)}px; height: ${String(options.height)}px; }
+    img { object-fit: contain; background: #000; }
+    img.px { image-rendering: pixelated; }
     .missing { display: grid; place-items: center; color: #ff2bd6; border: 1px solid #ff2bd6; }
     figcaption { height: ${String(CAPTION)}px; line-height: ${String(CAPTION)}px; color: rgb(184 251 255 / 75%);
       white-space: nowrap; overflow: hidden; }

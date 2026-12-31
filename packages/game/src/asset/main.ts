@@ -39,6 +39,7 @@ import {
   MeshBasicNodeMaterial,
   NoToneMapping,
   PerspectiveCamera,
+  PointLight,
   RenderPipeline,
   Scene,
   Sphere,
@@ -80,6 +81,18 @@ export interface ShowRequest {
    * the frame, at the resolution a city screen would give it there.
    */
   readonly real?: boolean;
+  /** Draw the lit looks as `real` does, but from this many metres, whatever the level. */
+  readonly cityDistance?: number;
+  /** Times the asset's own lights' brightness (headlights, interior), for a dimmer shot. */
+  readonly lightScale?: number;
+}
+
+/** A rectangle on the page in CSS pixels. */
+export interface ScreenRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
 }
 
 /** One cell of the picture: a detail level drawn one way. */
@@ -107,11 +120,21 @@ export interface ShowResult {
   /** The golden text reference for this build (see summariseBuild). */
   readonly summary: string;
   readonly cells: readonly CellResult[];
+  /** Metres from the camera to the asset's centre in the first cell. */
+  readonly distance: number;
+  /** The first cell's asset on the page: its bounding box's corners, projected. */
+  readonly bounds: ScreenRect;
 }
 
 interface AssetPageApi {
   readonly backend: string;
-  readonly generators: readonly { name: string; kind: string; summary: string }[];
+  readonly generators: readonly {
+    name: string;
+    kind: string;
+    summary: string;
+    details?: readonly string[];
+    detailFrom?: readonly number[];
+  }[];
   readonly views: readonly string[];
   show(request: ShowRequest): Promise<ShowResult>;
 }
@@ -380,6 +403,8 @@ function layout(): void {
     gridElement.style.paddingTop = `${String(top)}px`;
     gridElement.style.gridTemplateColumns = `repeat(${String(columns)}, ${String(width)}px)`;
   }
+  // A real-distance asset alone is seen blocky, as on a city screen.
+  canvas.style.imageRendering = cells[0]?.distance === undefined ? '' : 'pixelated';
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
   laidOutAt = viewDistance();
@@ -416,6 +441,29 @@ function pixelRatio(distance: number | undefined, height: number): number {
   return Math.min(full, Math.max(1, pixels) / height);
 }
 
+/** The first cell's asset on the page, as last drawn. */
+let lastBounds: ScreenRect = { x: 0, y: 0, width: 0, height: 0 };
+
+/** Projects the 8 corners of the object's bounds through the camera onto its cell's canvas. */
+function screenBounds(object: Object3D, cell: HTMLCanvasElement): ScreenRect {
+  const box = new Box3().setFromObject(object);
+  const page = cell.getBoundingClientRect();
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i < 8; i++) {
+    const corner = new Vector3(
+      i & 1 ? box.max.x : box.min.x,
+      i & 2 ? box.max.y : box.min.y,
+      i & 4 ? box.max.z : box.min.z,
+    ).project(camera);
+    xs.push(page.left + ((corner.x + 1) / 2) * page.width);
+    ys.push(page.top + ((1 - corner.y) / 2) * page.height);
+  }
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+
 function renderCells(): void {
   const position = camera.position.clone();
   const { fov, near: nearPlane, far: farPlane } = camera;
@@ -440,6 +488,11 @@ function renderCells(): void {
     renderer.toneMapping = cell.stage.lit ? ACESFilmicToneMapping : NoToneMapping;
     carReflectionLevel.value = cell.look === 'night' ? 0.3 : 1;
     cell.pipeline.render();
+    if (scripted && cell === cells[0]) {
+      const on = cell.target === mainTarget ? canvas : slots[0]?.canvas;
+      lastBounds = screenBounds(cell.root.children[0] ?? cell.root, on ?? canvas);
+      drawnFrom = camera.position.distanceTo(center);
+    }
     if (cell.distance !== undefined) {
       camera.position.copy(position);
       camera.fov = fov;
@@ -533,6 +586,10 @@ function detailFor(generator: AssetGenerator, asked: string | undefined): string
 }
 
 let lastRequest: ShowRequest | undefined;
+let drawnFrom = 0;
+/** Builds of the last asset and seed, by variant and level, so a review's many shots build each once. */
+const builds = new Map<string, ReturnType<AssetGenerator['generate']>>();
+let buildsOf = '';
 
 async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
   const generator = findGenerator(request.asset);
@@ -559,12 +616,20 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
     : [lookOf(view, day)];
 
   let generateMs = 0;
-  const builds = details.map((level) => {
+  if (buildsOf !== `${generator.name}#${String(request.seed)}`) {
+    builds.clear();
+    buildsOf = `${generator.name}#${String(request.seed)}`;
+  }
+  const levelBuilds = details.map((level) => {
+    const key = `${variant ?? ''}/${level ?? ''}`;
     const started = performance.now();
-    const build = generator.generate(request.seed, {
-      ...(variant === undefined ? {} : { variant }),
-      ...(level === undefined ? {} : { detail: level }),
-    });
+    const build =
+      builds.get(key) ??
+      generator.generate(request.seed, {
+        ...(variant === undefined ? {} : { variant }),
+        ...(level === undefined ? {} : { detail: level }),
+      });
+    builds.set(key, build);
     if (level === detail) {
       generateMs = Math.round((performance.now() - started) * 10) / 10;
     }
@@ -577,7 +642,7 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
   cells = [];
   columns = looks.length;
   details.forEach((level, row) => {
-    const build = builds[row];
+    const build = levelBuilds[row];
     if (build === undefined) {
       return;
     }
@@ -594,15 +659,23 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
         root.add(vehicleShadow(build));
       }
       if (stage.lit) {
-        root.add(
-          toObject3D({ parts: new Map(), lights: build.lights }, materials, { lights: true }),
-        );
+        const lights = toObject3D({ parts: new Map(), lights: build.lights }, materials, {
+          lights: true,
+        });
+        lights.traverse((light) => {
+          if (light instanceof PointLight) {
+            light.intensity *= request.lightScale ?? 1;
+          }
+        });
+        root.add(lights);
       }
       stage.scene.add(root);
       const target = grid ? slot(row * looks.length + column).target : mainTarget;
       const at = level === undefined ? -1 : (generator.details?.indexOf(level) ?? -1);
       const from = generator.detailFrom?.[at] ?? 0;
-      const distance = real && stage.lit && from > 0 ? from : undefined;
+      const distance = stage.lit
+        ? (request.cityDistance ?? (real && from > 0 ? from : undefined))
+        : undefined;
       cells.push({
         stage,
         pipeline: pipelineFor(stage, row),
@@ -649,7 +722,7 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
   await nextFrame();
   lastRequest = request;
 
-  const main = builds[details.indexOf(detail)] ?? builds[0];
+  const main = levelBuilds[details.indexOf(detail)] ?? levelBuilds[0];
   if (main === undefined) {
     throw new Error(`"${generator.name}" built nothing`);
   }
@@ -671,6 +744,8 @@ async function show(request: ShowRequest, hold = false): Promise<ShowResult> {
       triangles: cell.triangles,
       ...(cell.distance === undefined ? {} : { distance: cell.distance }),
     })),
+    distance: drawnFrom,
+    bounds: lastBounds,
   };
   const name = [result.asset, variant, grid ? undefined : detail].filter((p) => p !== undefined);
   const how = [
@@ -709,7 +784,13 @@ async function start(): Promise<void> {
     get backend() {
       return backendName();
     },
-    generators: GENERATORS.map((g) => ({ name: g.name, kind: g.kind, summary: g.summary })),
+    generators: GENERATORS.map((g) => ({
+      name: g.name,
+      kind: g.kind,
+      summary: g.summary,
+      ...(g.details === undefined ? {} : { details: g.details }),
+      ...(g.detailFrom === undefined ? {} : { detailFrom: g.detailFrom }),
+    })),
     views: VIEWS,
     show,
   };

@@ -30,6 +30,8 @@ import {
   vec2,
   vec3,
   cameraPosition,
+  interleavedGradientNoise,
+  screenCoordinate,
 } from 'three/tsl';
 
 /**
@@ -67,8 +69,17 @@ export interface ReflectSource {
 
 /** World cell for the static shortlist, metres. */
 export const CELL_SIZE = 16;
+/** A face counts as sideways, and so shines only in front of it, when this much of its normal is horizontal. */
+const SIDEWAYS = 0.5;
+/** Metres behind a face's plane that a cell still counts as in front (its tilt, and the lobe's width). */
+const FRONT_SLACK = 1.5;
+/** Slices of the compass the shortlist spreads over, and how many of its slots each is sure of. */
+const SECTORS = 8;
+const PER_SECTOR = 2;
+/** How far, metres, the cell a pixel reads its shortlist from may lie off its own place. */
+const CELL_BLEND = 10;
 /** Static sources per cell. */
-export const CELL_SLOTS = 8;
+export const CELL_SLOTS = 16;
 /** Sources texture width. */
 const SOURCE_ROW = 1024;
 /** Cars whose lights the road reflects, nearest where the camera looks; each has a head and a tail source. */
@@ -76,24 +87,32 @@ export const MOVING_CARS = 32;
 
 /** The water film: Fresnel at normal incidence, and an artistic gain over physics. */
 const F0 = 0.02;
-const GAIN = 4;
+const GAIN = 6.5;
 /** Linear light where highlights start to roll off. */
-const ROLL_OFF = 6;
+const ROLL_OFF = 3;
+/**
+ * A source whose lobe, as seen from its middle, is this far down in widths squared (so about
+ * 1 / LOBE_CUT² of its peak) is skipped.
+ */
+const LOBE_CUT = 10;
 /** The glossy lobe's least width across the view. */
 const ACROSS_MIN = 0.07;
 /** How much longer the glossy lobe runs along the view than across it. */
-const STRETCH = 8;
+const STRETCH = 2.5;
 /**
  * Metres a pixel covers past which reflections fade out and stop being
  * computed at all (district and overview heights).
  */
 const FAR_FROM = 0.5;
 const FAR_TO = 1.1;
-/** Streaks: per metre across the view (broad, and fine up close) and along it; what a gap still reflects; their mean. */
-const STREAK_ACROSS = 1.3;
-const STREAK_FINE = 4.5;
+/**
+ * Streaks: rays per radian about the camera (broad, and fine up close), breaks per metre along
+ * them, what a gap still reflects, and their mean.
+ */
+const STREAK_ACROSS = 45;
+const STREAK_FINE = 140;
 const STREAK_ALONG = 0.11;
-const STREAK_GAP = 0.06;
+const STREAK_GAP = 0.08;
 const STREAK_MEAN = 0.5;
 /** How much a drier patch of the film still reflects. */
 const PATCH_LOW = 0.2;
@@ -117,6 +136,58 @@ export interface SourceCells {
 }
 
 /**
+ * Whether a source that shines sideways (a sign or a window, not a lamp head) can reach any of
+ * cell (i, j): a face sends nothing to what lies behind it, so a cell wholly behind its plane
+ * keeps its shortlist for the sources that do show there.
+ */
+export function shinesOnto(s: ReflectSource, i: number, j: number): boolean {
+  const [nx, ny] = s.normal;
+  if (Math.hypot(nx, ny) < SIDEWAYS) {
+    return true;
+  }
+  for (const cx of [i * CELL_SIZE, (i + 1) * CELL_SIZE]) {
+    for (const cy of [j * CELL_SIZE, (j + 1) * CELL_SIZE]) {
+      if ((cx - s.x) * nx + (cy - s.y) * ny > -FRONT_SLACK) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+interface Ranked {
+  readonly index: number;
+  readonly score: number;
+  /** Which of SECTORS slices of the compass the source lies in, seen from the cell's middle. */
+  readonly sector: number;
+}
+
+/**
+ * The CELL_SLOTS to keep of a cell's candidates, best first. Every compass sector keeps its best
+ * PER_SECTOR before any sector keeps more: a reflection comes from whatever lies the way the eye
+ * is looking, so a dense block on one side must not crowd out the shopfronts on the other, which
+ * would leave the road there black up to the cell's edge.
+ */
+function shortlist(list: readonly Ranked[]): Ranked[] {
+  if (list.length <= CELL_SLOTS) {
+    return [...list];
+  }
+  const taken = new Array<number>(SECTORS).fill(0);
+  const kept: Ranked[] = [];
+  const rest: Ranked[] = [];
+  for (const entry of list) {
+    if ((taken[entry.sector] ?? 0) < PER_SECTOR) {
+      taken[entry.sector] = (taken[entry.sector] ?? 0) + 1;
+      kept.push(entry);
+    } else {
+      rest.push(entry);
+    }
+  }
+  kept.push(...rest.slice(0, CELL_SLOTS - kept.length));
+  return kept.slice(0, CELL_SLOTS).sort((a, b) => b.score - a.score || a.index - b.index);
+}
+
+/**
  * For each CELL_SIZE cell over a city `size` metres across, the CELL_SLOTS
  * sources that would reflect brightest somewhere in it: each source within
  * reach of the cell, ranked by strength at the cell's nearest point; ties go
@@ -124,10 +195,7 @@ export interface SourceCells {
  */
 export function binSources(sources: readonly ReflectSource[], size: number): SourceCells {
   const side = Math.max(1, Math.ceil(size / CELL_SIZE));
-  const ranked: { index: number; score: number }[][] = Array.from(
-    { length: side * side },
-    () => [],
-  );
+  const ranked: Ranked[][] = Array.from({ length: side * side }, () => []);
   sources.forEach((s, index) => {
     const strength = luminance(s.color);
     if (strength <= 0) {
@@ -143,20 +211,26 @@ export function binSources(sources: readonly ReflectSource[], size: number): Sou
         const nx = Math.min(Math.max(s.x, i * CELL_SIZE), (i + 1) * CELL_SIZE);
         const ny = Math.min(Math.max(s.y, j * CELL_SIZE), (j + 1) * CELL_SIZE);
         const d = Math.hypot(s.x - nx, s.y - ny);
-        if (d >= s.reach) {
+        if (d >= s.reach || !shinesOnto(s, i, j)) {
           continue;
         }
         // Brightness falls with distance, but a high sign's reflection lands far out: rank by reach.
         const drop = Math.max(d * d + (s.reach * s.reach) / 16, 1);
-        ranked[j * side + i]?.push({ index, score: (strength * reachFade(d, s.reach)) / drop });
+        const around = Math.atan2(s.y - (j + 0.5) * CELL_SIZE, s.x - (i + 0.5) * CELL_SIZE);
+        ranked[j * side + i]?.push({
+          index,
+          score: (strength * reachFade(d, s.reach)) / drop,
+          sector: Math.floor(((around / (2 * Math.PI) + 1) % 1) * SECTORS),
+        });
       }
     }
   });
   const slots = new Float32Array(side * side * CELL_SLOTS);
   ranked.forEach((list, cell) => {
     list.sort((a, b) => b.score - a.score || a.index - b.index);
-    for (let k = 0; k < Math.min(CELL_SLOTS, list.length); k++) {
-      slots[cell * CELL_SLOTS + k] = (list[k]?.index ?? -1) + 1;
+    const kept = shortlist(list);
+    for (let k = 0; k < kept.length; k++) {
+      slots[cell * CELL_SLOTS + k] = (kept[k]?.index ?? -1) + 1;
     }
   });
   return { side, slots };
@@ -302,6 +376,36 @@ export class WetRoads {
   }
 
   /**
+   * Rewrites the colour of static sources `first` to `first + rgb.length / 3 - 1` in place, from
+   * `rgb` (linear RGB times strength, three floats per source, as `ReflectSource.color`), for
+   * lights that change colour while the city stands, such as traffic signals. Everything else a
+   * source's texel holds (its half height) and every other source stay as they were, and the
+   * sources are not binned again, so a source keeps its place in its cells' shortlists: ranking
+   * by its first colour is not redone. Marks the texture for upload once.
+   *
+   * Throws a RangeError when `rgb` isn't whole triples or the range isn't within the static
+   * sources last set (nothing is written then).
+   */
+  recolor(first: number, rgb: Float32Array): void {
+    const count = rgb.length / 3;
+    if (
+      !Number.isInteger(count) ||
+      !Number.isInteger(first) ||
+      first < 0 ||
+      first + count > this.sources
+    ) {
+      throw new RangeError(
+        `recolor(${String(first)}, ${String(rgb.length)} floats) is outside the ${String(this.sources)} static sources`,
+      );
+    }
+    const data = this.sourceC.image.data as Float32Array;
+    for (let k = 0; k < count; k++) {
+      data.set(rgb.subarray(k * 3, k * 3 + 3), (first + k) * 4);
+    }
+    this.sourceC.needsUpdate = true;
+  }
+
+  /**
    * The wet surface at this fragment: puddles (1 standing water), the
    * normal (three space) and the pixel's footprint in metres.
    */
@@ -359,8 +463,34 @@ export class WetRoads {
         // Not so tight across that the mesh's faceting shows.
         const ab = max(alpha, ACROSS_MIN);
         // Past what a pixel can hold the streaks fade to their mean, so they never shimmer.
-        const fineBlur = smoothstep(0.025, 0.08, footprint);
-        const coarseBlur = smoothstep(0.12, 0.45, footprint);
+        // Rain-pocked water breaks every reflection into streaks running towards the eye, dark
+        // asphalt between them. Drawn as rays out from the ground under the camera: such a ray
+        // always looks vertical on screen, so a reflection reads as streaks hanging under its
+        // light, never as a fan, and the rays keep about the same width on screen near and far.
+        const fromEye = X.xz.sub(cameraPosition.xz);
+        const out = max(length(fromEye), 1e-3);
+        const ray = fromEye.div(out);
+        // A pixel's width as an angle about the camera: past what it can hold, the streaks fade
+        // to their mean so they never shimmer.
+        const pixelAngle = footprint.div(out);
+        const fineBlur = smoothstep(0.15, 0.5, pixelAngle.mul(STREAK_FINE));
+        const coarseBlur = smoothstep(0.15, 0.5, pixelAngle.mul(STREAK_ACROSS));
+        const bar = (noise: Float): Float =>
+          mix(float(STREAK_GAP), float(1), smoothstep(-0.2, 0.4, noise));
+        // Noise is dear: where a pixel is too wide for a layer, it is its mean and costs none.
+        const coarse = float(STREAK_MEAN).toVar();
+        If(coarseBlur.lessThan(1), () => {
+          const v = bar(mx_noise_float(vec3(ray.mul(STREAK_ACROSS), out.mul(STREAK_ALONG))));
+          coarse.assign(mix(v, float(STREAK_MEAN), coarseBlur));
+        });
+        const fine = float(STREAK_MEAN).toVar();
+        If(fineBlur.lessThan(1), () => {
+          const v = bar(
+            mx_noise_float(vec3(ray.mul(STREAK_FINE), out.mul(STREAK_ALONG * 2).add(17))),
+          );
+          fine.assign(mix(v, float(STREAK_MEAN), fineBlur));
+        });
+        const bars = coarse.mul(fine);
         const at = ab.mul(STRETCH);
 
         /** One rectangular source: centre C, outward normal S, half sizes, colour per metre². */
@@ -372,69 +502,82 @@ export class WetRoads {
           color: Vec3Node,
           reach: Float,
           focus: Float,
-          // Lobe length along the view and width across it, and where the streaks start.
+          // Lobe length along the view and width across it.
           lobeAlong: Float,
           lobeAcross: Float,
-          streakSeed?: Float,
         ): Vec3Node => {
           const toC = C.sub(X);
           // Fades over the outer half of its reach, measured on the ground.
           const fade = smoothstep(reach, reach.mul(0.5), length(toC.xz));
-          // Rain-pocked water breaks a reflection into streaks running from under the source
-          // towards the eye, black asphalt between them: in the source's own frame, so they
-          // stay put on the road and keep their width however far the source is from the origin.
-          const toEye = cameraPosition.xz.sub(C.xz);
-          const D = toEye.div(max(length(toEye), 1e-3));
-          const rel = X.xz.sub(C.xz);
-          const seed = streakSeed ?? C.x.mul(0.37).add(C.z.mul(0.71)).fract().mul(40);
-          const u = dot(rel, vec2(D.y.negate(), D.x)).add(seed);
-          const v = dot(rel, D);
-          const bar = (noise: Float): Float =>
-            mix(float(STREAK_GAP), float(1), smoothstep(-0.05, 0.35, noise));
-          const coarse = bar(mx_noise_float(vec2(u.mul(STREAK_ACROSS), v.mul(STREAK_ALONG))));
-          const fine = bar(
-            mx_noise_float(vec2(u.mul(STREAK_FINE), v.mul(STREAK_ALONG * 2)).add(17)),
+          // The full lobe is dear and most sources are nowhere near it: one cheap look from the
+          // source's middle first. The rectangle blurs that look by what it subtends.
+          const far = max(length(toC), 0.5);
+          const toward = toC.div(far);
+          const slack = length(vec2(hw, hh)).div(far);
+          const Hc = normalize(toward.add(V));
+          const off = max(dot(Hc, B).abs().sub(slack), 0).div(lobeAcross);
+          const offT = max(dot(Hc, T).abs().sub(slack), 0).div(lobeAlong);
+          const front = dot(S, toward.negate()).greaterThan(slack.negate());
+          const shone = vec3(0, 0, 0).toVar();
+          If(
+            fade
+              .greaterThan(0)
+              .and(front)
+              .and(off.mul(off).add(offT.mul(offT)).lessThan(LOBE_CUT)),
+            () => {
+              // Where the reflected ray crosses the source's plane, clamped onto its rectangle.
+              const facing = dot(R, S);
+              const t = dot(toC, S).div(min(facing, -1e-3));
+              const hit = select(facing.lessThan(-1e-3).and(t.greaterThan(0)), X.add(R.mul(t)), C);
+              const across = normalize(vec3(S.z.negate(), 0, S.x).add(vec3(1e-4, 0, 0)));
+              const up = cross(S, across);
+              const local = hit.sub(C);
+              const pu = clamp(dot(local, across), hw.negate(), hw);
+              const pv = clamp(dot(local, up), hh.negate(), hh);
+              const P = C.add(across.mul(pu)).add(up.mul(pv));
+              const Lv = P.sub(X);
+              const dist = max(length(Lv), 0.5);
+              const L = Lv.div(dist);
+              const NoL = max(dot(N, L), 0);
+              // Only out of its front, sharper for headlamps.
+              const emit = pow(clamp(dot(S, L.negate()), 0, 1), focus);
+              const H = normalize(L.add(V));
+              const ht = dot(H, T).div(lobeAlong);
+              const hb = dot(H, B).div(lobeAcross);
+              const hn = dot(H, N);
+              const k = ht.mul(ht).add(hb.mul(hb)).add(hn.mul(hn));
+              const lobe = float(1).div(lobeAlong.mul(lobeAcross).mul(Math.PI).mul(k.mul(k)));
+              // The rectangle widens the lobe: keep its energy (Karis' representative point).
+              const size = hw.add(hh).div(dist.mul(2));
+              const norm = lobeAlong
+                .mul(lobeAcross)
+                .div(lobeAlong.add(size).mul(lobeAcross.add(size)));
+              const VoH = clamp(dot(V, H), 0, 1);
+              const F = float(F0).add(float(1 - F0).mul(pow(float(1).sub(VoH), 5)));
+              const LoH = max(dot(L, H), 0.1);
+              const vis = float(0.25).div(LoH.mul(LoH));
+              shone.assign(
+                color
+                  .mul(lobe.mul(norm).mul(F).mul(vis).mul(NoL).mul(emit).mul(fade).mul(bars))
+                  .div(dist.mul(dist)),
+              );
+            },
           );
-          const bars = mix(coarse, float(STREAK_MEAN), coarseBlur).mul(
-            mix(fine, float(STREAK_MEAN), fineBlur),
-          );
-          // Where the reflected ray crosses the source's plane, clamped onto its rectangle.
-          const facing = dot(R, S);
-          const t = dot(toC, S).div(min(facing, -1e-3));
-          const hit = select(facing.lessThan(-1e-3).and(t.greaterThan(0)), X.add(R.mul(t)), C);
-          const across = normalize(vec3(S.z.negate(), 0, S.x).add(vec3(1e-4, 0, 0)));
-          const up = cross(S, across);
-          const local = hit.sub(C);
-          const pu = clamp(dot(local, across), hw.negate(), hw);
-          const pv = clamp(dot(local, up), hh.negate(), hh);
-          const P = C.add(across.mul(pu)).add(up.mul(pv));
-          const Lv = P.sub(X);
-          const dist = max(length(Lv), 0.5);
-          const L = Lv.div(dist);
-          const NoL = max(dot(N, L), 0);
-          // Only out of its front, sharper for headlamps.
-          const emit = pow(clamp(dot(S, L.negate()), 0, 1), focus);
-          const H = normalize(L.add(V));
-          const ht = dot(H, T).div(lobeAlong);
-          const hb = dot(H, B).div(lobeAcross);
-          const hn = dot(H, N);
-          const k = ht.mul(ht).add(hb.mul(hb)).add(hn.mul(hn));
-          const lobe = float(1).div(lobeAlong.mul(lobeAcross).mul(Math.PI).mul(k.mul(k)));
-          // The rectangle widens the lobe: keep its energy (Karis' representative point).
-          const size = hw.add(hh).div(dist.mul(2));
-          const norm = lobeAlong.mul(lobeAcross).div(lobeAlong.add(size).mul(lobeAcross.add(size)));
-          const VoH = clamp(dot(V, H), 0, 1);
-          const F = float(F0).add(float(1 - F0).mul(pow(float(1).sub(VoH), 5)));
-          const LoH = max(dot(L, H), 0.1);
-          const vis = float(0.25).div(LoH.mul(LoH));
-          return color
-            .mul(lobe.mul(norm).mul(F).mul(vis).mul(NoL).mul(emit).mul(fade).mul(bars))
-            .div(dist.mul(dist));
+          return shone;
         };
 
         // Static sources, this cell's shortlist.
-        const cx = int(clamp(X.x.div(CELL_SIZE), 0, side.sub(1)));
-        const cy = int(clamp(X.z.negate().div(CELL_SIZE), 0, side.sub(1)));
+        // Looked up a little off the pixel's own place, a different way for each pixel: where one
+        // cell's shortlist gives way to the next, the two mix as grain over CELL_BLEND metres
+        // instead of meeting in a hard line along the cell's edge.
+        const shake = vec2(
+          interleavedGradientNoise(screenCoordinate),
+          interleavedGradientNoise(screenCoordinate.add(vec2(47, 113))),
+        )
+          .sub(0.5)
+          .mul(CELL_BLEND);
+        const cx = int(clamp(X.x.add(shake.x).div(CELL_SIZE), 0, side.sub(1)));
+        const cy = int(clamp(X.z.negate().add(shake.y).div(CELL_SIZE), 0, side.sub(1)));
         const cell = cx.mul(CELL_SLOTS / 4);
         const slot = (index: Float): void => {
           If(index.greaterThan(0.5), () => {
@@ -476,16 +619,12 @@ export class WetRoads {
             const fwd = vec2(p.w, q.x.negate());
             const side = vec2(fwd.y.negate(), fwd.x).mul(LAMP_APART / 2);
             const half = fwd.mul(q.w.mul(0.5));
-            // The streaks ride with the car: seeded from it, not from where it is, which changes
-            // every frame and would make them flicker.
-            const seed = q.w.mul(7.31).fract().mul(40);
             const lamp = (
               at: Node<'vec2'>,
               height: number,
               out: Node<'vec2'>,
               color: Vec3Node,
               focus: number,
-              offset: number,
             ): Vec3Node =>
               shine(
                 vec3(at.x, p.y.add(height), at.y),
@@ -497,17 +636,16 @@ export class WetRoads {
                 float(focus),
                 carAlong,
                 carAcross,
-                seed.add(offset),
               );
             const back = centre.sub(half);
             const front = centre.add(half);
             const red = vec3(...TAIL).mul(float(1).add(q.y.mul(BRAKE_GAIN - 1)));
             const white = vec3(...HEAD);
             const rear = fwd.negate();
-            const lit = lamp(back.add(side), TAIL_HEIGHT, rear, red, TAIL_FOCUS, 0)
-              .add(lamp(back.sub(side), TAIL_HEIGHT, rear, red, TAIL_FOCUS, 11))
-              .add(lamp(front.add(side), HEAD_HEIGHT, fwd, white, HEAD_FOCUS, 23))
-              .add(lamp(front.sub(side), HEAD_HEIGHT, fwd, white, HEAD_FOCUS, 31));
+            const lit = lamp(back.add(side), TAIL_HEIGHT, rear, red, TAIL_FOCUS)
+              .add(lamp(back.sub(side), TAIL_HEIGHT, rear, red, TAIL_FOCUS))
+              .add(lamp(front.add(side), HEAD_HEIGHT, fwd, white, HEAD_FOCUS))
+              .add(lamp(front.sub(side), HEAD_HEIGHT, fwd, white, HEAD_FOCUS));
             cars.addAssign(lit.mul(q.z));
           });
         });

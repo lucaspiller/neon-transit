@@ -73,6 +73,8 @@ export interface HarnessOptions {
    * their golden images don't move.
    */
   readonly webgpu?: boolean;
+  /** Another checkout's root to serve the game from, for before/after shots. */
+  readonly root?: string;
 }
 
 /** Starts the game's dev server and headless Chromium. */
@@ -81,7 +83,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   let browser: Browser | undefined;
   try {
     server = await createServer({
-      root: join(REPO_ROOT, 'packages/game'),
+      root: join(options.root ?? REPO_ROOT, 'packages/game'),
       logLevel: 'error',
       clearScreen: false,
       server: { port: 0, hmr: false, watch: null },
@@ -142,7 +144,13 @@ export async function openGamePage(
       source['seed'] = String(options.seed);
     }
 
-    const query = new URLSearchParams({ ...source, hud: '0', speed: '0', ...options.params });
+    const query = new URLSearchParams({
+      ...source,
+      hud: '0',
+      speed: '0',
+      mode: 'map',
+      ...options.params,
+    });
     await page.goto(`${base}?${query.toString()}`);
     await page
       .waitForFunction(

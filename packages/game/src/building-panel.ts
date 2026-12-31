@@ -2,7 +2,7 @@ import type { City, LandUse } from '@neon-transit/core';
 import { BlockKind, LAND_USES, polygonCount, polygonRange } from '@neon-transit/core';
 import type { BuildingDetail, CommuteMix, DistrictCounts, PersonGlance } from '@neon-transit/sim';
 import { Activity, Job, tuning } from '@neon-transit/sim';
-import type { Action, Block, ListRow, PanelContext, PanelModel } from './panels.ts';
+import type { Action, Block, ListRow, PanelContext, PanelModel, SummaryItem } from './panels.ts';
 import { colourHex, lineName, percent, stopName } from './panels.ts';
 import { lotName, personStatus } from './person-panel.ts';
 
@@ -150,7 +150,7 @@ export function buildingPanel(
     title: what ?? name,
     actions,
     tabs: BUILDING_TABS,
-    tab,
+    tab: tab === 'people' ? tab : 'building',
   };
   if (detail === undefined) {
     return {
@@ -173,6 +173,8 @@ export function buildingPanel(
     .join(' · ');
   return {
     ...base,
+    badge: districtName(city, city.lots.district[lot] ?? -1),
+    summary: buildingSummary(city, lot, detail),
     status,
     dot: stops.length === 0 ? 'warn' : 'ok',
     dotTip:
@@ -181,6 +183,46 @@ export function buildingPanel(
         : 'A stop in walking reach',
     body: tab === 'people' ? peopleBlocks(detail) : buildingBlocks(ctx, city, site, detail, stops),
   };
+}
+
+/** The building at a glance: who lives, works and is in it, and how full its homes are. */
+function buildingSummary(city: City, lot: number, d: BuildingDetail): SummaryItem[] {
+  const school = d.workers > 0 && (d.workersByJob[Job.school] ?? 0) === d.workers;
+  const room = city.lots.uses.homes[lot] ?? 0;
+  const items: SummaryItem[] = [
+    {
+      kind: 'tile',
+      icon: 'people',
+      label: 'Live here',
+      value: count(d.residents),
+      tip: 'People whose home is here',
+    },
+    {
+      kind: 'tile',
+      icon: school ? 'school' : 'work',
+      label: school ? 'Pupils' : 'Workers',
+      value: count(d.workers),
+      tip: school ? 'People who go to school here' : 'People who work here',
+    },
+    {
+      kind: 'tile',
+      icon: 'building',
+      label: 'In now',
+      value: count(insideNow(d)),
+      tip: 'In the building now',
+    },
+  ];
+  if (room >= 0.5) {
+    items.push({
+      kind: 'meter',
+      label: 'Homes',
+      text: ofRoom(d.residents, room).value,
+      fraction: d.residents / room,
+      tone: d.residents > Math.ceil(room) ? 'warn' : undefined,
+      tip: 'Residents, of the room there is',
+    });
+  }
+  return items;
 }
 
 function insideNow(d: BuildingDetail): number {

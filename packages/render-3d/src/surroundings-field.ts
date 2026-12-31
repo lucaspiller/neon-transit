@@ -23,10 +23,10 @@ import { carveRivers, findRivers } from './surroundings-rivers.ts';
  */
 
 /** Taking the sea's shore from the edge's own, how it is smoothed: metres, and per metre out. */
-const SHORE_BLUR = 10;
-const SHORE_BLUR_PER_METRE = 0.25;
+const SHORE_BLUR = 4;
+const SHORE_BLUR_PER_METRE = 0.35;
 /** Samples a blur takes (a Vogel disc) and the golden angle that spreads them. */
-const BLUR_SAMPLES = 14;
+const BLUR_SAMPLES = 32;
 const GOLDEN = Math.PI * (3 - Math.sqrt(5));
 /**
  * The city's own coast outranks the landscape's: the stretch of the border within this many
@@ -278,7 +278,9 @@ export function createLandscape(city: Cityish): Landscape {
       const carry = (e - baseAt(qx, qy)) * (1 - smoothstep(0, 1500, d));
       const land = carveRivers(rivers, x, y, landAt(x, y, d, wide) + carry);
       const sea = mix(Math.min(e, -1), SEA_FLOOR, smoothstep(0, DIVE, d));
-      return mix(land, sea, smoothstep(0.38, 0.62, shore));
+      // A wide, gentle beach: wider than the mesh's cells at that distance, so the waterline is
+      // where the interpolated heights cross the water, not which side of it each vertex fell.
+      return mix(land, sea, Math.min(1, Math.max(0, (shore - 0.2) / 0.6)));
     },
   };
 }

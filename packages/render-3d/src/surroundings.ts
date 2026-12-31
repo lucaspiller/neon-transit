@@ -17,7 +17,7 @@ import { createVillages } from './surroundings-villages.ts';
 import { createForest } from './surroundings-trees.ts';
 import { BANDS, borderFix, ringMesh } from './surroundings-mesh.ts';
 import { RIM_FADE, RIM_MEADOW } from './surfaces.ts';
-import { drawnEdge } from './terrain.ts';
+import { drawnEdge, drawnGround } from './terrain.ts';
 
 /**
  * The country round the city: hills rising to mountains on the horizon, in rings of coarser
@@ -50,6 +50,7 @@ export function createSurroundings(
 ): Surroundings {
   const land = createLandscape(city);
   const border = drawnEdge(city);
+  const ground = drawnGround(city);
   const fix = borderFix(land, border);
   const seed = city.seed & 0xffff;
   const size = city.size;
@@ -73,9 +74,6 @@ export function createSurroundings(
   material.emissiveNode = grass.emissive.mul(float(1).sub(bed));
   material.roughnessNode = float(1);
   material.metalnessNode = float(0);
-  material.polygonOffset = true;
-  material.polygonOffsetFactor = 1;
-  material.polygonOffsetUnits = 1;
 
   const root = new Group();
   root.name = 'surroundings';
@@ -86,7 +84,18 @@ export function createSurroundings(
   BANDS.forEach((band, k) => {
     const outer0 = -band.reach;
     const outer1 = size + band.reach;
-    const ring = ringMesh(land, seed, fix, border, inner0, inner1, outer0, outer1, band.cell);
+    const ring = ringMesh(
+      land,
+      seed,
+      fix,
+      border,
+      ground,
+      inner0,
+      inner1,
+      outer0,
+      outer1,
+      band.cell,
+    );
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', new BufferAttribute(ring.positions, 3));
     geometry.setAttribute('normal', new BufferAttribute(ring.normals, 3));

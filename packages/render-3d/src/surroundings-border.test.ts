@@ -2,7 +2,7 @@ import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { describe, expect, test } from 'vitest';
 import { createLandscape } from './surroundings-field.ts';
 import { BANDS, borderFix, ringMesh } from './surroundings-mesh.ts';
-import { drawnEdge, terrainJobs } from './terrain.ts';
+import { drawnEdge, drawnGround, terrainJobs } from './terrain.ts';
 
 interface Vertex {
   readonly z: number;
@@ -72,6 +72,7 @@ describe('the landscape meets the city terrain along the whole border', () => {
         seed,
         borderFix(land, border),
         border,
+        drawnGround(city),
         0,
         size,
         -(band?.reach ?? 0),

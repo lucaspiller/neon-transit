@@ -15,6 +15,7 @@ import { fbm, mix, smoothstep } from './surroundings-noise.ts';
 
 /** Metres past the city's edge each ring reaches, and the size of its cells. */
 export const BANDS: readonly { readonly reach: number; readonly cell: number }[] = [
+  { reach: 400, cell: 16 },
   { reach: 1200, cell: 32 },
   { reach: 3200, cell: 100 },
   { reach: 8200, cell: 320 },
@@ -22,6 +23,9 @@ export const BANDS: readonly { readonly reach: number; readonly cell: number }[]
 
 /** How far a skirt hangs, metres. */
 const SKIRT = 30;
+/** How far under the city the first ring's flap reaches, metres, and how far below the ground it lies. */
+const FLAP_REACH = 8;
+const FLAP_DROP = 0.3;
 /** The edge's mismatch with the drawn ground (earthworks) fades out over this many metres. */
 const FIX_REACH = 250;
 /**
@@ -149,6 +153,7 @@ export function ringMesh(
   seed: number,
   fix: (x: number, y: number) => number,
   border: Border | undefined,
+  drawn: (x: number, y: number) => number,
   inner0: number,
   inner1: number,
   outer0: number,
@@ -274,12 +279,27 @@ export function ringMesh(
     };
     for (let side = 0; side < 4; side++) {
       let inner = row(side, 0);
-      // A thin wall under the border, both ways round, so a hairline between the two meshes
-      // shows ground, not the sea's dark plane far below.
+      // A flap under the city's ground, a few metres in and a hair below it: where a crack or a
+      // T-junction (the city's coarser levels have fewer border vertices) opens between the
+      // meshes, it shows the same grass, not the sea's dark plane far below.
+      const flap = inner.map(([along], m) => {
+        const d = FLAP_REACH;
+        // Kept off the other sides' borders at the corners.
+        const t = Math.min(size - d, Math.max(d, along));
+        const [x, y] =
+          side === 0 ? [d, t] : side === 1 ? [size - d, t] : side === 2 ? [t, d] : [t, size - d];
+        const id = put(x, y, drawn(x, y) - FLAP_DROP);
+        const own = keep.get(inner[m]?.[1] ?? 0);
+        if (own !== undefined) {
+          keep.set(id, own);
+        }
+        return id;
+      });
       for (let m = 0; m + 1 < inner.length; m++) {
-        const p = inner[m]?.[1] ?? 0;
-        const q = inner[m + 1]?.[1] ?? 0;
-        edges.push([p, q], [q, p]);
+        const a = inner[m]?.[1] ?? 0;
+        const b = inner[m + 1]?.[1] ?? 0;
+        up(a, b, flap[m] ?? 0);
+        up(b, flap[m + 1] ?? 0, flap[m] ?? 0);
       }
       for (let k = 1; k <= ROWS.length; k++) {
         const outer = row(side, k);

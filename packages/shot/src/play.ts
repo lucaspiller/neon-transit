@@ -12,6 +12,7 @@ import { displayPath, parseSize, REPO_ROOT, resolveFromCaller } from './args.ts'
 import { withGamePage } from './harness.ts';
 import type { ProfileResult } from './profile.ts';
 import { profileSummary, startProfile } from './profile.ts';
+import { measureMemory } from './memory.ts';
 
 export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [--out <dir>]';
 
@@ -42,6 +43,8 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
  *   profile stop [name]       ends it: <out>/<script>-<name>.cpuprofile (and .trace.json), for
  *                             DevTools' Performance panel; the slowest functions and tasks go
  *                             in the output
+ *   memory [name]             after a garbage collection, each thread's JS heap and buffers,
+ *                             and each Chrome process's resident memory
  */
 export type PlayStep =
   | { readonly kind: 'tool'; readonly tool: string }
@@ -73,7 +76,8 @@ export type PlayStep =
     }
   | { readonly kind: 'shot'; readonly name: string | undefined }
   | { readonly kind: 'profile'; readonly start: true; readonly trace: boolean }
-  | { readonly kind: 'profile'; readonly start: false; readonly name: string | undefined };
+  | { readonly kind: 'profile'; readonly start: false; readonly name: string | undefined }
+  | { readonly kind: 'memory'; readonly name: string | undefined };
 
 const TOOLS = ['select', 'stop', 'line', 'close', 'depot'];
 const DURATION = /^(\d+(?:\.\d+)?)(h|m|s)$/;
@@ -216,6 +220,9 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
       case 'shot':
         steps.push({ kind: 'shot', name: args[0] });
         return;
+      case 'memory':
+        steps.push({ kind: 'memory', name: args[0] });
+        return;
       case 'profile':
         if (args[0] === 'start') {
           if (args[1] !== undefined && args[1] !== 'trace') {
@@ -230,7 +237,7 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         return;
       default:
         fail(
-          `"${word}" isn't a step (known: tool, click, tap, key, press, hover, drag, wait, until, sleep, throttle, view, mode, look, shot, profile)`,
+          `"${word}" isn't a step (known: tool, click, tap, key, press, hover, drag, wait, until, sleep, throttle, view, mode, look, shot, profile, memory)`,
         );
     }
   });
@@ -408,6 +415,10 @@ export async function play(args: string[]): Promise<void> {
             }
             break;
           }
+          case 'memory':
+            await settle();
+            lines.push(`memory   ${step.name ?? ''}`, ...(await measureMemory(page)));
+            break;
           case 'shot': {
             shots++;
             const path = join(

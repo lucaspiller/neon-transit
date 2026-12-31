@@ -59,6 +59,13 @@ describe('parsePlayScript', () => {
     expect(() => parsePlayScript('profile go', 'x.play')).toThrow('profile must be start or stop');
   });
 
+  it('reads memory steps', () => {
+    expect(parsePlayScript('memory\nmemory city', 'x.play')).toEqual([
+      { kind: 'memory', name: undefined },
+      { kind: 'memory', name: 'city' },
+    ]);
+  });
+
   it('reads sleep and throttle', () => {
     expect(parsePlayScript('sleep 600\nthrottle 4', 'x.play')).toEqual([
       { kind: 'sleep', ms: 600 },

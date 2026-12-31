@@ -20,6 +20,7 @@ import type {
   TransitDraft,
   TransitFrame,
   TransitSelection,
+  SceneMemoryRow,
 } from '@neon-transit/render-3d';
 import {
   AgentLayer,
@@ -35,6 +36,7 @@ import {
   PersonMarks,
   rayToGround,
   sameLand,
+  sceneMemory,
   tintBuildings,
   TransitLayer,
 } from '@neon-transit/render-3d';
@@ -596,6 +598,11 @@ export class CityView {
 
   private pixelRatio(): number {
     return Math.min(2, window.devicePixelRatio) * this.scale;
+  }
+
+  /** What the scene's parts hold in arrays, for measuring memory (see sceneMemory). */
+  sceneMemory(): SceneMemoryRow[] {
+    return sceneMemory(this.scene);
   }
 
   resize(width: number, height: number): void {

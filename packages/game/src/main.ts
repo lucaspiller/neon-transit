@@ -219,6 +219,7 @@ window.neonTransit = {
     return state.lastOutput === undefined ? [] : peopleOf(state.lastOutput);
   },
   hash: async () => call('hash', {}),
+  sceneMemory: () => state.city3d?.sceneMemory() ?? [],
 };
 
 worker.onmessage = (event: MessageEvent<FromWorker>) => {

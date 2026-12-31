@@ -13,13 +13,18 @@ import type { Connector } from './lanes.ts';
 import { CAR_DRIVE, JUNCTION_ROOM, STOPPED_SPEED, STUCK_PUSH } from './tuning.ts';
 
 import type { Traffic } from './traffic.ts';
+import { Creep } from './traffic-creep.ts';
 
 /** Junctions for one vehicle: the path through, who is in the way, and whether there is room on the street beyond. */
 export class Junctions {
   private readonly w: Traffic;
 
+  /** Left turns at the lights waiting inside the junction for oncoming traffic. */
+  readonly creep: Creep;
+
   constructor(w: Traffic) {
     this.w = w;
+    this.creep = new Creep(w);
   }
 
   /**
@@ -152,6 +157,10 @@ export class Junctions {
         hold = Math.min(hold, sIn);
         continue;
       }
+      if (lanes.opposite(this.creep.arm(s), this.w.from[t] ?? -1) && this.creep.waiting(t, node)) {
+        // A left turn waiting in here for oncoming traffic, s among it, short of their meeting: s goes first.
+        continue;
+      }
       const vt = this.w.speed[t] ?? 0;
       // Stuck long enough: goes first past anyone standing short of it who has waited less, so a
       // ring of cars each waiting on the next breaks up (next tick it is in, and they wait for it).
@@ -181,7 +190,7 @@ export class Junctions {
         hold = Math.min(hold, sIn);
       }
     }
-    return hold;
+    return Math.min(hold, this.creep.holdAt(s, node, path, p));
   }
 
   /** Vehicle s's connector through the junction it's in and metres into it, or null when it's not in one on a lane's connector. */

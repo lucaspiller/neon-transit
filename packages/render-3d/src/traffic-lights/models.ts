@@ -12,8 +12,27 @@ import { HOUSING } from './placement.ts';
  */
 
 const graphite: Paint = { color: srgb(0x22262b) };
-const black: Paint = { color: srgb(0x0b0c0e) };
-const rim: Paint = { color: srgb(0xd8d6cf) };
+const black: Paint = { color: srgb(0x101214) };
+/** Off-white, on the metal material: lamps light it, it never glows by itself. */
+const rim: Paint = { color: srgb(0x4e4d49) };
+
+/** The backboard round the housing, and its rim's width outside it. */
+const BOARD = { width: 0.5, height: 1.12 } as const;
+const RIM = 0.03;
+
+/** The black board behind the housing, its thin pale rim just proud of its edge. */
+function addBoard(b: AssetBuilder, y: number): void {
+  const { width, height } = BOARD;
+  b.add('metal', shapes.box(width, 0.02, height, black), place(0, y, -height / 2));
+  const outer = width + RIM * 2;
+  const front = y + 0.004;
+  for (const z of [height / 2 + RIM / 2, -height / 2 - RIM / 2]) {
+    b.add('metal', shapes.box(outer, 0.022, RIM, rim), place(0, front, z - RIM / 2));
+  }
+  for (const x of [width / 2 + RIM / 2, -width / 2 - RIM / 2]) {
+    b.add('metal', shapes.box(RIM, 0.022, height, rim), place(x, front, -height / 2));
+  }
+}
 
 /** Lens centres above the housing's centre, top (red) to bottom (green). */
 export const LENS_Z = [0.3, 0, -0.3] as const;
@@ -30,8 +49,7 @@ export function headModel(): AssetBuild {
     // A hood over each lens, tipped down a little.
     b.add('metal', shapes.box(0.26, 0.15, 0.012, black), place(0, FRONT + 0.075, z + 0.13));
   }
-  b.add('metal', shapes.box(0.5, 0.02, 1.12, black), place(0, -FRONT - 0.01, -0.56));
-  b.add('paint', shapes.box(0.58, 0.012, 1.2, rim), place(0, -FRONT - 0.026, -0.6));
+  addBoard(b, -FRONT - 0.01);
   // The bracket back to the pole.
   b.add('metal', shapes.box(0.08, 0.2, 0.08, graphite), place(0, -FRONT - 0.13, -0.04));
   return b.build();
@@ -42,7 +60,7 @@ export function headModelMid(): AssetBuild {
   const b = new AssetBuilder();
   const { width, height, depth } = HOUSING;
   b.add('metal', shapes.box(width, depth, height, black), place(0, 0, -height / 2));
-  b.add('paint', shapes.box(0.58, 0.02, 1.2, rim), place(0, -FRONT - 0.02, -0.6));
+  addBoard(b, -FRONT - 0.01);
   return b.build();
 }
 
@@ -56,20 +74,20 @@ export function poleModel(near: boolean): AssetBuild {
   return b.build();
 }
 
-/** A beam one metre long along x, its top at z 0.16, with a cool LED line underneath. */
+/** A beam one metre long along x, its top at z 0.16, with a cool LED line along its lower edge. */
 export function beamModel(near: boolean): AssetBuild {
   const b = new AssetBuilder();
   b.add('metal', shapes.box(1, 0.14, 0.18, graphite, near ? 0.02 : 0), place(0, 0, -0.02));
-  if (near) {
-    b.add('glow', shapes.box(1, 0.03, 0.006, { color: light(0x9fdcff, 1.6) }), place(0, 0, -0.026));
-  }
+  // The line wraps the bottom edge, so it reads from the road ahead as well as from under it.
+  const led: Paint = { color: light(0x9fdcff, 1.8) };
+  b.add('glow', shapes.box(1, 0.146, 0.012, led), place(0, 0, -0.026));
   return b.build();
 }
 
 /** The countdown's box, beside an overhead head; its face is a lens-like quad (`countdownFace`). */
 export function countdownModel(): AssetBuild {
   const b = new AssetBuilder();
-  b.add('metal', shapes.box(0.32, 0.12, 0.2, black), place(0, 0, -0.1));
+  b.add('metal', shapes.box(0.62, 0.12, 0.42, black), place(0, 0, -0.21));
   return b.build();
 }
 
@@ -111,7 +129,7 @@ export function countdownFace(): BufferGeometry {
   const positions: number[] = [];
   const uvs: number[] = [];
   const lenses: number[] = [];
-  const [w, h, y] = [0.13, 0.08, 0.064];
+  const [w, h, y] = [0.27, 0.18, 0.064];
   const corners = [
     [-1, -1],
     [1, -1],

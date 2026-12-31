@@ -82,6 +82,8 @@ const POST_HEIGHT = OVERHEAD_HEAD + 0.45;
 /** Metres past the kerb a pole stands, and a head in front of its pole. */
 const KERB_SETBACK = 0.5;
 const HEAD_FORWARD = 0.17;
+/** A countdown's centre beside the kerb lane's overhead head, metres. */
+const COUNTDOWN_BESIDE = 0.68;
 /** A tram head sits this far to the left of the cars' head on a pole. */
 const TRAM_BESIDE = 0.42;
 /** Pavement above the road line. */
@@ -257,11 +259,11 @@ export function placeOn(network: Network, layout: Parameters<typeof giveWays>[1]
         heads.push(head(across(lateralOf(lane)), beamZ, Shape.tram, true));
       }
       if (kerbmost !== undefined) {
-        // To the kerb side of the kerb lane's head.
+        // To the kerb side of the kerb lane's head, clear of its board.
         countdowns.push({
           ...kerbmost,
-          x: kerbmost.x + right.x * 0.4,
-          y: kerbmost.y + right.y * 0.4,
+          x: kerbmost.x + right.x * COUNTDOWN_BESIDE,
+          y: kerbmost.y + right.y * COUNTDOWN_BESIDE,
         });
       }
     }

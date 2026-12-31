@@ -4,6 +4,8 @@ import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import {
   abs,
   attribute,
+  cameraPosition,
+  exp,
   float,
   floor,
   length,
@@ -11,6 +13,7 @@ import {
   min,
   mix,
   mod,
+  positionWorld,
   select,
   step,
   vec2,
@@ -36,11 +39,13 @@ export const SIGNAL_COLORS = {
 } as const;
 
 /** How bright a lit lens is by night and by day (above 1 it blooms), and the far points'. */
-const NIGHT_GAIN = 9;
+const NIGHT_GAIN = 30;
 const DAY_GAIN = 4;
-const POINT_NIGHT = 5;
-const POINT_DAY = 2.5;
-const COUNTDOWN_GAIN = 2.2;
+const POINT_NIGHT = 14;
+const POINT_DAY = 3;
+const COUNTDOWN_GAIN = 9;
+/** Metres over which a far point fades to a third: further than the fog takes buildings. */
+const POINT_FADE = 2500;
 
 const is = (a: Float, b: number): Float => float(1).sub(step(0.5, abs(a.sub(b))));
 const inside = (a: Float, lo: number, hi: number): Float => step(lo, a).mul(step(a, hi));
@@ -161,6 +166,9 @@ export function pointMaterial(day: UniformNode<'float', number>): MeshBasicNodeM
     is(state.y, Shape.tram),
   );
   const material = new MeshBasicNodeMaterial();
-  material.colorNode = colour.mul(mix(float(POINT_NIGHT), float(POINT_DAY), day));
+  // Out of the scene's fog, with a gentler fade of its own, so junctions show as pinpricks far off.
+  material.fog = false;
+  const fade = exp(positionWorld.sub(cameraPosition).length().div(POINT_FADE).negate());
+  material.colorNode = colour.mul(mix(float(POINT_NIGHT), float(POINT_DAY), day)).mul(fade);
   return material;
 }

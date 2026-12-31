@@ -36,18 +36,28 @@ import { secondsLeft } from './timing.ts';
  */
 
 /** Metres from the camera where each level takes over: full, plain boxes, a lit point. */
-const HEAD_FROM = [0, 70, 260];
+const HEAD_FROM = [0, 70, 320];
 /** Poles and beams: full, boxes, then gone (the lit points stand in). */
 const MAST_FROM = [0, 70, 320];
+/**
+ * The lit points: from here out, over the mid heads till those go, so a
+ * junction is a coloured pinprick even where a lens is under a pixel.
+ */
+const POINT_FROM = [0, 150];
+/** A point stands this far in front of its head's centre, clear of the housing. */
+const POINT_AHEAD = 0.25;
 /** Countdowns: only near. */
 const COUNT_FROM = [0, 70];
 const SLACK = 0.06;
 /** Parts are only sorted again once the camera has moved this far, metres. */
 const RESORT = 2;
-/** The far points' radius per metre from the camera, the least and the most. */
-const POINT_SCALE = 0.0016;
+/**
+ * The far points' radius per metre from the camera (about 2.5 px across on
+ * a 1000 px tall view), the least and the most.
+ */
+const POINT_SCALE = 0.0013;
 const POINT_MIN = 0.14;
-const POINT_MAX = 0.9;
+const POINT_MAX = 6;
 
 interface Unit {
   readonly x: number;
@@ -177,6 +187,7 @@ export class TrafficLightLayer {
   private readonly parts: Part[] = [];
   private readonly heads: Part;
   private readonly countdowns: Part;
+  private readonly points: Part;
   private readonly headState: Float32Array;
   private readonly countState: Float32Array;
   private readonly matrix = new Matrix4();
@@ -248,10 +259,26 @@ export class TrafficLightLayer {
           [...built(headModelMid()), { geometry: lensGeometry(false), material: lens }],
           true,
         ),
-        meshesOf('head-far', heads.length, [{ geometry: pointGeometry(), material: point }], false),
+        [],
       ],
       true,
-      2,
+    );
+    const pointUnits = heads.map((h) => ({
+      ...h,
+      x: h.x - Math.sin(h.rotation) * POINT_AHEAD,
+      y: h.y + Math.cos(h.rotation) * POINT_AHEAD,
+      sx: 1,
+      sz: 1,
+    }));
+    this.points = new Part(
+      pointUnits,
+      POINT_FROM,
+      [
+        [],
+        meshesOf('point', heads.length, [{ geometry: pointGeometry(), material: point }], false),
+      ],
+      true,
+      1,
     );
     const mastUnits = masts.map((m) => ({ ...m, rotation: 0, sx: 1, sz: m.height }));
     const beamUnits = beams.map((b) => ({ ...b, sx: b.length, sz: 1 }));
@@ -272,6 +299,7 @@ export class TrafficLightLayer {
     );
     this.parts.push(
       this.heads,
+      this.points,
       new Part(
         mastUnits,
         MAST_FROM,
@@ -325,6 +353,7 @@ export class TrafficLightLayer {
     });
     if (this.placed) {
       this.heads.paint(this.headState);
+      this.points.paint(this.headState);
       this.countdowns.paint(this.countState);
     }
     return second + 0.5;
@@ -345,6 +374,7 @@ export class TrafficLightLayer {
     }
     this.placed = true;
     this.heads.paint(this.headState);
+    this.points.paint(this.headState);
     this.countdowns.paint(this.countState);
   }
 

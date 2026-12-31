@@ -18,6 +18,7 @@ import { shows, showsGlow, showsLine } from '../kit/detail.ts';
 import { box, cap, cylinder, extrude, lathe, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
+import { wallLook } from './house-trim.ts';
 import type { RoofSpot } from '../roofs.ts';
 import { condenserBank, ROOF_TONES, roofTone, solarArray } from '../roofs.ts';
 import type { BuildingInput } from './building.ts';
@@ -147,14 +148,19 @@ export function midrise(input: BuildingInput): AssetBuild {
   const ground = input.retail ? random.range(3.6, 4.2) : detail.range(3.5, 4);
   const levelZ = (f: number): number => ground + (f - 1) * floorH;
   const wallTop = levelZ(floors);
-  const wall = scale(srgb(random.pick(family.colors)), random.range(0.85, 1.15));
+  const family0 = scale(srgb(random.pick(family.colors)), random.range(0.85, 1.15));
+  // Flats are brick or render, their own to each block (a stream of its own).
+  const homes = input.use === 'homes';
+  const look = wallLook(new Random(input.seed * 71 + 3));
+  const wall = homes ? look.color : family0;
   const grid = {
     bay: random.range(...family.bay),
     floor: floorH,
     ground,
     winW: random.range(...family.winW),
     winH: random.range(...family.winH),
-    lit: random.range(0.2, 0.4),
+    lit: homes ? random.range(0.3, 0.5) : random.range(0.2, 0.4),
+    style: homes ? look.style : 0,
   };
   const paint = facadePaint(wall, grid, input, random.seed());
   const roof = roofTone(random, roofBase);
@@ -177,7 +183,13 @@ export function midrise(input: BuildingInput): AssetBuild {
     winW: random.range(...upperFamily.winW),
     winH: random.range(...upperFamily.winH),
   };
-  const upperWall = scale(srgb(random.pick(upperFamily.colors)), random.range(0.85, 1.15));
+  const upperFamily0 = scale(srgb(random.pick(upperFamily.colors)), random.range(0.85, 1.15));
+  // A podium's upper part is often another finish: render over brick, or the reverse.
+  const upperLook = wallLook(new Random(input.seed * 71 + 4));
+  const upperWall = homes && form === 'podium' ? upperLook.color : homes ? wall : upperFamily0;
+  if (homes && form === 'podium') {
+    upperGrid.style = upperLook.style;
+  }
 
   // The ground floor. With shops it stands 40 cm back between piers; past
   // where that shows, it is a closed wall with the shops painted on it.

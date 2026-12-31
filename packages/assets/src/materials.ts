@@ -137,15 +137,17 @@ function facade(): AssetMaterial {
 
   // Lit windows cluster: a flat or an office floor spans a few bays, so the
   // decision is mostly per group of 3 bays and partly per window.
+  const { pair, style } = splitPair(w.w);
+  const dressed = step(0.5, style);
+  // Homes are lit window by window more than flat by flat.
+  const group = mix(float(0.7), float(0.35), dressed);
   const h1 = hash3(floor(cx.div(3)), cy, seed.add(1))
-    .mul(0.7)
-    .add(hash3(cx, cy, seed).mul(0.3));
+    .mul(group)
+    .add(hash3(cx, cy, seed).mul(float(1).sub(group)));
   const h2 = hash3(cx.add(57), cy, seed);
   const h3 = hash3(cx.add(113), cy, seed);
   const darkFloor = step(hash3(float(7), cy, seed), 0.08);
   const lit = step(h1, w.z.mul(1.15)).mul(float(1).sub(darkFloor)).mul(inWindow);
-  const { pair, style } = splitPair(w.w);
-  const dressed = step(0.5, style);
   const first = pair.sub(floor(pair.div(8)).mul(8));
   const second = floor(pair.div(8));
   const useIdx = select(h2.lessThan(0.82), first, second);
@@ -157,15 +159,27 @@ function facade(): AssetMaterial {
   const brightness = level.mul(curtain).mul(area);
   // Warm windows stay amber: a deeper pale tone and less light, so none blow to white.
   const amber = select(h2.lessThan(0.55), vec3(...srgb(0xffb45a)), vec3(...srgb(0xffbc6e)));
-  // Curtains in a dressed wall's windows: a few rose, a few pale.
+  // Homes at night: mostly ambers, some warm white, a few rose curtains and TV blue.
   const hue = fract(h3.mul(13));
-  const curtainTone = select(
-    hue.lessThan(0.2),
-    vec3(...srgb(0xffa078)),
-    select(hue.greaterThan(0.85), vec3(...srgb(0xffd890)), amber),
+  const tv = vec3(...srgb(0x8fb4ff));
+  const homeTone = select(
+    hue.lessThan(0.1),
+    tv,
+    select(
+      hue.lessThan(0.2),
+      vec3(...srgb(0xffa078)),
+      select(
+        hue.lessThan(0.42),
+        vec3(...srgb(0xffe0b8)),
+        select(hue.greaterThan(0.9), vec3(...srgb(0xffd890)), amber),
+      ),
+    ),
   );
-  const warmTone = mix(amber, curtainTone, dressed);
-  const accent = h3.greaterThan(0.9);
+  const warmTone = mix(amber, homeTone, dressed);
+  // A TV's pane is dimmer and cool; the rest as bright as before.
+  const tvPane = dressed.mul(step(hue, 0.1));
+  const paneLevel = float(1).sub(tvPane.mul(0.3));
+  const accent = h3.greaterThan(0.9).and(dressed.lessThan(0.5));
   // Near enough to read, someone stands in some lit panes.
   const seen = smoothstep(0.05, 0.025, fwidth(p.y)).mul(dressed).mul(step(h2, 0.2));
   const figure = silhouette(
@@ -181,7 +195,12 @@ function facade(): AssetMaterial {
     useColor(useIdx).mul(WINDOW_LIGHT),
     warmTone.mul(WARM_WINDOW_LIGHT),
   )
-    .mul(lit.mul(brightness).mul(float(1).sub(figure.mul(0.9))))
+    .mul(
+      lit
+        .mul(brightness)
+        .mul(paneLevel)
+        .mul(float(1).sub(figure.mul(0.9))),
+    )
     .add(footLight(p, style, ground, seed));
 
   const base = vertexColor().mul(WALL_ALBEDO);

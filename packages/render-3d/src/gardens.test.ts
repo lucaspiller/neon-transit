@@ -13,14 +13,17 @@ beforeAll(() => {
 });
 
 describe('gardens', () => {
-  test('stay inside their lots, and only houses have them', () => {
+  test('stay inside their lots, and only houses and homes blocks have them', () => {
     let gardens = 0;
     for (const fit of cityFits(city)) {
       if (fit === undefined) {
         continue;
       }
       const plot = fitGarden(city, fit, lotFloor(city, fit), () => lotFloor(city, fit));
-      expect(plot !== undefined).toBe(fit.archetype === 'house');
+      const homes = fit.input.use === 'homes' && !fit.input.retail;
+      expect(plot !== undefined).toBe(
+        fit.archetype === 'house' || (homes && ['tenement', 'midrise'].includes(fit.archetype)),
+      );
       if (plot === undefined) {
         continue;
       }

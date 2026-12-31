@@ -118,56 +118,104 @@ function boundary(
   }
 }
 
-/** Flowering shrubs against the walls, and a green one between them. */
+/**
+ * A shrub bed: 2 to 4 green lumps close together on the ground, and on a
+ * flowering one the bloom's colour as dots on top of them.
+ */
+function cluster(
+  b: AssetBuilder,
+  input: GardenInput,
+  x: number,
+  y: number,
+  random: Random,
+  bloom: number | undefined,
+): void {
+  const lumps = random.int(2, 4);
+  const leaf = srgb(random.pick(LEAVES));
+  for (let n = 0; n < lumps; n++) {
+    const angle = random.range(0, Math.PI * 2);
+    const away = n === 0 ? 0 : random.range(0.25, 0.5);
+    const lx = x + Math.cos(angle) * away;
+    const ly = y + Math.sin(angle) * away;
+    const r = random.range(0.3, 0.5);
+    const h = random.range(0.5, 0.9);
+    if (!shows(r)) {
+      continue;
+    }
+    const z = input.ground(lx, ly);
+    const green = { color: scale(leaf, random.range(0.85, 1.25)) };
+    b.add(
+      'stone',
+      lathe(
+        [
+          [0, -0.12],
+          [r * 0.8, 0],
+          [r, h * 0.5],
+          [r * 0.7, h * 0.88],
+          [0, h],
+        ],
+        green,
+        6,
+      ),
+      place(lx, ly, z, random.range(0, Math.PI)),
+    );
+    if (bloom !== undefined && showsLine(0.1)) {
+      const dots = random.int(3, 5);
+      for (let d = 0; d < dots; d++) {
+        const a = random.range(0, Math.PI * 2);
+        const rho = random.range(0, r * 0.55);
+        const size = random.range(0.1, 0.16);
+        b.add(
+          'stone',
+          box(size, size, size, { color: scale(srgb(bloom), random.range(0.85, 1.15)) }),
+          place(lx + Math.cos(a) * rho, ly + Math.sin(a) * rho, z + h * 0.86 - size / 2, a),
+        );
+      }
+    }
+  }
+}
+
+/** Shrub beds along the boundary hedge and against the walls: never one on its own. */
 function shrubs(b: AssetBuilder, input: GardenInput, random: Random): void {
   const { footprint } = input;
   const plot = inset(input.lot, 0.8);
   const blooms = [random.pick(BLOOMS), random.pick(BLOOMS)];
+  const bed = (x: number, y: number): void => {
+    if (!contains(plot, x, y) || contains(footprint, x, y)) {
+      return;
+    }
+    const flowering = random.chance(0.65);
+    cluster(b, input, x, y, random, flowering ? random.pick(blooms) : undefined);
+  };
+  // Along the inside of the hedge, past the lawn's edge strip.
+  const edge = inset(input.lot, BOUNDARY + 0.7);
+  for (let i = 0; i < edge.length && edge.length === input.lot.length; i++) {
+    if (i === input.front || edgeLength(edge, i) < 2.5) {
+      continue;
+    }
+    const [ax, ay] = edge[i] ?? [0, 0];
+    const [cx, cy] = edge[(i + 1) % edge.length] ?? [0, 0];
+    const beds = Math.floor(edgeLength(edge, i) / 4);
+    for (let k = 0; k < beds; k++) {
+      if (random.chance(0.6)) {
+        const t = (k + random.range(0.25, 0.75)) / Math.max(1, beds);
+        bed(ax + (cx - ax) * t, ay + (cy - ay) * t);
+      }
+    }
+  }
+  // Against the walls, in the lee of the house.
   for (let i = 0; i < footprint.length; i++) {
-    if (i === input.footprintFront || edgeLength(footprint, i) < 2.5) {
+    if (i === input.footprintFront || edgeLength(footprint, i) < 2.5 || !random.chance(0.7)) {
       continue;
     }
     const [ax, ay] = footprint[i] ?? [0, 0];
     const [cx, cy] = footprint[(i + 1) % footprint.length] ?? [0, 0];
     const length = Math.hypot(cx - ax, cy - ay);
-    // Out from the wall: the edge's normal, for a counter-clockwise ring.
-    const nx = (cy - ay) / length;
-    const ny = -(cx - ax) / length;
-    const count = random.int(1, Math.max(1, Math.min(3, Math.floor(length / 2.5))));
-    for (let k = 0; k < count; k++) {
-      const t = random.range(0.15, 0.85);
-      const r = random.range(0.35, 0.6);
-      const out = 0.6 + r + random.range(0, 0.5);
-      const x = ax + (cx - ax) * t + nx * out;
-      const y = ay + (cy - ay) * t + ny * out;
-      // Only on this plot's lawn, not past its edge or against another wall.
-      if (!contains(plot, x, y)) {
-        continue;
-      }
-      if (!shows(r)) {
-        continue;
-      }
-      const flowering = random.chance(0.6);
-      const color = flowering
-        ? scale(srgb(random.pick(blooms)), random.range(0.8, 1.15))
-        : scale(srgb(random.pick(LEAVES)), random.range(0.9, 1.25));
-      const h = random.range(0.6, 1.2);
-      b.add(
-        'stone',
-        lathe(
-          [
-            [0, -0.1],
-            [r * 0.7, 0],
-            [r, h * 0.45],
-            [r * 0.75, h * 0.85],
-            [0, h],
-          ],
-          { color },
-          7,
-        ),
-        place(x, y, input.ground(x, y), random.range(0, Math.PI)),
-      );
-    }
+    const t = random.range(0.2, 0.8);
+    bed(
+      ax + (cx - ax) * t + ((cy - ay) / length) * 1.1,
+      ay + (cy - ay) * t - ((cx - ax) / length) * 1.1,
+    );
   }
 }
 

@@ -3,7 +3,7 @@ import type { Polygon } from '../kit/polygon.ts';
 import { edgeLength } from '../kit/polygon.ts';
 import { edgeFrame } from '../kit/build.ts';
 import { shows, showsGlow, showsLine } from '../kit/detail.ts';
-import { box, walls } from '../kit/shapes.ts';
+import { box, tube, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import type { Random } from '../random.ts';
 import type { AssetBuilder } from './building.ts';
@@ -45,11 +45,12 @@ export function entrance(
   front: number,
   t: number,
   random: Random,
+  leaf = true,
 ): void {
   const at = frameOf(lot, front, t);
   const here = (z: number, out: number) => at(0, z, out);
   const door: Paint = { color: srgb(random.pick(DOORS)) };
-  if (shows(1)) {
+  if (leaf && shows(1)) {
     b.add('metal', box(1, 0.08, 2.1, door), here(0, 0));
   }
   if (!shows(0.2)) {
@@ -137,4 +138,57 @@ export function fascia(b: AssetBuilder, eaves: Polygon, top: number, color: Vec3
     return;
   }
   b.add('paint', walls(eaves, top - 0.2, top + 0.06, { color }));
+}
+
+/**
+ * A bike leaning on the wall `x` metres along from the door at `t` on edge
+ * `front`: two wheels and a frame as thin tubes, so a few triangles, and
+ * gone from the levels past where a wheel's width shows.
+ */
+export function bike(
+  b: AssetBuilder,
+  lot: Polygon,
+  front: number,
+  t: number,
+  x: number,
+  random: Random,
+): void {
+  if (!showsLine(0.04)) {
+    return;
+  }
+  const at = frameOf(lot, front, t);
+  const paint: Paint = { color: srgb(random.pick([0x1a1c20, 0x7a1f1c, 0x1c3550, 0x2a5a3a])) };
+  const tyre: Paint = { color: srgb(0x15171a) };
+  const spin = (cx: number): Vec3[] =>
+    Array.from({ length: 13 }, (_, i): Vec3 => {
+      const a = (i / 12) * Math.PI * 2;
+      return [cx + Math.cos(a) * 0.33, 0, 0.35 + Math.sin(a) * 0.33];
+    });
+  const put = (mesh: ReturnType<typeof tube>, paintAs: 'metal' | 'rubber'): void => {
+    b.add(paintAs, mesh, at(x, 0, 0.35));
+  };
+  put(tube(spin(-0.45), 0.025, tyre, 4), 'rubber');
+  put(tube(spin(0.45), 0.025, tyre, 4), 'rubber');
+  // Rear hub, pedals, saddle, bars and front hub.
+  const frame: Vec3[][] = [
+    [
+      [-0.45, 0, 0.35],
+      [-0.05, 0, 0.3],
+      [0.2, 0, 0.85],
+      [-0.2, 0, 0.8],
+      [-0.45, 0, 0.35],
+    ],
+    [
+      [-0.05, 0, 0.3],
+      [0.2, 0, 0.85],
+      [0.42, 0, 1.0],
+    ],
+    [
+      [0.2, 0, 0.85],
+      [0.45, 0, 0.35],
+    ],
+  ];
+  for (const path of frame) {
+    put(tube(path, 0.02, paint, 4), 'metal');
+  }
 }

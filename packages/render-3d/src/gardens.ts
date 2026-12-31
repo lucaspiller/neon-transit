@@ -5,7 +5,7 @@ import type { FittedLot } from './fit.ts';
 import { lotRing } from './fit.ts';
 
 /**
- * The rest of a house's garden (hedge, fence or wall round the plot,
+ * The rest of a house's (or a block of homes') garden (hedge, fence or wall round the plot,
  * shrubs, lamps) in the house's frame and standing on its floor, or
  * undefined for what has no garden of its own.
  */
@@ -15,7 +15,12 @@ export function fitGarden(
   floor: number,
   ground: (x: number, y: number) => number,
 ): AssetBuild | undefined {
-  if (fit.archetype !== 'house') {
+  // Houses, and blocks of homes without shops; the rest of the plot is not a garden.
+  const homes = fit.input.use === 'homes' && !fit.input.retail;
+  if (
+    fit.archetype !== 'house' &&
+    !(homes && (fit.archetype === 'tenement' || fit.archetype === 'midrise'))
+  ) {
     return undefined;
   }
   const lot = polygon

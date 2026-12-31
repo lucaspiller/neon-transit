@@ -6,7 +6,7 @@ import { centroid, edgeLength, inset } from '../kit/polygon.ts';
 import { shows, showsGlow } from '../kit/detail.ts';
 import { box, cap, loft, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
-import { balcony, entrance, fascia, wallLook } from './house-trim.ts';
+import { balcony, bike, entrance, fascia, wallLook } from './house-trim.ts';
 import { Random } from '../random.ts';
 import type { BuildingInput } from './building.ts';
 import { slopePanels } from '../roofs.ts';
@@ -47,8 +47,7 @@ export function house(input: BuildingInput): AssetBuild {
       ground: 0,
       winW: random.range(0.35, 0.45),
       winH: random.range(0.45, 0.55),
-      // The lit share, as the dressed wall's curtains and warm panes make a street look lived in.
-      lit: random.range(0.34, 0.58),
+      lit: random.range(0.3, 0.46),
       style,
     },
     input,
@@ -110,6 +109,11 @@ export function house(input: BuildingInput): AssetBuild {
   const t = 0.5;
   if (width > 3) {
     entrance(b, lot, front, t, random);
+    // A bike by the door at some, on a stream of its own.
+    const extra = new Random(input.seed * 29 + 5);
+    if (extra.chance(0.3) && width > 6) {
+      bike(b, lot, front, t, extra.pick([-1, 1]) * extra.range(1.5, 2.2), extra);
+    }
     if (random.chance(0.7) && showsGlow(0.2, 0.25)) {
       b.add(
         'glow',

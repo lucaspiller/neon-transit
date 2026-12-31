@@ -20,6 +20,7 @@ import { rollFrontStyle, streetFront } from './facade-detail.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 import { slopePanels } from '../roofs.ts';
+import { entrance, wallLook } from './house-trim.ts';
 import type { BuildingInput } from './building.ts';
 import {
   AssetBuilder,
@@ -92,10 +93,14 @@ export function tenement(input: BuildingInput): AssetBuild {
   const floorH = random.range(3.1, 3.5);
   const ground = input.retail ? random.range(3.8, 4.4) : floorH;
   const wallTop = ground + (floors - 1) * floorH;
-  const plaster = scale(
+  const old = scale(
     srgb(random.chance(0.75) ? random.pick(plasters) : random.pick(PLASTER)),
     random.range(0.85, 1.15),
   );
+  // Flats are brick or render, their own to each building (a stream of its own).
+  const homes = input.use === 'homes';
+  const look = wallLook(new Random(input.seed * 71 + 3));
+  const plaster = homes ? look.color : old;
   const grid = {
     bay: random.range(2.3, 3),
     floor: floorH,
@@ -103,6 +108,7 @@ export function tenement(input: BuildingInput): AssetBuild {
     winW: random.range(0.4, 0.5),
     winH: random.range(0.5, 0.62),
     lit: random.range(0.28, 0.48),
+    style: homes ? look.style : 0,
   };
   const paint = facadePaint(plaster, grid, input, random.seed());
   const rustic: Paint = { color: scale(plaster, 0.6) };
@@ -143,6 +149,10 @@ export function tenement(input: BuildingInput): AssetBuild {
     const t = random.pick([0.2, 0.5, 0.8]);
     if (edgeLength(lot, front) > 4 && showsGlow(1.3, 2.4)) {
       b.add('glow', box(1.3, 0.06, 2.4, { color: door }), edgeFrame(lot, front, t, 0, 0.03));
+      // A canopy over it with a downlight, and the number.
+      if (homes) {
+        entrance(b, lot, front, t, new Random(input.seed * 17 + 9), false);
+      }
     }
   }
   // The ledge over the ground floor: 12 cm proud, gone in the facade from far off.

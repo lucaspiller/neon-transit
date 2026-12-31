@@ -13,13 +13,6 @@ interface Toggle {
 
 const TOGGLES: readonly Toggle[] = [
   {
-    label: 'Day',
-    get: (view) => view.day,
-    set: (view, on) => {
-      view.setDay(on);
-    },
-  },
-  {
     label: 'See-through buildings',
     get: (view) => view.seeThrough,
     set: (view, on) => {
@@ -111,6 +104,25 @@ export class DebugPanel {
     hint.className = 'hint';
     hint.textContent = '` shows and hides this';
     root.append(title);
+    const daylight = document.createElement('label');
+    daylight.className = 'row';
+    const daylightText = document.createElement('span');
+    daylightText.textContent = 'Night – day';
+    this.daylight = document.createElement('input');
+    this.daylight.type = 'range';
+    this.daylight.min = '0';
+    this.daylight.max = '1';
+    this.daylight.step = '0.01';
+    this.daylightValue = document.createElement('span');
+    this.daylight.addEventListener('input', () => {
+      this.view?.setDaylight(Number(this.daylight.value));
+      this.daylightValue.textContent = Number(this.daylight.value).toFixed(2);
+    });
+    this.daylight.addEventListener('change', () => {
+      this.daylight.blur();
+    });
+    daylight.append(daylightText, this.daylight, this.daylightValue);
+    root.append(daylight);
     for (const toggle of TOGGLES) {
       const label = document.createElement('label');
       label.className = 'row';
@@ -144,25 +156,6 @@ export class DebugPanel {
       this.extraBox = box;
       root.append(label);
     }
-    const daylight = document.createElement('label');
-    daylight.className = 'row';
-    const daylightText = document.createElement('span');
-    daylightText.textContent = 'Night – day';
-    this.daylight = document.createElement('input');
-    this.daylight.type = 'range';
-    this.daylight.min = '0';
-    this.daylight.max = '1';
-    this.daylight.step = '0.01';
-    this.daylightValue = document.createElement('span');
-    this.daylight.addEventListener('input', () => {
-      this.view?.setDaylight(Number(this.daylight.value));
-      this.daylightValue.textContent = Number(this.daylight.value).toFixed(2);
-    });
-    this.daylight.addEventListener('change', () => {
-      this.daylight.blur();
-    });
-    daylight.append(daylightText, this.daylight, this.daylightValue);
-    root.append(daylight);
     const limit = document.createElement('label');
     limit.className = 'row';
     const limitBox = document.createElement('input');

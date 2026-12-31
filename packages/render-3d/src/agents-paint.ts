@@ -1,27 +1,14 @@
 /**
  * How agents are painted: the marked agent's neon, cars' lamps (brakes,
- * indicators, reversing lights) and the per-instance car and walker paint.
+ * indicators, reversing lights) and the per-instance car paint. The walkers'
+ * paint is crowd-material.ts's.
  */
-import type { AssetMaterial, Vec3 } from '@neon-transit/assets';
+import type { AssetMaterial } from '@neon-transit/assets';
 import { CarLamp, nightPaint } from '@neon-transit/assets';
 import type { Node } from 'three/webgpu';
 import { Color, MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
-import {
-  attribute,
-  float,
-  fract,
-  max,
-  min,
-  mix,
-  positionGeometry,
-  positionLocal,
-  sin,
-  step,
-  time,
-  vec3,
-} from 'three/tsl';
+import { attribute, float, fract, mix, sin, step, time, vec3 } from 'three/tsl';
 import { carLit } from './surfaces.ts';
-import { MODEL_HEIGHT, NECK } from './person.ts';
 
 /** Brake lights over tail lights. */
 const BRAKE_GAIN = 1.8;
@@ -94,41 +81,5 @@ export function carPaint(
   const emissive = cars === undefined ? own : carLit(own, night.color, cars);
   // The debug tint glows, so the levels read at night too.
   material.emissiveNode = mix(emissive, paint.xyz.mul(0.6), tint).add(markGlow().mul(marked));
-  return material;
-}
-
-/**
- * The walkers' paint: walkerModel's white coat in each walker's colour, the
- * coat stretched to its height with the head riding on top unchanged (as
- * person.ts's stretchedZ), lit by cars as the other paint is.
- */
-export function personPaint(
-  base: AssetMaterial,
-  cars: Node<'vec3'> | undefined,
-  tint: Node<'float'>,
-  tintColor: Vec3,
-): MeshStandardNodeMaterial {
-  const looks = attribute('personLooks', 'vec4');
-  // Instances only turn about z and move, so z rises by the model's own z.
-  const z = positionGeometry.z;
-  const neck = float(MODEL_HEIGHT * NECK);
-  const stretched = min(z, neck)
-    .mul(looks.w)
-    .add(max(z.sub(neck), 0));
-  const material = new MeshStandardNodeMaterial();
-  material.positionNode = vec3(
-    positionLocal.x,
-    positionLocal.y,
-    positionLocal.z.add(stretched.sub(z)),
-  );
-  const color = base.nodes.color.mul(
-    mix(vec3(1, 1, 1), looks.xyz, attribute('personCoat', 'float')),
-  );
-  material.colorNode = color;
-  material.roughnessNode = base.nodes.roughness;
-  material.metalnessNode = base.nodes.metalness;
-  const emissive =
-    cars === undefined ? base.nodes.emissive : carLit(base.nodes.emissive, color, cars);
-  material.emissiveNode = mix(emissive, vec3(...tintColor).mul(0.6), tint);
   return material;
 }

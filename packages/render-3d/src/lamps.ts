@@ -200,7 +200,9 @@ function atDistance(rows: readonly Station[], s: number): Station {
 export function lampPools(lamps: readonly Lamp[]): Pool[] {
   const out: Pool[] = [];
   for (const lamp of lamps) {
-    const [r, g, b] = light(lamp.sodium ? HEX.sodium : HEX.led, lamp.sodium ? 0.75 : 0.5);
+    // Pools a paler amber than the lamp head: sodium's full orange over a whole pool flattened
+    // the street into one colour.
+    const [r, g, b] = light(lamp.sodium ? POOL_SODIUM : HEX.led, lamp.sodium ? 0.7 : 0.45);
     const reach = lamp.style === 'lantern' ? [0] : lamp.style === 'arm' ? [2] : [2.2, -2.2];
     const ux = -Math.sin(lamp.rotation);
     const uy = Math.cos(lamp.rotation);
@@ -208,7 +210,7 @@ export function lampPools(lamps: readonly Lamp[]): Pool[] {
       out.push({
         x: lamp.x + ux * k,
         y: lamp.y + uy * k,
-        radius: lamp.style === 'lantern' ? 10 : 15,
+        radius: lamp.style === 'lantern' ? 10 : 16,
         color: [r, g, b],
         ...(lamp.deck ? { deck: lamp.z } : {}),
       });
@@ -222,6 +224,28 @@ export function lampPools(lamps: readonly Lamp[]): Pool[] {
  * about 100 peaks near half a street lamp's pool, a couple of metres out.
  */
 export const SIGN_SPILL = 0.25;
+
+/** A sodium pool's colour: the lamp's amber, paler. */
+const POOL_SODIUM = 0xffa860;
+
+/**
+ * Warm faces (lit shop rooms, amber signs) spill this much more than SIGN_SPILL, and cold
+ * saturated ones (cyan, blue, magenta) this much less: the street reads warm at its feet, with
+ * neon as accents rather than washes.
+ */
+const WARM_SPILL = 3.6;
+const COLD_SPILL = 0.35;
+
+/** 1 for a warm colour (red well over blue, green not far behind), 0 for a cold one. */
+function warmth([r, g, b]: readonly [number, number, number]): number {
+  const top = Math.max(r, g, b, 1e-6);
+  const redOverBlue = (r - b) / top;
+  const greenShare = g / Math.max(r, 1e-6);
+  return (
+    Math.min(1, Math.max(0, (redOverBlue - 0.15) / 0.35)) *
+    Math.min(1, Math.max(0, (greenShare - 0.3) / 0.3))
+  );
+}
 
 export interface LightPoolOptions {
   /** Pools under signs and other lit faces; off, only the lamps' pools. Default on. */
@@ -242,13 +266,20 @@ export function lightPools(lights: readonly LightSpec[], options: LightPoolOptio
       if (!signs) {
         continue;
       }
-      const k = spec.intensity * SIGN_SPILL;
+      const w = warmth(spec.color);
+      const k = spec.intensity * SIGN_SPILL * (COLD_SPILL + (WARM_SPILL - COLD_SPILL) * w);
+      // Warm spill lands amber, not cream: a white pool at a shop's foot read as a floodlight.
+      const tone = [1, 1 - 0.15 * w, 1 - 0.55 * w] as const;
       const [nx, ny, nz] = area.normal;
       out.push({
         x,
         y,
         radius: spec.range,
-        color: [spec.color[0] * k, spec.color[1] * k, spec.color[2] * k],
+        color: [
+          spec.color[0] * k * tone[0],
+          spec.color[1] * k * tone[1],
+          spec.color[2] * k * tone[2],
+        ],
         face: { z, nx, ny, nz },
       });
       continue;

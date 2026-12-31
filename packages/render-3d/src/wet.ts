@@ -68,7 +68,7 @@ export interface ReflectSource {
 /** World cell for the static shortlist, metres. */
 export const CELL_SIZE = 16;
 /** Static sources per cell. */
-export const CELL_SLOTS = 8;
+export const CELL_SLOTS = 16;
 /** Sources texture width. */
 const SOURCE_ROW = 1024;
 /** Cars whose lights the road reflects, nearest where the camera looks; each has a head and a tail source. */
@@ -76,24 +76,27 @@ export const MOVING_CARS = 32;
 
 /** The water film: Fresnel at normal incidence, and an artistic gain over physics. */
 const F0 = 0.02;
-const GAIN = 4;
+const GAIN = 6.5;
 /** Linear light where highlights start to roll off. */
-const ROLL_OFF = 6;
+const ROLL_OFF = 3;
 /** The glossy lobe's least width across the view. */
 const ACROSS_MIN = 0.07;
 /** How much longer the glossy lobe runs along the view than across it. */
-const STRETCH = 8;
+const STRETCH = 2.5;
 /**
  * Metres a pixel covers past which reflections fade out and stop being
  * computed at all (district and overview heights).
  */
 const FAR_FROM = 0.5;
 const FAR_TO = 1.1;
-/** Streaks: per metre across the view (broad, and fine up close) and along it; what a gap still reflects; their mean. */
-const STREAK_ACROSS = 1.3;
-const STREAK_FINE = 4.5;
+/**
+ * Streaks: rays per radian about the camera (broad, and fine up close), breaks per metre along
+ * them, what a gap still reflects, and their mean.
+ */
+const STREAK_ACROSS = 45;
+const STREAK_FINE = 140;
 const STREAK_ALONG = 0.11;
-const STREAK_GAP = 0.06;
+const STREAK_GAP = 0.08;
 const STREAK_MEAN = 0.5;
 /** How much a drier patch of the film still reflects. */
 const PATCH_LOW = 0.2;
@@ -359,8 +362,27 @@ export class WetRoads {
         // Not so tight across that the mesh's faceting shows.
         const ab = max(alpha, ACROSS_MIN);
         // Past what a pixel can hold the streaks fade to their mean, so they never shimmer.
-        const fineBlur = smoothstep(0.025, 0.08, footprint);
-        const coarseBlur = smoothstep(0.12, 0.45, footprint);
+        // Rain-pocked water breaks every reflection into streaks running towards the eye, dark
+        // asphalt between them. Drawn as rays out from the ground under the camera: such a ray
+        // always looks vertical on screen, so a reflection reads as streaks hanging under its
+        // light, never as a fan, and the rays keep about the same width on screen near and far.
+        const fromEye = X.xz.sub(cameraPosition.xz);
+        const out = max(length(fromEye), 1e-3);
+        const ray = fromEye.div(out);
+        // A pixel's width as an angle about the camera: past what it can hold, the streaks fade
+        // to their mean so they never shimmer.
+        const pixelAngle = footprint.div(out);
+        const fineBlur = smoothstep(0.15, 0.5, pixelAngle.mul(STREAK_FINE));
+        const coarseBlur = smoothstep(0.15, 0.5, pixelAngle.mul(STREAK_ACROSS));
+        const bar = (noise: Float): Float =>
+          mix(float(STREAK_GAP), float(1), smoothstep(-0.2, 0.4, noise));
+        const coarse = bar(mx_noise_float(vec3(ray.mul(STREAK_ACROSS), out.mul(STREAK_ALONG))));
+        const fine = bar(
+          mx_noise_float(vec3(ray.mul(STREAK_FINE), out.mul(STREAK_ALONG * 2).add(17))),
+        );
+        const bars = mix(coarse, float(STREAK_MEAN), coarseBlur).mul(
+          mix(fine, float(STREAK_MEAN), fineBlur),
+        );
         const at = ab.mul(STRETCH);
 
         /** One rectangular source: centre C, outward normal S, half sizes, colour per metre². */
@@ -372,32 +394,13 @@ export class WetRoads {
           color: Vec3Node,
           reach: Float,
           focus: Float,
-          // Lobe length along the view and width across it, and where the streaks start.
+          // Lobe length along the view and width across it.
           lobeAlong: Float,
           lobeAcross: Float,
-          streakSeed?: Float,
         ): Vec3Node => {
           const toC = C.sub(X);
           // Fades over the outer half of its reach, measured on the ground.
           const fade = smoothstep(reach, reach.mul(0.5), length(toC.xz));
-          // Rain-pocked water breaks a reflection into streaks running from under the source
-          // towards the eye, black asphalt between them: in the source's own frame, so they
-          // stay put on the road and keep their width however far the source is from the origin.
-          const toEye = cameraPosition.xz.sub(C.xz);
-          const D = toEye.div(max(length(toEye), 1e-3));
-          const rel = X.xz.sub(C.xz);
-          const seed = streakSeed ?? C.x.mul(0.37).add(C.z.mul(0.71)).fract().mul(40);
-          const u = dot(rel, vec2(D.y.negate(), D.x)).add(seed);
-          const v = dot(rel, D);
-          const bar = (noise: Float): Float =>
-            mix(float(STREAK_GAP), float(1), smoothstep(-0.05, 0.35, noise));
-          const coarse = bar(mx_noise_float(vec2(u.mul(STREAK_ACROSS), v.mul(STREAK_ALONG))));
-          const fine = bar(
-            mx_noise_float(vec2(u.mul(STREAK_FINE), v.mul(STREAK_ALONG * 2)).add(17)),
-          );
-          const bars = mix(coarse, float(STREAK_MEAN), coarseBlur).mul(
-            mix(fine, float(STREAK_MEAN), fineBlur),
-          );
           // Where the reflected ray crosses the source's plane, clamped onto its rectangle.
           const facing = dot(R, S);
           const t = dot(toC, S).div(min(facing, -1e-3));
@@ -476,16 +479,12 @@ export class WetRoads {
             const fwd = vec2(p.w, q.x.negate());
             const side = vec2(fwd.y.negate(), fwd.x).mul(LAMP_APART / 2);
             const half = fwd.mul(q.w.mul(0.5));
-            // The streaks ride with the car: seeded from it, not from where it is, which changes
-            // every frame and would make them flicker.
-            const seed = q.w.mul(7.31).fract().mul(40);
             const lamp = (
               at: Node<'vec2'>,
               height: number,
               out: Node<'vec2'>,
               color: Vec3Node,
               focus: number,
-              offset: number,
             ): Vec3Node =>
               shine(
                 vec3(at.x, p.y.add(height), at.y),
@@ -497,17 +496,16 @@ export class WetRoads {
                 float(focus),
                 carAlong,
                 carAcross,
-                seed.add(offset),
               );
             const back = centre.sub(half);
             const front = centre.add(half);
             const red = vec3(...TAIL).mul(float(1).add(q.y.mul(BRAKE_GAIN - 1)));
             const white = vec3(...HEAD);
             const rear = fwd.negate();
-            const lit = lamp(back.add(side), TAIL_HEIGHT, rear, red, TAIL_FOCUS, 0)
-              .add(lamp(back.sub(side), TAIL_HEIGHT, rear, red, TAIL_FOCUS, 11))
-              .add(lamp(front.add(side), HEAD_HEIGHT, fwd, white, HEAD_FOCUS, 23))
-              .add(lamp(front.sub(side), HEAD_HEIGHT, fwd, white, HEAD_FOCUS, 31));
+            const lit = lamp(back.add(side), TAIL_HEIGHT, rear, red, TAIL_FOCUS)
+              .add(lamp(back.sub(side), TAIL_HEIGHT, rear, red, TAIL_FOCUS))
+              .add(lamp(front.add(side), HEAD_HEIGHT, fwd, white, HEAD_FOCUS))
+              .add(lamp(front.sub(side), HEAD_HEIGHT, fwd, white, HEAD_FOCUS));
             cars.addAssign(lit.mul(q.z));
           });
         });

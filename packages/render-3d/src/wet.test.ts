@@ -71,7 +71,7 @@ describe('binning static sources', () => {
 });
 
 describe('reflected sources', () => {
-  test('a sign keeps its face, and reaches further the higher it is', () => {
+  test('a sign keeps its face, splits into strips, and reaches further the higher it is', () => {
     const sign = {
       x: 10,
       y: 20,
@@ -85,16 +85,19 @@ describe('reflected sources', () => {
       radiance: [2, 0.2, 1.2] as [number, number, number],
       range: 10,
     };
-    const [low] = signReflections([sign]);
+    const strips = signReflections([sign]);
+    const [low] = strips;
     const [high] = signReflections([{ ...sign, z: 30 }]);
+    // A 6 m face reflects as 4 narrow strips along it, sharing its light.
+    expect(strips.map((r) => r.x)).toEqual([7.75, 9.25, 10.75, 12.25]);
     expect(low).toMatchObject({
-      x: 10,
       y: 20,
       z: 12,
       normal: [0, -1, 0],
-      halfWidth: 3,
+      halfWidth: 0.3,
       halfHeight: 0.25,
     });
+    expect(strips.reduce((sum, r) => sum + r.color[0], 0)).toBeCloseTo(200);
     expect(high?.reach ?? 0).toBeGreaterThan(low?.reach ?? 0);
     // On a hill the height that counts is above the ground under it.
     const [hill] = signReflections([{ ...sign, z: 30 }], () => 18);

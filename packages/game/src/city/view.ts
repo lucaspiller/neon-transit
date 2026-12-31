@@ -11,6 +11,7 @@ import type {
   CityScene,
   DepotGhost,
   ElevatedLine,
+  Skyline,
   OverlayState,
   PersonMarkState,
   SkyGlow,
@@ -26,6 +27,7 @@ import {
   CityOverlay,
   createCityScene,
   createElevatedLine,
+  createSkyline,
   groundTop,
   HiddenLots,
   lightVehicles,
@@ -98,6 +100,8 @@ export class CityView {
     | undefined;
   /** The elevated line staged over nightAvenue (?map=nightAvenue; ?elevated=0 leaves it out). */
   private elevated: ElevatedLine | undefined;
+  /** The far ring of rooftops on the horizon (?skyline=0 leaves it out). */
+  private skyline: Skyline | undefined;
   /** Seconds on the elevated line's clock to hold it at, or undefined to run with the page's clock. */
   private trainTime: number | undefined;
   private overlayName: CityOverlayName = 'none';
@@ -220,6 +224,8 @@ export class CityView {
     this.current?.built.dispose();
     this.elevated?.dispose();
     this.elevated = undefined;
+    this.skyline?.dispose();
+    this.skyline = undefined;
     const materials = createMaterials();
     // Off means not built at all, so it costs exactly what it did before car lights.
     const carLights = this.carLights.enabled ? this.carLights : undefined;
@@ -255,6 +261,10 @@ export class CityView {
       });
       built.root.add(this.elevated.root);
     }
+    if (params.get('skyline') !== '0') {
+      this.skyline = createSkyline(city.size);
+      built.root.add(this.skyline.root);
+    }
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
     this.current = { city, built, agents, overlay, transit, cleared, marks, top: groundTop(city) };
@@ -284,6 +294,7 @@ export class CityView {
     this.glow.setDay(on);
     this.current?.built.setDay(on);
     this.elevated?.setDay(on);
+    this.skyline?.setDay(on);
     if (this.current !== undefined) {
       this.current.agents.day = on;
     }

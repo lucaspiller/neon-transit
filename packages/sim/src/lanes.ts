@@ -615,7 +615,7 @@ export class StreetLanes {
       dy,
       heading: PortableMath.atan2(dy, dx),
       edge: e,
-      t: length > 0 ? Math.min(Math.max(s / length, 0), 1) : 0,
+      t: length > 0 ? s / length : 0,
     };
   }
 
@@ -859,7 +859,7 @@ export class StreetLanes {
       if (along < -connector.length) {
         return this.onLane(from, this.laneLength(from) + connector.length + along, leave);
       }
-      return this.joins.onConnector(connector, connector.length + along, d);
+      return this.joins.onConnector(connector, connector.length + along, d, from);
     }
     const length = this.laneLength(d);
     return this.onLane(d, along, laneAt(enter, exit, along, length));
@@ -918,8 +918,8 @@ export class StreetLanes {
     return this.joins.conflict(a, b);
   }
 
-  onConnector(connector: Connector, u: number, d: number): LanePlace {
-    return this.joins.onConnector(connector, u, d);
+  onConnector(connector: Connector, u: number, d: number, from = -1): LanePlace {
+    return this.joins.onConnector(connector, u, d, from);
   }
 }
 

@@ -1,7 +1,9 @@
-import { StreetKind } from '@neon-transit/core';
+import { StreetKind, cityRoads, surfaceAt, toRoadLab } from '@neon-transit/core';
+import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import { describe, expect, test } from 'vitest';
 import { streetLanes } from './lanes.ts';
 import { tinyCity } from './test-city.ts';
+import { TEST_MAPS } from './test-maps.ts';
 
 /** A cross: a centre node with arms east, north, west and south, 120 m each. */
 function cross(kind: StreetKind) {
@@ -82,5 +84,33 @@ describe('street lanes', () => {
     const centre = lanes.centre(0, 0.5);
     expect(centre.x).toBeCloseTo(360, 3);
     expect(centre.y).toBeCloseTo(300, 3);
+  });
+});
+
+describe('heights on a hill', () => {
+  test('a car through a junction is given the height of the road under it', () => {
+    const city = TEST_MAPS.stops();
+    const lanes = streetLanes(city);
+    const { network, layout } = cityRoads(city);
+    const m = city.edges.from.length;
+    let worst = 0;
+    let spots = 0;
+    for (let d = 0; d < 2 * m; d++) {
+      for (let n = 0; n < 2 * m; n++) {
+        if (n === d || lanes.links(d, n).length === 0) {
+          continue;
+        }
+        const connector = lanes.turnConnector(d, n, 0);
+        for (let u = 0; u < connector.length; u += 0.5) {
+          const place = lanes.place(d, 0, n, 0, 0, u - connector.length, 0, connector);
+          const drawn = roadField(network, layout, place.edge).at(toRoadLab(place.x, place.y));
+          const given = surfaceAt(city, place.edge, place.t, place.x, place.y);
+          worst = Math.max(worst, Math.abs(given - drawn));
+          spots++;
+        }
+      }
+    }
+    expect(spots).toBeGreaterThan(100);
+    expect(worst).toBeLessThan(0.1);
   });
 });

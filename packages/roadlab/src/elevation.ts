@@ -1,10 +1,39 @@
-import type { Layout, Street } from './geometry.ts';
-import { inside, overlaps, required } from './math.ts';
+import type { Layout } from './geometry.ts';
+import { inside, required } from './math.ts';
 import type { Point, Station } from './math.ts';
-import { nodeHeight, nodeLevel, types, verge } from './network.ts';
+import { nodeHeight, nodeLevel } from './network.ts';
 import { groundAt, highest } from './terrain.ts';
 import type { Terrain } from './terrain.ts';
 import type { Network, RoadType } from './network.ts';
+export { roadKey, nodeKey, surfaces, heightOn } from './elevation-surfaces.ts';
+export { separation, layers, piers } from './elevation-layers.ts';
+export { padHeight } from './elevation-pads.ts';
+export type { Box, Surface } from './elevation-surfaces.ts';
+export type { Pad, Planned } from './elevation-pads.ts';
+
+import { groundLine } from './elevation-ground.ts';
+import type {
+  Pad,
+  Planned,
+  Seam,
+  Streets} from './elevation-pads.ts';
+import {
+  edgesOf,
+  padHeight,
+  plane,
+  sameTerrain,
+} from './elevation-pads.ts';
+import type {
+  Box,
+  Surface} from './elevation-surfaces.ts';
+import {
+  heightOn,
+  nodeKey,
+  project,
+  roadKey,
+  surfaces,
+} from './elevation-surfaces.ts';
+import { PointMemo, boxOf, edgeDistance, inBox } from './elevation-layers.ts';
 
 // Heights. Every node has a height, and every road a height line between its two nodes: a smooth
 // curve that leaves and arrives at the grade the road has through each node, so a climb over
@@ -16,7 +45,7 @@ import type { Network, RoadType } from './network.ts';
 export const step = 3; // Metres per press of the elevation buttons.
 export const deckDepth = 1.2; // A raised road's deck, from the asphalt down.
 export const clearance = 4.5; // Least height between two levels that pass over each other.
-const minimumSpan = 24; // Pier spacing along a raised road.
+export const minimumSpan = 24; // Pier spacing along a raised road.
 
 // Railway grade changes: the least radius of their vertical curves, in metres.
 export const railRadius = 800;
@@ -28,7 +57,7 @@ export const maxGrade = (type: RoadType): number =>
 // the height changes a builder asks for, and reads as a road rather than a roller coaster.
 export const snapGrade = (type: RoadType): number => (type === 'rail' ? 0.025 : 0.08);
 // A ground line's kinks are eased over this many metres: rail needs far gentler vertical curves.
-const easing = (type: RoadType): number => (type === 'rail' ? 60 : 24);
+export const easing = (type: RoadType): number => (type === 'rail' ? 60 : 24);
 // The steepest a junction on the ground tilts with it: the steepest ground a road follows.
 const tilt = 0.08;
 // How much more a junction's edge may rise or fall toward a street that can't reach it otherwise,
@@ -49,7 +78,7 @@ export interface Profile {
 }
 
 // Hermite curve from height `a` with grade `ga` to `b` with grade `gb` over `length`.
-function hermite(a: number, b: number, ga: number, gb: number, length: number): Profile {
+export function hermite(a: number, b: number, ga: number, gb: number, length: number): Profile {
   const flat = Math.abs(a - b) < 1e-6 && Math.abs(ga) < 1e-6 && Math.abs(gb) < 1e-6;
   return {
     start: 0,
@@ -82,265 +111,6 @@ function hermite(a: number, b: number, ga: number, gb: number, length: number): 
       return (((12 * u - 6) * (a - b)) / length + (6 * u - 4) * ga + (6 * u - 2) * gb) / length;
     },
   };
-}
-
-// Ground lines already worked out, by the rows they ran along. Rows are only shared between
-// layouts through a LayoutMemo, which hands out the same rows for the same curve and never
-// changes them, so a line is reused only for the same rows, span, ends, type and terrain.
-const grounds = new WeakMap<
-  Station[],
-  {
-    terrain: Terrain;
-    from: number;
-    to: number;
-    ends: readonly [number, number];
-    type: RoadType;
-    line: Profile;
-  }[]
->();
-
-function groundLine(
-  terrain: Terrain,
-  rows: Station[],
-  from: number,
-  to: number,
-  ends: readonly [number, number],
-  type: RoadType,
-): Profile {
-  let known = grounds.get(rows);
-  const hit = known?.find(
-    (k) =>
-      k.terrain === terrain &&
-      Object.is(k.from, from) &&
-      Object.is(k.to, to) &&
-      Object.is(k.ends[0], ends[0]) &&
-      Object.is(k.ends[1], ends[1]) &&
-      k.type === type,
-  );
-  if (hit !== undefined) return hit.line;
-  const line = freshGroundLine(terrain, rows, from, to, ends, type);
-  if (known === undefined) {
-    known = [];
-    grounds.set(rows, known);
-  }
-  // A few per rows: a road whose ends move again and again keeps only its latest.
-  if (known.length >= 4) known.shift();
-  known.push({ terrain, from, to, ends: [ends[0], ends[1]], type, line });
-  return line;
-}
-
-// The ground a road runs on, from `from` to `to` along its rows: the terrain where it is gentle
-// enough, else the gentlest line at the snap grade that clears it, so the road bridges a dip
-// instead of following it down. It starts and ends on the ground at its two nodes, climbing at up
-// to the grade limit where a node sits right by a slope.
-function freshGroundLine(
-  terrain: Terrain,
-  rows: Station[],
-  from: number,
-  to: number,
-  ends: readonly [number, number],
-  type: RoadType,
-): Profile {
-  const ds = 2;
-  const n = Math.max(2, Math.ceil((to - from) / ds) + 1);
-  const step = (to - from) / (n - 1);
-  const ground = new Float64Array(n);
-  let r = 0;
-  for (let i = 0; i < n; i++) {
-    const s = from + i * step;
-    while (r < rows.length - 2 && required(rows[r + 1]).s < s) r++;
-    const a = required(rows[r]);
-    const b = required(rows[r + 1] ?? a);
-    const u = b.s === a.s ? 0 : Math.max(0, Math.min(1, (s - a.s) / (b.s - a.s)));
-    ground[i] = groundAt(terrain, {
-      x: a.p.x + (b.p.x - a.p.x) * u,
-      y: a.p.y + (b.p.y - a.p.y) * u,
-    });
-  }
-  // The lowest line over the ground that never falls faster than the snap grade, walking either
-  // way: it fills every dip with a gentle sag, and stands off every slope steeper than that.
-  const g = snapGrade(type) * step;
-  const forward = Float64Array.from(ground);
-  const back = Float64Array.from(ground);
-  for (let i = 1; i < n; i++)
-    forward[i] = Math.max(required(forward[i]), required(forward[i - 1]) - g);
-  for (let i = n - 2; i >= 0; i--) back[i] = Math.max(required(back[i]), required(back[i + 1]) - g);
-  // Off the ground, it bridges a valley: a stretch whose ground falls more than a metre below the
-  // ground where it leaves and lands. A steady climb steeper than the snap grade isn't one, and
-  // the road climbs it on the ground; so is a stretch that runs off the road's end.
-  const clear = Float64Array.from(ground);
-  for (let i = 0; i < n;) {
-    const over = (k: number): boolean =>
-      Math.max(required(forward[k]), required(back[k])) > required(ground[k]) + 0.01;
-    if (!over(i)) {
-      i++;
-      continue;
-    }
-    let end = i;
-    while (end + 1 < n && over(end + 1)) end++;
-    if (i > 0 && end < n - 1) {
-      let floor = Infinity;
-      for (let k = i; k <= end; k++) floor = Math.min(floor, required(ground[k]));
-      const lands = Math.min(required(ground[i - 1]), required(ground[end + 1]));
-      if (floor < lands - 1) {
-        for (let k = i; k <= end; k++) clear[k] = Math.max(required(forward[k]), required(back[k]));
-      }
-    }
-    i = end + 1;
-  }
-  // Ground steeper than the limit the road can't follow at all: it clears that in the air too.
-  const G = maxGrade(type);
-  for (let i = 1; i < n; i++)
-    clear[i] = Math.max(required(clear[i]), required(clear[i - 1]) - G * step);
-  for (let i = n - 2; i >= 0; i--)
-    clear[i] = Math.max(required(clear[i]), required(clear[i + 1]) - G * step);
-  // Pinned to its ends, leaving and arriving at no more than the grade limit. Ends too far apart
-  // in height for that still meet it, by a straight climb steeper than the limit: a step at
-  // either end would be worse, and the layout reports it (see checkGrades).
-  const [ha, hb] = ends;
-  const strained = Math.abs(ha - hb) > G * (to - from) + 1e-6;
-  const line = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    const a = i * step;
-    const b = (n - 1 - i) * step;
-    line[i] = strained
-      ? ha + ((hb - ha) * i) / (n - 1)
-      : Math.min(ha + G * a, hb + G * b, Math.max(required(clear[i]), ha - G * a, hb - G * b));
-  }
-  // Ease the kinks: the average over a window that shrinks toward the pinned ends.
-  const sums = new Float64Array(n + 1);
-  for (let i = 0; i < n; i++) sums[i + 1] = required(sums[i]) + required(line[i]);
-  const reach = Math.max(0, Math.round(easing(type) / 2 / step));
-  const eased = line.map((_, i) => {
-    const k = Math.min(reach, i, n - 1 - i);
-    return (required(sums[i + k + 1]) - required(sums[i - k])) / (2 * k + 1);
-  });
-  const index = (s: number): [number, number] => {
-    const f = Math.max(0, Math.min(n - 1, (s - from) / step));
-    const i = Math.min(n - 2, Math.floor(f));
-    return [i, f - i];
-  };
-  const at = (s: number): number => {
-    const [i, u] = index(s);
-    return required(eased[i]) * (1 - u) + required(eased[i + 1]) * u;
-  };
-  const grade = (s: number): number => {
-    const [i] = index(s);
-    return (required(eased[i + 1]) - required(eased[i])) / step;
-  };
-  const flat = eased.every((h) => Math.abs(h - required(eased[0])) < 1e-6);
-  // Its curvature is the easing's business; vertical curve checks are for the set heights.
-  return { start: from, length: to - from, at, grade, bend: () => 0, flat, strained };
-}
-
-// A junction on the ground: a surface through its node's level that tilts with the ground, and
-// meets each street at the street's own height, level across. Raised junctions and those on flat
-// ground have none, and are level at their node.
-export interface Pad {
-  centre: Point;
-  level: number;
-  gx: number; // The tilt: the plane's grade along x and y.
-  gy: number;
-  seams: Seam[];
-  flat: boolean;
-}
-// Where a street meets the junction: a level edge across the street from `a` to `b`.
-interface Seam {
-  a: Point;
-  b: Point;
-  h: number;
-}
-
-const plane = (pad: Pad, p: Point): number =>
-  pad.level + pad.gx * (p.x - pad.centre.x) + pad.gy * (p.y - pad.centre.y);
-
-// A pad's height at a point: the plane, bent near each seam to meet that street exactly. Each
-// seam's difference from the plane blends in by inverse square distance against the node, which
-// keeps the plane, so the bend fades toward the middle and the node stays at its level.
-export function padHeight(pad: Pad, p: Point): number {
-  const base = plane(pad, p);
-  if (pad.flat) return base;
-  const dc = (p.x - pad.centre.x) ** 2 + (p.y - pad.centre.y) ** 2;
-  if (dc < 1e-12) return base;
-  let weights = 1 / dc;
-  let sum = 0;
-  for (const { a, b, h } of pad.seams) {
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const u = Math.max(
-      0,
-      Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)),
-    );
-    const q = { x: a.x + dx * u, y: a.y + dy * u };
-    const off = h - plane(pad, q);
-    const d = (p.x - q.x) ** 2 + (p.y - q.y) ** 2;
-    if (d < 1e-12) return base + off;
-    weights += 1 / d;
-    sum += off / d;
-  }
-  return base + sum / weights;
-}
-
-type Streets = Pick<Street, 'rows' | 'fromJunction' | 'toJunction'>[];
-
-// The last terrain seen. A city generator hands over a fresh copy of the same ground for every
-// layout: one equal to the last stands in for it, so lines worked out on it are found again.
-let lastTerrain: Terrain | undefined;
-const standIns = new WeakMap<Terrain, Terrain>();
-function sameTerrain(terrain: Terrain | undefined): Terrain | undefined {
-  const last = lastTerrain;
-  if (terrain === undefined || terrain === last) return terrain;
-  const known = standIns.get(terrain);
-  if (known !== undefined) return known;
-  if (
-    last?.x0 === terrain.x0 &&
-    last.y0 === terrain.y0 &&
-    last.spacing === terrain.spacing &&
-    last.cols === terrain.cols &&
-    last.rows === terrain.rows &&
-    last.heights.length === terrain.heights.length &&
-    last.heights.every((h, i) => Object.is(h, terrain.heights[i]))
-  ) {
-    standIns.set(terrain, last);
-    return last;
-  }
-  lastTerrain = terrain;
-  return terrain;
-}
-
-// Where a street's two ends meet a junction: the middle of the end, the edge across it, and the
-// ground there. Kept by the street's rows, which a memo keeps while the street is unchanged.
-interface Edge {
-  p: Point;
-  a: Point;
-  b: Point;
-  ground: number;
-}
-const edgeCache = new WeakMap<
-  readonly Station[],
-  { type: RoadType; terrain: Terrain; edges: [Edge, Edge] }
->();
-function edgesOf(rows: readonly Station[], type: RoadType, terrain: Terrain): [Edge, Edge] {
-  const known = edgeCache.get(rows);
-  if (known?.type === type && known.terrain === terrain) return known.edges;
-  const half = types[type].half + verge(type);
-  const edge = ({ p, dir }: Station): Edge => {
-    const side = { x: -dir.y * half, y: dir.x * half };
-    return {
-      p,
-      a: { x: p.x - side.x, y: p.y - side.y },
-      b: { x: p.x + side.x, y: p.y + side.y },
-      ground: groundAt(terrain, p),
-    };
-  };
-  const edges: [Edge, Edge] = [edge(required(rows[0])), edge(required(rows.at(-1)))];
-  edgeCache.set(rows, { type, terrain, edges });
-  return edges;
-}
-
-export interface Planned {
-  lines: Profile[];
-  pads: Map<number, Pad>;
 }
 
 // Heights for every road and junction: the pads, then each road's line between their seams.
@@ -666,156 +436,6 @@ export function checkGrades(
   }
 }
 
-// Where heights vary, as boxes, so the mesh builder only refines there.
-export interface Box {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-  step?: number; // How finely a mesh follows the heights here.
-}
-
-// One surface and its heights: a street, bend or transition along its rows, a junction over its
-// area.
-export interface Surface {
-  key: string;
-  pavement: Point[];
-  rows?: Station[];
-  limit: number;
-  height: (s: number) => number; // Along the rows; a junction's at its node.
-  level?: (p: Point) => number; // A junction's height at a point.
-  flat: boolean;
-}
-
-type Surfaced = Pick<Layout, 'samples' | 'streets' | 'bends' | 'transitions' | 'junctions'>;
-// Made once per number: drawing a city in chunks asks for every key once per chunk, and a
-// string seen before is quicker to look up.
-const roadKeys: string[] = [];
-const nodeKeys: string[] = [];
-export const roadKey = (road: number): string => (roadKeys[road] ??= `road:${String(road)}`);
-export const nodeKey = (node: number): string => (nodeKeys[node] ??= `node:${String(node)}`);
-
-interface Surfaces {
-  lines: Profile[];
-  list: Surface[];
-  pads: Map<number, Pad>;
-}
-const surfaceCache = new WeakMap<Surfaced, Surfaces>();
-
-// Surfaces already made, by their pavement, with what they were made from: a layout that keeps a
-// pavement (see LayoutMemo) and its heights keeps its surface.
-const madeSurfaces = new WeakMap<Point[], { from: unknown[]; surface: Surface }>();
-function surfaceOf(pavement: Point[], from: unknown[], make: () => Surface): Surface {
-  const known = madeSurfaces.get(pavement);
-  if (
-    known?.from.length === from.length &&
-    known.from.every((value, i) => Object.is(value, from[i]))
-  ) {
-    return known.surface;
-  }
-  const surface = make();
-  madeSurfaces.set(pavement, { from, surface });
-  return surface;
-}
-
-// `planned`, when given, is plan() of the same layout, already worked out.
-export function surfaces(graph: Network, layout: Surfaced, planned?: Planned): Surfaces {
-  const cached = surfaceCache.get(layout);
-  if (cached !== undefined) return cached;
-  const { lines, pads } = planned ?? plan(graph, layout.samples, layout.streets);
-  const half = (road: number): number => {
-    const type = required(graph.roads[road]).type;
-    return types[type].half + verge(type);
-  };
-  const list: Surface[] = [
-    ...layout.streets.map((street, road): Surface => {
-      const line = required(lines[road]);
-      const key = roadKey(road);
-      const limit = half(road);
-      return surfaceOf(street.pavement, [key, street.rows, limit, line], () => ({
-        key,
-        pavement: street.pavement,
-        rows: street.rows,
-        limit,
-        height: line.at,
-        flat: line.flat,
-      }));
-    }),
-    ...[...layout.bends, ...layout.transitions].map((link): Surface => {
-      const [a, b] = link.ends;
-      const la = required(lines[a.road]);
-      const lb = required(lines[b.road]);
-      const key = nodeKey(link.node);
-      const from = [key, link.rows, la, lb, a.s, b.s, a.start, b.start, half(a.road), half(b.road)];
-      return surfaceOf(link.pavement, from, () => {
-        // Walking the link from a to b runs toward a's node, then away from it along b.
-        const curve = hermite(
-          la.at(a.s),
-          lb.at(b.s),
-          (a.start ? -1 : 1) * la.grade(a.s),
-          (b.start ? 1 : -1) * lb.grade(b.s),
-          Math.max(1, required(link.rows.at(-1)).s),
-        );
-        return {
-          key,
-          pavement: link.pavement,
-          rows: link.rows,
-          limit: Math.max(half(a.road), half(b.road)),
-          height: curve.at,
-          flat: curve.flat,
-        };
-      });
-    }),
-    ...layout.junctions.map(({ pavement, node }): Surface => {
-      const pad = pads.get(node);
-      const level = nodeLevel(graph, node);
-      const key = nodeKey(node);
-      const from: unknown[] = [key, level];
-      if (pad !== undefined) {
-        from.push(pad.centre.x, pad.centre.y, pad.level, pad.gx, pad.gy, pad.flat);
-        for (const seam of pad.seams) from.push(seam.a.x, seam.a.y, seam.b.x, seam.b.y, seam.h);
-      }
-      return surfaceOf(pavement, from, () => ({
-        key,
-        pavement,
-        limit: 0,
-        height: () => level,
-        ...(pad !== undefined && !pad.flat && { level: (p: Point) => padHeight(pad, p) }),
-        flat: pad?.flat ?? true,
-      }));
-    }),
-  ];
-  const result = { lines, list, pads };
-  surfaceCache.set(layout, result);
-  return result;
-}
-
-// Distance to a polyline and the distance along it there.
-function project(rows: Station[], p: Point): { d: number; s: number } {
-  let best = { d: Infinity, s: 0 };
-  for (let i = 1; i < rows.length; i++) {
-    const a = required(rows[i - 1]);
-    const b = required(rows[i]);
-    const dx = b.p.x - a.p.x;
-    const dy = b.p.y - a.p.y;
-    const u = Math.max(
-      0,
-      Math.min(1, ((p.x - a.p.x) * dx + (p.y - a.p.y) * dy) / (dx * dx + dy * dy || 1)),
-    );
-    const d = Math.hypot(p.x - a.p.x - dx * u, p.y - a.p.y - dy * u);
-    if (d < best.d) best = { d, s: a.s + (b.s - a.s) * u };
-  }
-  return best;
-}
-
-// A surface's own height at a point, whatever lies above or below it.
-export function heightOn(surface: Surface, p: Point): number {
-  if (surface.level !== undefined) return surface.level(p);
-  return surface.rows === undefined
-    ? surface.height(0)
-    : surface.height(project(surface.rows, p).s);
-}
-
 export interface Elevation {
   // Height of the road surface at a point: the top surface there, else the nearest road close by,
   // else the ground.
@@ -1093,198 +713,3 @@ export const roadField = (graph: Network, layout: Layout, road: number): Elevati
   elevation(graph, layout, layout.layers.size === 0 ? -1 : (layout.layers.get(roadKey(road)) ?? 0));
 export const nodeField = (graph: Network, layout: Layout, node: number): Elevation =>
   elevation(graph, layout, layout.layers.size === 0 ? -1 : (layout.layers.get(nodeKey(node)) ?? 0));
-
-// Two numbers per point, keyed by its coordinates in whole millimetres (exact within 2,000 km of
-// the origin), in a table of plain numbers: a Map makes an object per entry, and the collector's
-// work outweighed the lookups. Undefined is kept as NaN. Once it holds `most` entries, the next
-// starts it again empty.
-class PointMemo {
-  private size = 0;
-  private mask = 0;
-  private keys = new Int32Array(0);
-  private values = new Float64Array(0);
-  private used = new Uint8Array(0);
-  private readonly most: number;
-
-  constructor(most: number) {
-    this.most = most;
-    this.reset(1 << 12);
-  }
-
-  private reset(slots: number): void {
-    this.size = 0;
-    this.mask = slots - 1;
-    this.keys = new Int32Array(slots * 2);
-    this.values = new Float64Array(slots * 2);
-    this.used = new Uint8Array(slots);
-  }
-
-  private hash(x: number, y: number): number {
-    const h = Math.imul(Math.imul(x, 0x9e3779b1) ^ y, 0x85ebca6b);
-    return (h ^ (h >>> 15)) & this.mask;
-  }
-
-  // The slot holding millimetre point (x, y), or -1.
-  find(x: number, y: number): number {
-    for (let i = this.hash(x, y); this.used[i] === 1; i = (i + 1) & this.mask) {
-      if (this.keys[i * 2] === x && this.keys[i * 2 + 1] === y) return i;
-    }
-    return -1;
-  }
-
-  top(slot: number): number | undefined {
-    const v = this.values[slot * 2] ?? NaN;
-    return Number.isNaN(v) ? undefined : v;
-  }
-
-  near(slot: number): number | undefined {
-    const v = this.values[slot * 2 + 1] ?? NaN;
-    return Number.isNaN(v) ? undefined : v;
-  }
-
-  set(x: number, y: number, top: number | undefined, near: number | undefined): void {
-    if (this.size >= this.most) this.reset(this.mask + 1);
-    else if (this.size * 2 >= this.mask + 1) this.grow();
-    let i = this.hash(x, y);
-    while (this.used[i] === 1) i = (i + 1) & this.mask;
-    this.used[i] = 1;
-    this.keys[i * 2] = x;
-    this.keys[i * 2 + 1] = y;
-    this.values[i * 2] = top ?? NaN;
-    this.values[i * 2 + 1] = near ?? NaN;
-    this.size++;
-  }
-
-  private grow(): void {
-    const { keys, values, used } = this;
-    this.reset((this.mask + 1) * 2);
-    for (let i = 0; i < used.length; i++) {
-      if (used[i] === 1) {
-        this.set(keys[i * 2] ?? 0, keys[i * 2 + 1] ?? 0, values[i * 2], values[i * 2 + 1]);
-      }
-    }
-  }
-}
-
-const boxOf = (points: Point[], pad: number): Box => ({
-  minX: Math.min(...points.map((p) => p.x)) - pad,
-  maxX: Math.max(...points.map((p) => p.x)) + pad,
-  minY: Math.min(...points.map((p) => p.y)) - pad,
-  maxY: Math.max(...points.map((p) => p.y)) + pad,
-});
-const inBox = (p: Point, box: Box): boolean =>
-  p.x >= box.minX && p.x <= box.maxX && p.y >= box.minY && p.y <= box.maxY;
-
-// Least height difference between two overlapping surfaces, measured where they overlap.
-export function separation(a: Surface, b: Surface): number {
-  const samples = (from: Surface, over: Surface): Point[] => {
-    const box = boxOf(over.pavement, 0);
-    return (from.rows?.map(({ p }) => p) ?? from.pavement).filter(
-      (p) => inBox(p, box) && inside(p, over.pavement),
-    );
-  };
-  let points = [...samples(a, b), ...samples(b, a)];
-  if (points.length === 0) {
-    points = [
-      ...a.pavement.filter((p) => inside(p, b.pavement)),
-      ...b.pavement.filter((p) => inside(p, a.pavement)),
-    ];
-  }
-  if (points.length === 0) return 0;
-  return Math.min(...points.map((p) => Math.abs(heightOn(a, p) - heightOn(b, p))));
-}
-
-// Layers: surfaces that pass over each other go in different layers, lower ones first.
-export function layers(
-  list: Surface[],
-  conflicts: readonly (readonly [number, number])[],
-): Map<string, number> {
-  const result = new Map<string, number>();
-  if (conflicts.length === 0) return result;
-  const neighbours = list.map((): number[] => []);
-  for (const [a, b] of conflicts) {
-    required(neighbours[a]).push(b);
-    required(neighbours[b]).push(a);
-  }
-  const level = list.map((surface) =>
-    surface.rows === undefined
-      ? surface.height(0)
-      : surface.height(required(surface.rows[surface.rows.length >> 1]).s),
-  );
-  const order = list.map((_, i) => i).sort((a, b) => required(level[a]) - required(level[b]));
-  const assigned = new Map<number, number>();
-  for (const i of order) {
-    const taken = new Set(required(neighbours[i]).map((j) => assigned.get(j)));
-    let layer = 0;
-    while (taken.has(layer)) layer++;
-    assigned.set(i, layer);
-    if (layer > 0) result.set(required(list[i]).key, layer);
-  }
-  return result;
-}
-
-// Pier footprints under raised roads: a row every span or so, where there is room underneath and
-// nothing else in the way.
-// `keep` picks the roads: a test for each, or the list of them in order.
-export function piers(
-  graph: Network,
-  layout: Layout,
-  keep: ((road: number) => boolean) | readonly number[],
-): Point[][] {
-  const lift = elevation(graph, layout);
-  if (!lift.raised) return [];
-  const { list } = surfaces(graph, layout);
-  const roads =
-    typeof keep === 'function'
-      ? layout.streets.flatMap((_, road) => (keep(road) ? [road] : []))
-      : keep;
-  return roads.flatMap((road) => {
-    const street = required(layout.streets[road]);
-    const type = required(graph.roads[road]).type;
-    const rows = street.rows;
-    const first = required(rows[0]);
-    const span = required(rows.at(-1)).s - first.s;
-    const count = Math.max(1, Math.round(span / minimumSpan));
-    const half = types[type].half * 0.6;
-    return Array.from({ length: count }, (_, k) => first.s + ((k + 0.5) * span) / count).flatMap(
-      (s) => {
-        const row = rows.find((r) => r.s >= s) ?? first;
-        if (lift.road(road, row.t) - lift.ground(row.p) < deckDepth + 2) return [];
-        const { p, dir } = row;
-        const side = { x: -dir.y, y: dir.x };
-        const corner = (along: number, across: number): Point => ({
-          x: p.x + dir.x * along + side.x * across,
-          y: p.y + dir.y * along + side.y * across,
-        });
-        const footprint = [
-          corner(-0.6, -half),
-          corner(0.6, -half),
-          corner(0.6, half),
-          corner(-0.6, half),
-        ];
-        const own = roadKey(road);
-        const blocked = list.some(
-          (surface) => surface.key !== own && overlaps(footprint, surface.pavement),
-        );
-        return blocked ? [] : [footprint];
-      },
-    );
-  });
-}
-
-// Distance from a point to a polygon's outline.
-function edgeDistance(p: Point, poly: readonly Point[]): number {
-  let best = Infinity;
-  for (let i = 0; i < poly.length; i++) {
-    const a = required(poly[i]);
-    const b = required(poly[i + 1 === poly.length ? 0 : i + 1]);
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const u = Math.max(
-      0,
-      Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)),
-    );
-    best = Math.min(best, Math.hypot(p.x - a.x - dx * u, p.y - a.y - dy * u));
-  }
-  return best;
-}

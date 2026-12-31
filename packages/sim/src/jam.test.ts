@@ -27,14 +27,16 @@ interface Inside {
       inside: boolean,
     ): boolean;
   };
-  lookForSpace(c: number, e: number, last: boolean): void;
-  aimForSpace(c: number, e: number): void;
-  wayOn(c: number, e: number): number;
-  freeSpaces(d: number): number;
+  driving: {
+    lookForSpace(c: number, e: number, last: boolean): void;
+    aimForSpace(c: number, e: number): void;
+    wayOn(c: number, e: number): number;
+    freeSpaces(d: number): number;
+  };
 }
 
 function grid(): Inside {
-  return new Simulation(TEST_MAPS.grid(), undefined, testMapOptions()) as unknown as Inside;
+  return new Simulation(TEST_MAPS.grid(), undefined, testMapOptions());
 }
 
 describe('jams clear', () => {
@@ -68,7 +70,7 @@ describe('jams clear', () => {
       ctz.speed[c] = 0;
       ctz.goal[c] = 0;
       ctz.space[c] = 0;
-      inside.lookForSpace(c, e, true);
+      inside.driving.lookForSpace(c, e, true);
       const goal = ctz.goal.at(c) ?? 0;
       if (goal !== 0) {
         expect(goal).toBeLessThanOrEqual(gate);
@@ -103,7 +105,7 @@ describe('jams clear', () => {
       ctz.aim[0] = aim + 1;
       let at = aim ^ 1;
       for (let k = 0; k < 40 && at !== aim && at >= 0; k++) {
-        at = inside.wayOn(0, at);
+        at = inside.driving.wayOn(0, at);
       }
       if (at !== aim) lost++;
     }
@@ -120,13 +122,13 @@ describe('jams clear', () => {
       ctz.phase[c] = Phase.drive;
       ctz.dest[c] = dest;
       ctz.aim[c] = 0;
-      inside.aimForSpace(c, 0);
+      inside.driving.aimForSpace(c, 0);
       const aim = (ctz.aim[c] ?? 0) - 1;
       aims.set(aim, (aims.get(aim) ?? 0) + 1);
     }
     expect(aims.size).toBeGreaterThan(1);
     for (const [aim, count] of aims) {
-      expect(count).toBeLessThanOrEqual(inside.freeSpaces(aim));
+      expect(count).toBeLessThanOrEqual(inside.driving.freeSpaces(aim));
     }
   });
 });

@@ -1,0 +1,204 @@
+import './style.css';
+import type { TransitDraft } from '@neon-transit/render-3d';
+import type { OutputMessage } from './protocol.ts';
+import type { Command, DepotView } from '@neon-transit/sim';
+import { DEPOT_HINT, state, tools } from './game-state.ts';
+import {
+  debugPanel,
+  hintText,
+  moneyText,
+  noticeBox,
+  toolButtons,
+  trackModeButtons,
+  trackModeRow,
+  vehicleButtons,
+  vehicleRow,
+} from './game-dom.ts';
+import { send } from './game-worker.ts';
+import { TOOL_HINTS, TRAM_HINTS, trackHint } from './game-hints.ts';
+import {
+  busPosition,
+  follow,
+  openPicked,
+  pickRadius,
+  showPanels,
+  showPersonMarks,
+  showProfile,
+} from './game-desk.ts';
+import { draftPlanner } from './game-city.ts';
+
+export function sendCommands(commands: readonly Command[]): void {
+  for (const command of commands) {
+    send({ type: 'command', command });
+  }
+}
+
+export function money(value: number): string {
+  return `${value < 0 ? '−' : ''}§${Math.abs(Math.round(value)).toLocaleString('en')}`;
+}
+
+/** Money, notices and the selected line's panel; and the tools' view of the network. */
+export function showTransit(output: OutputMessage): void {
+  tools.update(output.transit);
+  // A line or depot the sim just made for the tools opens; one taken away doesn't open its parent.
+  openPicked(state.selectedBefore, undefined);
+  sendCommands(tools.drain());
+  const { economy } = output;
+  moneyText.textContent = `${money(economy.money)}${economy.locked ? ' · credit used up' : ''} · ${String(output.counts.waiting)} waiting · ${String(output.counts.riding)} on buses`;
+  moneyText.classList.toggle('debt', economy.money < 0);
+  // The hint to place a depot is stale once every line has one.
+  if (output.transit.lines.every((l) => l.depot >= 0)) {
+    for (const item of noticeBox.querySelectorAll('div')) {
+      if (item.textContent === DEPOT_HINT) {
+        item.remove();
+      }
+    }
+  }
+  for (const notice of output.notices) {
+    const item = document.createElement('div');
+    item.textContent = notice;
+    noticeBox.append(item);
+    setTimeout(() => {
+      item.remove();
+    }, 5000);
+  }
+  showToolState();
+}
+
+/** The line being drawn, with the route the buses would drive (to the stop under the cursor too). */
+export function plannedDraft(): TransitDraft | undefined {
+  const draft = tools.draft();
+  const stops = tools.routeStops(state.lastHover, pickRadius());
+  const planner = draftPlanner();
+  if (draft === undefined || stops === undefined || planner === undefined) {
+    return draft;
+  }
+  if (state.lastOutput !== undefined) {
+    planner.setClosed(state.lastOutput.edgeLoad);
+  }
+  const route = planner.plan(stops.stops, stops.hover);
+  return route === undefined ? draft : { ...draft, ...route };
+}
+
+export function showToolState(): void {
+  state.view?.setDraft(tools.draft());
+  state.view?.setSelection(tools.selection);
+  state.city3d?.setDraft(plannedDraft());
+  state.city3d?.setSelection(tools.selection);
+  showPanels();
+  showProfile();
+  for (const button of toolButtons) {
+    button.classList.toggle('active', button.dataset['tool'] === tools.tool);
+  }
+  hintText.textContent =
+    tools.tool === 'track'
+      ? trackHint()
+      : ((tools.vehicle === 'tram' ? TRAM_HINTS[tools.tool] : undefined) ?? TOOL_HINTS[tools.tool]);
+  trackModeRow.hidden = tools.tool !== 'track';
+  for (const button of trackModeButtons) {
+    button.classList.toggle('active', button.dataset['trackMode'] === tools.trackMode);
+  }
+  vehicleRow.hidden = tools.tool !== 'line' && tools.tool !== 'depot';
+  for (const button of vehicleButtons) {
+    button.classList.toggle('active', button.dataset['vehicle'] === tools.vehicle);
+  }
+  state.dirty = true;
+}
+
+/** A depot's name: its number and the district it's in. */
+export function depotLabel(depot: DepotView | undefined): string {
+  if (depot === undefined) {
+    return 'none';
+  }
+  const district = state.currentCity?.lots.district[depot.lot] ?? -1;
+  const name = state.currentCity?.districts.name[district];
+  return `Depot ${String(depot.id + 1)}${name === undefined ? '' : ` · ${name}`}`;
+}
+
+/** Hands the sim's moving things to the 3D view. */
+export function showAgents(output: OutputMessage): void {
+  const agents = state.city3d?.agents;
+  if (agents === undefined || state.city3dFor !== state.currentCity) {
+    return;
+  }
+  agents.setFrame(
+    {
+      count: output.agentCount,
+      x: output.agentX,
+      y: output.agentY,
+      kind: output.agentKind,
+      id: output.agentId,
+      z: output.agentZ,
+      heading: output.agentHeading,
+      signal: output.agentSignal,
+      look: output.agentLook,
+    },
+    performance.now(),
+  );
+}
+
+/**
+ * ?mark=car:12 (or walker:, bus:, tram:, stop:, by citizen, bus or stop id): an
+ * arrow over it in the 3D view, so the movement viewer's clips say which one to watch.
+ */
+export const markWanted = /^(car|walker|bus|tram|stop):(\d+)$/.exec(
+  new URLSearchParams(window.location.search).get('mark') ?? '',
+);
+
+export const markTag = document.createElement('div');
+
+/** Metres above the ground the mark floats, by what it marks. */
+export const MARK_HEIGHT: Readonly<Record<string, number>> = {
+  car: 2.5,
+  walker: 2.6,
+  bus: 4.2,
+  tram: 4.6,
+  stop: 4,
+};
+
+export function showMark(): void {
+  if (markWanted === null || state.mode !== 'city' || state.city3d === undefined) {
+    markTag.hidden = true;
+    return;
+  }
+  const [, kind = '', idText = ''] = markWanted;
+  const id = Number(idText);
+  let at: { x: number; y: number; z: number } | undefined;
+  if (kind === 'car' || kind === 'walker') {
+    const p = state.city3d.agentAt(id);
+    at = p === undefined ? undefined : { x: p[0], y: p[1], z: p[2] };
+  } else if (kind === 'stop') {
+    at = state.lastOutput?.transit.stops.find((s) => s.id === id);
+  } else {
+    at = busPosition(id);
+  }
+  markTag.hidden = at === undefined;
+  if (at !== undefined) {
+    const p = state.city3d.toScreen(at.x, at.y, at.z + (MARK_HEIGHT[kind] ?? 3));
+    markTag.style.transform = `translate(${String(p.x)}px, ${String(p.y)}px)`;
+  }
+}
+
+export function frame(now: number): void {
+  const dt = Math.min(0.1, (now - state.lastFrame) / 1000);
+  state.lastFrame = now;
+  follow(dt);
+  showPersonMarks();
+  if (state.mode === 'city') {
+    state.city3d?.frame(performance.now(), dt);
+    debugPanel.update(state.city3d, now);
+    showMark();
+  } else if (state.dirty && state.view !== undefined) {
+    state.view.render();
+    state.dirty = false;
+  }
+  requestAnimationFrame(frame);
+}
+
+export async function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      resolve();
+    });
+  });
+}

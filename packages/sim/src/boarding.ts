@@ -10,7 +10,7 @@ import type { BusOutput } from './bus-network.ts';
 import { DWELL_PER_PASSENGER, TRAM_CARS, WALK_SPEED } from './tuning.ts';
 import { hash } from './waiting.ts';
 
-/** Half the drawn bus's and tram's width, metres (render-3d's BUS_WIDTH and TRAM_WIDTH). */
+/** Half the drawn bus's and tram's width, metres (the bus and tram models in packages/assets). */
 const BUS_HALF_WIDTH = 2.55 / 2;
 const TRAM_HALF_WIDTH = 2.65 / 2;
 /** A bus's doors, metres ahead of its middle: the drawn bus (render-3d's, seed 11) has two. A tram has one in the middle of each car. */

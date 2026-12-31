@@ -48,6 +48,33 @@ export default defineConfig(
     },
   },
   {
+    // Keeps files from growing back into grab-bags. Split by responsibility rather than raising it.
+    files: ['packages/**/*.ts'],
+    rules: { 'max-lines': ['error', { max: 800, skipBlankLines: true, skipComments: true }] },
+  },
+  {
+    // Over the limit today. Delete a line here when its file is split; never add one.
+    files: [
+      'packages/assets/src/generators/ambulance.ts',
+      'packages/assets/src/generators/articulatedLorry.ts',
+      'packages/assets/src/generators/fireEngine.ts',
+      'packages/assets/src/generators/kroner.ts',
+      'packages/assets/src/generators/kronerTaxi.ts',
+      'packages/assets/src/generators/nordwerk.ts',
+      'packages/assets/src/generators/parcelVan.ts',
+      'packages/assets/src/generators/recovery.ts',
+      'packages/assets/src/generators/reeferTruck.ts',
+      'packages/assets/src/generators/refuse.ts',
+      'packages/assets/src/generators/sfera.ts',
+      'packages/assets/src/generators/truck.ts',
+      'packages/assets/src/generators/utilityVan.ts',
+      'packages/assets/src/generators/vektor.ts',
+      'packages/assets/src/generators/vektorVan.ts',
+      'packages/assets/src/generators/frontage.ts',
+    ],
+    rules: { 'max-lines': 'off' },
+  },
+  {
     // The simulation and the cities it runs on must come out the same in Node and every browser,
     // and Math's trigonometry and exp differ between engines in the last bit.
     files: ['packages/{sim,core,roadlab,citygen}/src/**/*.ts'],
@@ -55,7 +82,7 @@ export default defineConfig(
       '**/*.test.ts',
       '**/*.testing.ts',
       // Drawing only: nothing here feeds back into the simulation.
-      'packages/roadlab/src/{draw,roads3d}.ts',
+      'packages/roadlab/src/{draw,draw-markings,draw-marks,roads3d}.ts',
       'packages/sim/src/{boarding,waiting}.ts',
     ],
     rules: {

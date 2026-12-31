@@ -82,7 +82,7 @@ describe('AgentLayer', () => {
       return layer.stats.carsByDetail.indexOf(1);
     };
     // ultra, high, standard, low, lowest.
-    expect([10, 50, 120, 250, 400].map(levelAt)).toEqual([0, 1, 2, 3, 4]);
+    expect([10, 75, 150, 250, 400].map(levelAt)).toEqual([0, 1, 2, 3, 4]);
     // Just back inside a band's edge it holds, so a car on the line doesn't flicker.
     expect(levelAt(296)).toBe(4);
     expect(levelAt(240)).toBe(3);
@@ -92,14 +92,14 @@ describe('AgentLayer', () => {
     layer.dispose();
   });
 
-  test('a car on the 20 m line keeps its level until 2 m past it', () => {
+  test('a car on the 50 m line keeps its level until 2 m past it', () => {
     const layer = new AgentLayer(city, createMaterials(), 64);
     layer.setFrame(frame(0, 0, 0), 0);
     const levelAt = (distance: number): number => {
       layer.update(0, [distance, 0, 0]);
       return layer.stats.carsByDetail.indexOf(1);
     };
-    const walk = [10, 21, 23, 19, 17, 21, 10];
+    const walk = [40, 51, 53, 49, 47, 51, 40];
     expect(walk.map(levelAt)).toEqual([0, 0, 1, 1, 0, 0, 0]);
     layer.dispose();
   });

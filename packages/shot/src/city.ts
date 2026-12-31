@@ -1,10 +1,13 @@
 // yarn shot city <save> | --seed N [--view overview|district|street|river|all]
 //                                  [--size 1600x1000] [--scale 1] [--frames 120]
 //                                  [--traffic N] [--car-lights 0|1] [--out <png>]
+// yarn shot city <save> | --seed N | --map NAME --poses poses.json [--compare <worktree>] [--out <dir>]
 // Renders the 3D city page (city.html) on WebGPU from a named camera preset,
 // and times frames there. --view all puts every preset on one sheet.
 // --traffic adds N made-up moving agents, to see what traffic costs.
 // --car-lights 0 turns off headlights on the road, to see what they cost.
+// --poses draws a list of cameras from one page load, and --compare draws
+// them in another checkout too, before and after (see poses.ts).
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -20,6 +23,7 @@ import {
 import type { Tile } from './compose.ts';
 import { compose } from './compose.ts';
 import { startHarness } from './harness.ts';
+import { runPoses } from './poses.ts';
 
 export const CITY_VIEWS = [
   'overview',
@@ -50,6 +54,9 @@ const USAGE = [
   '         [--wet 0..1] [--reflect 0|1] [--moving-lights 0|1] [--signs off|spill|reflect]',
   '         [--elevated 0|1] [--train still|run|<seconds>]',
   '         [--exposure N] [--bloom 0|1] [--out <png>]',
+  '         [--poses poses.json [--compare <other worktree>] [--out <dir>]]',
+  '  poses.json: [{ name, eye: [x,y,z], target: [x,y,z], time?: "HH:MM", night?: bool }] in city',
+  '  metres, z up. time only picks day or night (night before 07:00 and from 19:00).',
 ].join('\n');
 
 /** What the page reports (see packages/game/src/city/main.ts). */
@@ -190,6 +197,8 @@ export async function city(args: string[]): Promise<void> {
       'car-lights': { type: 'string', default: '1' },
       night: { type: 'boolean', default: false },
       solid: { type: 'boolean', default: false },
+      poses: { type: 'string' },
+      compare: { type: 'string' },
       out: { type: 'string' },
     },
   });
@@ -275,6 +284,33 @@ export async function city(args: string[]): Promise<void> {
     };
     name = basename(savePath).replace(/\.json$/, '');
     sourceLine = `save     ${displayPath(savePath)}`;
+  }
+  if (values.poses !== undefined) {
+    const out =
+      values.out === undefined
+        ? resolve(REPO_ROOT, 'shots', `city-${name}-poses`)
+        : resolveFromCaller(values.out);
+    await mkdir(out, { recursive: true });
+    const run = await runPoses({
+      source,
+      name,
+      posesPath: resolveFromCaller(values.poses),
+      ...(values.compare === undefined ? {} : { compare: resolveFromCaller(values.compare) }),
+      out,
+      width,
+      height,
+      scale,
+    });
+    process.stdout.write(
+      `${[sourceLine, ...run.lines, `wall     ${String(Math.round(performance.now() - started))} ms`].join('\n')}\n`,
+    );
+    if (run.failed) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (values.compare !== undefined) {
+    throw new Error('--compare needs --poses');
   }
   const outPath =
     values.out === undefined

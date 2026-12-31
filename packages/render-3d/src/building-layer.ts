@@ -10,6 +10,10 @@ import type { Area } from './city-change.ts';
 import type { PackedMesh, TileMesh } from './pack.ts';
 import type { LodWorkers } from './lod.ts';
 import { DETAIL_TINT, LodUnits } from './lod.ts';
+import { releaseAfterUpload } from './release-arrays.ts';
+
+/** What picking reads of a building mesh on the CPU: kept when the rest is let go after upload. */
+const PICKED: readonly string[] = ['position', 'index', 'lot'];
 
 /**
  * Metres from the camera to a tile's box at which each of DETAILS takes over:
@@ -199,6 +203,8 @@ export class BuildingLayer {
       const mesh = new Mesh(this.geometryOf(packed), set[material].material);
       mesh.name = key;
       mesh.userData[DETAIL_KEY] = level;
+      // Picking reads where the triangles are and their lots (see CityView.pickLot).
+      releaseAfterUpload(mesh, PICKED);
       if (this.showroom !== undefined && !front && level === 0 && SHOWROOM.includes(material)) {
         mesh.userData[SHOWROOM_KEY] = material;
         setFlatBody(mesh);

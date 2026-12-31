@@ -9,17 +9,21 @@ import { HOUSING, Shape } from './placement.ts';
  * Lit lenses on wet roads. Each head is one static source for the wet
  * roads, binned once with the lamps and signs; the light changes only its
  * colour, which `signalColors` writes for the wet roads to take over. A
- * streak is no brighter than a car's tail light's (wet.ts TAIL).
+ * change of lights shows plainly on the road under a kerb head, softer than
+ * a neon sign's streak.
  */
 
 /** The brightest channel of a lit lens's reflection. */
-const STRENGTH = 90;
+const STRENGTH = 55;
 /** Metres along the road a lens's streak reaches. */
 const REACH = 20;
 /** Half a lens, metres. */
 const HALF = 0.15;
 
-/** One source per head, at its face, dark until `signalColors` lights it. */
+/**
+ * One source per head, at its face. It starts lit (the wet roads leave out a dark source when
+ * they pick each cell's shortlist) and `signalColors` sets its colour from then on.
+ */
 export function signalSources(lights: TrafficLights): ReflectSource[] {
   return lights.heads.map((h) => {
     const nx = -Math.sin(h.rotation);
@@ -32,7 +36,7 @@ export function signalSources(lights: TrafficLights): ReflectSource[] {
       normal: [nx, ny, 0],
       halfWidth: HALF,
       halfHeight: HALF,
-      color: [0, 0, 0],
+      color: RED,
       reach: REACH,
     };
   });

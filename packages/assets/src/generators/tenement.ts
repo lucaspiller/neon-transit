@@ -174,7 +174,7 @@ export function tenement(input: BuildingInput): AssetBuild {
   // The street front in relief: recessed windows, sills, hoods, balconies.
   const detail = new Random(input.seed * 13 + 5);
   const style = rollFrontStyle(detail, ['lintel', 'cornice', 'pediment', 'cornice', 'none']);
-  streetFront(b, detail, lot, front, ground, wallTop, grid, plaster, style);
+  streetFront(b, detail, lot, front, ground, wallTop, grid, blank(paint), style);
 
   if (input.retail) {
     const width = edgeLength(lot, front);

@@ -5,8 +5,9 @@ import type { Paint } from '../kit/mesh.ts';
 import { centroid, edgeLength, inset } from '../kit/polygon.ts';
 import { shows, showsGlow } from '../kit/detail.ts';
 import { box, cap, loft, walls } from '../kit/shapes.ts';
-import { HEX, light, scale, srgb } from '../palette.ts';
+import { HEX, light, srgb } from '../palette.ts';
 import { balcony, bike, entrance, fascia, wallLook } from './house-trim.ts';
+import { coveringPaint, pickCovering, roofTrim } from './roof-trim.ts';
 import { Random } from '../random.ts';
 import type { BuildingInput } from './building.ts';
 import { slopePanels } from '../roofs.ts';
@@ -57,7 +58,12 @@ export function house(input: BuildingInput): AssetBuild {
   b.add('facade', walls(lot, 0, wallTop, paint));
 
   // Hipped roof: eaves overhang, then a slope up to a ridge ring.
-  const tile: Paint = { color: scale(srgb(random.pick(TILE)), random.range(0.8, 1.2)) };
+  // The old tile pick's two rolls stay, so the rest of the house rolls as before.
+  random.pick(TILE);
+  random.range(0.8, 1.2);
+  // Its covering rolls on a stream of its own, so nothing else about the house moves.
+  const cover = pickCovering(new Random(input.seed * 53 + 11));
+  const tile: Paint = coveringPaint(cover);
   // Past where the 35 cm overhang shows, the roof starts at the walls, and
   // nothing is left to see under it.
   const overhang = shows(0.35);
@@ -78,6 +84,16 @@ export function house(input: BuildingInput): AssetBuild {
   );
 
   fascia(b, eaves, wallTop, random.chance(0.5) ? srgb(0xb4aea4) : srgb(0x1a1c20));
+  roofTrim(
+    b,
+    lot,
+    eaves,
+    ridge,
+    wallTop - 0.1,
+    wallTop + rise,
+    cover,
+    new Random(input.seed * 59 + 3),
+  );
 
   // Panels on the sunny slope of some roofs, more in some streets than others.
   const solarShare = quarterRandom(input, 401).pick([0.1, 0.25, 0.45]);

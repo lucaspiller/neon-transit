@@ -6,12 +6,11 @@ import {
   fract,
   fwidth,
   hash,
-  length,
   max,
   mix,
+  mx_noise_float,
   smoothstep,
   step,
-  vec2,
   vec3,
 } from 'three/tsl';
 import { hash3 } from './material-nodes.ts';
@@ -39,9 +38,19 @@ export function splitPair(raw: Float): { style: Float; pair: Float } {
   return { style, pair: raw.sub(style.mul(64)) };
 }
 
-/** Metres a pixel covers: past a few centimetres, brick courses are too fine to draw. */
+/** Metres a pixel covers along the wall: past a few centimetres, brick courses are too fine to draw. */
 function metresAPixel(wall: Node<'vec2'>): Float {
-  return fwidth(wall.y);
+  return max(fwidth(wall.x), fwidth(wall.y));
+}
+
+/** 1 below `from`, 0 above `to`, a straight ramp between. */
+function fade(v: Float, from: Float | number, to: Float | number): Float {
+  return float(1).sub(smoothstep(from, to, v));
+}
+
+/** 1 below `width` from 0, softened by `aa` each side: a crisp but anti-aliased joint. */
+function joint(v: Float, width: number, aa: Float): Float {
+  return fade(v, aa.negate().add(width), aa.add(width));
 }
 
 /** Linear stone colours, as they sit on a wall (the albedo lift is applied to the vertex colour only). */
@@ -49,6 +58,66 @@ const MORTAR = vec3(...srgb(0x6a6358)).mul(1.4);
 const STONE = vec3(...srgb(0x8a8272)).mul(1.6);
 const PLINTH = vec3(...srgb(0x6a6762)).mul(1.4);
 const PAINT = vec3(...srgb(0xa9a39a)).mul(1.5);
+
+/**
+ * Brick laid in stretcher bond: courses 7.5 cm high, bricks 21.5 cm long,
+ * joints 9 mm, each brick its own tone and a little darker at its foot.
+ * Past a few centimetres a pixel the joints and tones melt into an average,
+ * so it never shows as blocks.
+ */
+function brickWork(base: Vec3Node, x: Float, y: Float, px: Float): Vec3Node {
+  const detail = fade(px, 0.012, 0.05);
+  const cy = y.div(0.075);
+  const course = floor(cy);
+  const along = x.div(0.215).add(course.mul(0.5));
+  const id = floor(along).mul(17.3).add(course.mul(131.7));
+  const rise = fract(cy);
+  const run = fract(along);
+  const aaY = fwidth(cy).mul(0.7);
+  const aaX = fwidth(along).mul(0.7);
+  const mortar = max(joint(rise, 0.12, aaY), joint(run, 0.042, aaX));
+  const tone = hash(id).mul(0.26).add(0.88);
+  const burnt = float(1).sub(step(0.94, hash(id.add(7.7))).mul(0.28));
+  const tint = mix(vec3(1, 0.97, 0.92), vec3(0.97, 1, 1.04), hash(id.add(3.3)));
+  // A brick's lower edge sits in shadow, its top catches the light.
+  const bevel = float(0.93).add(smoothstep(0.12, 0.45, rise).mul(0.07));
+  // A faint grain in the faces, only where a pixel is finer than it.
+  const grain = hash(
+    floor(x.mul(140))
+      .mul(7.1)
+      .add(floor(y.mul(140)).mul(53.3)),
+  )
+    .mul(0.07)
+    .add(0.965);
+  const face = base
+    .mul(tone)
+    .mul(burnt)
+    .mul(tint)
+    .mul(bevel)
+    .mul(mix(float(1), grain, fade(px, 0.004, 0.012)));
+  const laid = mix(face, MORTAR, mortar);
+  return mix(base.mul(0.95).add(MORTAR.mul(0.06)), laid, detail);
+}
+
+/**
+ * Smooth render: a soft large-scale mottle, a finer one, and a faint grain
+ * that only shows once a pixel is fine enough; never a block.
+ */
+function renderWork(base: Vec3Node, x: Float, y: Float, px: Float): Vec3Node {
+  const broad = mx_noise_float(vec3(x.mul(0.8), y.mul(0.8), 3.1)).mul(0.1);
+  const mid = mx_noise_float(vec3(x.mul(2.9), y.mul(2.9), 7.3)).mul(0.055);
+  const fine = mx_noise_float(vec3(x.mul(14), y.mul(14), 1.9)).mul(0.025);
+  const speck = hash(
+    floor(x.mul(260))
+      .mul(7.1)
+      .add(floor(y.mul(260)).mul(53.3)),
+  )
+    .sub(0.5)
+    .mul(0.07);
+  const grain = speck.mul(fade(px, 0.002, 0.008));
+  const fineFade = fade(px, 0.02, 0.1);
+  return base.mul(float(1).add(broad).add(mid.mul(fineFade)).add(fine.mul(fineFade)).add(grain));
+}
 
 /** A wall's colour in a dressed style: `base` is the lifted vertex colour. */
 export function dressedWall(
@@ -61,35 +130,28 @@ export function dressedWall(
   const brick = step(0.5, style).mul(step(style, 1.5));
   const render = step(1.5, style).mul(step(style, 2.5));
   const { x, y } = wall;
-  // Courses 7.5 cm high, bricks 21.5 cm long, each row half a brick along.
-  const course = floor(y.div(0.075));
-  const along = x.div(0.215).add(course.mul(0.5));
-  const tone = hash(floor(along).mul(17.3).add(course.mul(131.7)))
-    .mul(0.34)
-    .add(0.83);
-  const inMortar = max(step(fract(y.div(0.075)), 0.15), step(fract(along), 0.05));
-  const blur = smoothstep(0.02, 0.055, metresAPixel(wall));
-  const laid = mix(
-    mix(base.mul(tone), MORTAR, inMortar),
-    base.mul(0.95).add(MORTAR.mul(0.06)),
-    blur,
+  const px = metresAPixel(wall);
+  const laid = brickWork(base, x, y, px);
+  const rendered = renderWork(base, x, y, px);
+  // Weather on either: rain runs down in streaks, and the foot is dirty with splash.
+  const run = smoothstep(0.35, 0.9, mx_noise_float(vec3(x.mul(5.5), y.mul(0.45), 9.1)));
+  const foot = fade(y.sub(ground), 0, 1.4);
+  const dirt = mx_noise_float(vec3(x.mul(1.7), y.mul(3), 4.4))
+    .mul(0.5)
+    .add(0.5);
+  const weather = float(1)
+    .sub(run.mul(render.mul(0.1).add(0.12)))
+    .sub(foot.mul(dirt.mul(0.18).add(0.1)));
+  const body = mix(base, mix(laid, rendered, render), brick.add(render)).mul(
+    mix(float(1), weather, brick.add(render)),
   );
-  // Render is plain; a faint mottle stands in for its trowel marks.
-  const mottle = hash(
-    floor(x.mul(3))
-      .mul(7.1)
-      .add(floor(y.mul(3)).mul(53.3)),
-  )
-    .mul(0.1)
-    .add(0.95);
-  const rendered = base.mul(mottle);
-  const body = mix(base, mix(laid, rendered, render), brick.add(render));
   // A pale string course at each floor on brick, a plinth at the foot of either.
-  const rel = y.sub(ground).div(floorHeight);
-  const nearFloor = abs(rel.sub(floor(rel.add(0.5)))).mul(floorHeight);
+  const aa = px.min(0.04);
+  const rel = y.sub(ground).div(floorHeight.max(1));
+  const nearFloor = abs(rel.sub(floor(rel.add(0.5)))).mul(floorHeight.max(1));
   const floors = step(0.5, floor(rel.add(0.5)));
-  const belt = step(nearFloor, 0.1).mul(floors).mul(brick);
-  const plinth = step(y, 0.5).mul(brick.add(render));
+  const belt = fade(nearFloor, float(0.1).sub(aa), float(0.1).add(aa)).mul(floors).mul(brick);
+  const plinth = fade(y, float(0.5).sub(aa), float(0.5).add(aa)).mul(brick.add(render));
   return mix(mix(body, STONE, belt), PLINTH, plinth);
 }
 
@@ -109,24 +171,4 @@ export function footLight(wall: Node<'vec2'>, style: Float, ground: Float, seed:
   const spot = smoothstep(0.42, 0.04, abs(mid)).mul(on);
   const up = smoothstep(1.7, 0.15, wall.y.sub(ground));
   return vec3(1, 0.5, 0.2).mul(spot.mul(up).mul(dressed).mul(0.32));
-}
-
-/**
- * Someone standing in a lit window, as a dark shape on its bright pane:
- * head and shoulders, seen only near enough to read. 0 clear, 1 dark.
- * `across` and `up` are 0 to 1 over the pane, `wide` and `tall` its size in
- * metres, `pick` 0 to 1 where along it they stand.
- */
-export function silhouette(
-  across: Float,
-  up: Float,
-  seen: Float,
-  pick: Float,
-  wide: Float,
-  tall: Float,
-): Float {
-  const dx = across.sub(pick.mul(0.5).add(0.25)).mul(wide);
-  const head = step(length(vec2(dx, up.sub(0.44).mul(tall))), 0.11);
-  const body = step(length(vec2(dx.div(0.3), up.sub(0.08).mul(tall).div(0.26))), 1);
-  return max(head, body).mul(seen);
 }

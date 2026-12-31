@@ -1,7 +1,7 @@
 import type { AssetBuilder } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import { shows, showsLine } from '../kit/detail.ts';
-import type { Paint, Vec3 } from '../kit/mesh.ts';
+import type { MeshData, Paint } from '../kit/mesh.ts';
 import type { Polygon } from '../kit/polygon.ts';
 import { edgeLength } from '../kit/polygon.ts';
 import { box } from '../kit/shapes.ts';
@@ -34,6 +34,21 @@ export function rollFrontStyle(random: Random, hoods: readonly Hood[]): FrontSty
 }
 
 /**
+ * A box's front and back faces given the wall's own uvs (metres along the
+ * edge, metres up from the ground), for a piece whose middle stands `x` along
+ * the edge and whose foot is `z` high.
+ */
+function pinned(mesh: MeshData, x: number, z: number): MeshData {
+  for (let i = 0; i < mesh.normals.length / 3; i++) {
+    if (Math.abs(mesh.normals[i * 3 + 1] ?? 0) > 0.9) {
+      mesh.uvs[i * 2] = x + (mesh.positions[i * 3] ?? 0);
+      mesh.uvs[i * 2 + 1] = z + (mesh.positions[i * 3 + 2] ?? 0);
+    }
+  }
+  return mesh;
+}
+
+/**
  * Relief on the windowed wall at edge `edge` from z0 to z1, matched to the
  * facade shader's grid there: piers and spandrels stand `reveal` proud of the
  * painted wall so each window sits in a real recess, then sills, hoods over
@@ -48,7 +63,7 @@ export function streetFront(
   z0: number,
   z1: number,
   grid: { bay: number; floor: number; ground: number; winW: number; winH: number },
-  wall: Vec3,
+  wall: Paint,
   style: FrontStyle,
 ): void {
   const length = edgeLength(lot, edge);
@@ -79,34 +94,39 @@ export function streetFront(
     return;
   }
   const R = style.reveal;
-  const plaster: Paint = { color: wall };
-  const ledge: Paint = { color: scale(wall, 1.35) };
+  const ledge: Paint = { color: scale(wall.color, 1.35) };
   const t = (x: number): number => x / length;
   const centre = (f: number): number => f + grid.floor * 0.55;
 
   if (shows(R)) {
-    // Piers between the window columns, full height.
+    // The wall's face in pieces that only meet, never overlap: piers between
+    // the window columns, full height, and a spandrel in each opening's width
+    // between the rows. Each is pinned to the wall's own coordinates, so the
+    // brick or render runs on across them without a seam.
+    const piece = (w: number, h: number, x: number, z: number): void => {
+      b.add('facade', pinned(box(w, R, h, wall), x, z), edgeFrame(lot, edge, t(x), z, R / 2));
+    };
     const pierW = bayW - openW;
     for (let i = 0; i <= bays; i++) {
       const w = i === 0 || i === bays ? pierW / 2 : pierW;
-      const x = i === 0 ? w / 2 : i === bays ? length - w / 2 : i * bayW;
-      b.add('facade', box(w, R, z1 - z0, plaster), edgeFrame(lot, edge, t(x), z0, R / 2));
+      piece(w, z1 - z0, i === 0 ? w / 2 : i === bays ? length - w / 2 : i * bayW, z0);
     }
-    // Spandrels between the rows of windows, full width.
     let below = z0;
+    const bands: [number, number][] = [];
     for (const f of floors) {
       const bottom = centre(f) - openH / 2;
       if (bottom - below > 0.02) {
-        b.add(
-          'facade',
-          box(length, R, bottom - below, plaster),
-          edgeFrame(lot, edge, 0.5, below, R / 2),
-        );
+        bands.push([below, bottom]);
       }
       below = centre(f) + openH / 2;
     }
     if (z1 - below > 0.02) {
-      b.add('facade', box(length, R, z1 - below, plaster), edgeFrame(lot, edge, 0.5, below, R / 2));
+      bands.push([below, z1]);
+    }
+    for (const [from, to] of bands) {
+      for (let i = 0; i < bays; i++) {
+        piece(openW, to - from, (i + 0.5) * bayW, from);
+      }
     }
   }
 
@@ -120,7 +140,7 @@ export function streetFront(
       if (style.sillCourse || bays > 4) {
         b.add(
           'stone',
-          box(length, sillOut, 0.12, ledge),
+          box(length - 0.04, sillOut, 0.12, ledge),
           edgeFrame(lot, edge, 0.5, sillZ, sillOut / 2),
         );
       } else {

@@ -61,7 +61,7 @@ const PAVING: Readonly<Record<FrontageStyle, readonly number[]>> = {
   midrise: [0x4a4c50, 0x505256],
   tower: [0x5a5856, 0x625f5c],
   // Yard concrete: darker than the pavers, so a lit yard reads a little over the road, not white.
-  shed: [0x383937, 0x3b3a37, 0x353638],
+  shed: [0x2b2c2b, 0x2e2d2b, 0x292a2c],
 };
 const LEAVES = [0x1d3519, 0x22401c, 0x29461f, 0x1f3a24];
 const FLOWERS = [0x8a2433, 0x9a7420, 0x5a3478, 0xa8a49a, 0x9a4a22];

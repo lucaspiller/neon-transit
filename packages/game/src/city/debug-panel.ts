@@ -27,22 +27,12 @@ const TOGGLES: readonly Toggle[] = [
     },
   },
   {
-    // The Asset Bureau's car finishes (clearcoat, chrome, mirrored glass) on ultra, high and
-    // standard cars; off, the plain city paint everywhere.
+    // The Asset Bureau's finishes (clearcoat, chrome, mirrored glass) on ultra, high and standard
+    // cars, and on metal and glass of building tiles at full detail; off, the plain city look.
     label: 'Showroom materials',
-    get: (view) => (view.agents?.carFinish ?? 0) > 0,
+    get: (view) => view.showroom,
     set: (view, on) => {
-      if (view.agents !== undefined) {
-        view.agents.carFinish = on ? 3 : 0;
-      }
-    },
-  },
-  {
-    // The same finishes on metal and glass of building tiles at full detail (within 100 m).
-    label: 'Showroom buildings',
-    get: (view) => view.showroomBuildings,
-    set: (view, on) => {
-      view.setShowroomBuildings(on);
+      view.setShowroom(on);
     },
   },
   {

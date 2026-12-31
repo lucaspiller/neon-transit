@@ -1,5 +1,5 @@
 import './style.css';
-import { fitLot, lotMiddle } from '@neon-transit/render-3d';
+import { buildingMiddle, fitLot } from '@neon-transit/render-3d';
 import type { OutputMessage } from './protocol.ts';
 import type { BuildingDetail, CitizenDetail, Command } from '@neon-transit/sim';
 import { AgentKind, Phase } from '@neon-transit/sim';
@@ -486,7 +486,7 @@ export function buildingSite(lot: number): BuildingSite | undefined {
 
 /** The middle of a lot, on the ground. */
 export function lotCentre(lot: number): { x: number; y: number; z: number } | undefined {
-  const at = state.currentCity === undefined ? undefined : lotMiddle(state.currentCity, lot);
+  const at = state.currentCity === undefined ? undefined : buildingMiddle(state.currentCity, lot);
   return at === undefined ? undefined : { x: at[0], y: at[1], z: at[2] };
 }
 
@@ -499,7 +499,7 @@ export function showPersonMarks(): void {
   const detail = id === undefined ? undefined : people.get(id)?.detail;
   if (id === undefined) {
     // A building in the front panel glows, with its beam.
-    state.city3d.setPersonMarks({ place: tools.selection.building });
+    state.city3d.setPersonMarks({ here: tools.selection.building });
     return;
   }
   const at = personPosition(id);

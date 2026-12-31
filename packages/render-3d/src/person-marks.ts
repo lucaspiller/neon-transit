@@ -1,37 +1,21 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
-import { MATERIALS } from '@neon-transit/assets';
+import { MATERIALS, polygon } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, polygonRange, WATER_SURFACE } from '@neon-transit/core';
-import { abs, attribute, float, floor, sin, step, time, uniform, uv, vec3 } from 'three/tsl';
+import { abs, attribute, float, floor, sin, step, time, uniform, vec3 } from 'three/tsl';
 import type { Node } from 'three/webgpu';
-import {
-  AdditiveBlending,
-  Color,
-  CylinderGeometry,
-  DoubleSide,
-  Group,
-  Mesh,
-  MeshBasicNodeMaterial,
-} from 'three/webgpu';
+import { Color, Group } from 'three/webgpu';
+import { fitLot, lotRing } from './fit.ts';
+import type { Footprint } from './marker.ts';
+import { idleFade, Marker } from './marker.ts';
 
 /** Them, and the building they're in when not out: the neon a walker, car, bus or tram is marked in. */
 const HERE_COLOUR = 0x19e6ff;
 /** Where they're going, and a place picked in their panel. */
 const DEST_COLOUR = 0xffb020;
 const PLACE_COLOUR = 0xff40d8;
-/** The beam over a marked lot: height and radius, metres. */
-const BEAM_HEIGHT = 260;
-const BEAM_RADIUS = 1.6;
-/** Camera metres per metre of growth: far off, the beams widen so they still read zoomed out. */
-const BEAM_REACH = 500;
-/**
- * The beam over the person is faint up close, so it doesn't hide them:
- * BEAM_NEAR of its brightness with the camera BEAM_CLOSE metres off or
- * nearer, full from BEAM_CLEAR on.
- */
-const BEAM_NEAR = 0.15;
-const BEAM_CLOSE = 60;
-const BEAM_CLEAR = 250;
+/** Shortcut: buildings' heights aren't kept, so the diamond and beam stand this far over the lot, metres. */
+const BUILDING_TOP = 18;
 
 /**
  * What PersonMarks shows, lots by index: the citizen (drawn in neon by
@@ -47,6 +31,8 @@ export interface PersonMarkState {
   readonly here?: number | undefined;
   readonly dest?: number | undefined;
   readonly place?: number | undefined;
+  /** What's selected, drawn by another layer: its footprint for the teal marker. */
+  readonly subject?: Footprint | undefined;
 }
 
 /**
@@ -61,25 +47,21 @@ export interface PersonMarkState {
 export class PersonMarks {
   readonly root = new Group();
   private readonly city: City;
-  /** Beams over where they're going, the place picked, and them. */
-  private readonly beams: Mesh[];
+  /** Where they're going, the place picked, and them. */
+  private readonly markers = [DEST_COLOUR, PLACE_COLOUR, HERE_COLOUR].map((c) => new Marker(c));
   /** Lot + 1 lit in each colour; -1 is none. */
   private readonly lit = [uniform(-1), uniform(-1), uniform(-1)];
-  /** Each beam's brightness, 0 to 1: the person's fades up close. */
-  private readonly strength = [uniform(1), uniform(1), uniform(1)];
+  private readonly footprints = new Map<number, Footprint | undefined>();
+  /** When the player last did anything, ms; the marker fades out after MARK_IDLE_MS. */
+  private lastInput = performance.now();
+  private lastEye: readonly [number, number, number] = [0, 0, 0];
 
   constructor(city: City, materials: Readonly<Record<MaterialName, AssetMaterial>>) {
     this.city = city;
     this.root.name = 'person-marks';
-    this.beams = [DEST_COLOUR, PLACE_COLOUR, HERE_COLOUR].map((colour, k) => {
-      const beam = new Mesh(beamGeometry(), beamMaterial(colour, this.strength[k] ?? float(1)));
-      beam.name = 'person-beam';
-      beam.renderOrder = 11;
-      beam.visible = false;
-      beam.frustumCulled = false;
-      this.root.add(beam);
-      return beam;
-    });
+    for (const marker of this.markers) {
+      this.root.add(marker.root);
+    }
     // The buildings on the marked lots glow, pulsing.
     const id = floor(attribute('lot', 'float').add(0.5));
     const pulse = sin(time.mul(3)).mul(0.35).add(0.65);
@@ -97,46 +79,117 @@ export class PersonMarks {
     }
   }
 
-  /** Shows the marks; `eye` is the camera, city space, so far beams widen to stay in sight. */
+  /** The player did something (mouse, keys): the marker comes back at once. */
+  poke(now = performance.now()): void {
+    this.lastInput = now;
+  }
+
+  /** Shows the marks; `eye` is the camera, city space. */
   set(state: PersonMarkState, eye: readonly [number, number, number]): void {
-    const far = (x: number, y: number, z: number) => Math.hypot(x - eye[0], y - eye[1], z - eye[2]);
+    const now = performance.now();
+    const [ex, ey, ez] = this.lastEye;
+    if (Math.abs(eye[0] - ex) + Math.abs(eye[1] - ey) + Math.abs(eye[2] - ez) > 0.01) {
+      this.lastInput = now;
+      this.lastEye = [eye[0], eye[1], eye[2]];
+    }
+    const fade = idleFade(now, this.lastInput);
     // A place that is also where they're going glows once, in pink.
     const dest = state.dest === state.place ? undefined : state.dest;
-    const here = this.lit[2];
-    if (here !== undefined) {
-      here.value = state.here === undefined ? -1 : state.here + 1;
-    }
-    [dest, state.place, undefined].forEach((lot, k) => {
+    [dest, state.place, state.here].forEach((lot, k) => {
       const lit = this.lit[k];
-      const beam = this.beams[k];
-      if (lit === undefined || beam === undefined) {
-        return;
-      }
-      if (k < 2) {
+      if (lit !== undefined) {
         lit.value = lot === undefined ? -1 : lot + 1;
       }
-      const at = k === 2 ? state.at : lot === undefined ? undefined : lotMiddle(this.city, lot);
-      beam.visible = at !== undefined;
-      if (at !== undefined) {
-        const d = far(at[0], at[1], at[2]);
-        const r = Math.max(1, d / BEAM_REACH);
-        const strength = this.strength[k];
-        if (k === 2 && strength !== undefined) {
-          const t = Math.min(1, Math.max(0, (d - BEAM_CLOSE) / (BEAM_CLEAR - BEAM_CLOSE)));
-          strength.value = BEAM_NEAR + (1 - BEAM_NEAR) * t * t * (3 - 2 * t);
-        }
-        beam.position.set(at[0], at[1], at[2]);
-        beam.scale.set(r, r, 1);
-      }
+    });
+    const subject =
+      state.subject ?? (state.here === undefined ? undefined : this.footprint(state.here));
+    const at = [
+      dest === undefined ? undefined : this.footprint(dest),
+      state.place === undefined ? undefined : this.footprint(state.place),
+      subject,
+    ];
+    this.markers.forEach((marker, k) => {
+      marker.set(at[k], eye, fade);
     });
   }
 
+  private footprint(lot: number): Footprint | undefined {
+    if (!this.footprints.has(lot)) {
+      this.footprints.set(lot, buildingFootprint(this.city, lot));
+    }
+    return this.footprints.get(lot);
+  }
+
   dispose(): void {
-    for (const beam of this.beams) {
-      beam.geometry.dispose();
-      (beam.material as MeshBasicNodeMaterial).dispose();
+    for (const marker of this.markers) {
+      marker.dispose();
     }
   }
+}
+
+/**
+ * A lot's building footprint as a box along its front: centred on the
+ * footprint's area centroid, not the lot's. Lots without a building get
+ * the lot's own outline.
+ */
+export function buildingFootprint(city: City, lot: number): Footprint | undefined {
+  const fit = fitLot(city, lot);
+  const ring = fit === undefined ? undefined : fit.input.footprint;
+  let points: readonly (readonly [number, number])[];
+  let ox = 0;
+  let oy = 0;
+  let front = 0;
+  if (fit !== undefined && ring !== undefined && ring.length >= 3) {
+    points = ring;
+    ox = fit.x;
+    oy = fit.y;
+    front = fit.input.front;
+  } else {
+    const middle = lotMiddle(city, lot);
+    if (middle === undefined) {
+      return undefined;
+    }
+    points = lotRing(city, lot);
+  }
+  const a = points[front] ?? [0, 0];
+  const b = points[(front + 1) % points.length] ?? [1, 0];
+  const h = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  const c = Math.cos(h);
+  const s = Math.sin(h);
+  let u0 = Infinity;
+  let u1 = -Infinity;
+  let v0 = Infinity;
+  let v1 = -Infinity;
+  for (const [x, y] of points) {
+    const u = x * c + y * s;
+    const v = -x * s + y * c;
+    u0 = Math.min(u0, u);
+    u1 = Math.max(u1, u);
+    v0 = Math.min(v0, v);
+    v1 = Math.max(v1, v);
+  }
+  const mu = (u0 + u1) / 2;
+  const mv = (v0 + v1) / 2;
+  const x = ox + mu * c - mv * s;
+  const y = oy + mu * s + mv * c;
+  return {
+    x,
+    y,
+    z: Math.max(heightAt(city, x, y), WATER_SURFACE),
+    h,
+    length: u1 - u0,
+    width: v1 - v0,
+    height: fit === undefined ? 0 : BUILDING_TOP,
+  };
+}
+
+/** The middle of a lot's building (its footprint's area centroid), else of the lot itself, on the ground. */
+export function buildingMiddle(city: City, lot: number): [number, number, number] | undefined {
+  const fit = fitLot(city, lot);
+  if (fit === undefined) {
+    return lotMiddle(city, lot);
+  }
+  return [fit.x, fit.y, Math.max(heightAt(city, fit.x, fit.y), WATER_SURFACE)];
 }
 
 /** A lot's middle on the ground, city space. */
@@ -149,36 +202,6 @@ export function lotMiddle(city: City, lot: number): [number, number, number] | u
   if (end <= begin) {
     return undefined;
   }
-  let x = 0;
-  let y = 0;
-  for (let k = begin; k < end; k++) {
-    x += polygons.x[k] ?? 0;
-    y += polygons.y[k] ?? 0;
-  }
-  x /= end - begin;
-  y /= end - begin;
+  const [x, y] = polygon.centroid(lotRing(city, lot));
   return [x, y, Math.max(heightAt(city, x, y), WATER_SURFACE)];
-}
-
-/** An open tube standing on z = 0, BEAM_HEIGHT tall, BEAM_RADIUS wide. */
-function beamGeometry(): CylinderGeometry {
-  const geometry = new CylinderGeometry(BEAM_RADIUS, BEAM_RADIUS, BEAM_HEIGHT, 16, 1, true);
-  geometry.rotateX(Math.PI / 2);
-  geometry.translate(0, 0, BEAM_HEIGHT / 2);
-  return geometry;
-}
-
-/** Bright at the foot, fading out to the top. */
-function beamMaterial(colour: number, strength: Node<'float'>): MeshBasicNodeMaterial {
-  const c = new Color(colour);
-  const material = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: AdditiveBlending,
-    side: DoubleSide,
-  });
-  material.colorNode = vec3(c.r, c.g, c.b).mul(2);
-  // rotateX(+90°) turns the cylinder's top (uv y = 1) to +z.
-  material.opacityNode = float(1).sub(uv().y).pow(1.5).mul(0.85).mul(strength);
-  return material;
 }

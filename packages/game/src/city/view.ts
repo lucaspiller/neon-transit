@@ -107,6 +107,7 @@ export class CityView {
   private overlayName: CityOverlayName = 'none';
   private draft: TransitDraft | undefined;
   private selection: TransitSelection = {};
+  private markState: PersonMarkState = {};
   private readonly raycaster = new Raycaster();
   private readonly pointer = new Vector2();
   /** Daylight: a high sun and a bright sky, off by night. */
@@ -142,6 +143,15 @@ export class CityView {
   constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
     const renderer = new WebGPURenderer({ canvas, antialias: true });
     this.numbers = new NumberLabels(canvas);
+    for (const kind of ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const) {
+      window.addEventListener(
+        kind,
+        () => {
+          this.pokeMarks();
+        },
+        { passive: true },
+      );
+    }
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1;
     this.renderer = renderer;
@@ -351,10 +361,34 @@ export class CityView {
   /** The front person panel's marks: them (or their bus or tram) in neon under a beam, a beam over where they're going and a place picked. */
   setPersonMarks(state: PersonMarkState): void {
     if (this.current !== undefined) {
-      this.current.agents.marked = state.citizen;
-      this.current.transit.marked = state.vehicle;
-      this.current.marks.set(state, this.eye());
+      this.markState = state;
     }
+  }
+
+  /** The selection marker: what's selected (a person, their car or ride, a bus, a stop) gets the teal one. */
+  private showMarks(now: number): void {
+    const current = this.current;
+    if (current === undefined) {
+      return;
+    }
+    const state = this.markState;
+    const { bus, stop } = this.selection;
+    const subject =
+      state.vehicle !== undefined
+        ? current.transit.footprintOf(state.vehicle, now)
+        : state.citizen !== undefined && state.here === undefined
+          ? current.agents.footprintOf(state.citizen, now)
+          : state.citizen === undefined && bus !== undefined
+            ? current.transit.footprintOf(bus, now)
+            : state.citizen === undefined && stop !== undefined && state.here === undefined
+              ? current.transit.stopFootprint(stop)
+              : undefined;
+    current.marks.set({ ...state, subject }, this.eye());
+  }
+
+  /** The player did something: the marker comes back. */
+  pokeMarks(): void {
+    this.current?.marks.poke();
   }
 
   setSelection(selection: TransitSelection): void {
@@ -516,6 +550,7 @@ export class CityView {
     this.controls.update(dt);
     this.current?.agents.update(now, this.eye());
     this.current?.transit.update(now, this.eye());
+    this.showMarks(now);
     this.render();
     this.numbers.update(this.camera, this.width, this.height);
   }

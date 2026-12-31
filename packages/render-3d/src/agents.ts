@@ -26,6 +26,7 @@ import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { vehicleShadowShape } from './vehicle-shadow.ts';
 import { vehicleLevel } from './vehicle-level.ts';
 import { Walkers } from './walkers.ts';
+import type { Footprint } from './marker.ts';
 import { carGlow, carPaint } from './agents-paint.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
@@ -155,6 +156,8 @@ export class AgentLayer {
   private readonly carPalettes: (readonly Vec3[])[] = [];
   /** Per car model: its length over SHADOW_CAR's, to size its contact shadow. */
   private readonly carShadowScale: number[] = [];
+  /** Each car model's length, width and height, metres. */
+  private readonly carSize: [number, number, number][] = [];
   private readonly clock = uniform(0);
   /** 1 paints every car its detail level's colour (DETAIL_TINT), lit up. */
   private readonly tint = uniform(0);
@@ -234,6 +237,7 @@ export class AgentLayer {
         this.carPalettes.push(carModelPaints(type));
         const { min, max } = boundsOf(carModel(type, 'lowest', v + 1));
         this.carShadowScale.push((max[0] - min[0]) / shadowLength);
+        this.carSize.push([max[0] - min[0], max[1] - min[1], max[2] - min[2]]);
       }
     });
     this.owned.push(glow, paint);
@@ -487,7 +491,7 @@ export class AgentLayer {
           highlights?.offer(x, y, z, h, (batch.signals.array[n * 3] ?? 0) % 2 === 1);
         }
       } else {
-        if (!this.walkers.put(id, x, y, z, h, alpha, id === this.marked)) {
+        if (!this.walkers.put(id, x, y, z, h, alpha, false)) {
           dropped++;
           continue;
         }
@@ -569,7 +573,7 @@ export class AgentLayer {
     colors[n * 4] = paint[0] * shade;
     colors[n * 4 + 1] = paint[1] * shade;
     colors[n * 4 + 2] = paint[2] * shade;
-    colors[n * 4 + 3] = id === this.marked ? 1 : 0;
+    colors[n * 4 + 3] = 0;
     const given = this.signalOf[id] ?? 0;
     const parked = this.kindOf[id] === AgentKind.parkedCar;
     const stopped =
@@ -637,6 +641,22 @@ export class AgentLayer {
     const alpha = this.alpha(now);
     const { x, y } = this.at(id, alpha);
     return [x, y, lerp(this.fromZ[id] ?? 0, this.toZ[id] ?? 0, alpha)];
+  }
+
+  /** Agent `id`'s footprint at `now` for the selection marker; undefined when not drawn. */
+  footprintOf(id: number, now: number): Footprint | undefined {
+    if (this.frameNumber === 0 || this.seenAt[id] !== this.frameNumber) {
+      return undefined;
+    }
+    const alpha = this.alpha(now);
+    const { x, y, h } = this.at(id, alpha);
+    const z = lerp(this.fromZ[id] ?? 0, this.toZ[id] ?? 0, alpha);
+    if (!isCar(this.kindOf[id] ?? 0)) {
+      return { x, y, z, h, length: 0.7, width: 0.7, height: 1.8 };
+    }
+    const v = (this.lookOf[id] ?? id) % Math.max(1, this.carBatches.length);
+    const [length, width, height] = this.carSize[v] ?? [4.4, 1.8, 1.5];
+    return { x, y, z, h, length, width, height };
   }
 
   private at(id: number, alpha: number): { x: number; y: number; h: number } {

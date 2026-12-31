@@ -801,7 +801,7 @@ export class Simulation {
     // Every vehicle on a street into traffic, which moves them all; then each takes up where it got to.
     const traffic = this.traffic;
     traffic.begin(this.tickNow);
-    traffic.useRoutes(this.routeInputs.driveTime, this.routes.driveFrom);
+    traffic.useRoutes(this.routeInputs.driveTime, this.routes.driveAfter, this.routes.nextAfter);
     this.carSlot.fill(-1);
     for (const c of moving) {
       if (ctz.phase[c] !== Phase.drive) {

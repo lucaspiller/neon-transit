@@ -17,6 +17,7 @@ import type { Citizens } from './citizens.ts';
 import { CITIZEN_FIELD_NAMES, CitizenFlag, Phase, copyCitizens, populate } from './citizens.ts';
 import type { Command, StampedCommand } from './commands.ts';
 import { commandNumbers } from './commands.ts';
+import { prepareEdit } from './edit-prep.ts';
 import { remapSnapshot } from './city-edit.ts';
 import { removeLots } from './lot-removal.ts';
 import { Crossings } from './crossings.ts';
@@ -449,6 +450,15 @@ export class Simulation {
       }
     }
     this.tickNow++;
+  }
+
+  /**
+   * The slow work `command` would do on the city as it is (see prepareEdit), a piece per
+   * step: run it ahead, while the simulation goes on, and applying the command takes less.
+   */
+  prepare(command: Command): Generator<void, void, void> {
+    const taken = new Set(this.transit.depots.flatMap((d) => d.lots));
+    return prepareEdit(this.city, command, taken);
   }
 
   /**

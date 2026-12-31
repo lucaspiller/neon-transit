@@ -116,6 +116,11 @@ export interface BusSpot {
 const PENDING_MATCH = 30;
 /** Outputs a placed stop may take to show before the draft gives up on it. */
 const PENDING_OUTPUTS = 3;
+/**
+ * Milliseconds a placed depot may take to show before the tool gives up on it: the worker holds
+ * it while the game runs, a few seconds at most, to prepare the city's edit (see sim.worker.ts).
+ */
+const DEPOT_WAIT_MS = 6000;
 /** A click this near a depot's shed, metres, is on it (its lots reach a little further out). */
 const DEPOT_RADIUS = 12;
 /** A click this near a bus, metres, is on it (a bus is 12 m long). */
@@ -139,7 +144,7 @@ export class Tools {
   private madeLine: readonly number[] | undefined;
   /** Depot ids there were when one was asked for; the new one is selected once it shows. */
   private madeDepot: ReadonlySet<number> | undefined;
-  private madeDepotAge = 0;
+  private madeDepotAt = 0;
   /** The line addStops is adding to. */
   inserting: number | undefined;
   /** The line pickDepot is choosing a depot for. */
@@ -272,7 +277,7 @@ export class Tools {
           return [];
         }
         this.madeDepot = new Set(this.view.depots.map((d) => d.id));
-        this.madeDepotAge = 0;
+        this.madeDepotAt = performance.now();
         return [
           {
             type: 'placeDepot',
@@ -388,7 +393,7 @@ export class Tools {
       if (made !== undefined) {
         this.selection = { depot: made.id };
         this.madeDepot = undefined;
-      } else if (++this.madeDepotAge > PENDING_OUTPUTS) {
+      } else if (performance.now() - this.madeDepotAt > DEPOT_WAIT_MS) {
         // Refused: no eligible lot there, or not enough money.
         this.madeDepot = undefined;
       }

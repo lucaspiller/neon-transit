@@ -133,7 +133,8 @@ export function depotSpot(
  * runs into the lots. A new city: the old one isn't touched. Refused, with a short reason for
  * the player, where the lots can't hold the road and a shed big enough for `mode`'s vehicles,
  * another lot or street is in the way, or Road Lab's rules break near the new junction.
- * Lays the whole city out again: about a quarter of a second on a full city.
+ * Lays the whole city out again: about a quarter of a second on a full city. The last answer
+ * is kept, so a depot prepared for (see prepareEdit) is not worked out twice.
  */
 export function depotJunction(
   city: City,
@@ -141,6 +142,24 @@ export function depotJunction(
   y: number,
   taken: ReadonlySet<number> = new Set(),
   mode: VehicleMode = 'bus',
+): DepotJunctionResult {
+  const key = `${String(x)},${String(y)},${mode},${[...taken].sort((a, b) => a - b).join()}`;
+  if (lastJunction?.city === city && lastJunction.key === key) {
+    return lastJunction.result;
+  }
+  const result = junctionFor(city, x, y, taken, mode);
+  lastJunction = { city, key, result };
+  return result;
+}
+
+let lastJunction: { city: City; key: string; result: DepotJunctionResult } | undefined;
+
+function junctionFor(
+  city: City,
+  x: number,
+  y: number,
+  taken: ReadonlySet<number>,
+  mode: VehicleMode,
 ): DepotJunctionResult {
   const found = planDepot(city, x, y, taken, mode);
   if ('reason' in found) {

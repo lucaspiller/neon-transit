@@ -21,6 +21,8 @@ import type { Traffic } from './traffic.ts';
 /** Who goes first: queueing at a stop line, giving way at junctions and crossings, and which of two ways in is better. */
 export class Priority {
   private readonly w: Traffic;
+  /** Whether yieldsTo counts oncoming traffic still coming (yieldsBesidesOncoming turns it off). */
+  private oncoming = true;
 
   constructor(w: Traffic) {
     this.w = w;
@@ -102,9 +104,39 @@ export class Priority {
    * on a way that crosses or joins its own. Trams first, then Road Lab's
    * priority road, then the right-hand rule; a left turn waits for oncoming
    * traffic. Vehicles stopped short of the junction don't count, so no one
-   * waits for someone who's waiting too.
+   * waits for someone who's waiting too. Turning left at the lights with only oncoming traffic
+   * to wait for, it may pull in and wait inside the junction instead (Creep).
    */
   mustYield(s: number, d: number, n: number, leave: number, enter: number, p: number): boolean {
+    return (
+      this.yields(s, d, n, leave, enter, p) &&
+      !this.w.junctions.creep.enters(s, d, n, leave, enter, p)
+    );
+  }
+
+  /** Whether s must wait for anyone but oncoming traffic still coming (mustYield's rules): a left turn's check before it creeps in. */
+  yieldsBesidesOncoming(
+    s: number,
+    d: number,
+    n: number,
+    leave: number,
+    enter: number,
+    p: number,
+  ): boolean {
+    this.oncoming = false;
+    const yields = this.yields(s, d, n, leave, enter, p);
+    this.oncoming = true;
+    return yields;
+  }
+
+  private yields(
+    s: number,
+    d: number,
+    n: number,
+    leave: number,
+    enter: number,
+    p: number,
+  ): boolean {
     const lanes = this.w.lanes;
     const node = this.w.net.head[d] ?? 0;
     const tram = (this.w.kind[s] ?? 0) === VehicleKind.tram;
@@ -227,6 +259,9 @@ export class Priority {
     const mine = lanes.turnKind(d, n);
     const theirs = lanes.turnKind(a, b);
     const headOn = lanes.opposite(d, a);
+    if (headOn && !inside && !this.oncoming && (this.w.kind[t] ?? 0) !== VehicleKind.tram) {
+      return false;
+    }
     if (n !== b) {
       if (mine === Turn.right || theirs === Turn.right) {
         return false;
@@ -237,6 +272,12 @@ export class Priority {
     }
     if (inside) {
       return true;
+    }
+    const { planOf, phaseOf } = this.w.signals;
+    const plan = planOf[d] ?? -1;
+    if (plan >= 0 && plan === planOf[a] && phaseOf[d] !== phaseOf[a]) {
+      // Under lights, someone coming on another phase has red: it stops for it, not s for them.
+      return false;
     }
     // Who goes first: trams, then buses, then the priority road, then whoever has the other on their left.
     const kindMe = this.w.kind[s] ?? VehicleKind.car;

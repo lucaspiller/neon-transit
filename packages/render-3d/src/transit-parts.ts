@@ -54,14 +54,6 @@ export const BUS_LENGTH = 12;
 /** A tram car's length, metres, joint to joint (the sim's TRAM_CAR_LENGTH). */
 export const TRAM_CAR_LENGTH = 8;
 
-/** Body widths, metres, for their blob shadows by day. */
-export const BUS_WIDTH = 2.55;
-
-export const TRAM_WIDTH = 2.65;
-
-/** How far a bus's or tram car's blob shadow reaches past its body, metres. */
-export const VEHICLE_SHADOW_SPREAD = 1;
-
 /** Cars per tram; the sim's tramCars holds this many per vehicle. */
 export const TRAM_CARS = 4;
 

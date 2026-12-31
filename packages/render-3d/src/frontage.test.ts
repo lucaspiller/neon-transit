@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { frontage, triangleCount } from '@neon-transit/assets';
+import { forecourtPaving, frontage, triangleCount } from '@neon-transit/assets';
 import { polygonCount } from '@neon-transit/core';
 import { Simulation, TEST_MAPS } from '@neon-transit/sim';
 import { tileJobs } from './buildings.ts';
@@ -50,11 +50,34 @@ describe('frontages', () => {
 
   test('only the nearer tile levels draw them', () => {
     const jobs = tileJobs(city);
-    const keys = (detail: 'full' | 'medium' | 'low' | 'lowest'): string[] =>
-      Array.from({ length: jobs.count }, (_, t) => [...jobs.buildAt(t, detail).keys()]).flat();
-    expect(keys('full').some((key) => key.startsWith('front:'))).toBe(true);
-    expect(keys('medium').some((key) => key.startsWith('front:'))).toBe(true);
-    expect(keys('low').some((key) => key.startsWith('front:'))).toBe(false);
-    expect(keys('lowest').some((key) => key.startsWith('front:'))).toBe(false);
+    // Frontages are on lots; parks and trees share their solid set, on none.
+    const onLots = (detail: 'full' | 'medium' | 'low' | 'lowest'): boolean =>
+      Array.from({ length: jobs.count }, (_, t) => [...jobs.buildAt(t, detail)])
+        .flat()
+        .some(
+          ([key, mesh]) => key.startsWith('front:') && (mesh.lots?.some((lot) => lot > 0) ?? false),
+        );
+    expect(onLots('full')).toBe(true);
+    expect(onLots('medium')).toBe(true);
+    // Far off, only forecourts' paving: broad and pale, it shows from any distance.
+    expect(onLots('low')).toBe(true);
+    expect(onLots('lowest')).toBe(true);
+  });
+
+  test('a forecourt is the same slabs at every level, a path has none far off', () => {
+    let forecourts = 0;
+    for (const fit of fits) {
+      const front = fitFrontage(city, fit, 10);
+      const far = front && forecourtPaving(front.input);
+      if (front === undefined || far === undefined) {
+        continue;
+      }
+      forecourts++;
+      const near = frontage(front.input).parts.get('paving');
+      expect(far.parts.get('paving')?.positions, `lot ${String(fit.lot)}`).toEqual(near?.positions);
+      expect(far.parts.get('paving')?.colors).toEqual(near?.colors);
+      expect(far.lights).toEqual([]);
+    }
+    expect(forecourts).toBeGreaterThan(0);
   });
 });

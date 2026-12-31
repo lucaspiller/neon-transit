@@ -26,6 +26,7 @@ import {
   vec2,
   vec3,
 } from 'three/tsl';
+import { MovingHighlights } from './wet.ts';
 
 /**
  * Car headlights and taillights as light on the world, not just glowing
@@ -140,6 +141,9 @@ function splatMaterial(): MeshBasicNodeMaterial {
   return material;
 }
 
+/** Furthest ahead of the camera, metres, that moving reflections centre their pick. */
+const FOCUS_MAX = 400;
+
 export class CarLights {
   /** Car light falling at the current fragment, linear HDR; zero outside the map. */
   readonly light: Vec3Node;
@@ -157,6 +161,8 @@ export class CarLights {
   private readonly look = new Vector3();
   private readonly clearColor = new Color();
   enabled = true;
+  /** The cars nearest the camera, for their lights' reflections on wet roads (wet.ts). */
+  readonly highlights = new MovingHighlights();
 
   constructor(size = CAR_LIGHT_SIZE) {
     this.target = new RenderTarget(size, size, {
@@ -211,6 +217,11 @@ export class CarLights {
     const flat = Math.hypot(fx, fy);
     // Where the view meets the ground, but never so far ahead the camera's feet fall off the map.
     const ahead = flat < 1e-3 ? 0 : Math.min(extent * 0.38, (height / Math.max(-fz, 0.05)) * flat);
+    // Moving reflections pick the cars round where the view meets the ground.
+    const reach = flat < 1e-3 ? 0 : Math.min(FOCUS_MAX, (height / Math.max(-fz, 0.05)) * flat);
+    const gx = ex + (flat < 1e-3 ? 0 : (fx / flat) * reach);
+    const gy = ey + (flat < 1e-3 ? 0 : (fy / flat) * reach);
+    this.highlights.focus = [gx, gy, groundAt(gx, gy)];
     const texel = extent / this.target.width;
     const cx = Math.round((ex + (flat < 1e-3 ? 0 : (fx / flat) * ahead)) / texel) * texel;
     const cy = Math.round((ey + (flat < 1e-3 ? 0 : (fy / flat) * ahead)) / texel) * texel;

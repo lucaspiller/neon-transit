@@ -17,6 +17,7 @@ const BUDGET: Record<string, number> = {
   tower: 3000,
   house: 1000,
   shed: 2000,
+  terminal: 2500,
   // In front of every building near the camera, and only there.
   frontage: 1200,
   'frontage-full': 2500,
@@ -158,8 +159,19 @@ const BUDGET: Record<string, number> = {
   'tower-lowest': 250,
   'house-lowest': 60,
   'shed-lowest': 150,
+  'terminal-lowest': 200,
+  airliner: 400,
+  'airliner-full': 1200,
+  'airliner-medium': 900,
+  'airliner-lowest': 130,
   stop: 1000,
+  'level-crossing': 1200,
   lamp: 1500,
+  // Hundreds per park and thousands citywide, merged into the building tiles.
+  tree: 700,
+  'tree-medium': 130,
+  'tree-low': 25,
+  'tree-lowest': 9,
 };
 
 /** Overall heights in metres, from the style bible's archetypes. */
@@ -169,6 +181,7 @@ const HEIGHT: Record<string, [number, number]> = {
   tower: [50, 230],
   house: [4, 15],
   shed: [7, 40],
+  terminal: [30, 55],
   bus: [3, 3.6],
   // Low and lowest drop the roof gear.
   tram: [3.2, 4],
@@ -197,8 +210,12 @@ const HEIGHT: Record<string, [number, number]> = {
   recovery: [2.7, 4.4],
   refuse: [3, 3.7],
   ambulance: [2.5, 3.1],
+  airliner: [8, 9.5],
   stop: [2.5, 3.5],
+  'level-crossing': [3.3, 7.5],
   lamp: [4, 12],
+  // A park's trees, the registry's sample setting.
+  tree: [5.5, 14.5],
   // From the skirt under the paving to the top of a garden tree.
   frontage: [0.5, 10],
 };

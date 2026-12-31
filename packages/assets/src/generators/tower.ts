@@ -8,6 +8,7 @@ import { shows, showsLine } from '../kit/detail.ts';
 import { box, cap, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
+import { roofTone } from '../roofs.ts';
 import type { BuildingInput } from './building.ts';
 import {
   AssetBuilder,
@@ -107,7 +108,7 @@ export function tower(input: BuildingInput): AssetBuild {
   );
   z += crownH;
   b.add('stone', walls(ring, z, z + 2.5, spandrel));
-  flatRoof(b, ring, z + 2.5, spandrel, { color: srgb(0x15161a) }, 0.6);
+  flatRoof(b, ring, z + 2.5, spandrel, roofTone(random, 1), 0.6);
   const roofZ = z + 2.5;
 
   const spots = scatter(random, inset(ring, 0.5), [3, 1, 1, 0.8, 0.8, 0.5], 0.5);

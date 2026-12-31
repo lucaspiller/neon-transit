@@ -295,12 +295,16 @@ export class Simulation {
     for (let c = 0; c < this.citizens.count; c++) {
       const ctz = this.citizens;
       if (ctz.phase[c] === Phase.drive && ((ctz.flags[c] ?? 0) & CitizenFlag.driveway) !== 0) {
-        // Where it set off from, if it's moving over already (see driveStep).
+        // A save from before cars kept theirs: where it set off from, if it's moving over already (see driveStep).
         const park = ctz.park[c] ?? 0;
-        const i = this.driving.drivewayAt(
-          ctz.edge[c] ?? 0,
-          (ctz.along[c] ?? 0) - PULL_OUT_LENGTH * (1 - Math.min(park, 1)),
-        );
+        const i =
+          (ctz.driveway[c] ?? 0) > 0
+            ? (ctz.driveway[c] ?? 0) - 1
+            : this.driving.drivewayAt(
+                ctz.edge[c] ?? 0,
+                (ctz.along[c] ?? 0) - PULL_OUT_LENGTH * (1 - Math.min(park, 1)),
+              );
+        ctz.driveway[c] = i + 1;
         this.drivewayBusy[i] = (this.drivewayBusy[i] ?? 0) + 1;
       }
     }
@@ -792,6 +796,7 @@ export class Simulation {
   private move(): void {
     const ctz = this.citizens;
     const n = ctz.count;
+    this.crossings.setLights(this.transit.signals, this.tickNow * SECONDS_PER_TICK);
     const moving = this.pedestrians.countCrossings();
     // Every vehicle on a street into traffic, which moves them all; then each takes up where it got to.
     const traffic = this.traffic;

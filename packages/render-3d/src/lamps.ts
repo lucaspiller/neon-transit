@@ -1,5 +1,5 @@
 import type { LampStyle, LightSpec } from '@neon-transit/assets';
-import { HEX, light } from '@neon-transit/assets';
+import { HEX, light, SIGN_INTENSITY } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { cityRoads, fromRoadLab, ROAD_TYPE, StreetFlag, StreetKind } from '@neon-transit/core';
 import { roadField } from '@neon-transit/roadlab/elevation.ts';
@@ -34,6 +34,43 @@ export interface Pool {
   readonly color: readonly [number, number, number];
   /** Height of the surface it lands on when that isn't the ground (bridge decks). */
   readonly deck?: number;
+  /**
+   * Thrown by a lit face (a sign) rather than a lamp overhead: it lands only
+   * in front of the face, peaks a little way out and spreads and dims the
+   * higher the face is mounted. (x, y) is under the face's centre.
+   */
+  readonly face?: PoolFace;
+}
+
+/** Where a face that throws a pool is and which way it looks, city space. */
+export interface PoolFace {
+  /** Height of the face's centre, metres (the ground under it is found in the bake). */
+  readonly z: number;
+  /** Unit, out of the face. */
+  readonly nx: number;
+  readonly ny: number;
+  readonly nz: number;
+}
+
+/**
+ * A lit face as the road's reflections need it: where it is, which way it
+ * looks, its size and how bright it is, city space (z up).
+ */
+export interface SignSource {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly nx: number;
+  readonly ny: number;
+  readonly nz: number;
+  readonly width: number;
+  readonly height: number;
+  /** Linear RGB times intensity: what the face throws in all. */
+  readonly color: readonly [number, number, number];
+  /** Linear RGB: the face's mean brightness, glyph gaps included, as a mirror would show it. */
+  readonly radiance: readonly [number, number, number];
+  /** Metres to zero. */
+  readonly range: number;
 }
 
 /** Spacing in metres and where lamps go, by street kind. */
@@ -163,7 +200,9 @@ function atDistance(rows: readonly Station[], s: number): Station {
 export function lampPools(lamps: readonly Lamp[]): Pool[] {
   const out: Pool[] = [];
   for (const lamp of lamps) {
-    const [r, g, b] = light(lamp.sodium ? HEX.sodium : HEX.led, lamp.sodium ? 0.75 : 0.5);
+    // Pools a paler amber than the lamp head: sodium's full orange over a whole pool flattened
+    // the street into one colour.
+    const [r, g, b] = light(lamp.sodium ? POOL_SODIUM : HEX.led, lamp.sodium ? 0.7 : 0.45);
     const reach = lamp.style === 'lantern' ? [0] : lamp.style === 'arm' ? [2] : [2.2, -2.2];
     const ux = -Math.sin(lamp.rotation);
     const uy = Math.cos(lamp.rotation);
@@ -171,7 +210,7 @@ export function lampPools(lamps: readonly Lamp[]): Pool[] {
       out.push({
         x: lamp.x + ux * k,
         y: lamp.y + uy * k,
-        radius: lamp.style === 'lantern' ? 10 : 15,
+        radius: lamp.style === 'lantern' ? 10 : 16,
         color: [r, g, b],
         ...(lamp.deck ? { deck: lamp.z } : {}),
       });
@@ -180,15 +219,107 @@ export function lampPools(lamps: readonly Lamp[]): Pool[] {
   return out;
 }
 
-/** Pools under the buildings' own lights (door lamps), on the ground below them. */
-export function lightPools(lights: readonly LightSpec[]): Pool[] {
-  return lights.map((spec) => {
+/**
+ * How much of a lit face's intensity lands in its pool: a shop sign of
+ * about 100 peaks near half a street lamp's pool, a couple of metres out.
+ */
+export const SIGN_SPILL = 0.25;
+
+/** A sodium pool's colour: the lamp's amber, paler. */
+const POOL_SODIUM = 0xffa860;
+
+/**
+ * Warm faces (lit shop rooms, amber signs) spill this much more than SIGN_SPILL, and cold
+ * saturated ones (cyan, blue, magenta) this much less: the street reads warm at its feet, with
+ * neon as accents rather than washes.
+ */
+const WARM_SPILL = 3.6;
+const COLD_SPILL = 0.35;
+
+/** 1 for a warm colour (red well over blue, green not far behind), 0 for a cold one. */
+function warmth([r, g, b]: readonly [number, number, number]): number {
+  const top = Math.max(r, g, b, 1e-6);
+  const redOverBlue = (r - b) / top;
+  const greenShare = g / Math.max(r, 1e-6);
+  return (
+    Math.min(1, Math.max(0, (redOverBlue - 0.15) / 0.35)) *
+    Math.min(1, Math.max(0, (greenShare - 0.3) / 0.3))
+  );
+}
+
+export interface LightPoolOptions {
+  /** Pools under signs and other lit faces; off, only the lamps' pools. Default on. */
+  readonly signs?: boolean;
+}
+
+/**
+ * Pools under the buildings' own lights: door lamps on the ground below
+ * them, signs on the ground in front of them.
+ */
+export function lightPools(lights: readonly LightSpec[], options: LightPoolOptions = {}): Pool[] {
+  const signs = options.signs ?? true;
+  const out: Pool[] = [];
+  for (const spec of lights) {
+    const [x, y, z] = spec.position;
+    const area = spec.area;
+    if (area !== undefined) {
+      if (!signs) {
+        continue;
+      }
+      const w = warmth(spec.color);
+      const k = spec.intensity * SIGN_SPILL * (COLD_SPILL + (WARM_SPILL - COLD_SPILL) * w);
+      // Warm spill lands amber, not cream: a white pool at a shop's foot read as a floodlight.
+      const tone = [1, 1 - 0.15 * w, 1 - 0.55 * w] as const;
+      const [nx, ny, nz] = area.normal;
+      out.push({
+        x,
+        y,
+        radius: spec.range,
+        color: [
+          spec.color[0] * k * tone[0],
+          spec.color[1] * k * tone[1],
+          spec.color[2] * k * tone[2],
+        ],
+        face: { z, nx, ny, nz },
+      });
+      continue;
+    }
     const k = Math.min(0.6, spec.intensity / 200);
-    return {
-      x: spec.position[0],
-      y: spec.position[1],
+    out.push({
+      x,
+      y,
       radius: spec.range,
       color: [spec.color[0] * k, spec.color[1] * k, spec.color[2] * k],
-    };
-  });
+    });
+  }
+  return out;
+}
+
+/** The lit faces among some lights, for reflections; in the order given. */
+export function signSources(lights: readonly LightSpec[]): SignSource[] {
+  const out: SignSource[] = [];
+  for (const spec of lights) {
+    const area = spec.area;
+    if (area === undefined) {
+      continue;
+    }
+    const [r, g, b] = spec.color;
+    const k = spec.intensity;
+    // Intensity over area is the face's mean brightness (as SIGN_INTENSITY made it), less its units.
+    const m = k / (Math.max(1e-6, area.width * area.height) * SIGN_INTENSITY);
+    out.push({
+      x: spec.position[0],
+      y: spec.position[1],
+      z: spec.position[2],
+      nx: area.normal[0],
+      ny: area.normal[1],
+      nz: area.normal[2],
+      width: area.width,
+      height: area.height,
+      color: [r * k, g * k, b * k],
+      radiance: [r * m, g * m, b * m],
+      range: spec.range,
+    });
+  }
+  return out;
 }

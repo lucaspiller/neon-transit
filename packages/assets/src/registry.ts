@@ -4,6 +4,7 @@ import type { Vec3 } from './kit/mesh.ts';
 import { MeshData } from './kit/mesh.ts';
 import { atDetail, DETAIL_FROM, DETAILS } from './kit/detail.ts';
 import { fittedGenerator } from './generators/building.ts';
+import { airliner } from './generators/airliner.ts';
 import { bus } from './generators/bus.ts';
 import { frontage, FRONTAGE_STYLES, sampleFrontage } from './generators/frontage.ts';
 import type { CarDetail, CarType } from './generators/car.ts';
@@ -28,12 +29,17 @@ import { BRAND_BOARD_DETAILS, brandBoard } from './generators/brandBoard.ts';
 import { sfera, sferaPaints } from './generators/sfera.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
+import { sampleTerminal, terminal } from './generators/terminal.ts';
 import { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
 import { INTERIOR_RANGE } from './generators/doors.ts';
 import { busStop } from './generators/stop.ts';
+import { LEVEL_CROSSING_STATES, levelCrossing } from './generators/level-crossing.ts';
 import { tram, tramCar } from './generators/tram.ts';
 import { commuterCar, commuterTrain } from './generators/commuterTrain.ts';
+import type { TreeSpecies } from './generators/tree.ts';
+import { pickTree, tree, TREE_SPECIES } from './generators/tree.ts';
+import { Random } from './random.ts';
 import { sampleTenement, tenement } from './generators/tenement.ts';
 import { sampleTower, tower } from './generators/tower.ts';
 
@@ -75,6 +81,14 @@ export interface GenerateOptions {
 /** A generator's detail levels, most detailed first; `[undefined]` when it has just the one. */
 export function detailsOf(generator: AssetGenerator): readonly (string | undefined)[] {
   return generator.details ?? [undefined];
+}
+
+/** A park tree from the seed, of the asked-for species if any, at the asked-for level. */
+function treeBuild(seed: number, options?: GenerateOptions): AssetBuild {
+  const picked = pickTree(new Random(seed), 'park');
+  const species = TREE_SPECIES.find((s): s is TreeSpecies => s === options?.variant);
+  const spec = species === undefined ? picked : { ...picked, species };
+  return atDetail(options?.detail, () => tree(spec));
 }
 
 /**
@@ -204,6 +218,14 @@ export const GENERATORS: readonly AssetGenerator[] = [
     generate: fittedGenerator(sampleShed, shed),
   },
   {
+    name: 'terminal',
+    kind: 'fitted',
+    summary: 'Airport terminal: glass hall, sloping roof, canopy, control tower',
+    front: 60,
+    ...CITY_BUILDING,
+    generate: fittedGenerator(sampleTerminal, terminal),
+  },
+  {
     name: 'frontage',
     kind: 'fitted',
     summary: 'Path from a front door to the pavement, and the garden or forecourt round it',
@@ -224,6 +246,15 @@ export const GENERATORS: readonly AssetGenerator[] = [
         -Math.min(0, ...input.ground),
       );
     },
+  },
+  {
+    name: 'airliner',
+    kind: 'kit',
+    summary: 'Parked regional jet, 30 m: lit windows, nav lights, gear',
+    front: 50,
+    ...CITY_BUILDING,
+    detail: 'low',
+    generate: (seed, options) => airliner(seed, options?.detail),
   },
   {
     name: 'bus',
@@ -395,6 +426,19 @@ export const GENERATORS: readonly AssetGenerator[] = [
     generate: busStop,
   },
   {
+    // Not in the city yet: it has no street-level rail.
+    name: 'level-crossing',
+    kind: 'kit',
+    summary: "Railway level crossing: barrier, twin red lights, St Andrew's cross",
+    front: 200,
+    variants: LEVEL_CROSSING_STATES,
+    generate: (seed, options) =>
+      levelCrossing(
+        seed,
+        LEVEL_CROSSING_STATES.find((state) => state === options?.variant),
+      ),
+  },
+  {
     name: 'lamp',
     kind: 'kit',
     summary: 'Street lamp: lantern, single or double arm',
@@ -414,6 +458,17 @@ export const GENERATORS: readonly AssetGenerator[] = [
           ),
         LAMP_DETAIL_FROM,
       ),
+  },
+  {
+    name: 'tree',
+    kind: 'kit',
+    summary: 'Northern European tree: birch, pine, spruce, oak, linden, maple, alder, rowan',
+    front: 0,
+    variants: TREE_SPECIES,
+    details: DETAILS,
+    detail: 'full',
+    detailFrom: DETAIL_FROM,
+    generate: treeBuild,
   },
 ];
 

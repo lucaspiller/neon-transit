@@ -8,7 +8,16 @@ import { box, cap, loft, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 import type { BuildingInput } from './building.ts';
-import { AssetBuilder, facadePaint, place, safeInset, sampleLot, scatter } from './building.ts';
+import { slopePanels } from '../roofs.ts';
+import {
+  AssetBuilder,
+  facadePaint,
+  place,
+  quarterRandom,
+  safeInset,
+  sampleLot,
+  scatter,
+} from './building.ts';
 
 /** Render and brick colours of the outskirts, darker than the old core. */
 const WALL = [0x3a332c, 0x2f2a28, 0x3b3026, 0x2c2e30, 0x3a3430, 0x30282a];
@@ -66,6 +75,30 @@ export function house(input: BuildingInput): AssetBuild {
       { bottom: overhang, top: true },
     ),
   );
+
+  // Panels on the sunny slope of some roofs, more in some streets than others.
+  const solarShare = quarterRandom(input, 401).pick([0.1, 0.25, 0.45]);
+  if (random.chance(solarShare)) {
+    const outer = inset(lot, -0.35);
+    for (let i = 0; i < outer.length; i++) {
+      const a = outer[i] ?? [0, 0];
+      const c = outer[(i + 1) % outer.length] ?? a;
+      const r1 = ridge[(i + 1) % ridge.length] ?? c;
+      const r0 = ridge[i] ?? a;
+      // Laid out on the full eaves so every detail level agrees, whatever the overhang.
+      const z0 = wallTop - 0.1;
+      if (
+        slopePanels(b, [
+          [a[0], a[1], z0],
+          [c[0], c[1], z0],
+          [r1[0], r1[1], wallTop + rise],
+          [r0[0], r0[1], wallTop + rise],
+        ])
+      ) {
+        break;
+      }
+    }
+  }
 
   // Front door with a porch lamp, the brightest thing about the place. In the
   // middle, where people come out (the simulation's door) and the path is.

@@ -45,9 +45,18 @@ const FILL_INTENSITY = 6;
  * down from high up, the ray crosses mostly thin air, so the overview stays
  * clear while streets fade into haze a few hundred metres out.
  */
-const FOG_THIN = 0.000073;
-const FOG_GROUND = 0.00135;
+const FOG_THIN = 0.0002;
+const FOG_GROUND = 0.0026;
 const FOG_SCALE_HEIGHT = 90;
+/**
+ * Low haze takes on the street lights it hangs over: up to LOW_WARM_SHARE of LOW_WARM at the
+ * ground, gone by LOW_WARM_TOP metres up, so streets sit in a faint amber and roofs in blue.
+ */
+const LOW_WARM = new Color(0x6a4a36).multiplyScalar(1.5);
+const LOW_WARM_SHARE = 0.55;
+const LOW_WARM_TOP = 45;
+/** The night haze as it lies on the ground, linear: what far things at street height dissolve into. */
+export const GROUND_HAZE = HORIZON.clone().lerp(LOW_WARM, LOW_WARM_SHARE);
 
 export interface SkyGlow {
   readonly fill: HemisphereLight;
@@ -91,7 +100,11 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const haze = mix(glow.sqrt(), float(DAY_HAZE), day);
   const depth = mean.mul(FOG_GROUND).add(FOG_THIN).mul(distance).mul(haze);
   const amount = float(1).sub(exp(depth.negate()));
-  scene.fogNode = fog(skyAt(toFragment.normalize().y), amount);
+  const low = smoothstep(LOW_WARM_TOP, 0, positionWorld.y)
+    .mul(LOW_WARM_SHARE)
+    .mul(float(1).sub(day));
+  const haze2 = mix(skyAt(toFragment.normalize().y), vec3Of(LOW_WARM).mul(glow), low);
+  scene.fogNode = fog(haze2, amount);
 
   const fill = new HemisphereLight(FILL_SKY, FILL_GROUND, FILL_INTENSITY * strength);
   let shown = strength;

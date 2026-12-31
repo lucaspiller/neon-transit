@@ -1,3 +1,4 @@
+import { PAVING_PALE } from './paving-pale.ts';
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import type { Node, Texture, UniformNode } from 'three/webgpu';
 import { DoubleSide, MeshStandardNodeMaterial } from 'three/webgpu';
@@ -15,6 +16,7 @@ import {
   vec3,
 } from 'three/tsl';
 import { MATERIALS, srgb } from '@neon-transit/assets';
+import { WetRoads } from './wet.ts';
 
 /**
  * Materials for the parts of the city that aren't assets: the ground, the
@@ -46,6 +48,8 @@ export interface StreetLight {
    * and plain daytime colours. 0 at night.
    */
   readonly day: UniformNode<'float', number>;
+  /** Wetness, and the reflections on wet roads (see wet.ts). */
+  readonly wet: WetRoads;
 }
 
 /**
@@ -56,6 +60,7 @@ export function streetLight(
   map: Texture,
   citySize: number,
   cars: Vec3Node = vec3(0, 0, 0),
+  wet: WetRoads = new WetRoads(),
 ): StreetLight {
   const p = vec2(positionWorld.x, positionWorld.z.negate()).div(citySize);
   const sample = texture(map, p);
@@ -70,6 +75,7 @@ export function streetLight(
     cars: carLight,
     aboveGround: positionWorld.y.sub(sample.a),
     day,
+    wet,
   };
 }
 
@@ -88,6 +94,9 @@ const CAR_WALL_REACH = 3.5;
 /** Car light on cars and buses: enough to show on dark paint without blowing out light paint and chrome. */
 const VEHICLE_GAIN = 2;
 
+/** Bare earth takes lamp light like the verges: dark, so the paving round it reads pale. */
+const EARTH_FLOOR = 0.1;
+
 /** Bare ground between lots: dark earth and paving, damp. */
 export function groundMaterial(
   lit: StreetLight,
@@ -98,11 +107,7 @@ export function groundMaterial(
   const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
   const base: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
   const color = mix(base, vec3(...srgb(0x6f7a5c)), lit.day).mul(grit);
-  const emissive = base
-    .mul(grit)
-    .mul(GROUND_GAIN)
-    .add(GROUND_FLOOR * 0.7)
-    .mul(lit.light);
+  const emissive = base.mul(grit).mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light);
   if (tint === undefined) {
     material.colorNode = color;
     material.emissiveNode = emissive;
@@ -134,17 +139,34 @@ export function waterMaterial(): MeshStandardNodeMaterial {
 const COATS: Readonly<Record<string, { night: number; day: number }>> = {
   deck: { night: 0x2a2826, day: 0x8a8782 },
   piers: { night: 0x24221f, day: 0x7a7670 },
-  pavement: { night: 0x24242a, day: 0x9a9a94 },
-  asphalt: { night: 0x0f1013, day: 0x45484e },
+  pavement: { night: 0x4c4a47, day: 0x9a9a94 },
+  asphalt: { night: 0x0a0b0e, day: 0x45484e },
   reservation: { night: 0x141c12, day: 0x5f7a4a },
-  kerbs: { night: 0x3a3a40, day: 0xc4c4bc },
+  kerbs: { night: 0x5e5c58, day: 0xc4c4bc },
   markings: { night: 0x8a8a80, day: 0xf2f2ea },
 };
+
+/** Coats that hold water: asphalt and paint fully, pavement a little. */
+const WET_COATS: Readonly<Record<string, number>> = { asphalt: 1, markings: 1, pavement: 0.2 };
+/**
+ * The lamp light every coat shows whatever its colour (GROUND_FLOOR elsewhere): asphalt much
+ * less, so from above roads read dark between pale pavements and plazas, the pools on them warm.
+ */
+const COAT_FLOOR: Readonly<Record<string, number>> = {
+  asphalt: 0.1,
+  markings: 0.2,
+  reservation: 0.1,
+};
+/** How much of the lamp pools a soaked road loses to its reflections. */
+const WET_POOL_LOSS = 0.8;
+/** And of the headlight cones. */
+const WET_CONE_LOSS = 0.6;
 
 /**
  * One of Road Lab's road coats (see roads.ts): its colour, darkened on walls
  * by the `shade` attribute, lit by lamps and car lights like the ground.
- * Asphalt and paint get puddles at night.
+ * Wet coats get puddles, a rippled film and the reflected highlights of
+ * nearby signs, lamps and cars (wet.ts), as wet as `lit.wet.wetness`.
  */
 export function roadMaterial(
   lit: StreetLight,
@@ -154,30 +176,83 @@ export function roadMaterial(
   const material = new MeshStandardNodeMaterial();
   const colors = COATS[coat] ?? COATS['pavement'] ?? { night: 0, day: 0 };
   const shade = attribute('shade', 'float');
-  const wet = coat === 'asphalt' || coat === 'markings' ? 1 : 0;
-  const puddles = smoothstep(0.15, 0.55, groundNoise(0.09, 2.2))
-    .mul(float(1).sub(lit.day))
-    .mul(wet);
+  const holds = WET_COATS[coat] ?? 0;
+  const floor = COAT_FLOOR[coat] ?? GROUND_FLOOR;
   const grain = groundNoise(1.3, 5.5).mul(0.12).add(1);
   const color = mix(vec3(...srgb(colors.night)), vec3(...srgb(colors.day)), lit.day).mul(grain);
-  const albedo = color.mul(shade).mul(float(1).sub(puddles.mul(0.35)));
-  // Puddles throw a little more of the lamp back, as a sheen.
-  const emissive = albedo.mul(GROUND_GAIN).add(puddles.mul(0.15).add(GROUND_FLOOR)).mul(lit.light);
+  const { wet } = lit;
+  // Water sends light on rather than scattering it: a wet road shows less of its lamp pools and
+  // headlight cones and more of the lights themselves, as the highlights below. Only as much as
+  // the coat holds water: pavements a little, verges and medians not at all.
+  const soak = wet.wetness.mul(wet.reflect).mul(holds);
+  const pooled = lit.lamps
+    .mul(float(1).sub(soak.mul(WET_POOL_LOSS)))
+    .add(lit.cars.mul(float(1).sub(soak.mul(WET_CONE_LOSS))));
+  if (holds === 0) {
+    const plain = color.mul(shade).mul(GROUND_GAIN).add(floor).mul(pooled);
+    material.colorNode = color.mul(shade);
+    material.emissiveNode = plain;
+    material.roughnessNode = float(0.85);
+    material.metalnessNode = float(0.05);
+    if (tint !== undefined) {
+      const paint = vec3(...tint.color)
+        .mul(shade)
+        .mul(grain);
+      material.colorNode = mix(color.mul(shade), paint, tint.on);
+      material.emissiveNode = mix(plain, paint.mul(0.35), tint.on);
+    }
+    material.side = DoubleSide;
+    return material;
+  }
+  const surface = wet.surface();
+  const film = wet.wetness.mul(holds);
+  const puddles = surface.puddles.mul(holds);
+  // Water darkens what it soaks; standing water most.
+  const albedo = color
+    .mul(shade)
+    .mul(float(1).sub(puddles.mul(0.35)))
+    .mul(float(1).sub(film.mul(0.15)));
+  // Puddles throw a little more of the lamp back, as a sheen: less where the reflections show the lamp itself.
+  const sheen = puddles.mul(float(0.15).sub(wet.reflect.mul(0.1)));
+  const emissive = albedo.mul(GROUND_GAIN).add(sheen.add(floor)).mul(pooled);
+  // Dry, rough as the ground: a glossier road catches the sun so tightly that a street sloping
+  // a degree or two more than the junction it meets reads as a lighter patch, edged at the seam.
+  // Paint stays a little rougher than the water on asphalt, so streaks break at it.
+  const dry = float(coat === 'markings' ? 0.7 : 0.85);
+  const damp = float(coat === 'markings' ? 0.42 : 0.3);
+  const glossy = mix(mix(dry, damp, film), float(coat === 'markings' ? 0.12 : 0.05), puddles);
+  // By night the scene's own specular would mirror the pale sky over the whole road: there the
+  // highlights below are all the road reflects, and between them the asphalt stays black.
+  const roughness = mix(glossy, dry, wet.night);
+  const off = tint?.on ?? float(0);
+  // The highlights' own gloss: the water's, not the grain's under it.
+  const gloss = mix(
+    float(coat === 'markings' ? 0.3 : 0.17),
+    float(coat === 'markings' ? 0.12 : 0.035),
+    puddles,
+  );
+  const reflected = wet.highlights(
+    surface.normal,
+    gloss,
+    film.mul(float(0.55).add(puddles.mul(0.45))).mul(surface.cover),
+    surface.footprint,
+    off,
+  );
+  const lit2 = emissive.add(reflected);
   if (tint === undefined) {
     material.colorNode = albedo;
-    material.emissiveNode = emissive;
+    material.emissiveNode = lit2;
   } else {
     // Debug: the level's colour, lit up so it shows by night too.
     const paint = vec3(...tint.color)
       .mul(shade)
       .mul(grain);
     material.colorNode = mix(albedo, paint, tint.on);
-    material.emissiveNode = mix(emissive, paint.mul(0.35), tint.on);
+    material.emissiveNode = mix(lit2, paint.mul(0.35), tint.on);
   }
-  // Dry, rough as the ground: a glossier road catches the sun so tightly that a street sloping
-  // a degree or two more than the junction it meets reads as a lighter patch, edged at the seam.
-  material.roughnessNode = mix(float(coat === 'markings' ? 0.7 : 0.85), float(0.05), puddles);
-  material.metalnessNode = mix(float(0.05), float(0.35), puddles);
+  material.roughnessNode = roughness;
+  // Water over asphalt is a dielectric: no more metal than the dry road.
+  material.metalnessNode = float(0.05);
   // Road Lab's slabs don't keep one winding, so both sides draw and light.
   material.side = DoubleSide;
   return material;
@@ -215,9 +290,12 @@ export function lightBuildings(
   for (const name of MATERIALS) {
     const { material, nodes } = materials[name];
     const own = nodes.emissive.mul(glow);
-    material.emissiveNode = WALLS.includes(name)
-      ? own.add(nodes.color.mul(light).mul(WALL_GAIN))
-      : own;
+    const color =
+      name === 'paving' ? nodes.color.mul(mix(float(PAVING_PALE), float(1), lit.day)) : nodes.color;
+    if (name === 'paving') {
+      material.colorNode = color;
+    }
+    material.emissiveNode = WALLS.includes(name) ? own.add(color.mul(light).mul(WALL_GAIN)) : own;
   }
 }
 

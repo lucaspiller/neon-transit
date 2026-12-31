@@ -11,7 +11,7 @@ import { DEFAULT_PROFILE, START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 14;
+export const SAVE_VERSION = 15;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -109,6 +109,9 @@ export function decodeSave(text: string): Save {
   const city = record['city'] as City;
   if (version <= 13) {
     upgraded = withDrives(upgraded, city);
+  }
+  if (version <= 14) {
+    upgraded = withDriveway(upgraded);
   }
   return { city, sim: upgraded };
 }
@@ -257,6 +260,17 @@ function withLooked(sim: SimSnapshot): SimSnapshot {
   return {
     ...sim,
     citizens: { ...sim.citizens, looked: new Int32Array(sim.citizens.count) },
+  };
+}
+
+/**
+ * Version 15 keeps which driveway each car setting off out of one is in.
+ * Left 0 here: Simulation works it out from where the car is, as it used to.
+ */
+function withDriveway(sim: SimSnapshot): SimSnapshot {
+  return {
+    ...sim,
+    citizens: { ...sim.citizens, driveway: new Int32Array(sim.citizens.count) },
   };
 }
 

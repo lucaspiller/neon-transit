@@ -4,15 +4,27 @@
 // like a city builder (see controls.ts).
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
-import { cityRoads, heightAt, StreetKind } from '@neon-transit/core';
-import type { AgentStats, CitySceneStats } from '@neon-transit/render-3d';
+import { BlockKind, cityRoads, heightAt, polygonRange, StreetKind } from '@neon-transit/core';
+import type { AgentStats, CityScene, CitySceneStats } from '@neon-transit/render-3d';
 import { FakeTraffic, surfaceAt } from '@neon-transit/render-3d';
-import { decodeSave } from '@neon-transit/sim';
-import { GPUTimer } from 'three/webgpu';
+import { decodeSave, isTestMap, TEST_MAPS } from '@neon-transit/sim';
+import { GPUTimer, InstancedMesh, Mesh } from 'three/webgpu';
 import { CityView, ground } from './view.ts';
 
 /** Named camera positions, so shots of different cities frame the same way. */
-const VIEWS = ['overview', 'district', 'street', 'river'] as const;
+const VIEWS = [
+  'overview',
+  'district',
+  'street',
+  'river',
+  'avenue',
+  'avenue-street',
+  'avenue-high',
+  'avenue-close',
+  'airport',
+  'airport-close',
+  'airport-top',
+] as const;
 type View = (typeof VIEWS)[number];
 
 interface CameraPose {
@@ -70,6 +82,24 @@ interface CityPageApi {
   setSeeThrough(on: boolean): void;
   /** Pauses the car light map's pass (the materials still read it), to time the pass alone. */
   setCarLights(on: boolean): void;
+  /**
+   * Holds the staged elevated line's train at `seconds` on its loop, 'still'
+   * for half in the station, or undefined to let it run. ?train= sets it at
+   * the start: still for shots (?hud=0), running otherwise.
+   */
+  setTrainTime(seconds: number | 'still' | undefined): void;
+  /** Wet roads, reflections and the cars' reflected lights (also ?wet=, ?reflect=, ?movinglights=). */
+  setWetness(wetness: number | undefined): void;
+  setReflections(on: boolean): void;
+  setMovingHighlights(on: boolean): void;
+  /** Sets the traffic lights to `seconds` on their clock; left alone, they run on the page's. */
+  setSignalTime(seconds: number): void;
+  /** Shows or hides the traffic lights, to measure what they cost. */
+  setTrafficLights(on: boolean): void;
+  /** Tram track for the traffic lights (no rails drawn): the sim's TrackState. */
+  setTrack(track: Parameters<CityScene['setTrack']>[0]): void;
+  /** Visible meshes (draws before culling) and their triangles, instances counted. */
+  shown(): { drawCalls: number; triangles: number };
   /** Made-up traffic drawn last frame (?traffic=N); zeros without it. */
   readonly agents: AgentStats;
 }
@@ -104,6 +134,16 @@ const trafficParam = Number(params.get('traffic') ?? '0');
 if (!Number.isInteger(trafficParam) || trafficParam < 0) {
   throw new Error(`traffic=${params.get('traffic') ?? ''} must be a whole number`);
 }
+const trafficSteps = Number(params.get('trafficsteps') ?? '0');
+if (!Number.isInteger(trafficSteps) || trafficSteps < 0) {
+  throw new Error(`trafficsteps=${params.get('trafficsteps') ?? ''} must be a whole number`);
+}
+// ?exposure=N: tone mapping exposure, fixed for comparisons (1 unless given).
+const exposureParam = Number(params.get('exposure') ?? '1');
+if (!(exposureParam > 0)) {
+  throw new Error(`exposure=${params.get('exposure') ?? ''} must be above 0`);
+}
+renderer.toneMappingExposure = exposureParam;
 let traffic: FakeTraffic | undefined;
 /** The sim posts output about this often; made-up traffic does the same. */
 const TRAFFIC_STEP_MS = 100;
@@ -164,6 +204,32 @@ function mainStreet(city: City, cx: number, cy: number): { e: number; a: number;
 }
 
 /** The lowest point near the middle third of the city: usually the river. */
+/** The terminal lot's middle and the airport block's, or the city's middle when there is none. */
+function airportAim(city: City): { t: readonly [number, number]; c: readonly [number, number] } {
+  const mid = [city.size / 2, city.size / 2] as const;
+  const block = Array.from(city.blocks.kind).indexOf(BlockKind.airport);
+  if (block < 0) {
+    return { t: mid, c: mid };
+  }
+  const middle = (polygons: City['lots']['polygons'], i: number): readonly [number, number] => {
+    const [begin, end] = polygonRange(polygons, i);
+    let x = 0;
+    let y = 0;
+    for (let k = begin; k < end; k++) {
+      x += (polygons.x[k] ?? 0) / (end - begin);
+      y += (polygons.y[k] ?? 0) / (end - begin);
+    }
+    return [x, y];
+  };
+  const c = middle(city.blocks.polygons, block);
+  for (let lot = 0; lot < city.lots.block.length; lot++) {
+    if (city.lots.block[lot] === block && (city.lots.uses.retail[lot] ?? 0) > 0) {
+      return { t: middle(city.lots.polygons, lot), c };
+    }
+  }
+  return { t: c, c };
+}
+
 function lowPoint(city: City): readonly [number, number] {
   let best: readonly [number, number] = [city.size / 2, city.size / 2];
   let bestHeight = Infinity;
@@ -177,6 +243,52 @@ function lowPoint(city: City): readonly [number, number] {
     }
   }
   return best;
+}
+
+/**
+ * The junction the avenue poses look across: nightAvenue's and grid's are
+ * known; in a generated city, the far end of the main street near the core.
+ */
+function avenueJunction(city: City): readonly [number, number] {
+  const map = params.get('map');
+  if (map === 'nightAvenue') {
+    return [400, 400];
+  }
+  if (map === 'grid') {
+    return [400, 250];
+  }
+  const cx = city.centres.x[0] ?? city.size / 2;
+  const cy = city.centres.y[0] ?? city.size / 2;
+  const { b } = mainStreet(city, cx, cy);
+  return [city.nodes.x[b] ?? cx, city.nodes.y[b] ?? cy];
+}
+
+/**
+ * Where the avenue poses aim and which way they face (degrees east of north).
+ * On nightAvenue, a little north-east of the junction and 33° round, so the
+ * crossing is in the middle and the whole station in the upper right.
+ */
+function avenueAim(city: City): { at: readonly [number, number]; heading: number } {
+  if (params.get('map') === 'nightAvenue') {
+    return { at: [425, 412], heading: 33 };
+  }
+  return { at: avenueJunction(city), heading: 20 };
+}
+
+/** Looking at `at` from `heading`, `height` metres above the road and `pitch` degrees down. */
+function avenuePose(
+  aim: { at: readonly [number, number]; heading: number },
+  g: number,
+  height: number,
+  pitch: number,
+): CameraPose {
+  const heading = (aim.heading * Math.PI) / 180;
+  const back = height / Math.tan((pitch * Math.PI) / 180);
+  const [x, y] = aim.at;
+  return {
+    eye: [x - Math.sin(heading) * back, y - Math.cos(heading) * back, g + height],
+    target: [x, y, g],
+  };
 }
 
 function poseFor(city: City, view: View): CameraPose {
@@ -219,6 +331,57 @@ function poseFor(city: City, view: View): CameraPose {
       const [x, y] = lowPoint(city);
       return { eye: [x - 300, y - 300, 60], target: [x + 100, y + 100, 0] };
     }
+    case 'avenue':
+    case 'avenue-high': {
+      const aim = avenueAim(city);
+      const g = ground(city, aim.at[0], aim.at[1]);
+      return view === 'avenue' ? avenuePose(aim, g, 80, 35) : avenuePose(aim, g, 220, 50);
+    }
+    case 'avenue-close': {
+      // The hero shot: closer and lower, up the avenue over the crossing to the station.
+      const aim =
+        params.get('map') === 'nightAvenue'
+          ? { at: [430, 438] as const, heading: 20 }
+          : { at: avenueJunction(city), heading: 20 };
+      const g = ground(city, aim.at[0], aim.at[1]);
+      return avenuePose(aim, g, 56, 35);
+    }
+    case 'airport-top': {
+      // Straight down on the terminal and the apron in front of it.
+      const { t, c } = airportAim(city);
+      const len = Math.max(1, Math.hypot(c[0] - t[0], c[1] - t[1]));
+      const x = t[0] + ((c[0] - t[0]) / len) * 50;
+      const y = t[1] + ((c[1] - t[1]) / len) * 50;
+      const g = ground(city, x, y);
+      return { eye: [x, y - 1, g + 260], target: [x, y, g] };
+    }
+    case 'airport':
+    case 'airport-close': {
+      // From behind the terminal over the field, or from the apron back at the terminal.
+      const { t, c } = airportAim(city);
+      const len = Math.max(1, Math.hypot(c[0] - t[0], c[1] - t[1]));
+      const dx = (c[0] - t[0]) / len;
+      const dy = (c[1] - t[1]) / len;
+      const g = ground(city, t[0], t[1]);
+      return view === 'airport'
+        ? {
+            eye: [t[0] - dx * 220 + dy * 120, t[1] - dy * 220 - dx * 120, g + 170],
+            target: [t[0] + dx * 60, t[1] + dy * 60, g],
+          }
+        : {
+            eye: [t[0] + dx * 110 + dy * 50, t[1] + dy * 110 - dx * 50, g + 30],
+            target: [t[0], t[1], g + 8],
+          };
+    }
+    case 'avenue-street': {
+      // At a bus window's height on the near pavement, looking up the avenue at the junction.
+      const [x, y] = avenueJunction(city);
+      const g = ground(city, x, y);
+      // On nightAvenue, just clear of the median's lamp post, which otherwise splits the frame.
+      return params.get('map') === 'nightAvenue'
+        ? { eye: [x - 7, y - 74, g + 4.5], target: [x + 5, y, g + 5] }
+        : { eye: [x - 9, y - 70, g + 4.5], target: [x + 4, y, g + 5] };
+    }
   }
 }
 
@@ -230,6 +393,15 @@ function applyPose(next: CameraPose): void {
 }
 
 async function loadCity(): Promise<{ city: City; generateMs: number | null }> {
+  const map = params.get('map');
+  if (map !== null) {
+    if (!isTestMap(map)) {
+      throw new Error(`Unknown map "${map}" (known: ${Object.keys(TEST_MAPS).join(', ')})`);
+    }
+    const started = performance.now();
+    const city = TEST_MAPS[map]();
+    return { city, generateMs: Math.round(performance.now() - started) };
+  }
   const save = params.get('save');
   const seedParam = params.get('seed');
   if (save === null) {
@@ -321,8 +493,24 @@ async function start(): Promise<void> {
   const loadMs = Math.round(performance.now() - loadStarted);
   if (trafficParam > 0) {
     traffic = new FakeTraffic(city, trafficParam, city.seed);
+    // ?trafficsteps=N: drive N fixed steps first, so stills show traffic spread over the streets, the same every run.
+    for (let i = 0; i < trafficSteps; i++) {
+      traffic.step(TRAFFIC_STEP_MS / 1000);
+    }
     view3d.agents?.setFrame(traffic.frame, 0);
     settleTraffic();
+  }
+
+  const setTrainTime = (seconds: number | 'still' | undefined): void => {
+    view3d.setTrainTime(seconds === 'still' ? view3d.elevatedLine?.stillTime : seconds);
+  };
+  const trainParam = params.get('train') ?? (scripted ? 'still' : 'run');
+  if (trainParam !== 'run') {
+    const seconds = trainParam === 'still' ? 'still' : Number(trainParam);
+    if (seconds !== 'still' && !Number.isFinite(seconds)) {
+      throw new Error(`train=${trainParam} must be still, run or seconds`);
+    }
+    setTrainTime(seconds);
   }
 
   resize();
@@ -398,6 +586,37 @@ async function start(): Promise<void> {
     setSeeThrough: (on) => {
       view3d.setSeeThrough(on);
     },
+    setTrainTime,
+    setWetness: (wetness) => {
+      view3d.setWetness(wetness);
+    },
+    setReflections: (on) => {
+      view3d.setReflections(on);
+    },
+    setMovingHighlights: (on) => {
+      view3d.setMovingHighlights(on);
+    },
+    setSignalTime: (seconds) => {
+      built.setSignalTime(seconds);
+    },
+    setTrack: (track) => {
+      built.setTrack(track);
+    },
+    shown: () => {
+      let drawCalls = 0;
+      view3d.scene.traverseVisible((object) => {
+        if (object instanceof Mesh && !(object instanceof InstancedMesh && object.count === 0)) {
+          drawCalls++;
+        }
+      });
+      return { drawCalls, triangles: view3d.sceneTriangles() };
+    },
+    setTrafficLights: (on) => {
+      const lights = view3d.scene.getObjectByName('traffic-lights');
+      if (lights !== undefined) {
+        lights.visible = on;
+      }
+    },
     get agents() {
       return view3d.agents?.stats ?? { cars: 0, carsByDetail: [], walkers: 0, dropped: 0 };
     },
@@ -411,6 +630,7 @@ async function start(): Promise<void> {
       controls.update(Math.min(0.1, (now - last) / 1000));
       last = now;
       moveTraffic(now);
+      built.setSignalTime(now / 1000);
       view3d.render();
       requestAnimationFrame(loop);
     };

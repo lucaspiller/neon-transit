@@ -21,6 +21,7 @@ export function hashBuild(build: AssetBuild): string {
     light.position.forEach(mix);
     light.color.forEach(mix);
     mix(light.intensity);
+    light.area?.normal.forEach(mix);
   }
   return h.toString(16).padStart(8, '0');
 }

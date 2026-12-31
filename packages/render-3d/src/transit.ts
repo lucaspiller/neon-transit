@@ -26,7 +26,8 @@ import { attribute, uniform } from 'three/tsl';
 import type { CarLights } from './carlight.ts';
 import { buildShed, fitShed } from './depot-shed.ts';
 import type { RailTrack } from './rails.ts';
-import { VEHICLE_SHADOW_LIFT, blob, shadowMesh } from './shadows.ts';
+import { VEHICLE_SHADOW_LIFT, shadowMesh } from './shadows.ts';
+import { vehicleShadowShape } from './vehicle-shadow.ts';
 import { STREET_LIFT, halfWidth, surfaceAt } from './streets.ts';
 
 import type { Fleet, Glide } from './transit-parts.ts';
@@ -59,7 +60,6 @@ import {
   TRANSIT_INTERIOR_DETAIL,
   transitDetail,
   TRAM_PER_KIND,
-  VEHICLE_SHADOW_SPREAD,
 } from './transit-parts.ts';
 import type { PathPoint } from './transit-draw.ts';
 import {
@@ -218,9 +218,6 @@ export class TransitLayer {
   readonly railMaterial: MeshBasicNodeMaterial;
   draft: Mesh | undefined;
   rings: InstancedMesh | undefined;
-  /** Blob shadows under buses and tram cars, by day: one per fleet (per tram car kind). */
-  readonly shadows = new Set<InstancedMesh>();
-  dayOn = false;
   ghost: Group | undefined;
   readonly ghostMeshes: Mesh[] = [];
   shelters: InstancedMesh[] = [];
@@ -445,34 +442,22 @@ export class TransitLayer {
     return [lerp(g.fx, g.tx, alpha), lerp(g.fy, g.ty, alpha), lerp(g.fz, g.tz, alpha)];
   }
 
-  /** Day: blob shadows under buses and tram cars. Night has none. */
-  get day(): boolean {
-    return this.dayOn;
-  }
-
-  set day(on: boolean) {
-    this.dayOn = on;
-    for (const mesh of this.shadows) {
-      mesh.visible = on;
-    }
-  }
-
-  /** A fleet's blob shadows, on its matrices; removed with the fleet's meshes. */
+  /**
+   * A fleet's contact shadows (see vehicle-shadow.ts), on its matrices, day
+   * and night; removed with the fleet's meshes.
+   */
   shadowFor(
-    length: number,
-    width: number,
+    build: AssetBuild,
     matrices: InstancedBufferAttribute,
     capacity: number,
   ): InstancedMesh {
-    const shape = blob(length, width, VEHICLE_SHADOW_SPREAD, VEHICLE_SHADOW_LIFT);
+    const shape = vehicleShadowShape(build, VEHICLE_SHADOW_LIFT);
     const mesh = shadowMesh(shape, matrices, capacity);
-    mesh.visible = this.dayOn;
+    mesh.visible = true;
     // The fleet's meshes are dropped with their geometry; the material goes with it.
     mesh.addEventListener('removed', () => {
-      this.shadows.delete(mesh);
       shape.material.dispose();
     });
-    this.shadows.add(mesh);
     this.root.add(mesh);
     return mesh;
   }

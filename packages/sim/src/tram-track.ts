@@ -1,11 +1,13 @@
 import { cityRoads, fromRoadLab, ROAD_TYPE, stopDirected, toRoadLab } from '@neon-transit/core';
 import type { City, StreetKind } from '@neon-transit/core';
 import { laneOffset, travelDirection, types } from '@neon-transit/roadlab/network.ts';
+import { priorities } from '@neon-transit/roadlab/priority.ts';
 import { pickTrack, trackConnection } from '@neon-transit/roadlab/tram.ts';
 import type { Connector } from './lanes.ts';
 import { railKey, streetLanes } from './lanes.ts';
 import type { RoadType, TramLane, TramLink } from '@neon-transit/roadlab/network.ts';
 import { MinHeap } from './heap.ts';
+import { Signals } from './signals.ts';
 import type { RoadNetwork } from './network.ts';
 import type { TrackPick } from './commands.ts';
 import type { LinePath, RouteStop } from './transit.ts';
@@ -26,6 +28,25 @@ export interface TrackState {
 }
 
 export const NO_TRACK: TrackState = { lanes: [], links: [] };
+
+/**
+ * The city's traffic lights with this track laid: Road Lab also signals a
+ * junction a tram link runs through, so the tram gets its green there.
+ */
+export function trackSignals(city: City, track: TrackState): Signals {
+  if (track.links.length === 0) {
+    return streetLanes(city).signals;
+  }
+  const { network, layout } = cityRoads(city);
+  const graph = { ...network, tramLanes: [...track.lanes], tramLinks: [...track.links] };
+  const { to } = city.edges;
+  return new Signals(
+    priorities(graph, layout),
+    (road, node) => (to[road] === node ? 2 * road : 2 * road + 1),
+    to.length,
+    (road) => graph.roads[road]?.type ?? 'street',
+  );
+}
 
 /**
  * The track lane under a city point, as Road Lab's Track tool picks it:

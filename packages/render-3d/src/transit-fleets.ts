@@ -18,7 +18,6 @@ import type { Fleet } from './transit-parts.ts';
 import {
   BUS_LENGTH,
   lineOfKey,
-  BUS_WIDTH,
   LEVEL_KEY,
   TRANSIT_DETAILS,
   NO_LINE,
@@ -29,7 +28,6 @@ import {
   TRAM_KEY,
   TRAM_KINDS,
   TRAM_PER_KIND,
-  TRAM_WIDTH,
 } from './transit-parts.ts';
 import { angleTo, dropFleet, lerp } from './transit-draw.ts';
 import type { TransitFrame, TransitLayer } from './transit.ts';
@@ -107,7 +105,7 @@ export class Fleets {
     const first = meshes[0];
     const hazards: InstancedBufferAttribute[] = [];
     if (first !== undefined) {
-      meshes.push(this.w.shadowFor(BUS_LENGTH, BUS_WIDTH, first.instanceMatrix, capacity));
+      meshes.push(this.w.shadowFor(build, first.instanceMatrix, capacity));
       const lamps = this.hazardsFor(busHazards(BUS_LENGTH), first, capacity);
       lamps.name = `${tag}-hazard`;
       meshes.push(lamps);
@@ -210,7 +208,7 @@ export class Fleets {
       }
       const first = meshes[0];
       if (first !== undefined && end !== 'joint') {
-        meshes.push(this.w.shadowFor(TRAM_CAR_LENGTH, TRAM_WIDTH, first.instanceMatrix, count));
+        meshes.push(this.w.shadowFor(build, first.instanceMatrix, count));
       }
       if (first !== undefined && (end === 'front' || end === 'rear')) {
         const lamps = this.hazardsFor(tramHazards(TRAM_CAR_LENGTH, end), first, count);

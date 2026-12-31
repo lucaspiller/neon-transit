@@ -4,7 +4,7 @@ import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/asse
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import type { Node } from 'three/webgpu';
-import { WATER_SURFACE } from '@neon-transit/core';
+import { heightAt, WATER_SURFACE } from '@neon-transit/core';
 import {
   BufferAttribute,
   BufferGeometry,
@@ -18,7 +18,7 @@ import {
 } from 'three/webgpu';
 import type { BuildingStats } from './buildings.ts';
 import type { Pool } from './lamps.ts';
-import { lampPools, lightPools, placeLamps } from './lamps.ts';
+import { lampPools, lightPools, placeLamps, signSources } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
 import { addPools, groundLightMap, halfFloats } from './lightmap.ts';
 import { RoadLayer } from './road-lod.ts';
@@ -27,8 +27,16 @@ import { BuildingLayer } from './building-layer.ts';
 import { LodWorkers } from './lod.ts';
 import { TILE_SIZE } from './buildings.ts';
 import { LampLayer } from './lamp-layer.ts';
+import { CafeCrowd } from './street-life/sitters.ts';
 import { TerrainLayer } from './terrain-lod.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
+import type { MovingHighlights } from './wet.ts';
+import { WetRoads } from './wet.ts';
+import { lampSources, signReflections } from './reflect-sources.ts';
+import { TrafficLightLayer } from './traffic-lights/layer.ts';
+import type { RailTrack } from './rails.ts';
+import { placeTrafficLights } from './traffic-lights/placement.ts';
+import { signalColors, signalSources } from './traffic-lights/reflect.ts';
 
 /**
  * The whole city as a Three.js group: terrain, water, Road Lab's roads
@@ -42,8 +50,12 @@ export interface CitySceneStats {
   readonly buildings: BuildingStats;
   readonly tiles: number;
   readonly lamps: number;
+  /** Traffic light heads (lanes on overhead frames each have their own). */
+  readonly trafficLights: number;
   readonly pools: number;
   readonly lightMapMs: number;
+  /** Static lights the wet roads reflect (lamp heads and signs). */
+  readonly reflectSources: number;
   readonly triangles: number;
   readonly drawables: number;
   readonly buildMs: number;
@@ -54,6 +66,19 @@ export interface CityScene {
   readonly stats: CitySceneStats;
   /** Day: no lamp or car light on the ground and roads, daytime colours. */
   setDay(on: boolean): void;
+  /**
+   * How wet the roads are, 0 dry to 1 soaked; undefined goes back to wet by
+   * night and dry by day.
+   */
+  setWetness(wetness: number | undefined): void;
+  /** Reflected highlights of signs, lamps and cars on wet roads. */
+  setReflections(on: boolean): void;
+  /** Sets the traffic lights to `seconds` into the simulation (its tick times SECONDS_PER_TICK). */
+  setSignalTime(seconds: number): void;
+  /** The laid tram track: its junctions get lights and its lanes tram heads. Cheap when unchanged. */
+  setTrack(track: RailTrack | undefined): void;
+  /** Just the cars' reflected lights. */
+  setMovingHighlights(on: boolean): void;
   /** See-through buildings, to look at the roads behind them. */
   setSeeThrough(on: boolean): void;
   /** Picks each terrain chunk's, road block's, building tile's and lamp's level of detail for the camera at `eye`, city space (z up). */
@@ -68,7 +93,16 @@ export interface CityScene {
   setDetailTint(on: boolean): void;
   /** The stops' build-outs: the pavement out over the parking strip, in the road coats' materials. */
   setBuildOuts(outs: readonly BuildOut[]): void;
+  /** Lots a depot has cleared: their cafés' sitters go with the terrace. */
+  setClearedLots(lots: readonly number[]): void;
   dispose(): void;
+}
+
+export interface CitySceneOptions {
+  /** Signs light the pavement in front of them (baked with the lamps). On by default. */
+  readonly signSpill?: boolean;
+  /** The car list for moving reflections (CarLights' highlights), filled by the agent layer. */
+  readonly highlights?: MovingHighlights;
 }
 
 /** How much of a see-through building shows. */
@@ -118,6 +152,7 @@ export async function createCityScene(
   city: City,
   materials: Readonly<Record<MaterialName, AssetMaterial>>,
   carLight?: Node<'vec3'>,
+  options: CitySceneOptions = {},
 ): Promise<CityScene> {
   const started = performance.now();
   // The ground, buildings and roads take longest: other threads build them.
@@ -131,7 +166,8 @@ export async function createCityScene(
   const lightTexture = new DataTexture(null, 1, 1, RGBAFormat, HalfFloatType);
   lightTexture.magFilter = LinearFilter;
   lightTexture.minFilter = LinearFilter;
-  const lit = streetLight(lightTexture, city.size, carLight);
+  const wet = new WetRoads(options.highlights);
+  const lit = streetLight(lightTexture, city.size, carLight, wet);
   lightBuildings(materials, lit);
   const root = new Group();
   root.name = 'city';
@@ -195,9 +231,8 @@ export async function createCityScene(
   owned.push(buildingLayer);
   triangles += buildingLayer.triangles;
   drawables += buildingLayer.drawables;
-  for (const tile of parts.tiles) {
-    pools.push(...lightPools(tile.lights));
-  }
+  const tileLights = parts.tiles.flatMap((tile) => tile.lights);
+  pools.push(...lightPools(tileLights, { signs: options.signSpill ?? true }));
 
   // Street lamps: each drawn at the level of detail for its distance.
   const lampLayer = new LampLayer(lamps, lit, (build, name) => {
@@ -209,6 +244,30 @@ export async function createCityScene(
   triangles += lampLayer.triangles;
   drawables += lampLayer.draws;
 
+  // Traffic lights, at the junctions Road Lab signals; their lenses follow the sim's clock.
+  // Laid tram track signals more junctions and adds tram heads: setTrack builds them again.
+  const signalsWith = (track?: RailTrack): TrafficLightLayer =>
+    new TrafficLightLayer(placeTrafficLights(city, track), lit, (build, name) => {
+      const packed = packMesh(build, name);
+      return packed === undefined ? undefined : geometryOf(packed);
+    });
+  let signals = signalsWith();
+  root.add(signals.root);
+  owned.push({
+    dispose: () => {
+      signals.dispose();
+    },
+  });
+  triangles += signals.triangles;
+  drawables += signals.draws;
+
+  // People sat at the café terraces: one draw, its levels picked in the shader.
+  const sitters = new CafeCrowd(city, TILE_SIZE, frontMaterials, carLight);
+  root.add(sitters.root);
+  owned.push(sitters);
+  triangles += sitters.stats.nearTriangles;
+  drawables += sitters.stats.draws;
+
   // Light pools, baked into the light map.
   pools.push(...lampPools(lamps));
   const lightStarted = performance.now();
@@ -217,13 +276,39 @@ export async function createCityScene(
   lightTexture.needsUpdate = true;
   owned.push(lightTexture);
   const lightMapMs = Math.round(performance.now() - lightStarted);
+  // What the wet roads reflect: lamp heads and signs, binned by cell.
+  const fixedSources = [
+    ...lampSources(lamps),
+    ...signReflections(signSources(tileLights), (x, y) => heightAt(city, x, y)),
+  ];
+  // The lenses go last, so their colours are one run the wet roads rewrite on a change of lights.
+  let lensColors = new Float32Array(0);
+  const setSources = (): void => {
+    lensColors = new Float32Array(signals.lights.heads.length * 3);
+    wet.setSources([...fixedSources, ...signalSources(signals.lights)], city.size);
+  };
+  setSources();
+  let signalSeconds = 0;
+  let signalEye: readonly [number, number, number] | undefined;
+  let trackKey = '';
+  const setSignalTime = (seconds: number): void => {
+    signalSeconds = seconds;
+    const shown = signals.setTime(seconds);
+    if (shown !== undefined && signalColors(signals.lights, shown, lensColors)) {
+      wet.recolor(fixedSources.length, lensColors);
+    }
+  };
+  setSignalTime(0);
+  owned.push(wet);
 
   const stats: CitySceneStats = {
     buildings,
     tiles: parts.tiles.length,
     lamps: lamps.length,
+    trafficLights: signals.lights.heads.length,
     pools: pools.length,
     lightMapMs,
+    reflectSources: wet.sources,
     triangles: Math.round(triangles),
     drawables,
     buildMs: Math.round(performance.now() - started),
@@ -234,17 +319,55 @@ export async function createCityScene(
       return [name, { transparent, opacity, depthWrite }];
     }),
   );
+  let wetness: number | undefined;
+  const applyWet = (): void => {
+    const day = lit.day.value > 0;
+    wet.wetness.value = wetness ?? (day ? 0 : 1);
+    wet.night.value = day ? 0 : 1;
+  };
   return {
     root,
     stats,
     setDay(on) {
       lit.day.value = on ? 1 : 0;
+      applyWet();
+    },
+    setWetness(w) {
+      wetness = w === undefined ? undefined : Math.min(1, Math.max(0, w));
+      applyWet();
+    },
+    setReflections(on) {
+      wet.reflect.value = on ? 1 : 0;
+    },
+    setSignalTime,
+    setTrack(track) {
+      const laid = track !== undefined && track.lanes.length > 0 ? track : undefined;
+      const key = laid === undefined ? '' : JSON.stringify([laid.lanes, laid.links]);
+      if (key === trackKey) {
+        return;
+      }
+      trackKey = key;
+      signals.root.removeFromParent();
+      signals.dispose();
+      signals = signalsWith(laid);
+      root.add(signals.root);
+      setSources();
+      Object.assign(stats, { trafficLights: signals.lights.heads.length });
+      setSignalTime(signalSeconds);
+      if (signalEye !== undefined) {
+        signals.update(signalEye);
+      }
+    },
+    setMovingHighlights(on) {
+      wet.moving.on.value = on ? 1 : 0;
     },
     update(eye) {
       terrain.update(eye);
       buildingLayer.update(eye);
       roads.update(eye);
       lampLayer.update(eye);
+      signalEye = [eye[0], eye[1], eye[2]];
+      signals.update(eye);
       workers.dispatch();
     },
     get settled() {
@@ -266,6 +389,9 @@ export async function createCityScene(
     },
     setBuildOuts(outs) {
       buildOuts.set(outs);
+    },
+    setClearedLots(lots) {
+      sitters.setCleared(lots);
     },
     setSeeThrough(on) {
       for (const name of MATERIALS) {

@@ -10,10 +10,12 @@ import {
   abs,
   atan,
   attribute,
+  clamp,
   float,
   floor,
   fract,
   hash,
+  length,
   max,
   min,
   mix,
@@ -35,6 +37,8 @@ import {
 } from 'three/tsl';
 import { LAND_USES } from '@neon-transit/core';
 import type { AssetBuild, MaterialName } from './kit/build.ts';
+import { blade } from './blade-sign.ts';
+import { hash3 } from './material-nodes.ts';
 import { light, srgb, USE_HEX } from './palette.ts';
 
 /** The node graph of a material, kept so debug views can show one part of it. */
@@ -55,7 +59,9 @@ export interface AssetMaterial {
  * There are 2 levels, a lamp-lit room and a dimmer one; a spread of
  * brighter ones bloomed into white dots and fought the signs.
  */
-const WINDOW_LIGHT = 1.4;
+const WINDOW_LIGHT = 1.6;
+/** Warm windows' light: under the accent colours', so amber never clips to white. */
+const WARM_WINDOW_LIGHT = 1.15;
 const WINDOW_DIM = 0.7;
 
 /**
@@ -72,11 +78,6 @@ type Vec3Node = Node<'vec3'>;
 const vertexColor = (): Vec3Node => attribute('color', 'vec3');
 const facadeParams = (): Node<'vec4'> => attribute('facade', 'vec4');
 const windowParams = (): Node<'vec4'> => attribute('windows', 'vec4');
-
-/** A uint-safe hash of a few non-negative whole numbers. */
-function hash3(a: Float, b: Float, c: Float): Float {
-  return hash(a.add(b.mul(1013)).add(c.mul(4099)).add(100_000));
-}
 
 /** Lit-window colour for a land-use index (0 to 5). */
 function useColor(index: Float): Vec3Node {
@@ -140,7 +141,7 @@ function facade(): AssetMaterial {
   const h2 = hash3(cx.add(57), cy, seed);
   const h3 = hash3(cx.add(113), cy, seed);
   const darkFloor = step(hash3(float(7), cy, seed), 0.08);
-  const lit = step(h1, w.z).mul(float(1).sub(darkFloor)).mul(inWindow);
+  const lit = step(h1, w.z.mul(1.15)).mul(float(1).sub(darkFloor)).mul(inWindow);
   const pair = w.w;
   const first = pair.sub(floor(pair.div(8)).mul(8));
   const second = floor(pair.div(8));
@@ -151,7 +152,14 @@ function facade(): AssetMaterial {
   const area = float(1.25).sub(w.x.mul(w.y)).clamp(0.4, 1);
   const level = select(h2.fract().mul(7).fract().lessThan(0.5), float(1), float(WINDOW_DIM));
   const brightness = level.mul(curtain).mul(area);
-  const emissive = useColor(useIdx).mul(lit.mul(brightness).mul(WINDOW_LIGHT));
+  // Warm windows stay amber: a deeper pale tone and less light, so none blow to white.
+  const warmTone = select(h2.lessThan(0.55), vec3(...srgb(0xffb45a)), vec3(...srgb(0xffbc6e)));
+  const accent = h3.greaterThan(0.9);
+  const emissive = select(
+    accent,
+    useColor(useIdx).mul(WINDOW_LIGHT),
+    warmTone.mul(WARM_WINDOW_LIGHT),
+  ).mul(lit.mul(brightness));
 
   const base = vertexColor().mul(WALL_ALBEDO);
   const groundDarken = mix(float(0.55), float(1), smoothstep(0, 3, p.y));
@@ -162,7 +170,7 @@ function facade(): AssetMaterial {
   const glass = vec3(0.012, 0.014, 0.02);
   const color = mix(mix(wall, wall.mul(0.45), inFrame), glass, inWindow);
   const wet = smoothstep(0.6, 0, p.y);
-  const roughness = mix(mix(float(0.85), float(0.35), wet), float(0.06), inWindow);
+  const roughness = mix(mix(float(0.85), float(0.35), wet), float(0.2), inWindow);
   const metalness = inWindow.mul(0.4);
   return standard({ color, emissive, roughness, metalness });
 }
@@ -266,7 +274,14 @@ function sign(): AssetMaterial {
   // About a quarter of a sign's face is lit stroke (0.12 + 0.85 x 0.28 = 0.36); less, as bloom
   // spreads an even band more than broken strokes.
   const plain = step(f.x, -0.5);
-  const emissive = vertexColor().mul(mix(on.mul(0.85).add(0.12), float(0.3), plain));
+  const glyphs = vertexColor().mul(mix(on.mul(0.85).add(0.12), float(0.3), plain));
+  // facade.y above 0 picks a poster design instead (see poster()); below 0, a blade sign's.
+  const bladed = vertexColor().mul(select(plain.greaterThan(0.5), float(0.3), blade(f)));
+  const emissive = select(
+    f.y.greaterThan(0.5),
+    poster(f),
+    select(f.y.lessThan(-0.5), bladed, glyphs),
+  );
   return standard({ color: vec3(0, 0, 0), emissive, roughness: float(0.3), metalness: float(0) });
 }
 
@@ -287,6 +302,125 @@ function cabin(): AssetMaterial {
     roughness: float(0.15),
     metalness: float(0),
   });
+}
+
+/** 1 inside a disc of radius r round c, softened over `soft`. */
+function disc(q: Node<'vec2'>, c: Node<'vec2'>, r: number, soft = 0.006): Float {
+  return float(1).sub(smoothstep(float(r - soft), float(r + soft), length(q.sub(c))));
+}
+
+/**
+ * Floodlit poster artwork, original and flat-coloured so it reads from a
+ * distance: uv runs 0 to 1 across and up the poster. facade.y is the design
+ * (1 koi, 2 eye, 3 peak, 4 wordmark), facade.z the poster's width over its height,
+ * facade.w a seed; the vertex colour is its accent, as light. Each design
+ * averages about a third of its accent's brightness, as faceLight assumes
+ * (POSTER_LIT_SHARE in components.ts).
+ */
+function poster(f: Node<'vec4'>): Vec3Node {
+  const accent = vertexColor();
+  const aspect = max(f.z, float(0.2));
+  const seed = f.w;
+  // Centred, in poster heights: x from -aspect/2 to aspect/2, y from -0.5 to 0.5.
+  const q = vec2(uv().x.sub(0.5).mul(aspect), uv().y.sub(0.5));
+  const flip = select(hash(seed.add(7)).greaterThan(0.5), float(1), float(-1));
+  const qf = vec2(q.x.mul(flip), q.y);
+  const white = vec3(0.75, 0.72, 0.68).mul(accent.x.max(accent.y).max(accent.z));
+  const lum = accent.x.max(accent.y).max(accent.z);
+
+  // 1. Koi: a red and white fish curling over blue waves.
+  const navy = vec3(0.02, 0.05, 0.16).mul(lum);
+  const scales = fract(qf.mul(9).add(vec2(0, 0.5).mul(floor(qf.y.mul(9))))).sub(vec2(0.5, 0));
+  const wave = smoothstep(0.32, 0.36, length(scales)).mul(
+    float(1).sub(smoothstep(0.4, 0.44, length(scales))),
+  );
+  const sea = mix(navy, vec3(0.1, 0.25, 0.6).mul(lum), wave.mul(0.6));
+  const head = disc(qf, vec2(0.02, 0.2), 0.24);
+  const cheek = disc(qf, vec2(0.12, 0.28), 0.13);
+  const body = disc(qf, vec2(-0.06, -0.08), 0.17).max(disc(qf, vec2(0.02, -0.3), 0.1));
+  const tailX = qf.x.sub(0.1);
+  const tail = step(abs(qf.y.add(0.36)), tailX.mul(0.9)).mul(step(tailX, 0.18));
+  const spot = disc(qf, vec2(-0.1, 0.05), 0.07).add(disc(qf, vec2(0.05, -0.18), 0.05));
+  const fish = head.max(body).max(tail);
+  const koi = mix(
+    mix(sea, accent, fish),
+    white,
+    cheek.max(spot.mul(fish)).max(body.mul(step(qf.x, -0.12))),
+  );
+
+  // 2. Eye: an almond eye with a cyan iris on violet, cut by an accent slash.
+  const violet = mix(vec3(0.08, 0.03, 0.18), vec3(0.32, 0.12, 0.34), uv().y).mul(lum);
+  const almond = disc(qf, vec2(0, -0.32), 0.48).mul(disc(qf, vec2(0, 0.32), 0.48));
+  const iris = disc(qf, vec2(0, 0), 0.13);
+  const pupil = disc(qf, vec2(0, 0), 0.055);
+  const glint = disc(qf, vec2(0.04, 0.05), 0.02);
+  const slash = step(0.18, qf.x.sub(qf.y.mul(0.7)));
+  const eyeBg = mix(violet, accent, slash.mul(0.85));
+  const eye = mix(
+    mix(mix(mix(eyeBg, white.mul(0.85), almond), vec3(0.1, 0.8, 1).mul(lum), iris), vec3(0), pupil),
+    white,
+    glint,
+  );
+
+  // 3. Peak: a white mountain mark on the accent, a line of glyphs under it.
+  const peakY = qf.y.sub(0.08);
+  const peakShape = step(abs(qf.x).mul(1.1), float(0.22).sub(peakY)).mul(step(-0.2, peakY));
+  const notch = step(abs(qf.x.sub(0.05)).mul(1.1), float(0.04).sub(peakY)).mul(step(-0.2, peakY));
+  const row = step(abs(q.y.add(0.3)), 0.05).mul(step(abs(q.x), aspect.mul(0.35)));
+  const letters = step(hash3(floor(q.x.mul(16).add(40)), float(3), seed), 0.6);
+  const peak = mix(
+    mix(accent.mul(0.75), white, peakShape.mul(float(1).sub(notch))),
+    white.mul(0.8),
+    row.mul(letters),
+  );
+
+  // 4. Wordmark: one row of chunky segmented letters and an underline, accent
+  // on black or black on the accent, so it reads as a name, not as noise.
+  const cellW = 0.36;
+  const count = clamp(floor(aspect.mul(1.3)), 3, 8);
+  const lx = q.x.add(count.mul(cellW / 2)).div(cellW);
+  const v = q.y.sub(0.06).div(0.5).add(0.5);
+  const inRow = step(0, lx).mul(step(lx, count)).mul(step(0, v)).mul(step(v, 1));
+  const lu = fract(lx).sub(0.14).div(0.72);
+  const across = step(0, lu).mul(step(lu, 1));
+  const bar = (y: number): Float => step(abs(v.sub(y)), 0.075).mul(across);
+  const post = (x: number, y0: number, y1: number): Float =>
+    step(abs(lu.sub(x)), 0.13)
+      .mul(step(y0, v))
+      .mul(step(v, y1));
+  const segments = [
+    bar(0.92),
+    bar(0.5),
+    bar(0.08),
+    post(0.13, 0.08, 0.5),
+    post(0.13, 0.5, 0.92),
+    post(0.87, 0.08, 0.5),
+    post(0.87, 0.5, 0.92),
+  ];
+  const letter = floor(lx);
+  let ink: Float = float(0);
+  segments.forEach((segment, k) => {
+    ink = ink.max(segment.mul(step(hash3(letter, float(k + 11), seed), 0.62)));
+  });
+  ink = ink.mul(inRow);
+  const underline = step(abs(q.y.add(0.31)), 0.03).mul(step(abs(q.x), count.mul(cellW / 2)));
+  const inverse = step(0.5, hash(seed.add(3)));
+  const ground = mix(accent.mul(0.04), accent.mul(0.55), inverse);
+  const inkColor = mix(accent, vec3(0.01, 0.01, 0.015), inverse);
+  const wordmark = mix(mix(ground, inkColor, ink), white.mul(0.7), underline);
+
+  const design = f.y;
+  const art = select(
+    design.lessThan(1.5),
+    koi,
+    select(design.lessThan(2.5), eye, select(design.lessThan(3.5), peak, wordmark)),
+  );
+  // A dark frame round the edge, so the poster's outline holds.
+  const edge = min(
+    min(uv().x, float(1).sub(uv().x)).mul(aspect),
+    min(uv().y, float(1).sub(uv().y)),
+  );
+  return art.mul(smoothstep(0.012, 0.03, edge));
 }
 
 function standard(nodes: MaterialNodes): AssetMaterial {

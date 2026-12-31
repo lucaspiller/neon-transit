@@ -4,7 +4,14 @@ import { TICKS_PER_SECOND } from '@neon-transit/core';
 import type { PanelLine, Rider } from './fleet.ts';
 import { FleetFlag, fleetIndex } from './fleet.ts';
 import { busRow } from './panels.ts';
-import type { Action, Block, ListRow, PanelContext, PanelModel } from './panels-types.ts';
+import type {
+  Action,
+  Block,
+  ListRow,
+  PanelContext,
+  PanelModel,
+  SummaryItem,
+} from './panels-types.ts';
 import {
   BUS_TABS,
   BUS_VALUE,
@@ -139,6 +146,39 @@ export function depotPanel(ctx: PanelContext, depot: DepotView, tab: string): Pa
     key: `depot:${String(depot.id)}`,
     kind: 'depot',
     title: tram ? `${ctx.depotName(depot)} · trams` : ctx.depotName(depot),
+    badge: tram ? 'Tram depot' : 'Depot',
+    summary: [
+      {
+        kind: 'tile',
+        icon: tram ? 'tram' : 'bus',
+        label: tram ? 'Trams' : 'Buses',
+        value: String(depot.buses),
+        tip: 'Vehicles it owns',
+      },
+      {
+        kind: 'tile',
+        icon: 'depot',
+        label: 'Ready',
+        value: `${String(depot.spares)}/${String(depot.inDepot)}`,
+        tone: depot.spares === 0 && depot.buses > 0 ? 'warn' : undefined,
+        tip: 'Ready to go out, of those parked here now',
+      },
+      {
+        kind: 'tile',
+        icon: 'money',
+        label: 'Value',
+        value: money(depot.buses * (tram ? TRAM_VALUE : BUS_VALUE)),
+        tip: 'What its vehicles would sell for',
+      },
+      {
+        kind: 'meter',
+        label: 'Spaces',
+        text: `${String(depot.buses)} / ${String(depot.spaces)}`,
+        fraction: depot.spaces > 0 ? depot.buses / depot.spaces : 0,
+        tone: depot.spaces > 0 && depot.buses >= depot.spaces ? 'warn' : undefined,
+        tip: 'Vehicles it owns, of the spaces it has',
+      },
+    ] satisfies SummaryItem[],
     status: `${String(depot.spares)} of ${String(depot.buses)} available`,
     dot: depot.buses === 0 ? 'bad' : short && depot.spares === 0 ? 'warn' : 'ok',
     dotTip:
@@ -270,6 +310,8 @@ export function busPanel(
     kind: 'bus',
     title: busName(bus, fleet.tram?.[i] === 1),
     swatch: line === undefined ? undefined : colourHex(line.colour),
+    badge: fleet.tram?.[i] === 1 ? 'Tram' : 'Bus',
+    summary: busSummary(ctx, i, parked),
     status: parked
       ? status.text
       : `${String(fleet.load[i] ?? 0)} / ${String(fleet.tram?.[i] === 1 ? tuning.TRAM_CAPACITY : tuning.BUS_CAPACITY)} on board`,
@@ -280,4 +322,56 @@ export function busPanel(
     tab,
     body,
   };
+}
+
+/** The vehicle at a glance: how full and how worn it is, and what it has earned. */
+function busSummary(ctx: PanelContext, i: number, parked: boolean): SummaryItem[] {
+  const { fleet } = ctx;
+  const tram = fleet.tram?.[i] === 1;
+  const capacity = tram ? tuning.TRAM_CAPACITY : tuning.BUS_CAPACITY;
+  const load = fleet.load[i] ?? 0;
+  const condition = fleet.condition[i] ?? 1;
+  return [
+    {
+      kind: 'tile',
+      icon: 'boarding',
+      label: 'Today',
+      value: String(fleet.boardedToday[i] ?? 0),
+      tip: 'People who got on today',
+    },
+    {
+      kind: 'tile',
+      icon: 'people',
+      label: 'Total',
+      value: (fleet.boarded[i] ?? 0).toLocaleString('en'),
+      tip: 'People who got on since it was bought',
+    },
+    {
+      kind: 'tile',
+      icon: 'money',
+      label: 'Value',
+      value: money(tram ? TRAM_VALUE : BUS_VALUE),
+      tip: 'What it sells for',
+    },
+    ...(parked
+      ? []
+      : [
+          {
+            kind: 'meter' as const,
+            label: 'On board',
+            text: `${String(load)} / ${String(capacity)}`,
+            fraction: load / capacity,
+            tone: load >= capacity ? ('warn' as const) : undefined,
+            tip: 'Riders, of the places it has',
+          },
+        ]),
+    {
+      kind: 'meter',
+      label: 'Condition',
+      text: percent(condition),
+      fraction: condition,
+      tone: conditionTone(condition),
+      tip: '100% is new; it goes in for service when worn',
+    },
+  ];
 }

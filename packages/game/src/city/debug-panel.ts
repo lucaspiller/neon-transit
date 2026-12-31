@@ -74,6 +74,8 @@ export class DebugPanel {
   private readonly stats: HTMLElement;
   private readonly scaleButtons: HTMLButtonElement[] = [];
   private view: CityView | undefined;
+  /** Draw at most 60 frames a second (the game loop reads this); on unless switched off here. */
+  limitFps = true;
   private shownAt = 0;
   private frames = 0;
   private frameMs = 0;
@@ -107,6 +109,19 @@ export class DebugPanel {
       this.boxes.push(box);
       root.append(label);
     }
+    const limit = document.createElement('label');
+    limit.className = 'row';
+    const limitBox = document.createElement('input');
+    limitBox.type = 'checkbox';
+    limitBox.checked = this.limitFps;
+    limitBox.addEventListener('change', () => {
+      this.limitFps = limitBox.checked;
+      limitBox.blur();
+    });
+    const limitText = document.createElement('span');
+    limitText.textContent = 'Limit to 60 fps';
+    limit.append(limitBox, limitText);
+    root.append(limit);
     const scales = document.createElement('div');
     scales.className = 'row';
     const scaleLabel = document.createElement('span');

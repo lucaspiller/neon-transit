@@ -19,7 +19,7 @@ import { CitizenFlag, Phase } from './citizens.ts';
 import { MinHeap } from './heap.ts';
 import { Space } from './parking.ts';
 import type { Connector } from './lanes.ts';
-import { MAX_AHEAD, PICK_LANE, SHORT_STREET, VehicleKind } from './traffic.ts';
+import { Held, MAX_AHEAD, PICK_LANE, SHORT_STREET, VehicleKind } from './traffic.ts';
 import {
   CAR_BODY,
   CAR_WALK,
@@ -349,7 +349,9 @@ export class Driving {
     ctz.lane[c] = t.outLane[slot] ?? -1;
     ctz.laneTo[c] = t.outLaneTo[slot] ?? -1;
     ctz.laneShift[c] = t.outShift[slot] ?? 0;
-    const waited = speed < CREEP_SPEED ? (ctz.wait[c] ?? 0) + 1 : 0;
+    // Waiting at a red light isn't being stuck: it neither pushes in nor gives up for it.
+    const waited =
+      speed < CREEP_SPEED && t.outHeld[slot] !== Held.signal ? (ctz.wait[c] ?? 0) + 1 : 0;
     ctz.wait[c] = waited;
     const goal = ctz.goal[c] ?? 0;
     const park = ctz.park[c] ?? 0;
@@ -666,7 +668,9 @@ export class Driving {
       return;
     }
     ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.driveway;
-    const i = this.drivewayAt(e, along);
+    // The one it took: worked out again from where it is, it can come out the next one along.
+    const i = (ctz.driveway[c] ?? 0) > 0 ? (ctz.driveway[c] ?? 0) - 1 : this.drivewayAt(e, along);
+    ctz.driveway[c] = 0;
     this.w.drivewayBusy[i] = Math.max(0, (this.w.drivewayBusy[i] ?? 0) - 1);
   }
 

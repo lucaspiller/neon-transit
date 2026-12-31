@@ -1,0 +1,284 @@
+/* The load-in screen (loading-screen.ts): a neon night skyline while the city generates. */
+
+#loading.ld-root {
+  --ld-teal: #19e6ff;
+  --ld-mint: #2de0c8;
+  --ld-pink: #ff2bd6;
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  overflow: hidden;
+  background: #04050b;
+  color: #e8f8ff;
+  font-family:
+    'Inter',
+    'SF Pro Display',
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    'Helvetica Neue',
+    sans-serif;
+  opacity: 1;
+  transition: opacity 0.7s ease-out;
+}
+
+#loading.ld-done {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ld-sky {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 70% 38% at 50% 100%, rgb(255 43 214 / 28%), transparent 70%),
+    radial-gradient(ellipse 50% 30% at 22% 78%, rgb(25 230 255 / 14%), transparent 70%),
+    linear-gradient(#03040a 0%, #0a0a1d 55%, #1a0d2e 100%);
+}
+
+.ld-skyline {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 62%;
+}
+
+.ld-far rect {
+  fill: #120f2a;
+}
+
+.ld-beacon {
+  fill: #ff3355;
+  animation: ld-blink 2.4s ease-in-out infinite;
+}
+
+.ld-mid rect:not(.ld-edge):not(.ld-win) {
+  fill: #0a0a1c;
+}
+
+.ld-near rect:not(.ld-edge):not(.ld-win) {
+  fill: #05050d;
+}
+
+.ld-edge {
+  fill: rgb(25 230 255 / 35%);
+}
+
+.ld-edge-near {
+  fill: rgb(255 43 214 / 40%);
+}
+
+.ld-lit.ld-warm,
+.ld-win.ld-warm {
+  fill: #ffc46b;
+}
+
+.ld-lit.ld-cyan,
+.ld-win.ld-cyan {
+  fill: #19e6ff;
+}
+
+.ld-lit.ld-pink,
+.ld-win.ld-pink {
+  fill: #ff2bd6;
+}
+
+.ld-lit {
+  opacity: 0.8;
+}
+
+.ld-win {
+  opacity: 0.9;
+  animation: ld-flicker 3s steps(1, end) infinite;
+}
+
+.ld-signs rect {
+  opacity: 0.85;
+  animation: ld-pulse 3s ease-in-out infinite;
+}
+
+.ld-pier {
+  fill: #0b0b1a;
+}
+
+.ld-deck {
+  fill: #11112a;
+}
+
+.ld-rail {
+  fill: rgb(25 230 255 / 55%);
+}
+
+.ld-trainrun {
+  animation: ld-run 7s cubic-bezier(0.35, 0, 0.65, 1) infinite;
+  will-change: transform;
+}
+
+.ld-car {
+  fill: #cfeff5;
+}
+
+.ld-carwin {
+  fill: #ffd98a;
+}
+
+.ld-stripe {
+  fill: var(--ld-teal);
+}
+
+.ld-headlight {
+  fill: #fff;
+}
+
+.ld-glow {
+  fill: rgb(25 230 255 / 22%);
+}
+
+.ld-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 45%, transparent 45%, rgb(0 0 0 / 65%) 100%);
+}
+
+.ld-content {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 22%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: 0 24px;
+  text-align: center;
+}
+
+.ld-logo {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: clamp(28px, 5vw, 52px);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #f2fdff;
+  text-shadow:
+    0 0 18px rgb(25 230 255 / 45%),
+    0 0 48px rgb(25 230 255 / 25%);
+}
+
+.ld-word span {
+  color: var(--ld-teal);
+}
+
+.ld-mark {
+  height: 0.75em;
+  width: auto;
+  color: var(--ld-teal);
+  filter: drop-shadow(0 0 8px rgb(25 230 255 / 80%));
+}
+
+.ld-status {
+  min-height: 1.4em;
+  font-size: 15px;
+  letter-spacing: 0.08em;
+  color: rgb(210 244 255 / 90%);
+  font-variant-numeric: tabular-nums;
+}
+
+.ld-status.ld-swap {
+  animation: ld-line 0.5s ease-out;
+}
+
+.ld-bar {
+  width: min(360px, 70vw);
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgb(25 230 255 / 14%);
+}
+
+.ld-fill {
+  width: 100%;
+  height: 100%;
+  transform: scaleX(0.04);
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--ld-mint), var(--ld-teal) 70%, #e9ffff);
+  box-shadow: 0 0 12px var(--ld-teal);
+}
+
+@keyframes ld-run {
+  0% {
+    transform: translateX(-120px);
+  }
+  80%,
+  100% {
+    transform: translateX(1960px);
+  }
+}
+
+@keyframes ld-flicker {
+  0%,
+  100% {
+    opacity: 0.9;
+  }
+  18% {
+    opacity: 0.1;
+  }
+  34% {
+    opacity: 0.9;
+  }
+  70% {
+    opacity: 0.25;
+  }
+  76% {
+    opacity: 0.9;
+  }
+}
+
+@keyframes ld-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes ld-blink {
+  0%,
+  60%,
+  100% {
+    opacity: 0.15;
+  }
+  75% {
+    opacity: 1;
+  }
+}
+
+@keyframes ld-line {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ld-win,
+  .ld-signs rect,
+  .ld-beacon,
+  .ld-trainrun {
+    animation: none;
+  }
+
+  .ld-trainrun {
+    transform: translateX(700px);
+  }
+}

@@ -3,7 +3,18 @@ import type { AssetBuild } from '../kit/build.ts';
 import { AssetBuilder, place } from '../kit/build.ts';
 import type { Paint, Vec3 } from '../kit/mesh.ts';
 import type { Polygon, Vec2 } from '../kit/polygon.ts';
-import { bounds, ccw, contains, edgeLength, inset, shortestEdge } from '../kit/polygon.ts';
+import {
+  alongEdge,
+  bounds,
+  ccw,
+  contains,
+  edgeLength,
+  edgeNormal,
+  inset,
+  shortestEdge,
+  signedArea,
+  simplify,
+} from '../kit/polygon.ts';
 import { atDetail, shows } from '../kit/detail.ts';
 import { cap, walls } from '../kit/shapes.ts';
 import { usePair } from '../palette.ts';
@@ -26,6 +37,18 @@ export interface BuildingInput {
   /** Shops on the ground floor. */
   readonly retail: boolean;
   readonly seed: number;
+  /**
+   * Walls other than the front with open ground in front of them (a side
+   * street, a square), so seen from the street: where a poster goes.
+   */
+  readonly open?: readonly number[];
+  /**
+   * A seed shared by the buildings of one quarter of the city, so a
+   * neighbourhood keeps a character (its facades, roofs, how many have
+   * solar panels) while each building still varies. Each lot is its own
+   * quarter when unset.
+   */
+  readonly quarter?: number;
 }
 
 /**
@@ -119,7 +142,11 @@ function signedAreaPositive(polygon: Polygon): boolean {
   return sum > 0;
 }
 
-/** A parapet: a low wall round the roof edge with a cap, plus the roof surface. */
+/**
+ * A parapet: a low wall round the roof edge with a cap, plus the roof surface.
+ * `open` edges get no parapet: where a taller part of the same building
+ * stands against the roof.
+ */
 export function flatRoof(
   b: AssetBuilder,
   polygon: Polygon,
@@ -127,34 +154,131 @@ export function flatRoof(
   wall: Paint,
   roof: Paint,
   parapet = 0.9,
+  open: readonly number[] = [],
 ): void {
+  const n = polygon.length;
+  const edges = Array.from({ length: n }, (_, i) => i).filter((i) => !open.includes(i));
   // Past where its 25 cm thickness shows, a parapet is the wall going on up.
   // Lower than shows, it isn't there at all.
   if (!shows(0.25)) {
     if (shows(parapet)) {
-      b.add('stone', walls(polygon, z, z + parapet, wall));
+      b.add('stone', walls(polygon, z, z + parapet, wall, { edges }));
     }
     b.add('roof', cap(polygon, z + (shows(parapet) ? parapet : 0), roof));
     return;
   }
   const inner = inset(polygon, 0.25);
-  b.add('stone', walls(polygon, z, z + parapet, wall));
-  b.add('stone', walls(inner, z, z + parapet, wall, { inward: true }));
-  // The cap joins outer and inner rings.
-  const n = polygon.length;
-  for (let i = 0; i < n; i++) {
+  b.add('stone', walls(polygon, z, z + parapet, wall, { edges }));
+  b.add('stone', walls(inner, z, z + parapet, wall, { inward: true, edges }));
+  // The cap joins outer and inner rings; a lighter coping, which outlines the roof from above.
+  const capPaint: Paint = {
+    color: [wall.color[0] * 1.35, wall.color[1] * 1.35, wall.color[2] * 1.35],
+  };
+  for (const i of edges) {
     const a = polygon[i] ?? [0, 0];
     const c = polygon[(i + 1) % n] ?? [0, 0];
     const ia = inner[i] ?? [0, 0];
     const ic = inner[(i + 1) % n] ?? [0, 0];
-    const top = z + parapet;
-    const capPaint: Paint = {
-      color: [wall.color[0] * 1.2, wall.color[1] * 1.2, wall.color[2] * 1.2],
-    };
-    const mesh = cap([a, c, ic, ia], top, capPaint);
-    b.add('stone', mesh);
+    b.add('stone', cap([a, c, ic, ia], z + parapet, capPaint));
   }
-  b.add('roof', cap(inner, z + 0.05, roof));
+  // Without a parapet on some edge, the roof runs out to the wall there.
+  b.add('roof', cap(open.length > 0 ? polygon : inner, z + 0.05, roof));
+}
+
+/**
+ * The footprint cut in 2 across its front, `t` along the front edge, by a
+ * line square to it: for a building with a taller wing. Each part comes with
+ * the index of its cut edge and of its share of the front. Undefined where
+ * either part would be a sliver.
+ */
+export function splitAcross(
+  polygon: Polygon,
+  front: number,
+  t: number,
+):
+  | readonly [
+      { polygon: Polygon; cut: number; front: number },
+      { polygon: Polygon; cut: number; front: number },
+    ]
+  | undefined {
+  const shape = ccw(polygon);
+  const [px, py] = alongEdge(shape, front, t);
+  const [nx, ny] = edgeNormal(shape, front);
+  // Along the front edge: which side of the cut each point is on.
+  const ux = ny;
+  const uy = -nx;
+  const parts = [1, -1].map((sign) => {
+    const out: Vec2[] = [];
+    const side = ([x, y]: Vec2): number => ((x - px) * ux + (y - py) * uy) * sign;
+    for (let i = 0; i < shape.length; i++) {
+      const p = shape[i] ?? [0, 0];
+      const q = shape[(i + 1) % shape.length] ?? p;
+      const sp = side(p);
+      const sq = side(q);
+      if (sp >= 0) {
+        out.push(p);
+      }
+      if (sp >= 0 !== sq >= 0) {
+        const k = sp / (sp - sq);
+        out.push([p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k]);
+      }
+    }
+    return simplify(out, 1);
+  });
+  // The first part holds the front's start (u runs from its end back to its start).
+  const result = parts.map((part, k) => {
+    // The cut edge: both ends on the line. The front: the edge whose middle is nearest the front's.
+    let cut = -1;
+    let near = 0;
+    let nearest = Infinity;
+    const [fx, fy] = alongEdge(shape, front, k === 0 ? t / 2 : (1 + t) / 2);
+    for (let i = 0; i < part.length; i++) {
+      const a = part[i] ?? [0, 0];
+      const c = part[(i + 1) % part.length] ?? a;
+      const da = Math.abs((a[0] - px) * ux + (a[1] - py) * uy);
+      const dc = Math.abs((c[0] - px) * ux + (c[1] - py) * uy);
+      if (da < 0.05 && dc < 0.05) {
+        cut = i;
+      }
+      const [mx, my] = alongEdge(part, i, 0.5);
+      const d = Math.hypot(mx - fx, my - fy);
+      if (d < nearest) {
+        nearest = d;
+        near = i;
+      }
+    }
+    return { polygon: part, cut, front: near };
+  });
+  const [a, c] = result;
+  const usable = (r: (typeof result)[number] | undefined): boolean =>
+    r !== undefined &&
+    r.cut >= 0 &&
+    r.polygon.length >= 3 &&
+    signedArea(r.polygon) > 40 &&
+    shortestEdge(r.polygon) >= 1;
+  if (a === undefined || c === undefined || !usable(a) || !usable(c)) {
+    return undefined;
+  }
+  return [a, c];
+}
+
+/** A random source for a quarter's character, the same for every building in it. */
+export function quarterRandom(input: BuildingInput, salt: number): Random {
+  return new Random((input.quarter ?? input.seed * 13 + 5) * 31 + salt);
+}
+
+/** Neon a quarter's shop and blade signs share: 3 colours, so a street keeps a look. */
+const QUARTER_NEON: readonly (readonly number[])[] = [
+  [0xff2bd6, 0x24e1ff, 0xffa63d],
+  [0xff4a1c, 0xffc23d, 0xff2bd6],
+  [0x24e1ff, 0xff2bd6, 0x8a5bff],
+  [0xffa63d, 0xff4a1c, 0x24e1ff],
+  [0xb4ff2b, 0xff2bd6, 0xffc23d],
+];
+
+/** The quarter's 3 sign colours (hex), the same for every building in it. */
+export function quarterNeon(input: BuildingInput): readonly number[] {
+  return quarterRandom(input, 307).pick(QUARTER_NEON);
 }
 
 /**

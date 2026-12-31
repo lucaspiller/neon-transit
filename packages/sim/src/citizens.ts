@@ -173,6 +173,8 @@ export const CITIZEN_FIELDS = {
   looked: Int32Array,
   /** Driving: which car they're in, its look (model and colour; see SimOutput.agentLook). */
   car: Int32Array,
+  /** Driving out of a lot's driveway, from getting in till out in the lane: which (see Parking), plus one; 0 for none. */
+  driveway: Int32Array,
   /** 1 if they can drive; 0 and they walk or take transit (see drives()). Set when the city is made. */
   drives: Uint8Array,
 } as const;

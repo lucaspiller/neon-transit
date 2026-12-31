@@ -1,4 +1,4 @@
-export type { AssetBuild, LightSpec, MaterialName } from './kit/build.ts';
+export type { AssetBuild, LightArea, LightSpec, MaterialName } from './kit/build.ts';
 export { AssetBuilder, edgeFrame, MATERIALS, place, triangleCount } from './kit/build.ts';
 export type { Paint, Vec3, Vec4 } from './kit/mesh.ts';
 export { MeshData } from './kit/mesh.ts';
@@ -11,8 +11,21 @@ export { tenement } from './generators/tenement.ts';
 export { tower } from './generators/tower.ts';
 export { house } from './generators/house.ts';
 export { shed } from './generators/shed.ts';
+export { airliner, AIRLINER_LENGTH, AIRLINER_SPAN } from './generators/airliner.ts';
+export { terminal } from './generators/terminal.ts';
 export type { FrontageFlight, FrontageInput, FrontageStyle } from './generators/frontage.ts';
-export { frontage, frontageFlight, FRONTAGE_STEP, FRONTAGE_STYLES } from './generators/frontage.ts';
+export {
+  forecourtPaving,
+  forecourtTop,
+  frontage,
+  frontageFlight,
+  FRONTAGE_STEP,
+  FRONTAGE_STYLES,
+  frontageLean,
+  hasForecourt,
+} from './generators/frontage.ts';
+export { doorSteps, doorStepCount, doorStepsReach } from './generators/door-steps.ts';
+export type { DoorStepsInput } from './generators/door-steps.ts';
 export { bus, busHazards, busModel } from './generators/bus.ts';
 export type { Doorway, VehicleModel } from './generators/doors.ts';
 export { doorLeafMatrix, INTERIOR_RANGE } from './generators/doors.ts';
@@ -32,11 +45,29 @@ export { refuse } from './generators/refuse.ts';
 export { sfera } from './generators/sfera.ts';
 export { busStop } from './generators/stop.ts';
 export type { LampStyle } from './generators/lamp.ts';
+export type {
+  PlantedTree,
+  TreeSetting,
+  TreeSize,
+  TreeSpec,
+  TreeSpecies,
+} from './generators/tree.ts';
+export {
+  pickTree,
+  plantTrees,
+  tree,
+  TREE_LIMITS,
+  TREE_REACH,
+  TREE_SETTINGS,
+  TREE_SPECIES,
+  treeSize,
+} from './generators/tree.ts';
 export { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 export type { AssetGenerator, GenerateOptions } from './registry.ts';
 export { carModel, carModelPaints, detailsOf, findGenerator, GENERATORS } from './registry.ts';
 export type { AssetMaterial, MaterialNodes } from './materials.ts';
 export { carReflectionLevel, createMaterials, nightPaint, setCarBody } from './materials.ts';
+export { faceLight, SIGN_INTENSITY, SIGN_LIT_SHARE } from './components.ts';
 export { toGeometry, toObject3D } from './object.ts';
 export { Random } from './random.ts';
 export { boundsOf, hashBuild, sizeOf, summariseBuild } from './summary.ts';

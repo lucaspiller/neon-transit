@@ -100,7 +100,7 @@ export class Trips {
       ctz.edge[c] = out;
       ctz.flags[c] = CitizenFlag.byCar | CitizenFlag.driveway;
       // A car of their own out of the lot: a look nobody parked has yet, as like as not.
-      ctz.car[c] = (Math.imul(c + 1, 0x9e3779b1) ^ this.w.tickNow) & 0x7fffffff;
+      ctz.car[c] = this.newLook(c);
       this.schedule(c, this.w.tickNow + seconds(this.w.walkPaths.doorLegSeconds(c)));
       return;
     }
@@ -166,7 +166,7 @@ export class Trips {
     ctz.edge[c] = -1;
     ctz.along[c] = 0;
     if (ctz.mode[c] === Mode.drive && ((ctz.flags[c] ?? 0) & CitizenFlag.toCar) === 0) {
-      this.takeCar(oz);
+      this.takeCar(c, oz);
       ctz.phase[c] = Phase.drive;
       return;
     }
@@ -204,7 +204,7 @@ export class Trips {
     const dest = ctz.dest[c] ?? 0;
     if (ctz.phase[c] === Phase.drive) {
       this.letGoOfSpace(c);
-      this.parkCar(this.w.zones.lotZone[dest] ?? 0);
+      this.parkCar(c, this.w.zones.lotZone[dest] ?? 0);
       if ((this.w.zones.frontState[dest] ?? -1) >= 0) {
         // Parked: on foot along the pavements to the one in front of the door.
         ctz.phase[c] = Phase.walk;
@@ -241,33 +241,43 @@ export class Trips {
   }
 
   /** Off-street (no space by the door to walk to): a parked car in the zone if there is one goes; otherwise one appears. */
-  takeCar(zone: number): void {
+  takeCar(c: number, zone: number): void {
     const p = this.w.parking;
+    const ctz = this.w.citizens;
     for (const e of this.w.zones.kerbEdges[zone] ?? []) {
       for (let i = p.start[2 * e] ?? 0; i < (p.start[2 * e + 2] ?? 0); i++) {
         if (p.state[i] === Space.parked) {
           p.set(i, Space.empty);
+          // Drives off in that car, so it looks the same moving.
+          ctz.car[c] = p.look[i] ?? 0;
           return;
         }
       }
     }
     this.w.stats.carsSpawned++;
+    ctz.car[c] = this.newLook(c);
+  }
+
+  /** A look for a car that wasn't parked anywhere: as like as not one nobody has yet. */
+  private newLook(c: number): number {
+    return (Math.imul(c + 1, 0x9e3779b1) ^ this.w.tickNow) & 0x7fffffff;
   }
 
   /** A free space in the zone if there is one; otherwise the car goes off-street and is gone. */
-  parkCar(zone: number): void {
-    if (!this.tryPark(zone, -1)) {
+  parkCar(c: number, zone: number): void {
+    if (!this.tryPark(c, zone, -1)) {
       this.w.stats.carsDespawned++;
     }
   }
 
   /** Takes a free kerb space on the given street, else anywhere in the zone. */
-  tryPark(zone: number, street: number): boolean {
+  tryPark(c: number, zone: number, street: number): boolean {
     const p = this.w.parking;
     const free = (e: number): boolean => {
       for (let i = p.start[2 * e] ?? 0; i < (p.start[2 * e + 2] ?? 0); i++) {
         if (p.state[i] === Space.empty) {
           p.set(i, Space.parked);
+          p.look[i] = this.w.citizens.car[c] ?? 0;
           return true;
         }
       }

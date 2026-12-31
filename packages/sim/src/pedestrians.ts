@@ -177,7 +177,7 @@ export class Pedestrians {
         ctz.node[c] = at;
         ctz.edge[c] = -1;
         ctz.along[c] = 0;
-        this.w.trips.takeCar(this.w.zones.lotZone[ctz.lot[c] ?? 0] ?? 0);
+        this.w.trips.takeCar(c, this.w.zones.lotZone[ctz.lot[c] ?? 0] ?? 0);
         ctz.phase[c] = Phase.drive;
         return;
       }

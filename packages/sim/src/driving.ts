@@ -806,7 +806,7 @@ export class Driving {
       return true;
     }
     this.w.trips.letGoOfSpace(c);
-    if (!this.w.trips.tryPark(this.w.zones.nodeZone[at] ?? 0, e >= 0 ? e >> 1 : -1)) {
+    if (!this.w.trips.tryPark(c, this.w.zones.nodeZone[at] ?? 0, e >= 0 ? e >> 1 : -1)) {
       if (!force) {
         ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.ditching;
         return false;

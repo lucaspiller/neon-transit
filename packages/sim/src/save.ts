@@ -250,7 +250,8 @@ function withParking(sim: SimSnapshot): SimSnapshot {
       goal: new Float32Array(count),
       park: new Float32Array(count),
       aim: new Int32Array(count),
-      car: new Int32Array(count),
+      // A look each (see SimOutput.agentLook): all 0 made every car on the road the same.
+      car: Int32Array.from({ length: count }, (_, c) => Math.imul(c + 1, 0x9e3779b1) & 0x7fffffff),
     },
   };
 }

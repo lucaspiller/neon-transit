@@ -73,7 +73,6 @@ export default defineConfig(
       'packages/assets/src/generators/frontage.ts',
       'packages/game/src/main.ts',
       'packages/game/src/panels.ts',
-      'packages/render-3d/src/transit.ts',
       'packages/roadlab-editor/src/main.ts',
     ],
     rules: { 'max-lines': 'off' },

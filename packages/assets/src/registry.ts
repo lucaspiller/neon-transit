@@ -34,6 +34,7 @@ import { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './gener
 import { midrise, sampleMidrise } from './generators/midrise.ts';
 import { INTERIOR_RANGE } from './generators/doors.ts';
 import { busStop } from './generators/stop.ts';
+import { LEVEL_CROSSING_STATES, levelCrossing } from './generators/level-crossing.ts';
 import { tram } from './generators/tram.ts';
 import type { TreeSpecies } from './generators/tree.ts';
 import { pickTree, tree, TREE_SPECIES } from './generators/tree.ts';
@@ -340,6 +341,19 @@ export const GENERATORS: readonly AssetGenerator[] = [
     summary: 'Bus stop shelter with pole and roundel',
     front: 155,
     generate: busStop,
+  },
+  {
+    // Not in the city yet: it has no street-level rail.
+    name: 'level-crossing',
+    kind: 'kit',
+    summary: "Railway level crossing: barrier, twin red lights, St Andrew's cross",
+    front: 200,
+    variants: LEVEL_CROSSING_STATES,
+    generate: (seed, options) =>
+      levelCrossing(
+        seed,
+        LEVEL_CROSSING_STATES.find((state) => state === options?.variant),
+      ),
   },
   {
     name: 'lamp',

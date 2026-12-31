@@ -134,6 +134,7 @@ const BUDGET: Record<string, number> = {
   'airliner-medium': 900,
   'airliner-lowest': 130,
   stop: 1000,
+  'level-crossing': 1200,
   lamp: 1500,
   // Hundreds per park and thousands citywide, merged into the building tiles.
   tree: 700,
@@ -175,6 +176,7 @@ const HEIGHT: Record<string, [number, number]> = {
   ambulance: [2.5, 3.1],
   airliner: [8, 9.5],
   stop: [2.5, 3.5],
+  'level-crossing': [3.3, 7.5],
   lamp: [4, 12],
   // A park's trees, the registry's sample setting.
   tree: [5.5, 14.5],

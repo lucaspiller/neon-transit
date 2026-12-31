@@ -30,6 +30,8 @@ import {
   vec2,
   vec3,
   cameraPosition,
+  interleavedGradientNoise,
+  screenCoordinate,
 } from 'three/tsl';
 
 /**
@@ -67,6 +69,15 @@ export interface ReflectSource {
 
 /** World cell for the static shortlist, metres. */
 export const CELL_SIZE = 16;
+/** A face counts as sideways, and so shines only in front of it, when this much of its normal is horizontal. */
+const SIDEWAYS = 0.5;
+/** Metres behind a face's plane that a cell still counts as in front (its tilt, and the lobe's width). */
+const FRONT_SLACK = 1.5;
+/** Slices of the compass the shortlist spreads over, and how many of its slots each is sure of. */
+const SECTORS = 8;
+const PER_SECTOR = 2;
+/** How far, metres, the cell a pixel reads its shortlist from may lie off its own place. */
+const CELL_BLEND = 10;
 /** Static sources per cell. */
 export const CELL_SLOTS = 16;
 /** Sources texture width. */
@@ -120,6 +131,58 @@ export interface SourceCells {
 }
 
 /**
+ * Whether a source that shines sideways (a sign or a window, not a lamp head) can reach any of
+ * cell (i, j): a face sends nothing to what lies behind it, so a cell wholly behind its plane
+ * keeps its shortlist for the sources that do show there.
+ */
+export function shinesOnto(s: ReflectSource, i: number, j: number): boolean {
+  const [nx, ny] = s.normal;
+  if (Math.hypot(nx, ny) < SIDEWAYS) {
+    return true;
+  }
+  for (const cx of [i * CELL_SIZE, (i + 1) * CELL_SIZE]) {
+    for (const cy of [j * CELL_SIZE, (j + 1) * CELL_SIZE]) {
+      if ((cx - s.x) * nx + (cy - s.y) * ny > -FRONT_SLACK) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+interface Ranked {
+  readonly index: number;
+  readonly score: number;
+  /** Which of SECTORS slices of the compass the source lies in, seen from the cell's middle. */
+  readonly sector: number;
+}
+
+/**
+ * The CELL_SLOTS to keep of a cell's candidates, best first. Every compass sector keeps its best
+ * PER_SECTOR before any sector keeps more: a reflection comes from whatever lies the way the eye
+ * is looking, so a dense block on one side must not crowd out the shopfronts on the other, which
+ * would leave the road there black up to the cell's edge.
+ */
+function shortlist(list: readonly Ranked[]): Ranked[] {
+  if (list.length <= CELL_SLOTS) {
+    return [...list];
+  }
+  const taken = new Array<number>(SECTORS).fill(0);
+  const kept: Ranked[] = [];
+  const rest: Ranked[] = [];
+  for (const entry of list) {
+    if ((taken[entry.sector] ?? 0) < PER_SECTOR) {
+      taken[entry.sector] = (taken[entry.sector] ?? 0) + 1;
+      kept.push(entry);
+    } else {
+      rest.push(entry);
+    }
+  }
+  kept.push(...rest.slice(0, CELL_SLOTS - kept.length));
+  return kept.slice(0, CELL_SLOTS).sort((a, b) => b.score - a.score || a.index - b.index);
+}
+
+/**
  * For each CELL_SIZE cell over a city `size` metres across, the CELL_SLOTS
  * sources that would reflect brightest somewhere in it: each source within
  * reach of the cell, ranked by strength at the cell's nearest point; ties go
@@ -127,10 +190,7 @@ export interface SourceCells {
  */
 export function binSources(sources: readonly ReflectSource[], size: number): SourceCells {
   const side = Math.max(1, Math.ceil(size / CELL_SIZE));
-  const ranked: { index: number; score: number }[][] = Array.from(
-    { length: side * side },
-    () => [],
-  );
+  const ranked: Ranked[][] = Array.from({ length: side * side }, () => []);
   sources.forEach((s, index) => {
     const strength = luminance(s.color);
     if (strength <= 0) {
@@ -146,20 +206,26 @@ export function binSources(sources: readonly ReflectSource[], size: number): Sou
         const nx = Math.min(Math.max(s.x, i * CELL_SIZE), (i + 1) * CELL_SIZE);
         const ny = Math.min(Math.max(s.y, j * CELL_SIZE), (j + 1) * CELL_SIZE);
         const d = Math.hypot(s.x - nx, s.y - ny);
-        if (d >= s.reach) {
+        if (d >= s.reach || !shinesOnto(s, i, j)) {
           continue;
         }
         // Brightness falls with distance, but a high sign's reflection lands far out: rank by reach.
         const drop = Math.max(d * d + (s.reach * s.reach) / 16, 1);
-        ranked[j * side + i]?.push({ index, score: (strength * reachFade(d, s.reach)) / drop });
+        const around = Math.atan2(s.y - (j + 0.5) * CELL_SIZE, s.x - (i + 0.5) * CELL_SIZE);
+        ranked[j * side + i]?.push({
+          index,
+          score: (strength * reachFade(d, s.reach)) / drop,
+          sector: Math.floor(((around / (2 * Math.PI) + 1) % 1) * SECTORS),
+        });
       }
     }
   });
   const slots = new Float32Array(side * side * CELL_SLOTS);
   ranked.forEach((list, cell) => {
     list.sort((a, b) => b.score - a.score || a.index - b.index);
-    for (let k = 0; k < Math.min(CELL_SLOTS, list.length); k++) {
-      slots[cell * CELL_SLOTS + k] = (list[k]?.index ?? -1) + 1;
+    const kept = shortlist(list);
+    for (let k = 0; k < kept.length; k++) {
+      slots[cell * CELL_SLOTS + k] = (kept[k]?.index ?? -1) + 1;
     }
   });
   return { side, slots };
@@ -466,8 +532,17 @@ export class WetRoads {
         };
 
         // Static sources, this cell's shortlist.
-        const cx = int(clamp(X.x.div(CELL_SIZE), 0, side.sub(1)));
-        const cy = int(clamp(X.z.negate().div(CELL_SIZE), 0, side.sub(1)));
+        // Looked up a little off the pixel's own place, a different way for each pixel: where one
+        // cell's shortlist gives way to the next, the two mix as grain over CELL_BLEND metres
+        // instead of meeting in a hard line along the cell's edge.
+        const shake = vec2(
+          interleavedGradientNoise(screenCoordinate),
+          interleavedGradientNoise(screenCoordinate.add(vec2(47, 113))),
+        )
+          .sub(0.5)
+          .mul(CELL_BLEND);
+        const cx = int(clamp(X.x.add(shake.x).div(CELL_SIZE), 0, side.sub(1)));
+        const cy = int(clamp(X.z.negate().add(shake.y).div(CELL_SIZE), 0, side.sub(1)));
         const cell = cx.mul(CELL_SLOTS / 4);
         const slot = (index: Float): void => {
           If(index.greaterThan(0.5), () => {

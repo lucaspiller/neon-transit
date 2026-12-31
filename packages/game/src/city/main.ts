@@ -5,10 +5,10 @@
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
 import { BlockKind, cityRoads, heightAt, polygonRange, StreetKind } from '@neon-transit/core';
-import type { AgentStats, CitySceneStats } from '@neon-transit/render-3d';
+import type { AgentStats, CityScene, CitySceneStats } from '@neon-transit/render-3d';
 import { FakeTraffic, surfaceAt } from '@neon-transit/render-3d';
 import { decodeSave, isTestMap, TEST_MAPS } from '@neon-transit/sim';
-import { GPUTimer } from 'three/webgpu';
+import { GPUTimer, InstancedMesh, Mesh } from 'three/webgpu';
 import { CityView, ground } from './view.ts';
 
 /** Named camera positions, so shots of different cities frame the same way. */
@@ -92,6 +92,14 @@ interface CityPageApi {
   setWetness(wetness: number | undefined): void;
   setReflections(on: boolean): void;
   setMovingHighlights(on: boolean): void;
+  /** Sets the traffic lights to `seconds` on their clock; left alone, they run on the page's. */
+  setSignalTime(seconds: number): void;
+  /** Shows or hides the traffic lights, to measure what they cost. */
+  setTrafficLights(on: boolean): void;
+  /** Tram track for the traffic lights (no rails drawn): the sim's TrackState. */
+  setTrack(track: Parameters<CityScene['setTrack']>[0]): void;
+  /** Visible meshes (draws before culling) and their triangles, instances counted. */
+  shown(): { drawCalls: number; triangles: number };
   /** Made-up traffic drawn last frame (?traffic=N); zeros without it. */
   readonly agents: AgentStats;
 }
@@ -588,6 +596,27 @@ async function start(): Promise<void> {
     setMovingHighlights: (on) => {
       view3d.setMovingHighlights(on);
     },
+    setSignalTime: (seconds) => {
+      built.setSignalTime(seconds);
+    },
+    setTrack: (track) => {
+      built.setTrack(track);
+    },
+    shown: () => {
+      let drawCalls = 0;
+      view3d.scene.traverseVisible((object) => {
+        if (object instanceof Mesh && !(object instanceof InstancedMesh && object.count === 0)) {
+          drawCalls++;
+        }
+      });
+      return { drawCalls, triangles: view3d.sceneTriangles() };
+    },
+    setTrafficLights: (on) => {
+      const lights = view3d.scene.getObjectByName('traffic-lights');
+      if (lights !== undefined) {
+        lights.visible = on;
+      }
+    },
     get agents() {
       return view3d.agents?.stats ?? { cars: 0, carsByDetail: [], walkers: 0, dropped: 0 };
     },
@@ -601,6 +630,7 @@ async function start(): Promise<void> {
       controls.update(Math.min(0.1, (now - last) / 1000));
       last = now;
       moveTraffic(now);
+      built.setSignalTime(now / 1000);
       view3d.render();
       requestAnimationFrame(loop);
     };

@@ -142,7 +142,13 @@ export async function openGamePage(
       source['seed'] = String(options.seed);
     }
 
-    const query = new URLSearchParams({ ...source, hud: '0', speed: '0', ...options.params });
+    const query = new URLSearchParams({
+      ...source,
+      hud: '0',
+      speed: '0',
+      mode: 'map',
+      ...options.params,
+    });
     await page.goto(`${base}?${query.toString()}`);
     await page
       .waitForFunction(

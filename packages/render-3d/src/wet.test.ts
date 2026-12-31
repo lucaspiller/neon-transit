@@ -56,6 +56,22 @@ describe('binning static sources', () => {
     expect(Math.min(...kept)).toBe(4);
   });
 
+  test('a crowd on one side does not crowd out the other sides', () => {
+    // Twice the slots' worth of bright sources to the east of cell (1, 1), one dim one to the west.
+    const east = Array.from({ length: CELL_SLOTS * 2 }, (_, k) => source(40, 24, 100 + k));
+    const west = source(8, 24, 1);
+    const kept = cellList(binSources([...east, west], 64), 1, 1);
+    expect(kept).toHaveLength(CELL_SLOTS);
+    expect(kept).toContain(east.length);
+  });
+
+  test('a face is left out of the cells wholly behind it', () => {
+    // Faces -y from (40, 40): the cells north of it see nothing of it.
+    const cells = binSources([source(40, 40, 100, 30)], 160);
+    expect(cellList(cells, 2, 1)).toEqual([0]);
+    expect(cellList(cells, 2, 4)).toEqual([]);
+  });
+
   test('dark sources are left out', () => {
     expect(cellList(binSources([source(8, 8, 0)], 32), 0, 0)).toEqual([]);
   });

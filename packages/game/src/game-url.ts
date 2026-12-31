@@ -1,4 +1,5 @@
 import './style.css';
+import { loadStage } from './loading-screen.ts';
 import { nextTickAtTimeOfDay, parseTimeOfDay } from '@neon-transit/core';
 import type { CityOverlayName } from '@neon-transit/render-3d';
 import { CITY_OVERLAYS, startSceneWorkers } from '@neon-transit/render-3d';
@@ -105,7 +106,7 @@ export function urlOptions(): UrlOptions {
     }
     focus = { x, y, span };
   }
-  const modeParam = params.get('mode') ?? 'map';
+  const modeParam = params.get('mode') ?? 'city';
   if (!(MODES as readonly string[]).includes(modeParam)) {
     throw new Error(`mode=${modeParam} must be one of ${MODES.join(', ')}`);
   }
@@ -129,6 +130,7 @@ export async function start(): Promise<void> {
     cityView().catch(() => undefined);
     startSceneWorkers();
   }
+  loadStage('generate');
   let saveTick: number;
   if ('seed' in options.source) {
     const { seed, map, population } = options.source;
@@ -145,10 +147,12 @@ export async function start(): Promise<void> {
   if (target < saveTick) {
     throw new Error(`tick=${String(target)} is before the save's tick ${String(saveTick)}`);
   }
+  loadStage('advance');
   await call('advanceTo', { tick: target });
   // The output for `target` arrived before the reply; draw it, then let it reach the screen.
   state.view?.render();
   state.dirty = false;
+  loadStage('scene');
   if (options.mode === 'city') {
     await setMode('city');
   }

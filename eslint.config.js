@@ -74,7 +74,6 @@ export default defineConfig(
       'packages/game/src/main.ts',
       'packages/game/src/panels.ts',
       'packages/render-3d/src/transit.ts',
-      'packages/render-map/src/map-view.ts',
       'packages/roadlab-editor/src/main.ts',
     ],
     rules: { 'max-lines': 'off' },

@@ -1,6 +1,7 @@
 import { cityRoads, gameMinutes } from '@neon-transit/core';
 import { types } from '@neon-transit/roadlab/network.ts';
 import type { Command } from './commands.ts';
+import { firstDrive } from './router.ts';
 import type { Simulation } from './simulation.ts';
 
 /** Options for `scenarioNetwork`. */
@@ -228,12 +229,13 @@ function commutes(sim: Simulation): { from: number; to: number }[] {
 function drivePath(sim: Simulation, from: number, to: number): number[] {
   const net = sim.network;
   const table = sim.routeTable;
-  const N = table.nodes;
   const target = sim.zones.node[to] ?? 0;
   let node = sim.zones.node[from] ?? 0;
   const path: number[] = [];
+  const D = 2 * net.edgeCount;
+  let d = -1;
   for (let i = 0; i < 1000 && node !== target; i++) {
-    const d = table.nextDrive[to * N + node] ?? -1;
+    d = d < 0 ? firstDrive(table, net, to, node) : (table.nextAfter[to * D + d] ?? -1);
     if (d < 0) {
       break;
     }

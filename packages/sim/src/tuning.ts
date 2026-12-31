@@ -155,6 +155,14 @@ export const DRIVE_MEMORY_HOURS = 0.25;
 /** A detour is taken only if the way on from it is at most this many times as long as the way it wanted, plus DETOUR_EXTRA seconds. */
 export const DETOUR_STRETCH = 1.3;
 export const DETOUR_EXTRA = 20 / MOVEMENT_SPEED;
+/** Streets a detour's way on is followed for: one that comes back through the junction it avoids within them isn't taken. */
+export const DETOUR_LOOK = 8;
+/**
+ * Seconds routes count for turning round at a dead end, on top of driving
+ * there and back: a driver goes round the block rather than into a dead end
+ * to turn, unless round the block is that much longer.
+ */
+export const DEAD_END_TURN = 30 / MOVEMENT_SPEED;
 /**
  * A driver waiting this many seconds at the kerb to pull out gets let in:
  * drivers coming along leave a gap at the start of the street for it.

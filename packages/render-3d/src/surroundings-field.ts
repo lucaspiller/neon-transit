@@ -26,6 +26,17 @@ const SHORE_BLUR_PER_METRE = 0.25;
 /** Samples a blur takes (a Vogel disc) and the golden angle that spreads them. */
 const BLUR_SAMPLES = 14;
 const GOLDEN = Math.PI * (3 - Math.sqrt(5));
+/**
+ * The city's own coast outranks the landscape's: the stretch of the border within this many
+ * metres either side of a point's nearest border point decides whether the land there is sea or
+ * land (see `held`).
+ */
+const HOLD_SIGMA = 120;
+/** Land held in front of a dry border gives way to the landscape's own coast over these distances, metres. */
+const HOLD_LAND_FROM = 400;
+const HOLD_LAND_TO = 1500;
+/** How far a shallow sea's bed takes to dive from the border's depth to the floor, metres. */
+const DIVE = 150;
 /** Where the sea's floor settles, metres: far below the water, never seen. */
 const SEA_FLOOR = -40;
 
@@ -72,6 +83,24 @@ export function createLandscape(city: Cityish): Landscape {
     ];
   };
 
+  /**
+   * How far the city's own coast holds the landscape's: the sea (1) in front of a border that is
+   * water for a good stretch, land (-1) in front of one that is dry, 0 where the border is mixed
+   * or far out in front of dry land, where the landscape's winding coast has its way.
+   */
+  const held = (x: number, y: number, d: number): number => {
+    const share = blurred(x, y, HOLD_SIGMA);
+    const sea = smoothstep(0.6, 0.85, share);
+    const land =
+      (1 - smoothstep(0.15, 0.4, share)) * (1 - smoothstep(HOLD_LAND_FROM, HOLD_LAND_TO, d));
+    return sea - land;
+  };
+  /** A coast share (1 sea) with the city's own coast held over it. */
+  const pinned = (shore: number, x: number, y: number, d: number): number => {
+    const h = held(x, y, d);
+    return h > 0 ? mix(shore, 1, h) : mix(shore, 0, -h);
+  };
+
   const baseAt = (x: number, y: number): number => 26 + 20 * fbm(x / 900, y / 900, seed + 1, 4);
 
   const mountainShare = (x: number, y: number, d: number, coast: number): number => {
@@ -101,7 +130,7 @@ export function createLandscape(city: Cityish): Landscape {
       return wet(x, y);
     }
     const [bx, by] = bent(x, y, d);
-    return blurred(bx, by, 1500);
+    return pinned(blurred(bx, by, 1500), bx, by, d);
   };
 
   return {
@@ -121,13 +150,13 @@ export function createLandscape(city: Cityish): Landscape {
       const qy = clamp(y);
       const e = edge(qx, qy);
       const [bx, by] = bent(x, y, d);
-      const shore = blurred(bx, by, SHORE_BLUR + SHORE_BLUR_PER_METRE * d);
+      const shore = pinned(blurred(bx, by, SHORE_BLUR + SHORE_BLUR_PER_METRE * d), bx, by, d);
       // The wide look at the sea, for keeping hills and mountains off the coast.
-      const wide = d < 100 ? shore : blurred(bx, by, 1500);
+      const wide = d < 100 ? shore : pinned(blurred(bx, by, 1500), bx, by, d);
       // The edge's own height, carried out and fading into the country's.
       const carry = (e - baseAt(qx, qy)) * (1 - smoothstep(0, 1500, d));
       const land = carveRivers(rivers, x, y, landAt(x, y, d, wide) + carry);
-      const sea = mix(Math.min(e, -1), SEA_FLOOR, smoothstep(0, 700, d));
+      const sea = mix(Math.min(e, -1), SEA_FLOOR, smoothstep(0, DIVE, d));
       return mix(land, sea, smoothstep(0.38, 0.62, shore));
     },
   };

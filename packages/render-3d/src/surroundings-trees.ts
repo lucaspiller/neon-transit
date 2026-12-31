@@ -14,7 +14,8 @@ import type { Landscape } from './surroundings-field.ts';
 import { hash2, smoothstep } from './surroundings-noise.ts';
 
 /**
- * The forest round the city, from the shared tree library: a few trees built once at the
+ * The forest round the city, from the shared tree library, drawn in the city's own material for
+ * its trees (the one their leaves have inside the city): a few trees built once at the
  * library's two coarsest levels (`low`, 24 triangles; `lowest`, an 8-triangle kite) and
  * instanced over the land, one draw per tree and level. Planted on a jittered grid whose cells
  * widen with distance from the city, where the woods are (surroundings-cover.ts) and thinning
@@ -43,6 +44,9 @@ interface Proto {
   readonly positions: Float32Array;
   readonly normals: Float32Array;
   readonly colors: Float32Array;
+  readonly uvs: Float32Array;
+  readonly facade: Float32Array;
+  readonly windows: Float32Array;
 }
 
 /** One tree of the library at `detail`, its parts merged: z up, standing at the origin. */
@@ -56,15 +60,24 @@ function prototype(random: Random, detail: Detail): Proto {
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
+  const uvs: number[] = [];
+  const facade: number[] = [];
+  const windows: number[] = [];
   for (const [, mesh] of build.parts) {
     positions.push(...mesh.positions);
     normals.push(...mesh.normals);
     colors.push(...mesh.colors);
+    uvs.push(...mesh.uvs);
+    facade.push(...mesh.facade);
+    windows.push(...mesh.windows);
   }
   return {
     positions: new Float32Array(positions),
     normals: new Float32Array(normals),
     colors: new Float32Array(colors),
+    uvs: new Float32Array(uvs),
+    facade: new Float32Array(facade),
+    windows: new Float32Array(windows),
   };
 }
 
@@ -150,6 +163,14 @@ export function createForest(
     geometry.setAttribute('position', new BufferAttribute(proto.positions, 3));
     geometry.setAttribute('normal', new BufferAttribute(proto.normals, 3));
     geometry.setAttribute('color', new BufferAttribute(proto.colors, 3));
+    // What the city's materials read (see scene.ts geometryOf).
+    geometry.setAttribute('uv', new BufferAttribute(proto.uvs, 2));
+    geometry.setAttribute('facade', new BufferAttribute(proto.facade, 4));
+    geometry.setAttribute('windows', new BufferAttribute(proto.windows, 4));
+    geometry.setAttribute(
+      'lot',
+      new BufferAttribute(new Float32Array(proto.positions.length / 3), 1),
+    );
     const count = list.length / 5;
     const mesh = new InstancedMesh(geometry, material, count);
     const matrix = new Matrix4();

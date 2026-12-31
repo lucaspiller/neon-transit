@@ -17,7 +17,7 @@ import {
   vec3,
 } from 'three/tsl';
 import { MATERIALS, srgb } from '@neon-transit/assets';
-import { grassLook } from './grass-look.ts';
+import { grassSurface } from './grass-look.ts';
 import { WetRoads } from './wet.ts';
 
 /**
@@ -119,6 +119,19 @@ const LAWN_LAMP = 0.2;
 /** Bare earth takes lamp light like the verges: dark, so the paving round it reads pale. */
 const EARTH_FLOOR = 0.1;
 
+/**
+ * Bare earth by night and by day: its colour for the scene's lights (`color`) and, by night, the
+ * albedo the lamps' light falls on. The city's ground and the landscape's shelf under the sea
+ * share it, noise and all.
+ */
+export function earthSurface(day: Float): { color: Vec3Node; albedo: Vec3Node } {
+  const patch = groundNoise(0.02, 1.7).mul(0.5).add(0.5);
+  const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
+  const earth: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
+  const dayEarth = vec3(...srgb(0x6f7a5c));
+  return { color: mix(earth, dayEarth, day).mul(grit), albedo: earth.mul(grit) };
+}
+
 /** Bare ground between lots: dark earth and paving, damp. */
 export function groundMaterial(
   lit: StreetLight,
@@ -127,14 +140,14 @@ export function groundMaterial(
   const material = new MeshStandardNodeMaterial();
   const patch = groundNoise(0.02, 1.7).mul(0.5).add(0.5);
   const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
-  const earth: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
-  // Earth takes the sun and the lamps like any ground. Lawns do not: they are the landscape's
-  // meadow, flat and unlit, so the ground runs into the land with no seam; only the lamps'
-  // pools add to them, at the strength they had on the old dark lawns.
-  const dayEarth = vec3(...srgb(0x6f7a5c));
-  const color = mix(earth, dayEarth, lit.day).mul(grit).mul(float(1).sub(lit.lawn));
-  const earthLight = earth.mul(grit).mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light);
-  const lawnLight = grassLook(lit.meadow, normalWorld, lit.day).add(
+  const bare = earthSurface(lit.day);
+  // Earth takes the sun and the lamps like any ground. Lawns are the landscape's meadow,
+  // shaded as it is (grass-look.ts), so the ground runs into the land with no seam; the lamps'
+  // pools add to them at the strength they had on the old dark lawns.
+  const grass = grassSurface(lit.meadow, normalWorld, lit.day);
+  const color = mix(bare.color, grass.color, lit.lawn);
+  const earthLight = bare.albedo.mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light);
+  const lawnLight = grass.emissive.add(
     lit.meadow.mul(LAWN_LAMP).mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light),
   );
   const emissive = mix(earthLight, lawnLight, lit.lawn);

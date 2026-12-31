@@ -95,7 +95,12 @@ export function meshEdgeFix(
     if (a === undefined || b === undefined || b[0] === a[0]) {
       return a?.[1] ?? 0;
     }
-    return mix(a[1], b[1], Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0]))));
+    const k = Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0])));
+    // Between dry and wet the earthworks stop at the water, not lift the sea's bed above it.
+    if ((a[1] === 0) !== (b[1] === 0)) {
+      return k < 0.5 ? a[1] : b[1];
+    }
+    return mix(a[1], b[1], k);
   };
   return (x, y) => {
     const d = Math.hypot(Math.max(-x, 0, x - size), Math.max(-y, 0, y - size));
@@ -125,7 +130,8 @@ function axis(a: number, b: number, c: number, d: number, cell: number): number[
   return out;
 }
 
-const SAND = srgb(0x9a9270);
+/** Metres from the city's edge over which the forest floor's tint comes in. */
+const WOODS_RAMP = 450;
 const FOREST = srgb(0x35552f);
 const ROCK = srgb(0x7d7a72);
 const SNOW = srgb(0xdfe6ea);
@@ -141,7 +147,9 @@ export function landColor(
 ): [number, number, number] {
   const patch = fbm(x / 380 + 17, y / 380, seed + 7, 3) * 0.5 + 0.5;
   const meadow = meadowAlbedo(seed, x, y);
-  const woods = woodsAt(seed, x, y, height, slope, outside);
+  // The forest floor comes in with distance from the city's edge, so the ground is the city's
+  // meadow where they meet, and the trees stand on it.
+  const woods = woodsAt(seed, x, y, height, slope, outside) * smoothstep(0, WOODS_RAMP, outside);
   const rocky = Math.max(smoothstep(0.5, 0.85, slope), smoothstep(820, 1050, height));
   const snow = smoothstep(1060, 1180, height) * (1 - smoothstep(0.8, 1.1, slope));
   const out: [number, number, number] = [0, 0, 0];
@@ -150,7 +158,6 @@ export function landColor(
     c = mix(c, (FOREST[k] ?? 0) * (0.8 + 0.4 * patch), woods);
     c = mix(c, ROCK[k] ?? 0, rocky);
     c = mix(c, SNOW[k] ?? 0, snow);
-    c = mix(c, SAND[k] ?? 0, 1 - smoothstep(-5, 0.5, height));
     out[k] = c;
   }
   return out;

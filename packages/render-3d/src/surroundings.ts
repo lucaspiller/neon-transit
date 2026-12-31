@@ -5,11 +5,12 @@ import {
   DoubleSide,
   Group,
   Mesh,
-  MeshBasicNodeMaterial,
+  MeshStandardNodeMaterial,
 } from 'three/webgpu';
-import { attribute, float, mix, normalWorld, uniform } from 'three/tsl';
-import type { SkyGlow } from './atmosphere.ts';
-import { grassLook } from './grass-look.ts';
+import { attribute, float, mix, normalWorld, positionWorld, smoothstep, uniform } from 'three/tsl';
+import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
+import { grassSurface } from './grass-look.ts';
+import { earthSurface } from './surfaces.ts';
 import { createLandscape } from './surroundings-field.ts';
 import type { Landscape } from './surroundings-field.ts';
 import { createVillages } from './surroundings-villages.ts';
@@ -22,14 +23,12 @@ import type { TerrainChunk } from './terrain.ts';
  * and coarser cells (surroundings-mesh.ts) over a land that starts at the city's own edge
  * (surroundings-field.ts). Where the city has a coast the sea goes on to the horizon.
  *
- * Drawn unlit, in its own light: by day a sun from one side, with aerial perspective that
- * takes the mountains blue-grey; by night near black, a silhouette against the horizon glow
- * (it takes less of the haze than the city does, so the glow stays behind it).
+ * Lit as the city is: the ground goes through the same grass shading as the city's lawns
+ * (grass-look.ts; by day flat with a sun from one side, by night the scene's moon and fill), the
+ * shelf under shallow water is the city's own earth, the trees are the shared library's in the
+ * city's own materials, and the scene's fog takes all of it by distance from the camera.
  */
 
-/** The share of the scene's haze the land takes, by night and by day (`hazed`). */
-const HAZE_NIGHT = 0.4;
-const HAZE_DAY = 1;
 export interface Surroundings {
   readonly root: Group;
   readonly landscape: Landscape;
@@ -41,30 +40,30 @@ export interface Surroundings {
 }
 
 /**
- * `chunks` are the city's coarsest terrain chunks (to meet their edge exactly); `sky` takes
- * the haze on the land's colour (without it the scene's own fog does).
+ * `chunks` are the city's coarsest terrain chunks (to meet their edge exactly); `materials`
+ * are the city's, for its trees.
  */
 export function createSurroundings(
   city: Pick<City, 'size' | 'terrain' | 'seed'>,
   chunks: readonly TerrainChunk[],
-  sky?: SkyGlow,
+  materials: Readonly<Record<MaterialName, AssetMaterial>>,
 ): Surroundings {
   const land = createLandscape(city);
   const fix = meshEdgeFix(city, chunks);
   const seed = city.seed & 0xffff;
   const size = city.size;
 
-  const material = new MeshBasicNodeMaterial();
+  const material = new MeshStandardNodeMaterial();
   material.side = DoubleSide;
   const day = uniform(0);
-  const albedo = attribute('color', 'vec3');
-  const lit = grassLook(albedo, normalWorld, day);
-  if (sky === undefined) {
-    material.colorNode = lit;
-  } else {
-    material.fog = false;
-    material.colorNode = sky.hazed(lit, mix(float(HAZE_NIGHT), float(HAZE_DAY), day));
-  }
+  const grass = grassSurface(attribute('color', 'vec3'), normalWorld, day);
+  // Under shallow water the ground is the city's earth, as it is inside the border.
+  const bed = smoothstep(float(0.5), float(-0.5), positionWorld.y);
+  const earth = earthSurface(day);
+  material.colorNode = mix(grass.color, earth.color, bed);
+  material.emissiveNode = grass.emissive.mul(float(1).sub(bed));
+  material.roughnessNode = float(1);
+  material.metalnessNode = float(0);
 
   const root = new Group();
   root.name = 'surroundings';
@@ -90,7 +89,7 @@ export function createSurroundings(
     inner0 = outer0;
     inner1 = outer1;
   });
-  const forest = createForest(land, seed, size, material);
+  const forest = createForest(land, seed, size, materials.roof.material);
   root.add(forest.root);
   owned.push(forest);
   const villages = createVillages(land, seed, size);

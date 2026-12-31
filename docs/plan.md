@@ -348,7 +348,7 @@ Left for V4, as planned: reflections on the wet streets and the water, more vari
 
 ### The 3D game view
 
-The game page (`packages/game/index.html`) shows the same simulation either as the map or as the 3D city. `V` or the Map and City buttons switch between them, and `?mode=city` starts in 3D. The city is built the first time you switch, which takes about 2 s for seed 1, and both views read the same worker output, so nothing in the sim knows which one you're looking at. The 3D setup (renderer, sky, lights, bloom, camera) lives in `CityView` in `packages/game/src/city/view.ts`, and `city.html` uses it too, so the two pages can't drift apart.
+The game page (`packages/game/index.html`) shows the same simulation either as the map or as the 3D city. `V` or the Map and City buttons switch between them, and the page starts in 3D unless `?mode=map` asks for the map. The city is built the first time you switch, which takes about 2 s for seed 1, and both views read the same worker output, so nothing in the sim knows which one you're looking at. The 3D setup (renderer, sky, lights, bloom, camera) lives in `CityView` in `packages/game/src/city/view.ts`, and `city.html` uses it too, so the two pages can't drift apart.
 
 Controls in the game's 3D view:
 

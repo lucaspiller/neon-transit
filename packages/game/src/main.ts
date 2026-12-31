@@ -1,3 +1,4 @@
+import './loading-screen.ts';
 import './style.css';
 import { formatClock } from '@neon-transit/core';
 import { ground } from './city/view.ts';

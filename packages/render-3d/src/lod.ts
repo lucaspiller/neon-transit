@@ -17,6 +17,14 @@ import { buildLod, layerJobs, newSceneWorker } from './parts.ts';
  * and kept for when it comes back, up to a cap per level.
  */
 
+/**
+ * Bytes of finer levels let into the scene per frame (dispatch), nearest first. A level goes to
+ * the GPU on the main thread the first frame it is drawn, at roughly 100 MB/s, so a zoom to street
+ * level (100-170 MB coming back in a second or two) froze frames for 0.1-3 s when all of it was
+ * shown as it came. At least one level goes each frame, however big.
+ */
+const UPLOAD_BUDGET = 8_000_000;
+
 /** A unit switches level only this far past the line, so one on it doesn't flicker. */
 const DETAIL_SLACK = 0.06;
 
@@ -79,6 +87,8 @@ interface Offer {
   readonly start: () => void;
   /** The worker threw building it; the layer keeps what it has. */
   readonly fail: () => void;
+  /** From `run`: delivered as it comes, past the upload budget. */
+  readonly urgent?: boolean;
 }
 
 /**
@@ -93,6 +103,8 @@ export class LodWorkers {
   private offers: Offer[] = [];
   /** Jobs `run` was asked for: handed out before any offer. */
   private readonly urgent: Offer[] = [];
+  /** Offers' levels back from the workers, waiting for room in a frame's upload budget. */
+  private arrived: { readonly offer: Offer; readonly done: LodDone; readonly bytes: number }[] = [];
   private readonly inHand = new Map<Worker, Offer>();
   /** Where there are no workers: the city, and its jobs once `run` needs them. */
   private city: City;
@@ -143,7 +155,12 @@ export class LodWorkers {
         const offer = this.inHand.get(worker);
         this.inHand.delete(worker);
         this.idle.push(worker);
-        offer?.arrive(data.lod);
+        if (offer?.urgent === true) {
+          // An edit's job: its caller waits on it and swaps it in with the rest of the edit.
+          offer.arrive(data.lod);
+        } else if (offer !== undefined) {
+          this.arrived.push({ offer, done: data.lod, bytes: data.bytes });
+        }
         if (this.urgent.length > 0) {
           this.dispatch();
         }
@@ -155,7 +172,12 @@ export class LodWorkers {
 
   /** Nothing building and nothing waiting to be. */
   get settled(): boolean {
-    return this.inHand.size === 0 && this.offers.length === 0 && this.urgent.length === 0;
+    return (
+      this.inHand.size === 0 &&
+      this.offers.length === 0 &&
+      this.urgent.length === 0 &&
+      this.arrived.length === 0
+    );
   }
 
   /**
@@ -183,7 +205,14 @@ export class LodWorkers {
       const fail = (): void => {
         reject(new Error(`Detail worker failed on ${JSON.stringify(job)}`));
       };
-      this.urgent.push({ distance: 0, job, start: () => undefined, arrive: resolve, fail });
+      this.urgent.push({
+        distance: 0,
+        job,
+        start: () => undefined,
+        arrive: resolve,
+        fail,
+        urgent: true,
+      });
       this.dispatch();
     });
   }
@@ -201,8 +230,12 @@ export class LodWorkers {
     }
   }
 
-  /** Hands the nearest offers to the idle workers; the others lapse. */
+  /**
+   * Once a frame: lets the nearest levels that came back into the scene, up to the upload budget,
+   * then hands the nearest offers to the idle workers; the others lapse.
+   */
   dispatch(): void {
+    this.deliver();
     while (this.idle.length > 0 && this.urgent.length > 0) {
       this.hand(this.urgent.shift());
     }
@@ -219,6 +252,25 @@ export class LodWorkers {
       }
     }
     this.offers = [];
+  }
+
+  /** The nearest levels back from the workers, up to UPLOAD_BUDGET bytes and at least one. */
+  private deliver(): void {
+    if (this.arrived.length === 0) {
+      return;
+    }
+    this.arrived.sort((a, b) => a.offer.distance - b.offer.distance);
+    let spent = 0;
+    let taken = 0;
+    for (const { offer, done, bytes } of this.arrived) {
+      if (taken > 0 && spent + bytes > UPLOAD_BUDGET) {
+        break;
+      }
+      spent += bytes;
+      taken++;
+      offer.arrive(done);
+    }
+    this.arrived = this.arrived.slice(taken);
   }
 
   private hand(offer: Offer | undefined): void {
@@ -419,17 +471,50 @@ export class LodUnits {
     });
   }
 
+  /**
+   * Builds every level not built yet of the `count` units nearest `point` (city space), at once,
+   * for the loading screen to draw a frame of: each level's first draw makes the GPU's pipelines
+   * for its materials and meshes, a stall of up to about 100 ms that would otherwise come the
+   * first time the camera goes near. Returns the new objects, hidden; they are kept as levels.
+   */
+  async prepare(point: readonly [number, number, number], count: number): Promise<Object3D[]> {
+    const workers = this.workers;
+    if (workers === undefined) {
+      return [];
+    }
+    const nearest = this.units
+      .map((unit, u) => ({ u, distance: boxDistance(point, unit.box) }))
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, count);
+    const jobs = nearest.flatMap(({ u }) => {
+      const unit = this.units[u];
+      if (unit === undefined) {
+        return [];
+      }
+      return unit.objects.flatMap((object, level) =>
+        object === undefined ? [{ u, unit, level, epoch: unit.epoch }] : [],
+      );
+    });
+    const made = await Promise.all(
+      jobs.map(async ({ u, unit, level, epoch }) => {
+        const done = await workers.run(unit.job(level)).catch(() => undefined);
+        return done === undefined || unit.epoch !== epoch ? undefined : this.arrive(u, level, done);
+      }),
+    );
+    return made.filter((object) => object !== undefined);
+  }
+
   /** A unit's level from a worker: shown if still wanted, and past the level's cap the stalest let go (never one shown). */
-  private arrive(u: number, level: number, done: LodDone): void {
+  private arrive(u: number, level: number, done: LodDone): Object3D | undefined {
     const unit = this.units[u];
     if (unit === undefined || unit.objects[level] !== undefined) {
-      return;
+      return undefined;
     }
     const object = this.options.make(u, level, done);
     if (object === undefined) {
       // Nothing at this level: a coarser one stands in for good, and it isn't asked for again.
       unit.failed[level] = true;
-      return;
+      return undefined;
     }
     object.visible = false;
     this.root.add(object);
@@ -437,7 +522,7 @@ export class LodUnits {
     this.show(unit);
     const keep = this.options.keep?.[level];
     if (keep === undefined) {
-      return;
+      return object;
     }
     const built = this.units.filter((t) => t.objects[level] !== undefined);
     const spare = built.filter((t) => t.shown !== level);
@@ -453,6 +538,8 @@ export class LodUnits {
         }
       }
     }
+    // Undefined if it was the stalest itself (wanted by no update yet, past the cap).
+    return unit.objects[level];
   }
 
   /** Shows a unit at its level, or the nearest built level coarser, else finer. */

@@ -120,6 +120,8 @@ export class CityView {
   readonly scene = new Scene();
   readonly camera = new PerspectiveCamera(45, 1, 0.5, 12_000);
   readonly pipeline: RenderPipeline;
+  /** The scene drawn into the post-processing chain, to compile its pipelines ahead. */
+  private readonly scenePass: ReturnType<typeof pass>;
   readonly controls: CityControls;
   readonly glow: SkyGlow;
   readonly carLights = new CarLights();
@@ -252,6 +254,7 @@ export class CityView {
 
     this.pipeline = new RenderPipeline(renderer);
     const scenePass = pass(this.scene, this.camera);
+    this.scenePass = scenePass;
     const sceneColor = scenePass.getTextureNode();
     this.sceneColor = sceneColor;
     // TSL's typings build nodes as intersections, which this rule can't follow.
@@ -820,6 +823,40 @@ export class CityView {
   }
 
   /** Draws a frame: the car light map, then the scene. */
+  /**
+   * For the loading screen: compiles the scene's GPU pipelines as it draws them (in the
+   * post-processing pass, so they match), and those of every finer level of a few units in the
+   * middle of the city, built meanwhile on the workers. Without it each new material or level
+   * stalls a frame (60-75 ms, several in a row) the first time the camera comes down. The finer
+   * levels stay as cached levels. They are visible only while their pipelines compile, before
+   * any frame of the city is drawn.
+   */
+  async warmDetail(): Promise<void> {
+    const built = this.current?.built;
+    if (built === undefined) {
+      return;
+    }
+    const preparing = built.prepareDetail();
+    await this.scenePass.compileAsync(this.renderer);
+    const objects = await preparing;
+    const restore: (() => void)[] = [];
+    for (const object of objects) {
+      object.traverse((child) => {
+        const { visible, frustumCulled } = child;
+        child.visible = true;
+        child.frustumCulled = false;
+        restore.push(() => {
+          child.visible = visible;
+          child.frustumCulled = frustumCulled;
+        });
+      });
+    }
+    await this.scenePass.compileAsync(this.renderer);
+    for (const undo of restore) {
+      undo();
+    }
+  }
+
   render(): void {
     this.updateDetail();
     this.elevated?.update(this.trainTime ?? performance.now() / 1000);

@@ -108,6 +108,7 @@ export async function buildOn(view3d: CityView, city: City): Promise<void> {
     view3d.look(pose.eye, pose.target);
   }
   if (!edited) {
+    await view3d.warmDetail();
     await view3d.renderer.compileAsync(view3d.scene, view3d.camera);
   }
   if (state.lastOutput !== undefined) {

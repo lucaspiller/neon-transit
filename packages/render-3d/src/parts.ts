@@ -156,7 +156,8 @@ export type ToSceneWorker =
 export type FromSceneWorker =
   | { readonly count: number; readonly buildings: number }
   | { readonly part: number; readonly done: PartDone }
-  | { readonly lod: LodDone };
+  /** `bytes`: what its arrays hold, for the page's upload budget. */
+  | { readonly lod: LodDone; readonly bytes: number };
 
 /** Worker threads started before the city came, waiting for it, and the queue they'll share. */
 const waiting: Worker[] = [];

@@ -534,6 +534,7 @@ async function start(): Promise<void> {
     throw new Error(`Unknown view "${firstView}" (known: ${VIEWS.join(', ')})`);
   }
   applyPose(poseFor(city, firstView));
+  await view3d.warmDetail();
   await renderer.compileAsync(view3d.scene, camera);
 
   /**

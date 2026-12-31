@@ -14,7 +14,13 @@ export { shed } from './generators/shed.ts';
 export { airliner, AIRLINER_LENGTH, AIRLINER_SPAN } from './generators/airliner.ts';
 export { terminal } from './generators/terminal.ts';
 export type { FrontageFlight, FrontageInput, FrontageStyle } from './generators/frontage.ts';
-export { frontage, frontageFlight, FRONTAGE_STEP, FRONTAGE_STYLES } from './generators/frontage.ts';
+export {
+  forecourtPaving,
+  frontage,
+  frontageFlight,
+  FRONTAGE_STEP,
+  FRONTAGE_STYLES,
+} from './generators/frontage.ts';
 export { doorSteps, doorStepCount, doorStepsReach } from './generators/door-steps.ts';
 export type { DoorStepsInput } from './generators/door-steps.ts';
 export { bus, busHazards, busModel } from './generators/bus.ts';

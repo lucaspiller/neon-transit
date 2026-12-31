@@ -1,3 +1,4 @@
+import { PAVING_PALE } from './paving-pale.ts';
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import type { Node, Texture, UniformNode } from 'three/webgpu';
 import { DoubleSide, MeshStandardNodeMaterial } from 'three/webgpu';
@@ -256,12 +257,6 @@ export function roadMaterial(
   material.side = DoubleSide;
   return material;
 }
-
-/**
- * Paving slabs (plazas, forecourts, kerbside) are laid pale: their colour times this, so they
- * read light grey in moonlight and cream under a lamp, apart from the dark roads.
- */
-const PAVING_PALE = 2.1;
 
 /** How much of their own glow buildings keep by day. */
 const DAY_GLOW = 0.15;

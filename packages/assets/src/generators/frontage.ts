@@ -60,7 +60,8 @@ const PAVING: Readonly<Record<FrontageStyle, readonly number[]>> = {
   tenement: [0x4a4846, 0x504e4b],
   midrise: [0x4a4c50, 0x505256],
   tower: [0x5a5856, 0x625f5c],
-  shed: [0x474846, 0x4b4a46, 0x434547],
+  // Yard concrete: darker than the pavers, so a lit yard reads a little over the road, not white.
+  shed: [0x383937, 0x3b3a37, 0x353638],
 };
 const LEAVES = [0x1d3519, 0x22401c, 0x29461f, 0x1f3a24];
 const FLOWERS = [0x8a2433, 0x9a7420, 0x5a3478, 0xa8a49a, 0x9a4a22];
@@ -70,12 +71,8 @@ export function frontage(input: FrontageInput): AssetBuild {
   const b = new AssetBuilder();
   const { length, style } = input;
   const ground = groundOf(input);
-  const [left, right] = input.room;
   const office = input.use === 'office' && style !== 'house';
-  const yard = style === 'shed';
-  // Forecourts are paved wall to pavement across the whole front.
-  const forecourt =
-    yard || office || style === 'tower' || (style !== 'house' && input.retail && length < 14);
+  const forecourt = hasForecourt(input);
   const pathWidth = { house: 1.2, tenement: 1.8, midrise: 2.4, tower: 3, shed: 3 }[style];
   const paving = srgb(random.pick(PAVING[style]));
 
@@ -101,14 +98,7 @@ export function frontage(input: FrontageInput): AssetBuild {
   }
 
   if (forecourt) {
-    // Yards are cast in big concrete bays, offices in broad granite slabs.
-    const size = yard ? 4.5 : office ? 1.4 : 1;
-    b.add('paving', pave(ground, -left, right, start, length, { color: paving }, size));
-    // Beside the steps, down at the ground.
-    if (start > 0) {
-      b.add('paving', pave(ground, -left, -width / 2, 0, start, { color: paving }, size));
-      b.add('paving', pave(ground, width / 2, right, 0, start, { color: paving }, size));
-    }
+    paveForecourt(b, input, ground, start, paving);
   } else if (start < length) {
     b.add('paving', pave(ground, -pathWidth / 2, pathWidth / 2, start, length, { color: paving }));
     // A darker edging either side of the path.
@@ -324,6 +314,58 @@ function pave(
   size = 1,
 ): MeshData {
   return slab(ground, x0, x1, y0, y1, (y) => ground(y) + LIFT, paint, new MeshData(), size);
+}
+
+/** Forecourts are paved wall to pavement across the whole front; other fronts get a path. */
+function hasForecourt(input: FrontageInput): boolean {
+  const { style } = input;
+  return (
+    style === 'shed' ||
+    (input.use === 'office' && style !== 'house') ||
+    style === 'tower' ||
+    (style !== 'house' && input.retail && input.length < 14)
+  );
+}
+
+/** A forecourt's paving, wall to pavement, either side of the door's steps. */
+function paveForecourt(
+  b: AssetBuilder,
+  input: FrontageInput,
+  ground: (y: number) => number,
+  start: number,
+  paving: Paint['color'],
+): void {
+  const { length, style } = input;
+  const [left, right] = input.room;
+  const width = { house: 1.2, tenement: 1.8, midrise: 2.4, tower: 3, shed: 3 }[style] + 0.5;
+  // Yards are cast in big concrete bays, offices in broad granite slabs.
+  const size = style === 'shed' ? 4.5 : input.use === 'office' ? 1.4 : 1;
+  b.add('paving', pave(ground, -left, right, start, length, { color: paving }, size));
+  // Beside the steps, down at the ground.
+  if (start > 0) {
+    b.add('paving', pave(ground, -left, -width / 2, 0, start, { color: paving }, size));
+    b.add('paving', pave(ground, width / 2, right, 0, start, { color: paving }, size));
+  }
+}
+
+/**
+ * Only the paving of a frontage with a forecourt, the same slabs in the same
+ * colour as `frontage` lays; undefined for one that is a path. For the levels
+ * too far for the rest of the frontage to show, where a yard still reads as a
+ * pale slab beside the street.
+ */
+export function forecourtPaving(input: FrontageInput): AssetBuild | undefined {
+  if (!hasForecourt(input)) {
+    return undefined;
+  }
+  const flight = frontageFlight(input);
+  if (flight === undefined) {
+    return undefined;
+  }
+  const paving = srgb(new Random(input.seed).pick(PAVING[input.style]));
+  const b = new AssetBuilder();
+  paveForecourt(b, input, groundOf(input), flight.foot, paving);
+  return b.build();
 }
 
 /** Places things on the ground in the door's frame. */

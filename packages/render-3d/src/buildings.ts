@@ -1,8 +1,15 @@
-import type { AssetBuild, Detail, LightSpec, MaterialName } from '@neon-transit/assets';
+import type {
+  AssetBuild,
+  Detail,
+  FrontageInput,
+  LightSpec,
+  MaterialName,
+} from '@neon-transit/assets';
 import {
   atDetail,
   doorSteps,
   doorStepCount,
+  forecourtPaving,
   frontage,
   MeshData,
   place,
@@ -13,6 +20,7 @@ import {
 import type { City } from '@neon-transit/core';
 import { polygonCount } from '@neon-transit/core';
 import type { Archetype, FittedLot } from './fit.ts';
+import { PAVING_PALE } from './paving-pale.ts';
 import { buildLot } from './fit.ts';
 import { cityFits, cornerRange, footprintRing, lotFloor } from './floors.ts';
 import { fitFrontage } from './frontage.ts';
@@ -138,9 +146,14 @@ export function tileJobs(city: City): TileJobs {
         if (steps !== undefined && FRONTAGE_DETAILS.has(detail)) {
           batch?.add(turned(steps.build, steps.rotation), steps.x, steps.y, floor, fit.lot, true);
         }
-        if (front !== undefined && FRONTAGE_DETAILS.has(detail)) {
-          const built = atDetail(detail, () => frontage(front.input));
-          batch?.add(turned(built, front.rotation), front.x, front.y, front.z, fit.lot, true);
+        if (front !== undefined) {
+          // Far off, only a forecourt's paving: a yard is a pale slab beside the street at any distance.
+          const built = FRONTAGE_DETAILS.has(detail)
+            ? atDetail(detail, () => frontage(front.input))
+            : farForecourt(front.input);
+          if (built !== undefined) {
+            batch?.add(turned(built, front.rotation), front.x, front.y, front.z, fit.lot, true);
+          }
         }
       });
       byArchetype[fit.archetype]++;
@@ -194,11 +207,30 @@ export function tileJobs(city: City): TileJobs {
 }
 
 /**
- * The levels that draw frontages: paths and gardens are low and small, so
+ * The levels that draw whole frontages: paths and gardens are low and small, so
  * from the low level's distance (400 m) they're not worth their triangles
- * or the draw calls of their own materials.
+ * or the draw calls of their own materials. Forecourts' paving is, being broad
+ * and pale, and is all those levels keep of them.
  */
 const FRONTAGE_DETAILS: ReadonlySet<Detail> = new Set(['full', 'medium']);
+
+/**
+ * A forecourt's paving as the far levels draw it: in the roof's material, which the tile
+ * already has a mesh of (so no draw of its own) and which is the paving's less its flags,
+ * lifted by the paving's night pale (see PAVING_PALE) since the roof material has none.
+ */
+function farForecourt(input: FrontageInput): AssetBuild | undefined {
+  const paving = forecourtPaving(input)?.parts.get('paving');
+  if (paving === undefined) {
+    return undefined;
+  }
+  const roof = new MeshData();
+  roof.append(paving);
+  for (let i = 0; i < roof.colors.length; i++) {
+    roof.colors[i] = (roof.colors[i] ?? 0) * PAVING_PALE;
+  }
+  return { parts: new Map([['roof', roof]]), lights: [] };
+}
 
 /** Clear width of the steps up to a shop door, metres. */
 const STEPS_WIDTH = 1.6;

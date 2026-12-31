@@ -432,7 +432,8 @@ function foliageOf(spec: TreeSpec): number {
   if (spec.species === 'pine' || spec.species === 'spruce') {
     return 1;
   }
-  return Math.min(1, Math.max(0, spec.foliage ?? 1));
+  const foliage = Math.min(1, Math.max(0, spec.foliage ?? 1));
+  return foliage < BARE_BELOW ? 0 : foliage;
 }
 
 /** Whether a lobe is still in leaf: the core goes first, then lobes by their seed. */
@@ -440,9 +441,17 @@ function keepsLobe(lobe: Lobe, foliage: number): boolean {
   return lobe.core ? foliage >= 0.7 : (lobe.seed % 997) / 997 < foliage;
 }
 
+/** Below this foliage a tree is bare: no crown at any level. */
+const BARE_BELOW = 0.2;
+
+/** How much smaller a thinning crown's leaves are than a full one's, 0.6 to 1. */
+function leafShrink(foliage: number): number {
+  return 0.6 + 0.4 * foliage;
+}
+
 /** A thinning crown's lobe: smaller, so branches show through. */
 function thinLobe(lobe: Lobe, foliage: number): Lobe {
-  const k = 0.6 + 0.4 * foliage;
+  const k = leafShrink(foliage);
   return { ...lobe, radii: [lobe.radii[0] * k, lobe.radii[1] * k, lobe.radii[2] * k] };
 }
 
@@ -487,18 +496,30 @@ export function tree(spec: TreeSpec): AssetBuild {
   const level = detailLevel();
   const wood = new MeshData();
   const leaves = new MeshData();
-  if (level >= 3) {
-    kite(leaves, p);
-  } else if (level === 2) {
-    stem(
-      wood,
-      [p.trunk[0] ?? [0, 0, -0.4], p.trunk.at(-1) ?? [0, 0, 1]],
-      [p.size.trunkRadius, p.size.trunkRadius * 0.6],
-      [p.bark, p.bark],
-      3,
-      p.yaw,
-    );
-    crown(leaves, p);
+  const foliage = foliageOf(spec);
+  if (level >= 2) {
+    // A bare tree draws no crown at any level, only its trunk, so it never fills in with distance.
+    const bare = foliage < BARE_BELOW;
+    if (level === 2 || bare) {
+      stem(
+        wood,
+        [p.trunk[0] ?? [0, 0, -0.4], p.trunk.at(-1) ?? [0, 0, 1]],
+        [p.size.trunkRadius, p.size.trunkRadius * 0.6],
+        [p.bark, p.bark],
+        3,
+        p.yaw,
+      );
+    }
+    if (!bare) {
+      // A thin crown is as much smaller as the near levels' lobes are.
+      const k = leafShrink(foliage);
+      const far = k < 1 ? { ...p, size: { ...p.size, crownRadius: p.size.crownRadius * k } } : p;
+      if (level >= 3) {
+        kite(leaves, far);
+      } else {
+        crown(leaves, far);
+      }
+    }
   } else if (p.conifer) {
     trunk(wood, p, level);
     const tiers = level === 0 ? p.tiers : thin(p.tiers, 4);
@@ -507,7 +528,6 @@ export function tree(spec: TreeSpec): AssetBuild {
     }
   } else {
     trunk(wood, p, level);
-    const foliage = foliageOf(spec);
     if (level === 0) {
       // In leaf, every other branch shows between the lobes; thinning, all of them.
       const shown = foliage < 1 ? p.branches : p.branches.filter((_, i) => i % 2 === 0);
@@ -811,12 +831,18 @@ function crown(mesh: MeshData, p: Plan): void {
 }
 
 /**
- * The far levels' leaf colour: the crown's own, lifted toward a fresh mid
- * green so it reads against the grey-green ground and the haze rather than
- * as a dark blob. Conifers stay darker than broadleaves.
+ * How far the far levels' leaves are lifted toward a fresh mid green. A
+ * crown must not turn brighter as the camera backs off, or it reads as more
+ * trees than stand there: only a touch, for a coarse crown's missing shading.
+ */
+const FAR_LIFT = 0.1;
+
+/**
+ * The far levels' leaf colour: the crown's own, lifted a little toward a
+ * fresh mid green. Conifers stay darker than broadleaves.
  */
 function farLeaf(p: Plan): Vec3 {
-  const lifted = mixColor(p.leaf, srgb(0x4f7a34), 0.55);
+  const lifted = mixColor(p.leaf, srgb(0x4f7a34), FAR_LIFT);
   // Keep each species' darkness relative to a birch, softened.
   return scale(lifted, Math.min(1.1, Math.sqrt(luma(p.leaf) / BIRCH_LUMA)));
 }

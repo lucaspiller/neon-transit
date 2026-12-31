@@ -146,7 +146,12 @@ describe('trees outside parks', () => {
     expect(n).toBeGreaterThan(0);
     const lowest = new BuildBatch();
     source.add(busiest, 'lowest', lowest);
-    expect(lowest.triangles).toBe(8 * n);
+    // A kite each, but a bare winter tree is only its trunk's stem, at every level.
+    const bare = treesInTile(city, busiest % cols, Math.floor(busiest / cols), TILE_SIZE).filter(
+      (t) => t.foliage === 0,
+    ).length;
+    expect(bare).toBeGreaterThan(0);
+    expect(lowest.triangles).toBe(8 * (n - bare) + 6 * bare);
     const full = new BuildBatch();
     source.add(busiest, 'full', full);
     expect(full.triangles).toBeGreaterThan(lowest.triangles);

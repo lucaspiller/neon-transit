@@ -4,7 +4,6 @@ import {
   AdditiveBlending,
   BufferAttribute,
   BufferGeometry,
-  CanvasTexture,
   DoubleSide,
   Mesh,
   MeshBasicNodeMaterial,
@@ -157,35 +156,6 @@ export function trianglesGeometry(part: Triangles): BufferGeometry {
   geometry.setAttribute('color', new BufferAttribute(new Float32Array(part.colors), 3));
   geometry.computeBoundingSphere();
   return geometry;
-}
-
-/** "DEPOT" in neon on a dark panel, for the signs. */
-export function signTexture(): CanvasTexture | null {
-  if (typeof document === 'undefined') {
-    return null;
-  }
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
-  const g = canvas.getContext('2d');
-  if (g === null) {
-    return null;
-  }
-  g.fillStyle = '#05060c';
-  g.fillRect(0, 0, 512, 128);
-  g.strokeStyle = '#f4f8ff';
-  g.lineWidth = 8;
-  g.strokeRect(8, 8, 496, 112);
-  g.font = 'bold 84px ui-monospace, Menlo, monospace';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.shadowColor = '#7fe9ff';
-  g.shadowBlur = 16;
-  g.fillStyle = '#f4f8ff';
-  g.fillText('DEPOT', 256, 68);
-  const texture = new CanvasTexture(canvas);
-  texture.colorSpace = 'srgb';
-  return texture;
 }
 
 export function ground(city: City, x: number, y: number): number {

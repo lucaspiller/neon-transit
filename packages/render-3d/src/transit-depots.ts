@@ -1,29 +1,26 @@
 import type { LightSpec } from '@neon-transit/assets';
 import { srgb } from '@neon-transit/assets';
 import { KERB_HALF, STREET_WIDTH, StreetKind, lotRing, lotsOutline } from '@neon-transit/core';
-import { DoubleSide, Group, LOD, Mesh, MeshBasicNodeMaterial, Sprite } from 'three/webgpu';
+import { DoubleSide, Group, LOD, Mesh, MeshBasicNodeMaterial } from 'three/webgpu';
 import { attribute, uniform } from 'three/tsl';
 import type { Rgb } from './depot-shed.ts';
 import { buildShed } from './depot-shed.ts';
 import { buildYard } from './depot-yard.ts';
 import { MeshBatch } from './pack.ts';
 import { packedGeometry } from './packed-geometry.ts';
-import { STREET_LIFT, halfWidth, surfaceAt } from './streets.ts';
+import { STREET_LIFT, surfaceAt } from './streets.ts';
 import {
   DEPOT_COLOUR,
   DEPOT_GHOST,
   DOOR_IDLE,
   SHED_FAR,
-  PYLON_HEIGHT,
   ROUTE_STEP,
-  SIGN_HEIGHT,
-  SIGN_WIDTH,
   STOP_MARKED,
 } from './transit-parts.ts';
 import { RibbonWriter, ground, trianglesGeometry } from './transit-draw.ts';
 import type { DepotGhost, FrameDepot, TransitFrame, TransitLayer } from './transit.ts';
 
-/** The depot signs and sheds, and the ghost of one being placed. */
+/** The depots' lot bands and sheds, and the ghost of one being placed. */
 export class DepotPieces {
   private readonly w: TransitLayer;
 
@@ -37,7 +34,6 @@ export class DepotPieces {
       this.w.depots.geometry.dispose();
       this.w.depots = undefined;
     }
-    this.w.signs.clear();
     for (const mesh of this.w.shedMeshes) {
       mesh.geometry.dispose();
     }
@@ -76,8 +72,8 @@ export class DepotPieces {
 
   /**
    * Each depot: its lots ringed in light, a garage on them with its bay
-   * door on its access road, the road running on in through it, and a sign on a pylon beside
-   * the road, the picked one pink.
+   * door on its access road, the road running on in through it,
+   * the picked one's band pink.
    */
   buildDepots(frame: TransitFrame): void {
     this.clearDepots();
@@ -92,26 +88,10 @@ export class DepotPieces {
       const marked = depot.id === this.w.selection.depot;
       const colour = srgb(marked ? STOP_MARKED : DEPOT_COLOUR);
       this.lotBand(out, depot.lots, 0.6, colour);
-      // The access road is a street of its own, running from the gate in through the shed's door.
-      const len = Math.hypot(depot.endX - depot.gateX, depot.endY - depot.gateY) || 1;
-      const rx = (depot.endX - depot.gateX) / len;
-      const ry = (depot.endY - depot.gateY) / len;
-      // The shed's front faces back along the road to the street.
+      // The shed's neon is its first home line's colour.
       const home = depot.lines?.find((line) => colours.has(line));
       const neon = srgb(home === undefined ? DEPOT_COLOUR : (colours.get(home) ?? DEPOT_COLOUR));
       lights.push(...this.buildShed(depot, neon));
-      // The pylon stands beside the road just in from the street, where buses don't drive through it.
-      const aside = halfWidth(this.w.city, depot.road) + 2;
-      const along = Math.min(len, halfWidth(this.w.city, depot.road) + 4);
-      const px = depot.gateX + rx * along - ry * aside;
-      const py = depot.gateY + ry * along + rx * aside;
-      const z = ground(this.w.city, px, py);
-      const pole = new Mesh(this.w.poleGeometry, this.w.poleMaterial);
-      pole.position.set(px, py, z + PYLON_HEIGHT / 2);
-      const sign = new Sprite(marked ? this.w.signMarked : this.w.signMaterial);
-      sign.position.set(px, py, z + PYLON_HEIGHT + SIGN_HEIGHT / 2);
-      sign.scale.set(SIGN_WIDTH, SIGN_HEIGHT, 1);
-      this.w.signs.add(pole, sign);
     }
     this.setLights(lights);
     this.w.depots = out.mesh(this.w.depotMaterial);

@@ -80,7 +80,6 @@ export default defineConfig(
       'packages/roadlab/src/draw.ts',
       'packages/roadlab/src/elevation.ts',
       'packages/roadlab/src/geometry.ts',
-      'packages/sim/src/lanes.ts',
     ],
     rules: { 'max-lines': 'off' },
   },

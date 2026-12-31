@@ -1,10 +1,20 @@
+import { Connectors } from './lane-connectors.ts';
+export type { Connector, LanePlace } from './lane-shared.ts';
+export { turnSpeed } from './lane-shared.ts';
+import { NO_CONNECTOR, WAITING_CAR, turnSpeed } from './lane-shared.ts';
+import type { Connector, LanePlace } from './lane-shared.ts';
 import type { City } from '@neon-transit/core';
-import { cityRoads, LANE_CHANGE, laneAt, PortableMath } from '@neon-transit/core';
+import { PortableMath, cityRoads, laneAt } from '@neon-transit/core';
 import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
 import { priorities } from '@neon-transit/roadlab/priority.ts';
 import { isReservationLane, laneOffset, types } from '@neon-transit/roadlab/network.ts';
 import { end as zebraEnd, zebraDepth, zebras } from '@neon-transit/roadlab/zebras.ts';
-import { TURN_LATERAL, TURN_MIN_SPEED } from './tuning.ts';
+export { routeLine } from './lane-route.ts';
+export type { RoutePoint } from './lane-route.ts';
+
+import type { Asphalt } from './lane-curves.ts';
+import { cubic, inBox, inRing, line, sampled } from './lane-curves.ts';
+import { lerp, snap } from './lane-route.ts';
 
 /**
  * Where vehicles drive, from the city's Road Lab layout: each street's lanes
@@ -21,38 +31,6 @@ import { TURN_LATERAL, TURN_MIN_SPEED } from './tuning.ts';
  * (x, y) is (x, -y) there. Offsets here are metres right of the way of
  * travel, and traffic keeps right.
  */
-
-/** A spot on a lane or connector, in city space. */
-export interface LanePlace {
-  readonly x: number;
-  readonly y: number;
-  /** Way of travel: a unit vector, and atan2 of it. */
-  readonly dx: number;
-  readonly dy: number;
-  readonly heading: number;
-  /** The street under it and the share along it from `from` to `to`, for its height. */
-  readonly edge: number;
-  readonly t: number;
-}
-
-/** A path through a node from the end of one lane to the start of the next. */
-export interface Connector {
-  /** A number for it, unique among connectors (-1 for none). */
-  readonly id: number;
-  /** The node it goes through, and a number for it among that node's connectors (-1 for none). */
-  readonly junction: number;
-  readonly slot: number;
-  /** Metres. */
-  readonly length: number;
-  /** Radians it turns through, end to end (0 straight on). */
-  readonly bend: number;
-  /** Fastest a vehicle takes it, m/s (see turnSpeed). */
-  readonly speed: number;
-  /** Points in city space, and metres from the start to each. */
-  readonly x: Float64Array;
-  readonly y: Float64Array;
-  readonly s: Float64Array;
-}
 
 /** Which way a lane link turns, as indicators show it: 1 left, -1 right, 0 straight on. */
 export const Turn = { left: 1, straight: 0, right: -1 } as const;
@@ -73,29 +51,14 @@ export const ZEBRA_STOP_GAP = 1;
 const PULL_IN_DRIVEWAY = 2.5;
 /** Where a street has no zebra at a node, walkers cross a strip this wide where it starts. */
 const PLAIN_CROSSING = 2;
-/** Fastest a vehicle takes a connector `length` metres long turning through `bend` radians. */
-export function turnSpeed(length: number, bend: number): number {
-  if (bend < 0.15 || length <= 0) {
-    return Infinity;
-  }
-  return Math.max(TURN_MIN_SPEED, Math.sqrt((TURN_LATERAL * length) / bend));
-}
-
-/** Points on a connector. */
-/** Metres between two paths' centre lines closer than which cars on them would touch (a car's width and a little). */
-const CONFLICT_GAP = 2.2;
-/** Metres apart two paths start within which they leave the same lane. */
-const SAME_LANE = 1;
 /** Metres between the points a connector is sampled at. */
-const CONNECTOR_STEP = 0.5;
+export const CONNECTOR_STEP = 0.5;
 /** Metres the arc of a turn is shortened by at a time, fitting it to the asphalt. */
 const TURN_FIT_STEP = 0.25;
 /** Most tangent lengths tried fitting a turn: past that, longer steps. */
 const TURN_FIT_TRIES = 40;
 /** Turns sharper than this (cosine; about 160 degrees) are not fitted: one cubic instead. */
 const TURN_FIT_COS = -0.94;
-/** A car waiting at a stop line, as turns keep clear of it: metres from the lane end to its middle, half its length and width (with a little room). */
-const WAITING_CAR = { stand: 2.6, length: 2.5, width: 1.15 } as const;
 /** A box's corners, as multiples of its half length and half width. */
 const CORNERS = [
   [1, 1],
@@ -105,126 +68,6 @@ const CORNERS = [
 ] as const;
 /** The body that must stay on the asphalt through a turn, metres: a bus's half length and width, and half its wheelbase. */
 const TURN_BUS = { length: 6, width: 1.25, axles: 3 } as const;
-
-interface Asphalt {
-  readonly xs: Float64Array;
-  readonly ys: Float64Array;
-  readonly minX: number;
-  readonly maxX: number;
-  readonly minY: number;
-  readonly maxY: number;
-}
-
-/** Whether (px, py) is inside ring q (even-odd). */
-/** Whether a point is inside the box `length` by `width` metres either side of a spot, facing its way. */
-function inBox(
-  at: { x: number; y: number; dx: number; dy: number },
-  length: number,
-  width: number,
-  px: number,
-  py: number,
-): boolean {
-  const ex = px - at.x;
-  const ey = py - at.y;
-  return Math.abs(ex * at.dx + ey * at.dy) <= length && Math.abs(ey * at.dx - ex * at.dy) <= width;
-}
-
-function inRing(q: Asphalt, px: number, py: number): boolean {
-  if (px < q.minX || px > q.maxX || py < q.minY || py > q.maxY) {
-    return false;
-  }
-  let inside = false;
-  const { xs, ys } = q;
-  for (let i = 0, j = xs.length - 1; i < xs.length; j = i++) {
-    const yi = ys[i] ?? 0;
-    const yj = ys[j] ?? 0;
-    if (yi > py !== yj > py) {
-      const xi = xs[i] ?? 0;
-      const xj = xs[j] ?? 0;
-      if (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
-        inside = !inside;
-      }
-    }
-  }
-  return inside;
-}
-
-/** A straight piece, f from 0 to 1. */
-function line(x0: number, y0: number, x1: number, y1: number): (f: number) => [number, number] {
-  return (f) => [x0 + (x1 - x0) * f, y0 + (y1 - y0) * f];
-}
-
-/** A cubic Bézier piece, f from 0 to 1. */
-function cubic(
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  x3: number,
-  y3: number,
-): (f: number) => [number, number] {
-  return (f) => {
-    const v = 1 - f;
-    return [
-      v * v * v * x0 + 3 * v * v * f * x1 + 3 * v * f * f * x2 + f * f * f * x3,
-      v * v * v * y0 + 3 * v * v * f * y1 + 3 * v * f * f * y2 + f * f * f * y3,
-    ];
-  };
-}
-
-/** Pieces joined end to end, sampled about every CONNECTOR_STEP metres (each piece's length guessed from a coarse pass). */
-function sampled(pieces: readonly ((f: number) => [number, number])[]): {
-  x: Float64Array;
-  y: Float64Array;
-  s: Float64Array;
-} {
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (const piece of pieces) {
-    let rough = 0;
-    let [px, py] = piece(0);
-    for (let k = 1; k <= 8; k++) {
-      const [qx, qy] = piece(k / 8);
-      rough += Math.hypot(qx - px, qy - py);
-      px = qx;
-      py = qy;
-    }
-    if (rough < 1e-6) {
-      continue;
-    }
-    const steps = Math.max(2, Math.ceil(rough / CONNECTOR_STEP));
-    for (let k = xs.length === 0 ? 0 : 1; k <= steps; k++) {
-      const [qx, qy] = piece(k / steps);
-      xs.push(qx);
-      ys.push(qy);
-    }
-  }
-  if (xs.length === 0) {
-    const [qx, qy] = pieces[0]?.(0) ?? [0, 0];
-    xs.push(qx, qx);
-    ys.push(qy, qy);
-  }
-  const s = new Float64Array(xs.length);
-  for (let i = 1; i < xs.length; i++) {
-    s[i] =
-      (s[i - 1] ?? 0) +
-      Math.hypot((xs[i] ?? 0) - (xs[i - 1] ?? 0), (ys[i] ?? 0) - (ys[i - 1] ?? 0));
-  }
-  return { x: Float64Array.from(xs), y: Float64Array.from(ys), s };
-}
-const NO_CONNECTOR: Connector = {
-  id: -1,
-  junction: -1,
-  slot: -1,
-  length: 0,
-  bend: 0,
-  speed: Infinity,
-  x: new Float64Array(0),
-  y: new Float64Array(0),
-  s: new Float64Array(0),
-};
 
 const cache = new WeakMap<City, StreetLanes>();
 
@@ -241,6 +84,8 @@ export function streetLanes(city: City): StreetLanes {
 const NO_LINKS = new Int32Array(0);
 
 export class StreetLanes {
+  /** Paths through junctions, built on demand. */
+  readonly joins: Connectors;
   readonly edgeCount: number;
   /** Per street edge: the Road Lab road's length, node to node, metres. */
   readonly roadLength: Float64Array;
@@ -274,14 +119,10 @@ export class StreetLanes {
   private readonly turns = new Map<number, Int32Array>();
   /** Per (directed edge in, directed edge out): which way it turns (Turn). */
   private readonly turnKinds = new Map<number, number>();
-  private readonly connectors = new Map<string, Connector>();
-  /** Connectors made so far, for their ids. */
-  private made = 0;
-  private readonly rails = new Map<string, Connector>();
   /** Turns by directed edge in and out (see turnIndex): links, kind and connectors by rank. */
   private readonly turnBase: Int32Array;
   private readonly outPos: Int32Array;
-  private readonly tailOf: Int32Array;
+  readonly tailOf: Int32Array;
   private readonly turnLinks: Int32Array[];
   private readonly turnKindOf: Int8Array;
   /** Per turn slot: lanes.leaveMask's answer. */
@@ -301,28 +142,23 @@ export class StreetLanes {
   /** Per turn (turnKey), its connectors by `turn`'s pick, for turnConnector. */
   private readonly turnConnectors = new Map<number, Connector[]>();
   /** The directed edges into each node, by node: filled the first time it's wanted. */
-  private readonly arrivals = new Map<number, number[]>();
-  /**
-   * Per connector id, then per the other connector's id, where they come too close to pass side
-   * by side (see conflict). Keyed in two steps so both keys stay small integers, which Maps
-   * look up much faster than a combined key past 2^31.
-   */
-  private readonly conflicts: (Map<number, Float64Array | null> | undefined)[] = [];
+  readonly arrivals = new Map<number, number[]>();
   /** Per node, how many connectors through it there are so far (Connector.slot). */
-  private readonly junctionSlots: number[] = [];
+  readonly junctionSlots: number[] = [];
   /**
    * Per node, conflict's answers for pairs of connectors through it, at
    * a.slot * size + b.slot: conflict runs for every pair of vehicles in a
    * junction every tick, so this is a plain array, not a map.
    */
-  private readonly junctionConflicts: (
+  readonly junctionConflicts: (
     { size: number; z: (Float64Array | null | undefined)[] } | undefined
   )[] = [];
-  private readonly partings: (Map<number, number> | undefined)[] = [];
+  readonly partings: (Map<number, number> | undefined)[] = [];
   /** Road Lab's asphalt (streets, junctions, bends, transitions) in city space, for keeping turns on it. */
   private readonly asphalt: Asphalt[];
 
   constructor(city: City) {
+    this.joins = new Connectors(this);
     const { network, layout } = cityRoads(city);
     const { from, to } = city.edges;
     const m = from.length;
@@ -611,7 +447,7 @@ export class StreetLanes {
         ? list[key]
         : this.looseConnectors.get((this.turnKey(from, d) * 16 + leave) * 16 + enter);
     if (connector === undefined) {
-      connector = this.connector(from, this.right(from, leave), d, this.right(d, enter));
+      connector = this.joins.connector(from, this.right(from, leave), d, this.right(d, enter));
       if (list !== undefined) {
         list[key] = connector;
       } else {
@@ -704,7 +540,7 @@ export class StreetLanes {
     let connector = list[k];
     if (connector === undefined) {
       const turn = this.turn(d, n, choice);
-      connector = this.connector(d, this.right(d, turn.leave), n, this.right(n, turn.enter));
+      connector = this.joins.connector(d, this.right(d, turn.leave), n, this.right(n, turn.enter));
       list[k] = connector;
     }
     return connector;
@@ -814,43 +650,6 @@ export class StreetLanes {
   }
 
   /**
-   * The path through the node between `from` and d: from `from`'s lane end,
-   * `leave` metres right of travel, to the start of d's lane, `enter` metres
-   * right, leaving and arriving along the lanes (see turnPath). Empty with no edge before, or the same edge.
-   */
-  connector(from: number, leave: number, d: number, enter: number): Connector {
-    if (from < 0 || from === d) {
-      return NO_CONNECTOR;
-    }
-    const key = `${String(from)}>${String(d)}:${String(leave)}:${String(enter)}`;
-    const cached = this.connectors.get(key);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const a = this.onLane(from, this.laneLength(from), leave);
-    const b = this.onLane(d, 0, enter);
-    const { x, y, s } = this.turnPath(a, b, this.waiting(from, leave));
-    const length = snap(s.at(-1) ?? 0);
-    const bend = PortableMath.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
-    const junction = this.tailOf[from ^ 1] ?? 0;
-    const slot = this.junctionSlots[junction] ?? 0;
-    this.junctionSlots[junction] = slot + 1;
-    const connector = {
-      id: this.made++,
-      junction,
-      slot,
-      length,
-      bend,
-      speed: turnSpeed(length, bend),
-      x,
-      y,
-      s,
-    };
-    this.connectors.set(key, connector);
-    return connector;
-  }
-
-  /**
    * The path through the node between `from` and d as connector has it, but
    * along a tram's rails (`xs`, `ys`, as Road Lab lays them) where they run:
    * straight on from `from`'s lane end to where they start, along them, and
@@ -865,7 +664,7 @@ export class StreetLanes {
     ys: readonly number[],
   ): Connector {
     const key = `${String(from)}>${String(d)}:${String(leave)}:${String(enter)}:${String(xs[0])},${String(ys[0])}:${String(xs.length)}`;
-    const cached = this.rails.get(key);
+    const cached = this.joins.rails.get(key);
     if (cached !== undefined) {
       return cached;
     }
@@ -892,7 +691,7 @@ export class StreetLanes {
     const slot = this.junctionSlots[junction] ?? 0;
     this.junctionSlots[junction] = slot + 1;
     const connector = {
-      id: this.made++,
+      id: this.joins.made++,
       junction,
       slot,
       length,
@@ -902,47 +701,12 @@ export class StreetLanes {
       y,
       s,
     };
-    this.rails.set(key, connector);
+    this.joins.rails.set(key, connector);
     return connector;
   }
 
-  /**
-   * Two connectors out of the same lane: metres along a from which it is
-   * clear of b (further than CONFLICT_GAP from it), so that a vehicle on a
-   * with its back past there no longer holds up one on b.
-   */
-  parting(a: Connector, b: Connector): number {
-    let partings = this.partings[a.id];
-    if (partings === undefined) {
-      partings = new Map();
-      this.partings[a.id] = partings;
-    }
-    const cached = partings.get(b.id);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const close = CONFLICT_GAP * CONFLICT_GAP;
-    let at = a.length;
-    for (let i = 0; i < a.x.length; i++) {
-      const ax = a.x[i] ?? 0;
-      const ay = a.y[i] ?? 0;
-      let near = false;
-      for (let j = 0; j < b.x.length && !near; j++) {
-        const dx = (b.x[j] ?? 0) - ax;
-        const dy = (b.y[j] ?? 0) - ay;
-        near = dx * dx + dy * dy < close;
-      }
-      if (!near) {
-        at = a.s[i] ?? 0;
-        break;
-      }
-    }
-    partings.set(b.id, at);
-    return at;
-  }
-
   /** Node `junction`'s table of conflicts, grown to hold at least `size` connectors a side. */
-  private conflictTable(
+  conflictTable(
     junction: number,
     size: number,
   ): { size: number; z: (Float64Array | null | undefined)[] } {
@@ -964,112 +728,6 @@ export class StreetLanes {
     return next;
   }
 
-  private conflictsOf(id: number): Map<number, Float64Array | null> {
-    let map = this.conflicts[id];
-    if (map === undefined) {
-      map = new Map();
-      this.conflicts[id] = map;
-    }
-    return map;
-  }
-
-  /**
-   * Where two paths through the same junction come close enough that cars on
-   * both would touch: metres into a where that stretch starts and ends, then
-   * the same into b. Null when they never do, or when they start from the
-   * same lane (cars on them follow each other there).
-   */
-  conflict(a: Connector, b: Connector): Float64Array | null {
-    if (a.id < 0 || b.id < 0 || a.id === b.id) {
-      return null;
-    }
-    const same = a.junction === b.junction;
-    const table = same ? this.junctionConflicts[a.junction] : undefined;
-    if (table !== undefined && a.slot < table.size && b.slot < table.size) {
-      const kept = table.z[a.slot * table.size + b.slot];
-      if (kept !== undefined) {
-        return kept;
-      }
-    } else if (!same) {
-      const cached = this.conflictsOf(a.id).get(b.id);
-      if (cached !== undefined) {
-        return cached;
-      }
-    }
-    let result: Float64Array | null = null;
-    const n = a.x.length;
-    const m = b.x.length;
-    const startGap = Math.hypot((a.x[0] ?? 0) - (b.x[0] ?? 0), (a.y[0] ?? 0) - (b.y[0] ?? 0));
-    if (startGap > SAME_LANE) {
-      let aIn = Infinity;
-      let aOut = -Infinity;
-      let bIn = Infinity;
-      let bOut = -Infinity;
-      const close = CONFLICT_GAP * CONFLICT_GAP;
-      for (let i = 0; i < n; i++) {
-        const ax = a.x[i] ?? 0;
-        const ay = a.y[i] ?? 0;
-        for (let j = 0; j < m; j++) {
-          const dx = (b.x[j] ?? 0) - ax;
-          const dy = (b.y[j] ?? 0) - ay;
-          if (dx * dx + dy * dy < close) {
-            const sa = a.s[i] ?? 0;
-            const sb = b.s[j] ?? 0;
-            aIn = Math.min(aIn, sa);
-            aOut = Math.max(aOut, sa);
-            bIn = Math.min(bIn, sb);
-            bOut = Math.max(bOut, sb);
-          }
-        }
-      }
-      if (aIn <= aOut) {
-        result = Float64Array.of(aIn, aOut, bIn, bOut);
-      }
-    }
-    const reverse =
-      result === null
-        ? null
-        : Float64Array.of(result[2] ?? 0, result[3] ?? 0, result[0] ?? 0, result[1] ?? 0);
-    if (same) {
-      const z = this.conflictTable(a.junction, Math.max(a.slot, b.slot) + 1);
-      z.z[a.slot * z.size + b.slot] = result;
-      z.z[b.slot * z.size + a.slot] = reverse;
-    } else {
-      this.conflictsOf(a.id).set(b.id, result);
-      this.conflictsOf(b.id).set(a.id, reverse);
-    }
-    return result;
-  }
-
-  /**
-   * Cars waiting at the stop lines of the junction at the head of `from`,
-   * one in each lane but the one a vehicle leaves from (`leave` metres right
-   * of travel): what a turn must swing clear of.
-   */
-  private waiting(from: number, leave: number): LanePlace[] {
-    if (this.arrivals.size === 0) {
-      for (let e = 0; e < 2 * this.edgeCount; e++) {
-        const node = this.tailOf[e ^ 1] ?? 0;
-        let list = this.arrivals.get(node);
-        if (list === undefined) {
-          list = [];
-          this.arrivals.set(node, list);
-        }
-        list.push(e);
-      }
-    }
-    const out: LanePlace[] = [];
-    for (const e of this.arrivals.get(this.tailOf[from ^ 1] ?? 0) ?? []) {
-      for (let k = 0; k < this.lanes(e); k++) {
-        const right = this.right(e, k);
-        if (e !== from || right !== leave) {
-          out.push(this.onLane(e, this.laneLength(e) - WAITING_CAR.stand, right));
-        }
-      }
-    }
-    return out;
-  }
-
   /**
    * The line through a junction from lane end a to lane start b, sampled.
    * A turn goes straight on from a, rounds the corner on a circular arc and
@@ -1079,7 +737,7 @@ export class StreetLanes {
    * line (the least bad if none is clear).
    * Straight on or turning (nearly) back, one cubic sized like an arc.
    */
-  private turnPath(
+  turnPath(
     a: LanePlace,
     b: LanePlace,
     waiting: readonly LanePlace[],
@@ -1225,48 +883,6 @@ export class StreetLanes {
     return off;
   }
 
-  /** A spot `u` metres into a connector onto directed edge d (at its tail node, for the height). */
-  onConnector(connector: Connector, u: number, d: number): LanePlace {
-    const { x, y, s } = connector;
-    const last = s.length - 1;
-    let lo = 0;
-    let hi = last;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if ((s[mid] ?? 0) <= u) {
-        lo = mid;
-      } else {
-        hi = mid;
-      }
-    }
-    const s0 = s[lo] ?? 0;
-    const s1 = s[hi] ?? 0;
-    const f = s1 > s0 ? Math.min(Math.max((u - s0) / (s1 - s0), 0), 1) : 0;
-    // Facing: the piece's direction, eased towards its neighbours' so it turns smoothly, not in steps.
-    const dir = (k: number): [number, number] => {
-      const i0 = Math.min(Math.max(k, 0), last - 1);
-      const ex = (x[i0 + 1] ?? 0) - (x[i0] ?? 0);
-      const ey = (y[i0 + 1] ?? 0) - (y[i0] ?? 0);
-      const n = Math.sqrt(ex * ex + ey * ey) || 1;
-      return [ex / n, ey / n];
-    };
-    const [cx, cy] = dir(lo);
-    const [nx, ny] = f < 0.5 ? dir(lo - 1) : dir(lo + 1);
-    const w = f < 0.5 ? 0.5 - f : f - 0.5;
-    const hx = cx * (1 - w) + nx * w;
-    const hy = cy * (1 - w) + ny * w;
-    const norm = Math.sqrt(hx * hx + hy * hy) || 1;
-    return {
-      x: lerp(x[lo] ?? 0, x[hi] ?? 0, f),
-      y: lerp(y[lo] ?? 0, y[hi] ?? 0, f),
-      dx: hx / norm,
-      dy: hy / norm,
-      heading: PortableMath.atan2(hy, hx),
-      edge: d >> 1,
-      t: (d & 1) === 0 ? 0 : 1,
-    };
-  }
-
   /**
    * Where a vehicle is `along` metres into directed edge d: on the connector
    * in from `from` (left `leave` metres right of travel) while negative,
@@ -1293,7 +909,7 @@ export class StreetLanes {
     through?: Connector,
   ): LanePlace {
     if (axles > 0 && along - axles < 0 && from >= 0 && from !== d) {
-      const connector = through ?? this.connector(from, leave, d, enter);
+      const connector = through ?? this.joins.connector(from, leave, d, enter);
       if (along + axles > -connector.length) {
         const front = this.place(from, leave, d, enter, exit, along + axles, 0, connector);
         const back = this.place(from, leave, d, enter, exit, along - axles, 0, connector);
@@ -1312,11 +928,11 @@ export class StreetLanes {
       }
     }
     if (along < 0 && from >= 0 && from !== d) {
-      const connector = through ?? this.connector(from, leave, d, enter);
+      const connector = through ?? this.joins.connector(from, leave, d, enter);
       if (along < -connector.length) {
         return this.onLane(from, this.laneLength(from) + connector.length + along, leave);
       }
-      return this.onConnector(connector, connector.length + along, d);
+      return this.joins.onConnector(connector, connector.length + along, d);
     }
     const length = this.laneLength(d);
     return this.onLane(d, along, laneAt(enter, exit, along, length));
@@ -1362,125 +978,25 @@ export class StreetLanes {
   private turnKey(d: number, n: number): number {
     return d * 2 * this.edgeCount + n;
   }
+
+  connector(from: number, leave: number, d: number, enter: number): Connector {
+    return this.joins.connector(from, leave, d, enter);
+  }
+
+  parting(a: Connector, b: Connector): number {
+    return this.joins.parting(a, b);
+  }
+
+  conflict(a: Connector, b: Connector): Float64Array | null {
+    return this.joins.conflict(a, b);
+  }
+
+  onConnector(connector: Connector, u: number, d: number): LanePlace {
+    return this.joins.onConnector(connector, u, d);
+  }
 }
 
 /** A rail path's key: the edges it joins and its lane offsets at each end, to the centimetre. */
 export function railKey(from: number, leave: number, d: number, enter: number): string {
   return `${String(from)}>${String(d)}:${String(Math.round(leave * 100))}:${String(Math.round(enter * 100))}`;
-}
-
-/** A point of a route's line, with the street under it for the height (see LanePlace). */
-export interface RoutePoint {
-  readonly x: number;
-  readonly y: number;
-  readonly edge: number;
-  readonly t: number;
-}
-
-/**
- * The line vehicles take along a route of directed edges: each lane, cut
- * every `step` metres and where its lane change starts, and the connectors
- * between them; back into the first when `closed`. `lanes` holds 2 offsets
- * per edge (entering and leaving, metres right of travel; the kerb lane
- * when missing), and `shift(k)` moves edge k's line that far left.
- * `rails`, by railKey, holds a tram's paths through junctions: taken
- * instead of the lanes' own where there is one (see railPaths).
- */
-export function routeLine(
-  lanes: StreetLanes,
-  edges: ArrayLike<number>,
-  offsets: ArrayLike<number> | undefined,
-  shift: (k: number) => number,
-  closed: boolean,
-  step: number,
-  rails?: ReadonlyMap<string, Connector>,
-): RoutePoint[] {
-  const P = edges.length;
-  const enter = (k: number): number => (offsets?.[2 * k] ?? lanes.kerb(edges[k] ?? 0)) - shift(k);
-  const leave = (k: number): number =>
-    (offsets?.[2 * k + 1] ?? lanes.kerb(edges[k] ?? 0)) - shift(k);
-  const points: RoutePoint[] = [];
-  const join = (k: number, next: number): void => {
-    const from = edges[k] ?? 0;
-    const d = edges[next] ?? 0;
-    const rail = rails?.get(
-      railKey(
-        from,
-        offsets?.[2 * k + 1] ?? lanes.kerb(from),
-        d,
-        offsets?.[2 * next] ?? lanes.kerb(d),
-      ),
-    );
-    if (rail !== undefined) {
-      // Along the rails, moved left as the lanes either side are, blending from one to the other.
-      const { x, y, s: along } = rail;
-      const total = along.at(-1) ?? 1;
-      for (let i = 1; i + 1 < along.length; i++) {
-        const dx = (x[i + 1] ?? 0) - (x[i - 1] ?? 0);
-        const dy = (y[i + 1] ?? 0) - (y[i - 1] ?? 0);
-        const l = Math.hypot(dx, dy) || 1;
-        const f = (along[i] ?? 0) / total;
-        const left = shift(k) * (1 - f) + shift(next) * f;
-        points.push({
-          x: (x[i] ?? 0) - (dy / l) * left,
-          y: (y[i] ?? 0) + (dx / l) * left,
-          edge: d >> 1,
-          t: (d & 1) === 0 ? 0 : 1,
-        });
-      }
-      return;
-    }
-    const connector = lanes.connector(from, leave(k), d, enter(next));
-    for (let i = 1; i + 1 < connector.s.length; i++) {
-      points.push({
-        x: connector.x[i] ?? 0,
-        y: connector.y[i] ?? 0,
-        edge: d >> 1,
-        t: (d & 1) === 0 ? 0 : 1,
-      });
-    }
-  };
-  for (let k = 0; k < P; k++) {
-    const d = edges[k] ?? 0;
-    const length = lanes.laneLength(d);
-    const steps = Math.max(1, Math.ceil(length / step));
-    const alongs: number[] = [];
-    for (let i = 0; i <= steps; i++) {
-      alongs.push((length * i) / steps);
-    }
-    const a = enter(k);
-    const b = leave(k);
-    const turn = length - Math.min(LANE_CHANGE, length);
-    if (a !== b && turn > 0 && turn < length) {
-      alongs.push(turn);
-      alongs.sort((p, q) => p - q);
-    }
-    for (const along of alongs) {
-      const place = lanes.onLane(d, along, laneAt(a, b, along, length));
-      points.push({ x: place.x, y: place.y, edge: place.edge, t: place.t });
-    }
-    if (k + 1 < P) {
-      join(k, k + 1);
-    } else if (closed && P > 1) {
-      join(k, 0);
-    }
-  }
-  const first = points[0];
-  if (closed && first !== undefined) {
-    points.push(first);
-  }
-  return points;
-}
-
-/**
- * Rounds metres to a 1/1024 m grid. Road Lab's layout uses trigonometry, which
- * can differ in the last bit between JavaScript engines; lengths that become
- * sim state are snapped so Node and the browser's worker agree.
- */
-function snap(metres: number): number {
-  return Math.round(metres * 1024) / 1024;
-}
-
-function lerp(a: number, b: number, f: number): number {
-  return a + (b - a) * f;
 }

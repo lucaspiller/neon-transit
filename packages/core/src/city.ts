@@ -78,6 +78,11 @@ export const StreetFlag = {
   path: 2,
   /** Too narrow for articulated buses. */
   narrow: 4,
+  /**
+   * A depot's access road: a short dead end from a street into the depot's lot. Buses and trams
+   * drive it, but there is no kerb parking on it, no lot fronts it and cars never head for it.
+   */
+  depot: 8,
 } as const;
 
 export interface StreetEdges {

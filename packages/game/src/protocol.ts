@@ -53,5 +53,10 @@ export type OutputMessage = { type: 'output' } & SimOutput;
 
 export type FromWorker =
   | OutputMessage
+  /**
+   * The simulation edited its city (a depot's road cut into a street). Sent before the first
+   * output that belongs to it: everything the page built from the old city is stale.
+   */
+  | { type: 'city'; city: City }
   | { type: 'result'; id: number; value: unknown }
   | { type: 'failed'; id: number; message: string };

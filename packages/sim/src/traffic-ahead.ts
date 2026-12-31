@@ -49,7 +49,7 @@ export class LookAhead {
     let bestCost = limit;
     for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
       const n = net.outEdges[i] ?? 0;
-      if (n === not || n === (d ^ 1) || (net.carSpeed[n] ?? 0) <= 0) {
+      if (n === not || n === (d ^ 1) || !net.carsMayTake(n)) {
         continue;
       }
       const cost = this.costVia(s, n);
@@ -79,7 +79,7 @@ export class LookAhead {
     let back = -1;
     for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
       const n = net.outEdges[i] ?? 0;
-      if ((net.carSpeed[n] ?? 0) <= 0) {
+      if (!net.carsMayTake(n)) {
         continue;
       }
       const links = this.w.lanes.links(d, n);

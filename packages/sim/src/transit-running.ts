@@ -30,9 +30,8 @@ import {
   WALK_SPEED,
   WEAR_FULL_LOAD,
   WEAR_PER_KM,
+  SHED_SPEED,
   WORN_SPEED_SHARE,
-  YARD_SECONDS,
-  YARD_WAIT_MAX,
 } from './tuning.ts';
 import type { BusNetwork } from './bus-network.ts';
 
@@ -44,7 +43,6 @@ export class TransitRunning {
     this.w = w;
   }
 
-  /** Steps every bus one tick, sends and takes back buses, and charges running costs. */
   /** Puts every bus and tram on a street into traffic (see traffic.ts). */
   addTraffic(traffic: Traffic): void {
     this.w.traffic = traffic;
@@ -54,11 +52,7 @@ export class TransitRunning {
     const lanes = net.lanes;
     const spec = traffic.spec;
     for (let i = 0; i < b.count; i++) {
-      if ((b.yard[i] ?? 0) !== 0 && b.mode[i] !== BusMode.depot) {
-        this.w.yards.keepYardClear(i, traffic);
-        continue;
-      }
-      if (b.mode[i] === BusMode.depot) {
+      if (b.mode[i] === BusMode.depot || this.w.garages.waitingToGo(i)) {
         continue;
       }
       const way = this.wayOf(i);
@@ -76,9 +70,11 @@ export class TransitRunning {
       const next = nextEdge === d ? -1 : nextEdge;
       const prevSeg = seg > 0 ? seg - 1 : onLine ? P - 1 : -1;
       const prev = prevSeg >= 0 ? (edges[prevSeg] ?? -1) : -1;
-      const tram = this.w.yards.isTram(i);
+      const tram = this.w.garages.isTram(i);
       const body = this.body(i);
-      const along = b.along[i] ?? 0;
+      // One creeping into its shed stands at the end of the road, keeping those behind it back.
+      const docking = this.w.garages.docking(i);
+      const along = docking ? this.w.host.crossings.gate(d, body) : (b.along[i] ?? 0);
       const path = line?.path;
       const v = b.visit[i] ?? 0;
       const due =
@@ -105,7 +101,7 @@ export class TransitRunning {
       spec.kind = tram ? VehicleKind.tram : VehicleKind.bus;
       spec.edge = d;
       spec.along = along;
-      spec.speed = placed ? (b.speed[i] ?? 0) : 0;
+      spec.speed = placed && !docking ? (b.speed[i] ?? 0) : 0;
       spec.body = body;
       spec.top =
         (tram ? TRAM_TOP_SPEED : BUS_TOP_SPEED) *
@@ -135,7 +131,7 @@ export class TransitRunning {
         // On its track: set lanes, and the connectors between them.
         const pathLanes = onLine ? this.w.paths.get(b.line[i] ?? -1)?.lanes : undefined;
         const right = (k: number, out: number): number =>
-          pathLanes?.[2 * k + out] ?? this.w.yards.tripRight(trip, k);
+          pathLanes?.[2 * k + out] ?? this.w.garages.tripRight(trip, k);
         const lane = this.trackRank(d, right(seg, 0));
         spec.lane = lane;
         spec.laneTo = lane;
@@ -197,6 +193,7 @@ export class TransitRunning {
     return { edges: trip.edges, trip, line };
   }
 
+  /** Steps every bus one tick, sends and takes back buses, and charges running costs. */
   step(): void {
     this.w.fleet.dispatch();
     const b = this.w.buses;
@@ -207,7 +204,7 @@ export class TransitRunning {
       let cost = 0;
       for (let i = 0; i < b.count; i++) {
         const hourly =
-          (this.w.yards.isTram(i) ? TRAM_HOURLY_COST : BUS_HOURLY_COST) / TICKS_PER_HOUR;
+          (this.w.garages.isTram(i) ? TRAM_HOURLY_COST : BUS_HOURLY_COST) / TICKS_PER_HOUR;
         if (b.mode[i] === BusMode.depot) {
           cost += hourly * PARKED_COST_SHARE;
           continue;
@@ -271,7 +268,7 @@ export class TransitRunning {
   /** Wear for `metres` driven on d: more uphill and fuller. Past URGENT_CONDITION the bus heads in. */
   wear(i: number, metres: number, d: number): void {
     const b = this.w.buses;
-    const fill = (b.load[i] ?? 0) / this.w.yards.capacityOf(i);
+    const fill = (b.load[i] ?? 0) / this.w.garages.capacityOf(i);
     const loss =
       (((WEAR_PER_KM * metres) / 1000) * (1 + WEAR_FULL_LOAD * fill)) /
       climbShare(this.w.host.network, d);
@@ -286,7 +283,7 @@ export class TransitRunning {
   countCrossings(crossings: Crossings): void {
     const b = this.w.buses;
     for (let i = 0; i < b.count; i++) {
-      if (b.mode[i] === BusMode.depot || (b.yard[i] ?? 0) !== 0 || (b.along[i] ?? 0) >= 0) {
+      if (b.mode[i] === BusMode.depot || (b.along[i] ?? 0) >= 0) {
         continue;
       }
       const edges =
@@ -311,9 +308,9 @@ export class TransitRunning {
       const connector = this.w.trackWork.through(
         i,
         prev,
-        lanes?.[2 * prevSeg + 1] ?? this.w.yards.tripRight(trip, prevSeg),
+        lanes?.[2 * prevSeg + 1] ?? this.w.garages.tripRight(trip, prevSeg),
         d,
-        lanes?.[2 * seg] ?? this.w.yards.tripRight(trip, seg),
+        lanes?.[2 * seg] ?? this.w.garages.tripRight(trip, seg),
       ).length;
       crossings.occupy(prev, d, along, connector, body);
     }
@@ -321,7 +318,7 @@ export class TransitRunning {
 
   /** How far bus i reaches ahead of and behind where it is placed (see Crossings). */
   body(i: number): Body {
-    return this.w.yards.isTram(i) ? TRAM_BODY : BUS_BODY;
+    return this.w.garages.isTram(i) ? TRAM_BODY : BUS_BODY;
   }
 
   stepBus(i: number): void {
@@ -332,28 +329,12 @@ export class TransitRunning {
       this.service(i);
       return;
     }
-    const yard = b.yard[i] ?? 0;
-    if (yard !== 0) {
-      this.w.statsNow.emptySeconds += SECONDS_PER_TICK;
-      // Waits for the cars on the rest of its way across the yard, as a driver pulling out would.
-      // Decided once, at the shed or the kerb: once across the lanes it goes on, and cars stop for it.
-      const starting = Math.abs(yard) === seconds(YARD_SECONDS);
-      if (
-        starting &&
-        (this.w.yards.yardTaken(i, yard > 0) ||
-          ((b.wait[i] ?? 0) < seconds(YARD_WAIT_MAX) && this.w.yards.yardBlocked(i)))
-      ) {
-        b.wait[i] = (b.wait[i] ?? 0) + 1;
-        return;
-      }
-      if (starting) {
-        // Waiting here wasn't being stuck in traffic: it doesn't make it pushy on the street.
-        b.wait[i] = 0;
-      }
-      b.yard[i] = yard > 0 ? yard - 1 : yard + 1;
-      if (yard === -1) {
-        this.w.fleet.park(i);
-      }
+    if (this.w.garages.waitingToGo(i)) {
+      this.leaveShed(i);
+      return;
+    }
+    if (this.w.garages.docking(i)) {
+      this.enterShed(i);
       return;
     }
     const dwell = b.dwell[i] ?? 0;
@@ -398,16 +379,8 @@ export class TransitRunning {
     // A stop, or the way in, no further than the junction's stop line: traffic goes through from there.
     const gate = host.crossings.gate(d, body);
     const stopAt = due ? Math.min(path?.visitAlong[v] ?? 0, gate) : Infinity;
-    const end =
-      trip !== undefined && mode === BusMode.back && seg === P - 1
-        ? Math.min(trip.endAlong, gate)
-        : Infinity;
     if (line !== undefined && along >= stopAt) {
       this.atStop(i, line);
-      return;
-    }
-    if (along >= end) {
-      this.w.fleet.pullIn(i);
       return;
     }
     // Traffic moved it (see addTraffic); a bus out this tick only joins it next.
@@ -446,8 +419,8 @@ export class TransitRunning {
       this.atStop(i, line);
       return;
     }
-    if (x1 >= end - 1e-6) {
-      this.w.fleet.pullIn(i);
+    if (this.w.garages.docking(i)) {
+      // At the door of its shed: creeps in from the next tick.
       return;
     }
     if (x1 < gate - 1e-6) {
@@ -475,6 +448,56 @@ export class TransitRunning {
   }
 
   /**
+   * Vehicle i, inside its depot's shed with a trip out, comes onto the start of the access road
+   * once nothing is in the way there (the same room a car pulling out wants), nose first: a tram's
+   * back cars follow out of the shed as it moves.
+   */
+  leaveShed(i: number): void {
+    const b = this.w.buses;
+    const traffic = this.w.traffic;
+    const trip = this.w.trips.get(b.id[i] ?? -1);
+    const d = trip?.edges[0] ?? 0;
+    this.w.statsNow.emptySeconds += SECONDS_PER_TICK;
+    const tram = this.w.garages.isTram(i);
+    const rank = tram
+      ? this.trackRank(d, this.w.garages.tripRight(trip, 0))
+      : this.w.host.network.lanes.lanes(d) - 1;
+    const lane = Math.max(rank, 0);
+    if (traffic?.pullOut(d, lane, this.body(i)) !== true) {
+      b.wait[i] = (b.wait[i] ?? 0) + 1;
+      return;
+    }
+    b.laneOn[i] = d + 1;
+    b.lane[i] = lane;
+    b.laneTo[i] = lane;
+    b.shift[i] = 0;
+    b.fromLane[i] = 0;
+    b.speed[i] = 0;
+    b.wait[i] = 0;
+  }
+
+  /**
+   * Vehicle i, at the end of its depot's access road, creeps on into the shed, and is parked once
+   * all of it is in.
+   */
+  enterShed(i: number): void {
+    const b = this.w.buses;
+    const depot = this.w.garages.depotById(b.depot[i] ?? -1);
+    this.w.statsNow.emptySeconds += SECONDS_PER_TICK;
+    if (depot === undefined) {
+      this.w.fleet.park(i);
+      return;
+    }
+    const along = (b.along[i] ?? 0) + SHED_SPEED * SECONDS_PER_TICK;
+    b.along[i] = along;
+    b.speed[i] = SHED_SPEED;
+    const length = this.w.host.network.lanes.laneLength(this.w.garages.into(depot));
+    if (along - this.body(i).back >= length) {
+      this.w.fleet.park(i);
+    }
+  }
+
+  /**
    * Whether a bus at visit v of its line goes in from here: urgent always;
    * released at the stop nearest its depot; due there too when the drive
    * in is short and a spare (or a bus the line can spare) covers it.
@@ -485,7 +508,7 @@ export class TransitRunning {
     if ((flags & BusFlag.urgent) !== 0) {
       return true;
     }
-    const meet = this.w.yards.meet(line, b.depot[i] ?? -1);
+    const meet = this.w.garages.meet(line, b.depot[i] ?? -1);
     if (meet === undefined) {
       return (flags & BusFlag.release) !== 0;
     }
@@ -498,7 +521,7 @@ export class TransitRunning {
     if ((b.condition[i] ?? 1) >= DUE_CONDITION || meet.backSeconds >= DUE_DETOUR) {
       return false;
     }
-    if (this.w.yards.sparesAt(line.depot).length > 0) {
+    if (this.w.garages.sparesAt(line.depot).length > 0) {
       return true;
     }
     let has = 0;
@@ -524,7 +547,7 @@ export class TransitRunning {
     const onBoard = this.w.riders.get(busId) ?? [];
     const staying: number[] = [];
     // One through each door every DWELL_PER_PASSENGER, those getting off first.
-    const doorCount = this.w.yards.isTram(i) ? TRAM_CARS : BUS_DOORS;
+    const doorCount = this.w.garages.isTram(i) ? TRAM_CARS : BUS_DOORS;
     const turn = (k: number): number =>
       host.tick + seconds(DOOR_OPEN + DWELL_PER_PASSENGER * Math.floor(k / doorCount));
     const through = (moved: number): number =>
@@ -550,7 +573,7 @@ export class TransitRunning {
       return;
     }
     const queue = this.w.queues.get(stopId) ?? [];
-    const capacity = this.w.yards.capacityOf(i);
+    const capacity = this.w.garages.capacityOf(i);
     const left: number[] = [];
     // Waiting starts at the street's end nearest the stop: someone who got there only just now
     // is still on their way down to it, and too far off to get on.

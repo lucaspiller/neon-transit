@@ -39,17 +39,6 @@ export class LaneBooks {
     }
   }
 
-  /**
-   * Before run(): a stretch of d's own tram track, round `along`, kept clear
-   * while a bus or tram crosses to or from its yard there (as keepAt does
-   * for lanes). A tram coming up stops short of it; one already in it goes on.
-   */
-  keepTrack(d: number, along: number, body: Body): void {
-    const list = this.w.keptTrack.get(d) ?? [];
-    list.push(along - body.back - CAR_DRIVE.gap, along + body.front);
-    this.w.keptTrack.set(d, list);
-  }
-
   /** The nearest place a car at the kerb is let out from (keepAt) ahead of a front `head` metres into lane key, Infinity for none. */
   keptAhead(key: number, head: number, firm = false): number {
     const list = (firm ? this.w.keptHard : this.w.kept).get(key);
@@ -388,11 +377,6 @@ export class LaneBooks {
   }
 
   /**
-   * Whether a vehicle with `body` can pull out from the kerb at the start of
-   * lane `rank` of d: nothing in the lane behind where it would be, nor
-   * coming onto it this tick, and room ahead. If so the spot is taken.
-   */
-  /**
    * Holds room at the start of lane `rank` of d for a driver waiting at
    * the kerb to pull out there: drivers coming through the junction treat
    * it as taken, so a gap opens. Call between begin and run.
@@ -404,6 +388,11 @@ export class LaneBooks {
     this.w.enteringTick[key] = this.w.tick;
   }
 
+  /**
+   * Whether a vehicle with `body` can pull out from the kerb at the start of
+   * lane `rank` of d: nothing in the lane behind where it would be, nor
+   * coming onto it this tick, and room ahead. If so the spot is taken.
+   */
   pullOut(d: number, rank: number, body: Body): boolean {
     const key = this.w.lanes.key(d, rank);
     if (this.w.enteredTick[key] === this.w.tick) {

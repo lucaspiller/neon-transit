@@ -2,7 +2,7 @@ import './style.css';
 import { STREET_KIND_NAMES, stopSide } from '@neon-transit/core';
 import type { StopGhost } from '@neon-transit/render-3d';
 import type { TrackPick } from '@neon-transit/sim';
-import { depotSite, trackPickAt } from '@neon-transit/sim';
+import { depotSpot, trackPickAt } from '@neon-transit/sim';
 import type { CursorHit } from './game-state.ts';
 import { SNAP_RADIUS, state, tools } from './game-state.ts';
 import { cursorTag, cursorText, hintText } from './game-dom.ts';
@@ -142,7 +142,7 @@ export function hover(target: HTMLCanvasElement, event: MouseEvent): void {
   }
 }
 
-/** With the Depot tool: outlines the lot a click would take, and says what it costs. */
+/** With the Depot tool: outlines the lot a click would take with the road it would get, and says what it costs or why not. */
 export function showDepotGhost(hit: CursorHit | undefined): void {
   if (tools.tool !== 'depot' || hit === undefined || state.currentCity === undefined) {
     state.view?.setDepotGhost(undefined);
@@ -153,21 +153,27 @@ export function showDepotGhost(hit: CursorHit | undefined): void {
     return;
   }
   const onDepot = tools.depotNear(hit, pickRadius());
-  const site =
+  const spot =
     onDepot === undefined
-      ? depotSite(state.currentCity, hit.x, hit.y, tools.depotLots())
+      ? depotSpot(state.currentCity, hit.x, hit.y, tools.depotLots())
       : undefined;
-  const ghost = site === undefined ? undefined : { lot: site.lot };
+  const found = spot === undefined || 'reason' in spot ? undefined : spot;
+  const ghost =
+    found === undefined
+      ? undefined
+      : { lot: found.site.lot, junction: found.junction, end: found.end };
   state.view?.setDepotGhost(ghost);
   state.city3d?.setDepotGhost(ghost);
   state.dirty = true;
-  const afford = site !== undefined && (state.lastOutput?.economy.money ?? 0) >= site.cost;
-  hintText.textContent =
-    onDepot !== undefined
-      ? `${depotLabel(onDepot)} · click to look, shift-click to close it`
-      : site === undefined
-        ? 'No lot for a depot here: it needs a big lot on a street buses can use, outside the old lanes'
-        : `Depot here: ${money(site.cost)}${afford ? '' : ' (more than you have)'}`;
+  if (onDepot !== undefined) {
+    hintText.textContent = `${depotLabel(onDepot)} · click to look, shift-click to close it`;
+  } else if (found === undefined) {
+    // Refused here: the reason is the hint (the sim's last check, once the road is laid out, may still refuse).
+    hintText.textContent = spot !== undefined && 'reason' in spot ? spot.reason : '';
+  } else {
+    const afford = (state.lastOutput?.economy.money ?? 0) >= found.site.cost;
+    hintText.textContent = `Depot here: ${money(found.site.cost)}${afford ? '' : ' (more than you have)'}`;
+  }
 }
 
 /** With the Stop or Line tool over a street: the stop a click would place, on the kerb the cursor is nearer. */

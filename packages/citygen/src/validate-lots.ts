@@ -1,7 +1,7 @@
 import type { City, LAND_USES } from '@neon-transit/core';
 import type { Point } from '@neon-transit/roadlab/math.ts';
 import { MAX_BUILD_SLOPE, createFields } from './fields.ts';
-import { BlockKind, cityRoads, isWater, polygonCount } from '@neon-transit/core';
+import { BlockKind, StreetFlag, cityRoads, isWater, polygonCount } from '@neon-transit/core';
 import type { Report } from './validate.ts';
 import {
   FRONT_SLACK,
@@ -71,6 +71,29 @@ export function checkLotsTouchStreets(city: City, report: Report): void {
       atNode.set(s.id, [...(atNode.get(s.id) ?? []), s]);
     }
   });
+  // A depot's road runs into its lot: the road and its junction are the lot's own.
+  const depotEnds = new Map<string, number[]>();
+  for (let e = 0; e < edges.from.length; e++) {
+    if (((edges.flags[e] ?? 0) & StreetFlag.depot) !== 0) {
+      const end = [city.nodes.x[edges.to[e] ?? 0] ?? 0, city.nodes.y[edges.to[e] ?? 0] ?? 0];
+      for (const key of [
+        `road ${String(e)}`,
+        `node ${String(edges.from[e])}`,
+        `node ${String(edges.to[e])}`,
+      ]) {
+        depotEnds.set(key, [...(depotEnds.get(key) ?? []), ...end]);
+      }
+    }
+  }
+  const ownRoad = (ring: readonly number[], s: RoadSurface): boolean => {
+    const ends = depotEnds.get(`${s.kind} ${String(s.id)}`) ?? [];
+    for (let i = 0; i < ends.length; i += 2) {
+      if (pointInRing(ring, ends[i] ?? 0, ends[i + 1] ?? 0)) {
+        return true;
+      }
+    }
+    return false;
+  };
   for (let lot = 0; lot < polygonCount(lots.polygons); lot++) {
     const ring = ringOf(lots.polygons, lot);
     const [cx, cy] = ringCentre(ring);
@@ -100,7 +123,7 @@ export function checkLotsTouchStreets(city: City, report: Report): void {
       if (x0 > maxX || x1 < minX || y0 > maxY || y1 < minY) {
         return;
       }
-      const depth = penetration(ring, s.ring);
+      const depth = ownRoad(ring, s) ? 0 : penetration(ring, s.ring);
       if (depth > KERB_SLACK && depth > (worst?.depth ?? 0)) {
         worst = { depth, surface: s };
       }

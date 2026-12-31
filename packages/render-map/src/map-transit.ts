@@ -55,7 +55,8 @@ export function createTransit(
   let routes: Mesh<BufferGeometry, ShaderMaterial>[] = [];
   let draft: Mesh<BufferGeometry, ShaderMaterial> | undefined;
   let depotGhost: Mesh<BufferGeometry, ShaderMaterial> | undefined;
-  let ghostLot: number | undefined;
+  /** What the ghost shows now (its lot and road), so an unchanged one isn't rebuilt. */
+  let ghostKey: string | undefined;
   let version = -1;
   let selectedLine: number | undefined;
   let selectedStop: number | undefined;
@@ -226,32 +227,34 @@ export function createTransit(
   }
 
   /**
-   * The garage's footprint as the 3D view builds it, its front broken by
-   * the bay door with a bright post either side. Returns how far the front
-   * stands from the lot centre (0 with no shed fitter).
+   * The garage's footprint as the 3D view builds it: its front, broken by
+   * the bay door with a bright post either side, on the end of the depot's
+   * access road, and the walls running back into the lot.
    */
   function shedOutline(
     depot: NonNullable<MapTransitState['transit']['depots']>[number],
     color: Vector3,
     out: Segment[],
-  ): number {
+  ): void {
     if (shedFit === undefined) {
-      return 0;
+      return;
     }
-    const len = Math.hypot(depot.gateX - depot.x, depot.gateY - depot.y) || 1;
-    const ux = (depot.gateX - depot.x) / len;
-    const uy = (depot.gateY - depot.y) / len;
+    // From the shed's back to its door, out to the street.
+    const len = Math.hypot(depot.gateX - depot.doorX, depot.gateY - depot.doorY) || 1;
+    const ux = (depot.gateX - depot.doorX) / len;
+    const uy = (depot.gateY - depot.doorY) / len;
     const { polygons } = city.lots;
     const [begin, end] = polygonRange(polygons, depot.lot);
     const ring: [number, number][] = [];
     for (let k = begin; k < end; k++) {
       ring.push([polygons.x[k] ?? 0, polygons.y[k] ?? 0]);
     }
-    const { halfLength: L, halfWidth: W } = shedFit(ring, depot.x, depot.y, ux, uy);
+    const { halfLength: L, halfWidth: W } = shedFit(ring, depot.doorX, depot.doorY, ux, uy);
     const door = Math.min(SHED_DOOR / 2, W - 1);
+    // Relative to the shed's centre, half its length back from the door.
     const at = (a: number, c: number): [number, number] => [
-      depot.x + ux * a - uy * c,
-      depot.y + uy * a + ux * c,
+      depot.doorX - ux * L + ux * a - uy * c,
+      depot.doorY - uy * L + uy * a + ux * c,
     ];
     const wall = color.clone().multiplyScalar(0.75);
     const line = (p: [number, number], q: [number, number], c: Vector3, width: number): void => {
@@ -274,10 +277,9 @@ export function createTransit(
     // Door posts, sticking out a little so the opening reads at any zoom.
     line(at(L - 1.5, door), at(L + 1.5, door), color, 2.2);
     line(at(L - 1.5, -door), at(L + 1.5, -door), color, 2.2);
-    return L;
   }
 
-  /** Each depot's lot outlined, its garage, a drive to its gate, and its glyph. */
+  /** Each depot's lot outlined, its garage at the end of its road, and its glyph. */
   function buildDepots(state: MapTransitState): void {
     for (const mesh of depotLines) {
       group.remove(mesh);
@@ -294,34 +296,7 @@ export function createTransit(
       const color = rgb(depot.id === selectedDepot ? DEPOT_MARKED : DEPOT_COLOR);
       glows.push(...lotOutline(depot.lot, color.clone().multiplyScalar(0.45), 8, false));
       cores.push(...lotOutline(depot.lot, color, 1.6, false));
-      const front = shedOutline(depot, color, cores);
-      const ux0 = depot.gateX - depot.x;
-      const uy0 = depot.gateY - depot.y;
-      const u0 = Math.hypot(ux0, uy0) || 1;
-      // The drive from the shed's door out to the street, ending in a tick across it at the gate.
-      cores.push({
-        ax: depot.x + (ux0 / u0) * front,
-        ay: depot.y + (uy0 / u0) * front,
-        bx: depot.gateX,
-        by: depot.gateY,
-        width: 1.6,
-        minPixels: 1.5,
-        color: color.clone().multiplyScalar(0.8),
-        dashed: true,
-      });
-      const len = Math.hypot(depot.gateX - depot.x, depot.gateY - depot.y) || 1;
-      const nx = (depot.gateX - depot.x) / len;
-      const ny = (depot.gateY - depot.y) / len;
-      cores.push({
-        ax: depot.gateX - ny * 6,
-        ay: depot.gateY + nx * 6,
-        bx: depot.gateX + ny * 6,
-        by: depot.gateY - nx * 6,
-        width: 2.5,
-        minPixels: 2.5,
-        color,
-        dashed: false,
-      });
+      shedOutline(depot, color, cores);
       positions.set([depot.x, depot.y, 0], i * 3);
       tint.set([color.x, color.y, color.z], i * 3);
     });
@@ -515,10 +490,11 @@ export function createTransit(
       }
     },
     setDepotGhost(ghost) {
-      if (ghost?.lot === ghostLot) {
+      const key = ghost === undefined ? undefined : JSON.stringify(ghost);
+      if (key === ghostKey) {
         return;
       }
-      ghostLot = ghost?.lot;
+      ghostKey = key;
       if (depotGhost !== undefined) {
         group.remove(depotGhost);
         depotGhost.geometry.dispose();
@@ -528,7 +504,21 @@ export function createTransit(
       if (ghost === undefined) {
         return;
       }
-      depotGhost = createSegments(lotOutline(ghost.lot, rgb(DEPOT_GHOST), 2.5, true), {
+      const segments = lotOutline(ghost.lot, rgb(DEPOT_GHOST), 2.5, true);
+      if (ghost.junction !== undefined && ghost.end !== undefined) {
+        // The planned access road, dashed like the lot.
+        segments.push({
+          ax: ghost.junction.x,
+          ay: ghost.junction.y,
+          bx: ghost.end.x,
+          by: ghost.end.y,
+          width: 2.5,
+          minPixels: 2,
+          color: rgb(DEPOT_GHOST),
+          dashed: true,
+        });
+      }
+      depotGhost = createSegments(segments, {
         profile: 'solid',
         widthScale: 1,
         opacity: 1,

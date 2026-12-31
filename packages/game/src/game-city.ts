@@ -9,7 +9,7 @@ import { CityView, ground } from './city/view.ts';
 import { DraftPlanner } from './draft-route.ts';
 import { reportError } from './main.ts';
 import type { Mode } from './game-state.ts';
-import { MODES, state } from './game-state.ts';
+import { MODES, state, tools } from './game-state.ts';
 import {
   canvas,
   canvas3d,
@@ -69,12 +69,16 @@ export async function buildCity3d(city: City): Promise<void> {
     // With the view made, straight away: the scene's workers get the city
     // before whatever the caller does next (the map view) takes the thread.
     const made = state.city3d;
+    // One build at a time: a city edited while one is building waits its turn.
+    const before = state.building?.done.catch(() => undefined);
     state.building = {
       city,
       done:
-        made === undefined
-          ? cityView().then(async (view3d) => buildOn(view3d, city))
-          : buildOn(made, city),
+        before !== undefined
+          ? before.then(async () => buildOn(await cityView(), city))
+          : made === undefined
+            ? cityView().then(async (view3d) => buildOn(view3d, city))
+            : buildOn(made, city),
     };
   }
   return state.building.done;
@@ -88,8 +92,13 @@ export async function buildOn(view3d: CityView, city: City): Promise<void> {
     view3d.setSim(state.lastOutput);
   }
   view3d.resize(window.innerWidth, window.innerHeight);
-  const pose = poseFromMap(city);
-  view3d.look(pose.eye, pose.target);
+  // A city the simulation edited is the same place: the camera stays where it was.
+  if (state.keepPose) {
+    state.keepPose = false;
+  } else {
+    const pose = poseFromMap(city);
+    view3d.look(pose.eye, pose.target);
+  }
   await view3d.renderer.compileAsync(view3d.scene, view3d.camera);
   if (state.lastOutput !== undefined) {
     showAgents(state.lastOutput);
@@ -181,8 +190,23 @@ export function show(city: City, generateMs: number | null): void {
   }
 }
 
+/**
+ * The simulation edited its city (a depot's road cut into a street, see
+ * DepotJunction): shows the new one the way a load does, with the camera where
+ * it was, and drops what pointed at the old one's streets.
+ */
+export function replaceCity(city: City): void {
+  state.keepPose = state.city3dFor !== undefined;
+  state.lastHover = undefined;
+  // Its arrays are per street of the old city; the output that goes with this one is next.
+  state.lastOutput = undefined;
+  tools.cityChanged();
+  show(city, state.citySummary?.generateMs ?? null);
+}
+
 /** Loads save text into the worker and shows its city. */
 export async function load(text: string): Promise<number> {
+  state.keepPose = false;
   const loaded = await call('load', { text });
   show(loaded.city, null);
   return loaded.tick;

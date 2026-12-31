@@ -8,7 +8,7 @@ import type {
   TransitView,
   VehiclePlace,
 } from './transit-shared.ts';
-import { TransitTrack } from './transit-track.ts';
+import { TransitTrack, depotTrack } from './transit-track.ts';
 import { TransitDepots } from './transit-depots.ts';
 import { TransitFleet } from './transit-fleet.ts';
 import { TransitRunning } from './transit-running.ts';
@@ -16,11 +16,12 @@ import { TransitRiders } from './transit-riders.ts';
 import { TransitOutputs } from './transit-outputs.ts';
 import type { Traffic } from './traffic.ts';
 import type { City, Hasher } from '@neon-transit/core';
-import { PortableMath, stopDirected } from '@neon-transit/core';
+import { stopDirected } from '@neon-transit/core';
 import type { Citizens } from './citizens.ts';
 import type { Crossings } from './crossings.ts';
 import { Phase } from './citizens.ts';
 import type { Command } from './commands.ts';
+import type { DepotJunction } from './depot-junction.ts';
 import type { TrackState } from './tram-track.ts';
 import { NO_TRACK, TramTrack, railPaths, trackOffsets } from './tram-track.ts';
 import type { RoadNetwork } from './network.ts';
@@ -47,9 +48,9 @@ import {
   pathStarts,
   stopAlong,
 } from './transit.ts';
-import { depotSite, servicePeriod } from './depots.ts';
+import { servicePeriod } from './depots.ts';
 import type { KerbStretch } from './parking.ts';
-import { DEFAULT_HEADWAY, DEPOT_SPACES, MAX_HEADWAY, MIN_HEADWAY } from './tuning.ts';
+import { DEFAULT_HEADWAY, MAX_HEADWAY, MIN_HEADWAY } from './tuning.ts';
 import type { Zones } from './zones.ts';
 import type { Connector } from './lanes.ts';
 
@@ -67,6 +68,12 @@ export interface TransitHost {
   readonly routes: RouteTable;
   /** Who has each pedestrian crossing: buses give way like cars. */
   readonly crossings: Crossings;
+  /**
+   * Asks for the city to be swapped for `city`, with a depot's junction cut into a street (see
+   * DepotJunction). The simulation does it once the command being applied is done, and then
+   * calls the bus network's cityEdited.
+   */
+  editCity(city: City, edit: DepotJunction): void;
   /** Current car speed on a directed edge for its load, m/s. */
   carSpeedOn(d: number): number;
   /**
@@ -96,8 +103,6 @@ export interface TransitHost {
     along: number,
     front: number,
   ): VehiclePlace;
-  /** Whether a car is within r metres of the stretch from (ax, ay) to (bx, by). */
-  carsNear(ax: number, ay: number, bx: number, by: number, r: number): boolean;
   /** Wake a citizen at a tick (they're also woken early only if rescheduled). */
   schedule(c: number, tick: number): void;
   /** Send a citizen walking from a street node to their destination. */
@@ -121,7 +126,7 @@ export class BusNetwork {
   /** The parts of the network (see each class). */
   readonly commands: TransitCommands;
   readonly trackWork: TransitTrack;
-  readonly yards: TransitDepots;
+  readonly garages: TransitDepots;
   readonly fleet: TransitFleet;
   readonly running: TransitRunning;
   readonly passengers: TransitRiders;
@@ -175,7 +180,7 @@ export class BusNetwork {
   constructor(host: TransitHost, snapshot: TransitSnapshot) {
     this.commands = new TransitCommands(this);
     this.trackWork = new TransitTrack(this);
-    this.yards = new TransitDepots(this);
+    this.garages = new TransitDepots(this);
     this.fleet = new TransitFleet(this);
     this.running = new TransitRunning(this);
     this.passengers = new TransitRiders(this);
@@ -235,7 +240,7 @@ export class BusNetwork {
     for (let i = 0; i < this.buses.count; i++) {
       const d = this.fleet.edgeOf(i);
       if (d >= 0) {
-        host.load[d] = (host.load[d] ?? 0) + this.yards.roadShare(i, d);
+        host.load[d] = (host.load[d] ?? 0) + this.garages.roadShare(i, d);
       }
     }
     // A line from a version 4 save went there and back past both kerbs: plan it as a round trip.
@@ -251,38 +256,13 @@ export class BusNetwork {
   }
 
   /**
-   * Lines from a version 5 save had buses and no depot. A free depot goes on
-   * the eligible lot nearest the first line's first stop, every bus joins
-   * it (still out on its line), and each line runs at its old headway.
+   * Lines from a version 5 save had buses and no depot, and a depot now needs a junction cut
+   * into the city, which a save being loaded can't have: the buses stay out on their lines,
+   * owned by no depot, and each line runs at its old headway, with no depot to send more from
+   * till the player places one.
    */
   private addFirstDepot(): void {
-    const first = this.lines[0];
-    const [x, y] = this.passengers.stopPosition(first?.stops[0] ?? -1);
-    let site: ReturnType<typeof depotSite>;
-    for (let r = 1; r <= 64 && site === undefined; r *= 2) {
-      // Search outwards: depotSite only looks within DEPOT_SNAP of the point.
-      for (let k = 0; k < 8 && site === undefined; k++) {
-        const a = (k / 8) * 2 * Math.PI;
-        site = depotSite(
-          this.host.city,
-          x + PortableMath.cos(a) * r * 60,
-          y + PortableMath.sin(a) * r * 60,
-        );
-      }
-    }
-    const id = site === undefined ? -1 : this.nextDepotId++;
-    if (site !== undefined) {
-      this.depots.push({
-        id,
-        lot: site.lot,
-        edge: site.edge,
-        spaces: Math.max(DEPOT_SPACES, this.buses.count),
-      });
-    }
-    for (let i = 0; i < this.buses.count; i++) {
-      this.buses.depot[i] = id;
-    }
-    const time = this.yards.freeTime();
+    const time = this.garages.freeTime();
     this.lines = this.lines.map((line) => {
       if (line.headway > 0) {
         return line;
@@ -296,7 +276,7 @@ export class BusNetwork {
         count > 0 && Number.isFinite(roundTrip)
           ? Math.min(Math.max(Math.round(roundTrip / count / 30) * 30, MIN_HEADWAY), MAX_HEADWAY)
           : DEFAULT_HEADWAY;
-      return { ...line, depot: id, headway };
+      return { ...line, depot: -1, headway };
     });
     this.commands.changed();
   }
@@ -434,7 +414,7 @@ export class BusNetwork {
     }
     h.number(this.depots.length);
     for (const d of this.depots) {
-      h.number(d.id).number(d.lot).number(d.edge).number(d.spaces);
+      h.number(d.id).number(d.lot).number(d.road).number(d.spaces);
       if (d.mode === 'tram') {
         h.number(1);
       }
@@ -489,6 +469,21 @@ export class BusNetwork {
     h.number(this.moneyNow).number(0); // the locked flag, always 0 until there is a credit limit
     for (const value of Object.values(this.statsNow) as number[]) {
       h.number(value);
+    }
+  }
+
+  /**
+   * Called on the rebuilt bus network once the simulation has swapped in a city with a depot's
+   * junction cut into a street (see Simulation.editCity): the stops, lines and buses are already
+   * carried over, so this is for what the network keeps beyond them: a tram depot's road gets its
+   * track, linked to the street's.
+   */
+  cityEdited(edit: DepotJunction): void {
+    if (this.depots.some((d) => d.road === edit.road && d.mode === 'tram')) {
+      const track = depotTrack(this.host.city, this.track, edit);
+      if (track !== undefined) {
+        this.trackWork.setTrack(track);
+      }
     }
   }
 

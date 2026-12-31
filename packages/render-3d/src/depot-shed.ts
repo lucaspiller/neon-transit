@@ -1,18 +1,22 @@
 /**
- * A depot's bus garage: a long low shed on the depot's lot, its length
- * along the drive from the lot centre to the gate, a saw-tooth roof, and an
- * open bay door on the gate side that the buses drive through. Pure: it
- * only works out triangles, so it's tested without a GPU.
+ * A depot's bus garage: a long low shed on the depot's lot, standing at the
+ * end of the access road with its bay door exactly on the road's last point,
+ * the building running back from it into the lot, under a saw-tooth roof.
+ * Pure: it only works out triangles, so it's tested without a GPU.
  *
- * Buses park at the lot centre (the sim's DepotView x, y, z), so the shed
- * is centred there and the drive leaves through the middle of its front.
+ * The sim keeps vehicles in the shed out of sight (a bus's whole body goes
+ * in through the door, a tram car by car), so the shed is long enough to
+ * hide the longest body that can stand half through its door.
  */
+import { tuning } from '@neon-transit/sim';
 
-/** Room kept between the shed and the lot edge, metres; more at the front for the sign. */
+/** Room kept between the shed and the lot edge, metres, where the lot has it to spare. */
 export const SHED_MARGIN = 1.5;
-export const SHED_FRONT_MARGIN = 3;
-/** The shed's size limits, half-extents in metres. A bus is 12 m long. */
-export const SHED_MIN_HALF_LENGTH = 7.5;
+/**
+ * The shed's size limits, half-extents in metres. The least length is the lot the sim
+ * guarantees behind the road's end (DEPOT_SHED_DEPTH: a bus and a little over).
+ */
+export const SHED_MIN_HALF_LENGTH = tuning.DEPOT_SHED_DEPTH / 2;
 export const SHED_MAX_HALF_LENGTH = 26;
 export const SHED_MIN_HALF_WIDTH = 4.5;
 export const SHED_MAX_HALF_WIDTH = 18;
@@ -31,7 +35,7 @@ const PROUD = 0.06;
 
 export type Rgb = readonly [number, number, number];
 
-/** A shed in its own frame: x along the drive (front at +halfLength), y across, z up from the floor. */
+/** A shed in its own frame: x along the road (front at +halfLength), y across, z up from the floor. */
 export interface ShedFit {
   readonly halfLength: number;
   readonly halfWidth: number;
@@ -53,16 +57,14 @@ export interface ShedMesh {
   /** Where the door is, city space: buses near this are in the doorway. */
   readonly doorX: number;
   readonly doorY: number;
-  /** Where the front wall stands from the lot centre, metres along the drive. */
-  readonly front: number;
 }
 
 export interface ShedPlace {
-  /** The lot centre, city space, and the floor's height. */
+  /** The shed's centre, city space, and the floor's height (the road's end there). */
   readonly x: number;
   readonly y: number;
   readonly z: number;
-  /** Unit direction from the lot centre to the gate. */
+  /** Unit direction from the shed's back to its door: along the access road, out to the street. */
   readonly ux: number;
   readonly uy: number;
   /** The lowest ground under the shed, where the walls start so they never float. */
@@ -80,29 +82,35 @@ const FRAME: Rgb = [1.1, 1.1, 1.2];
 const BAY: Rgb = [0.55, 0.42, 0.25];
 
 /**
- * The biggest shed centred on the lot centre, along `u`, that keeps
- * SHED_MARGIN inside the lot (SHED_FRONT_MARGIN at the front), within the
- * size limits. `ring` is the lot's outline, city space. Never smaller than
- * the minimum, so an awkward lot gets a shed that pokes out a little rather
- * than one a bus doesn't fit in.
+ * The biggest shed whose front stands on the door (dx, dy), running back from it into the
+ * lot (away from the unit direction (ux, uy), which points from the shed out through the
+ * door), centred on the road's line, that keeps SHED_MARGIN inside the lot, within the size
+ * limits. `ring` is the lot's outline, city space. Never smaller than the minimum, so an awkward
+ * lot gets a shed that pokes out a little rather than one a bus doesn't fit in. The shed's
+ * centre is the door plus `halfLength` back along -u.
  */
 export function fitShed(
   ring: readonly (readonly [number, number])[],
-  cx: number,
-  cy: number,
+  dx: number,
+  dy: number,
   ux: number,
   uy: number,
 ): ShedFit {
   const vx = -uy;
   const vy = ux;
-  const ahead = rayToRing(ring, cx, cy, ux, uy) - SHED_FRONT_MARGIN;
-  const behind = rayToRing(ring, cx, cy, -ux, -uy) - SHED_MARGIN;
-  const left = rayToRing(ring, cx, cy, vx, vy) - SHED_MARGIN;
-  const right = rayToRing(ring, cx, cy, -vx, -vy) - SHED_MARGIN;
-  let halfLength = clamp(Math.min(ahead, behind), SHED_MIN_HALF_LENGTH, SHED_MAX_HALF_LENGTH);
-  let halfWidth = clamp(Math.min(left, right), SHED_MIN_HALF_WIDTH, SHED_MAX_HALF_WIDTH);
-  // The rays only see the axes; shrink until the corners are in too.
+  let halfLength = clamp(
+    (rayToRing(ring, dx, dy, -ux, -uy) - SHED_MARGIN) / 2,
+    SHED_MIN_HALF_LENGTH,
+    SHED_MAX_HALF_LENGTH,
+  );
+  let halfWidth = SHED_MAX_HALF_WIDTH;
+  // The rays only see the axes; shrink until the corners are in too. The front stays on the door.
   for (let i = 0; i < 24; i++) {
+    const cx = dx - ux * halfLength;
+    const cy = dy - uy * halfLength;
+    const left = rayToRing(ring, cx, cy, vx, vy) - SHED_MARGIN;
+    const right = rayToRing(ring, cx, cy, -vx, -vy) - SHED_MARGIN;
+    halfWidth = clamp(Math.min(left, right, halfWidth), SHED_MIN_HALF_WIDTH, SHED_MAX_HALF_WIDTH);
     const inside = [
       [1, 1],
       [1, -1],
@@ -293,7 +301,7 @@ export function buildShed(fit: ShedFit, place: ShedPlace): ShedMesh {
   strip(door, BAY, at, [L - 3, -dw, H - 0.3], [L - 3, dw, H - 0.3], 0.6);
   strip(door, BAY, at, [L - 9, -dw, H - 0.3], [L - 9, dw, H - 0.3], 0.6);
   const [doorX, doorY] = at(L, 0, 0);
-  return { body, glow, door, doorX, doorY, front: L };
+  return { body, glow, door, doorX, doorY };
 }
 
 /**

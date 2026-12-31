@@ -1,7 +1,6 @@
 import { srgb } from '@neon-transit/assets';
-import { polygonRange } from '@neon-transit/core';
+import { STREET_WIDTH, StreetKind, polygonRange } from '@neon-transit/core';
 import { Mesh, Sprite } from 'three/webgpu';
-import { DOOR_WIDTH } from './depot-shed.ts';
 import { halfWidth } from './streets.ts';
 import {
   DEPOT_COLOUR,
@@ -71,8 +70,8 @@ export class DepotPieces {
 
   /**
    * Each depot: its lot ringed in light, a bus garage on it with its bay
-   * door facing the gate, a drive from the door to the street, and a sign
-   * on a pylon beside the drive, the picked one pink.
+   * door facing the end of its access road, and a sign on a pylon beside
+   * the road, the picked one pink.
    */
   buildDepots(frame: TransitFrame): void {
     this.clearDepots();
@@ -85,28 +84,17 @@ export class DepotPieces {
       const marked = depot.id === this.w.selection.depot;
       const colour = srgb(marked ? STOP_MARKED : DEPOT_COLOUR);
       this.lotBand(out, depot.lot, 0.6, colour);
-      const len = Math.hypot(depot.gateX - depot.x, depot.gateY - depot.y) || 1;
-      const ux = (depot.gateX - depot.x) / len;
-      const uy = (depot.gateY - depot.y) / len;
-      const shed = this.w.buildShed(depot, ux, uy);
-      // The drive runs from the door to the kerb; the pylon stands beside
-      // it, just off the street, where buses don't drive through it.
-      const back = halfWidth(this.w.city, depot.edge) + 1;
-      const kx = depot.gateX - ux * back;
-      const ky = depot.gateY - uy * back;
-      const aside = DOOR_WIDTH / 2 + 3;
-      const px = kx - ux * 1.5 - uy * aside;
-      const py = ky - uy * 1.5 + ux * aside;
-      out.strip(
-        [
-          [depot.x + ux * shed, depot.y + uy * shed],
-          [kx, ky],
-        ],
-        1.2,
-        0,
-        (x, y) => ground(this.w.city, x, y) + 0.5,
-        colour.map((c) => c * 0.5) as [number, number, number],
-      );
+      // The access road is a street of its own, running from the gate to the shed's door at its end.
+      const len = Math.hypot(depot.doorX - depot.gateX, depot.doorY - depot.gateY) || 1;
+      const rx = (depot.doorX - depot.gateX) / len;
+      const ry = (depot.doorY - depot.gateY) / len;
+      // The shed's front is on the door, facing back along the road to the street.
+      this.w.buildShed(depot, -rx, -ry);
+      // The pylon stands beside the road just in from the street, where buses don't drive through it.
+      const aside = halfWidth(this.w.city, depot.road) + 2;
+      const along = Math.min(len, halfWidth(this.w.city, depot.road) + 4);
+      const px = depot.gateX + rx * along - ry * aside;
+      const py = depot.gateY + ry * along + rx * aside;
       const z = ground(this.w.city, px, py);
       const pole = new Mesh(this.w.poleGeometry, this.w.poleMaterial);
       pole.position.set(px, py, z + PYLON_HEIGHT / 2);
@@ -122,10 +110,11 @@ export class DepotPieces {
 
   /** Rings the lot the Depot tool would take; undefined hides it. */
   setDepotGhost(ghost: DepotGhost | undefined): void {
-    if (ghost?.lot === this.w.ghostLot) {
+    const key = ghost === undefined ? undefined : JSON.stringify(ghost);
+    if (key === this.w.ghostKey) {
       return;
     }
-    this.w.ghostLot = ghost?.lot;
+    this.w.ghostKey = key;
     if (this.w.depotGhost !== undefined) {
       this.w.root.remove(this.w.depotGhost);
       this.w.depotGhost.geometry.dispose();
@@ -135,7 +124,21 @@ export class DepotPieces {
       return;
     }
     const out = new RibbonWriter();
-    this.lotBand(out, ghost.lot, 0.9, srgb(DEPOT_GHOST));
+    const colour = srgb(DEPOT_GHOST);
+    this.lotBand(out, ghost.lot, 0.9, colour);
+    if (ghost.junction !== undefined && ghost.end !== undefined) {
+      // The planned access road, as wide as the street it will be.
+      out.strip(
+        [
+          [ghost.junction.x, ghost.junction.y],
+          [ghost.end.x, ghost.end.y],
+        ],
+        STREET_WIDTH[StreetKind.street] / 2,
+        0,
+        (x, y) => ground(this.w.city, x, y) + 0.5,
+        colour,
+      );
+    }
     this.w.depotGhost = out.mesh(this.w.draftMaterial);
     this.w.depotGhost.name = 'depot-ghost';
     this.w.depotGhost.renderOrder = 10;

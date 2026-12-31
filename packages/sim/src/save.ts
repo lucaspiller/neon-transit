@@ -1,5 +1,6 @@
 import type { City } from '@neon-transit/core';
 import { drives } from './citizens.ts';
+import { withDepotRoads } from './save-depots.ts';
 import type { SimSnapshot } from './simulation.ts';
 import type { Buses } from './transit.ts';
 import { BusMode, emptyTransit } from './transit.ts';
@@ -11,7 +12,7 @@ import { DEFAULT_PROFILE, START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 15;
+export const SAVE_VERSION = 16;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -113,7 +114,8 @@ export function decodeSave(text: string): Save {
   if (version <= 14) {
     upgraded = withDriveway(upgraded);
   }
-  return { city, sim: upgraded };
+  // Last: it edits the city, so everything above must already be in the current shape.
+  return version <= 15 ? withDepotRoads(city, upgraded) : { city, sim: upgraded };
 }
 
 /** Adds what G3 added: the bus fields on citizens (nobody's on a bus) and an empty network. */
@@ -177,7 +179,6 @@ function withDepots(sim: SimSnapshot): SimSnapshot {
     depot: new Int32Array(n).fill(-1),
     mode: new Uint8Array(n).fill(BusMode.line),
     condition: new Float32Array(n).fill(1),
-    yard: new Int32Array(n),
     boardedToday: new Int32Array(n),
     boarded: new Int32Array(n),
   } as Buses;

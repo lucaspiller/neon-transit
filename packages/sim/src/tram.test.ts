@@ -9,7 +9,7 @@ import { BUS_TOP_SPEED, TRAM_CAPACITY, TRAM_CARS, TRAM_COST, TRAM_TOP_SPEED } fr
 /**
  * A 400 m square of streets, anticlockwise: edge 0 east along y = 100,
  * 1 north along x = 500, 2 west along y = 500, 3 south along x = 100.
- * Homes along the south side and a yard inside it for a depot.
+ * Homes along the south side and a lot inside the north street big enough for a depot.
  */
 function square(): City {
   return tinyCity(
@@ -99,18 +99,26 @@ describe('tram track', () => {
     run(sim, [...LOOP, { type: 'createLine', stops: [0, 1], mode: 'tram' }]);
     expect(sim.output().transit.lines[0]?.mode).toBe('tram');
     expect(sim.output().transit.lines[0]?.depot).toBe(-1);
-    // A bus depot won't do for it.
-    run(sim, [{ type: 'placeDepot', x: 300, y: 140 }]);
-    expect(sim.output().transit.lines[0]?.depot).toBe(-1);
-    run(sim, [{ type: 'removeDepot', depot: 0 }]);
     run(sim, [{ type: 'placeDepot', x: 300, y: 140, mode: 'tram' }]);
-    expect(sim.output().transit.lines[0]?.depot).toBe(1);
+    expect(sim.output().transit.lines[0]?.depot).toBe(0);
+    // Its road has track of its own, linked to the street's.
+    const road = sim.output().transit.depots[0]?.road;
+    expect(sim.output().transit.track.lanes.filter((l) => l.road === road)).toHaveLength(2);
+  });
+
+  test("a bus depot won't do for a tram line", () => {
+    const sim = new Simulation(square(), undefined, { population: 0 });
+    run(sim, [...LOOP, ...STOPS, { type: 'createLine', stops: [0, 1], mode: 'tram' }]);
+    run(sim, [{ type: 'placeDepot', x: 300, y: 140 }]);
+    expect(sim.output().transit.depots).toHaveLength(1);
+    expect(sim.output().transit.lines[0]?.depot).toBe(-1);
   });
 
   test('track a tram line runs on cannot be taken up', () => {
     const sim = tramLine();
     run(sim, [{ type: 'removeTrack', road: 1, lane: 3 }]);
-    expect(sim.output().transit.track.lanes).toHaveLength(4);
+    // The four of the loop (one split in two by the depot's junction) and the depot road's two.
+    expect(sim.output().transit.track.lanes).toHaveLength(7);
   });
 });
 
@@ -156,6 +164,27 @@ describe('trams', () => {
     }
     expect(corners.size).toBe(4);
     expect(bent).toBeGreaterThan(0);
+  });
+
+  test('leave their shed car by car, the cars still inside it not drawn', () => {
+    const sim = tramLine();
+    let seen = 0;
+    let first = 0;
+    let last = 0;
+    for (let i = 0; i < 1200; i++) {
+      sim.step();
+      const out = sim.output();
+      if (out.busCount === 0) {
+        continue;
+      }
+      const hidden = out.tramInShed[0] ?? 0;
+      first ||= hidden;
+      last = hidden;
+      seen++;
+    }
+    expect(seen).toBeGreaterThan(0);
+    expect(first).not.toBe(0);
+    expect(last).toBe(0);
   });
 
   test('saving and loading with a tram out changes nothing', () => {

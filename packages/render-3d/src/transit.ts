@@ -114,7 +114,7 @@ export interface TransitFrame {
       /** Directed edges in order: 2e runs from → to, 2e + 1 back. */
       readonly edges: Int32Array;
     }[];
-    /** Depots: the lot taken, its centre, the street it fronts and the gate on it. */
+    /** Depots: the lot taken, its centre, its access road, where that meets the street (the gate) and where it ends at the shed (the door). */
     readonly depots?:
       | readonly {
           readonly id: number;
@@ -123,9 +123,11 @@ export interface TransitFrame {
           readonly y: number;
           /** The floor's height: buses park here, inside the garage. */
           readonly z: number;
-          readonly edge: number;
+          readonly road: number;
           readonly gateX: number;
           readonly gateY: number;
+          readonly doorX: number;
+          readonly doorY: number;
         }[]
       | undefined;
     /** Tram track laid, drawn as rails. */
@@ -150,6 +152,8 @@ export interface TransitFrame {
    * a tram is drawn car by car so it bends at its joints.
    */
   readonly tramCars?: Float32Array | undefined;
+  /** Per vehicle, bit c set while its car c is still inside the depot's shed: not drawn (the sim's tramInShed). */
+  readonly tramInShed?: Uint8Array | undefined;
 }
 
 /** A line being drawn: straight between its stops so far. */
@@ -180,9 +184,12 @@ export interface StopGhost {
   readonly side: 1 | -1;
 }
 
-/** The lot the Depot tool would take. */
+/** The lot the Depot tool would take, and where its access road would run (metres), if known. */
 export interface DepotGhost {
   readonly lot: number;
+  /** Where the road would leave the street, and where it would end inside the lot. */
+  readonly junction?: { readonly x: number; readonly y: number } | undefined;
+  readonly end?: { readonly x: number; readonly y: number } | undefined;
 }
 
 export interface TransitSelection {
@@ -219,7 +226,8 @@ export class TransitLayer {
   shelters: InstancedMesh[] = [];
   depots: Mesh | undefined;
   depotGhost: Mesh | undefined;
-  ghostLot: number | undefined;
+  /** What the ghost shows now (its lot and road), so an unchanged one isn't rebuilt. */
+  ghostKey: string | undefined;
   readonly signs = new Group();
   readonly depotMaterial: MeshBasicNodeMaterial;
   readonly hazardMaterial = hazardMaterial();
@@ -259,6 +267,7 @@ export class TransitLayer {
   readonly tramPose = new Float32Array(4 * TRAM_CARS);
   readonly at = new Vector3();
   readonly one = new Vector3(1, 1, 1);
+  readonly none = new Vector3(0, 0, 0);
   readonly grow = new Vector3(NEON_GROW, NEON_GROW, NEON_GROW);
   readonly up = new Vector3(0, 0, 1);
   /** A bus or tram to draw in neon (a citizen's ride); undefined for none. */
@@ -577,10 +586,16 @@ export class TransitLayer {
       pose[o + 3] = fh + angleTo(fh, to[o + 3] ?? 0) * alpha;
       this.turn.setFromAxisAngle(this.up, pose[o + 3] ?? 0);
       this.at.set(pose[o] ?? 0, pose[o + 1] ?? 0, pose[o + 2] ?? 0);
-      this.matrix.compose(this.at, this.turn, this.one);
+      const hidden = (g.inShed & (1 << c)) !== 0;
+      // A car still in the shed isn't drawn: its instance is scaled to nothing.
+      this.matrix.compose(this.at, this.turn, hidden ? this.none : this.one);
       const kind = c === 0 ? 0 : c === TRAM_CARS - 1 ? 2 : 1;
       const index = kind === 1 ? slot * (TRAM_CARS - 2) + c - 1 : slot;
       cars[kind]?.[0]?.setMatrixAt(index, this.matrix);
+      if (hidden) {
+        continue;
+      }
+      this.drawn.push(this.at.x, this.at.y);
       if (marked) {
         this.routesOf.shell(fleet.bodies[kind]);
       }
@@ -599,9 +614,10 @@ export class TransitLayer {
         ((pose[a + 2] ?? 0) + (pose[b + 2] ?? 0)) / 2,
       );
       this.turn.setFromAxisAngle(this.up, ha + angleTo(ha, hb) / 2);
-      this.matrix.compose(this.at, this.turn, this.one);
+      const hidden = (g.inShed & (3 << c)) !== 0;
+      this.matrix.compose(this.at, this.turn, hidden ? this.none : this.one);
       cars[3]?.[0]?.setMatrixAt(slot * (TRAM_CARS - 1) + c, this.matrix);
-      if (marked) {
+      if (marked && !hidden) {
         this.routesOf.shell(fleet.bodies[3]);
       }
     }
@@ -678,33 +694,45 @@ export class TransitLayer {
 
   // --- Depots ---
 
-  /** The depot's garage; returns how far its front stands from the lot centre. */
+  /**
+   * The depot's garage, its front on the end of its access road (the door) and its body running
+   * back into the lot. (ux, uy) is the unit direction from the shed's back to its door, out to the street.
+   */
   buildShed(
-    depot: { readonly lot: number; readonly x: number; readonly y: number; readonly z: number },
+    depot: {
+      readonly lot: number;
+      readonly road: number;
+      readonly doorX: number;
+      readonly doorY: number;
+    },
     ux: number,
     uy: number,
-  ): number {
+  ): void {
     const { polygons } = this.city.lots;
     const [begin, end] = polygonRange(polygons, depot.lot);
     const ring: [number, number][] = [];
     for (let k = begin; k < end; k++) {
       ring.push([polygons.x[k] ?? 0, polygons.y[k] ?? 0]);
     }
-    const fit = fitShed(ring, depot.x, depot.y, ux, uy);
-    let base = ground(this.city, depot.x, depot.y);
+    const fit = fitShed(ring, depot.doorX, depot.doorY, ux, uy);
+    // The floor is the road's end; the shed's centre is half its length back from the door.
+    const x = depot.doorX - ux * fit.halfLength;
+    const y = depot.doorY - uy * fit.halfLength;
+    const z = surfaceAt(this.city, depot.road, 1, depot.doorX, depot.doorY) + STREET_LIFT;
+    let base = z;
     for (const a of [-1, 1]) {
       for (const c of [-1, 1]) {
         base = Math.min(
           base,
           ground(
             this.city,
-            depot.x + ux * fit.halfLength * a - uy * fit.halfWidth * c,
-            depot.y + uy * fit.halfLength * a + ux * fit.halfWidth * c,
+            x + ux * fit.halfLength * a - uy * fit.halfWidth * c,
+            y + uy * fit.halfLength * a + ux * fit.halfWidth * c,
           ),
         );
       }
     }
-    const shed = buildShed(fit, { x: depot.x, y: depot.y, z: depot.z, ux, uy, base });
+    const shed = buildShed(fit, { x, y, z, ux, uy, base });
     const level = uniform(DOOR_IDLE);
     const doorMaterial = new MeshBasicNodeMaterial();
     doorMaterial.colorNode = attribute('color', 'vec3').mul(level);
@@ -720,7 +748,6 @@ export class TransitLayer {
       this.shedMeshes.push(mesh);
     }
     this.doors.push({ x: shed.doorX, y: shed.doorY, level, material: doorMaterial });
-    return shed.front;
   }
 
   // --- Stops ---

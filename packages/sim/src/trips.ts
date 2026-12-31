@@ -5,7 +5,29 @@ import { Activity, CitizenFlag, Mode, Phase } from './citizens.ts';
 import { Space } from './parking.ts';
 import type { StopState } from './transit.ts';
 import { CAR_WALK, FACING_AWAY, PULL_OUT_LENGTH } from './tuning.ts';
+import type { RoadNetwork } from './network.ts';
 import type { Simulation } from './simulation.ts';
+import type { Zones } from './zones.ts';
+
+/** Per directed edge, metres into its lane each lot in front of it wants its driveway at (level with it). */
+export function lotDriveways(zones: Zones, net: RoadNetwork): number[][] {
+  const lanes = net.lanes;
+  const want: number[][] = Array.from({ length: 2 * net.edgeCount }, () => []);
+  for (let lot = 0; lot < zones.lotX.length; lot++) {
+    const front = zones.frontState[lot] ?? -1;
+    if (front < 0) {
+      continue;
+    }
+    const d0 = front >> 1;
+    const along = zones.frontAlong[lot] ?? 0;
+    for (const d of [d0, d0 ^ 1]) {
+      if (lanes.lanes(d) > 0) {
+        want[d]?.push((d === d0 ? along : net.lengthOf(d0) - along) - (lanes.laneFromNode[d] ?? 0));
+      }
+    }
+  }
+  return want;
+}
 
 /** A citizen's day: when they wake, where they set off to, and how they reach the street, the car, the door and the zone. */
 export class Trips {
@@ -339,26 +361,7 @@ export class Trips {
 
   /** Per directed edge, metres into its lane each lot in front of it wants its driveway at (level with it). */
   lotDriveways(): number[][] {
-    const zones = this.w.zones;
-    const net = this.w.network;
-    const lanes = net.lanes;
-    const want: number[][] = Array.from({ length: 2 * net.edgeCount }, () => []);
-    for (let lot = 0; lot < zones.lotX.length; lot++) {
-      const front = zones.frontState[lot] ?? -1;
-      if (front < 0) {
-        continue;
-      }
-      const d0 = front >> 1;
-      const along = zones.frontAlong[lot] ?? 0;
-      for (const d of [d0, d0 ^ 1]) {
-        if (lanes.lanes(d) > 0) {
-          want[d]?.push(
-            (d === d0 ? along : net.lengthOf(d0) - along) - (lanes.laneFromNode[d] ?? 0),
-          );
-        }
-      }
-    }
-    return want;
+    return lotDriveways(this.w.zones, this.w.network);
   }
 
   /**

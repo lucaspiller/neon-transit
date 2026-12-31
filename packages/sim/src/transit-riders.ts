@@ -281,7 +281,7 @@ export class TransitRiders {
           }
         }
       }
-      const supply = Math.min(needs, has + this.w.yards.sparesAt(line.depot).length);
+      const supply = Math.min(needs, has + this.w.garages.sparesAt(line.depot).length);
       const headway =
         supply > 0 && Number.isFinite(timing.roundTrip)
           ? Math.max(timing.roundTrip / supply, target)

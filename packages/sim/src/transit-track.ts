@@ -1,7 +1,10 @@
+import type { City } from '@neon-transit/core';
 import { cityRoads } from '@neon-transit/core';
+import type { DepotJunction } from './depot-junction.ts';
 import type { TrackPick } from './commands.ts';
 import { joinTram, planTramLink, trackConnection } from '@neon-transit/roadlab/tram.ts';
-import { types } from '@neon-transit/roadlab/network.ts';
+import type { TramLane, TramLink } from '@neon-transit/roadlab/network.ts';
+import { travelDirection, types } from '@neon-transit/roadlab/network.ts';
 import type { TrackState } from './tram-track.ts';
 import { TramTrack, railPaths, roadTypes } from './tram-track.ts';
 import { TRACK_COST_PER_METRE, TRACK_RESALE } from './tuning.ts';
@@ -38,7 +41,7 @@ export class TransitTrack {
 
   /** The path vehicle i takes through the junction from `from` onto d: a tram's along its rails. */
   through(i: number, from: number, leave: number, d: number, enter: number): Connector {
-    return this.w.yards.isTram(i)
+    return this.w.garages.isTram(i)
       ? this.tramConnector(from, leave, d, enter)
       : this.w.host.network.lanes.connector(from, leave, d, enter);
   }
@@ -142,7 +145,7 @@ export class TransitTrack {
       this.w.depots.some(
         (d) =>
           d.mode === 'tram' &&
-          d.edge === road &&
+          d.road === road &&
           this.w.tram.on(2 * road).length + this.w.tram.on(2 * road + 1).length <= 1,
       )
     ) {
@@ -159,4 +162,61 @@ export class TransitTrack {
     });
     return true;
   }
+}
+
+/**
+ * The track with a tram depot's road laid on both lanes and linked to the street's at its
+ * junction, as far as Road Lab allows, in the city `city` (the old track has the street's
+ * track on its split edge only: it carries on over the rest). Undefined when the road
+ * can't be linked both into and out of the depot.
+ */
+export function depotTrack(
+  city: City,
+  track: TrackState,
+  edit: DepotJunction,
+): TrackState | undefined {
+  const { network, layout } = cityRoads(city);
+  const lanes: TramLane[] = [...track.lanes];
+  const add = (road: number, lane: number): void => {
+    if (!lanes.some((l) => l.road === road && l.lane === lane)) {
+      lanes.push({ road, lane });
+    }
+  };
+  for (const l of track.lanes) {
+    if (l.road === edit.split) {
+      add(edit.rest, l.lane);
+    }
+  }
+  const type = network.roads[edit.road]?.type;
+  if (type === undefined) {
+    return undefined;
+  }
+  let graph = { ...network, tramLanes: lanes, tramLinks: [...track.links] };
+  const linked: boolean[] = [false, false];
+  for (let lane = 0; lane < types[type].lanes; lane++) {
+    const into = travelDirection(type, lane) > 0;
+    for (const street of lanes.filter((l) => l.road === edit.split || l.road === edit.rest)) {
+      const forward = travelDirection(network.roads[street.road]?.type ?? type, street.lane) > 0;
+      // A street lane arrives at the junction going forward on the first piece, or backward on the rest.
+      const arrives = forward === (street.road === edit.split);
+      if (arrives !== into) {
+        continue;
+      }
+      const at = { road: street.road, lane: street.lane, t: forward ? 1 : 0 };
+      const there = { road: edit.road, lane, t: 0 };
+      const [from, to] = into ? [at, there] : [there, at];
+      let link: TramLink;
+      try {
+        link = planTramLink(graph, layout, from, to);
+      } catch {
+        continue;
+      }
+      const next = joinTram(graph, link);
+      if (next.tramLinks.length > graph.tramLinks.length) {
+        graph = next;
+        linked[into ? 0 : 1] = true;
+      }
+    }
+  }
+  return linked.every((l) => l) ? { lanes: graph.tramLanes, links: graph.tramLinks } : undefined;
 }

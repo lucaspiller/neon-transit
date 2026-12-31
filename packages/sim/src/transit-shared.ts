@@ -140,10 +140,13 @@ export interface DepotView {
   readonly x: number;
   readonly y: number;
   readonly z: number;
-  /** The street edge it fronts, and the gate: the middle of that edge's centre line. */
-  readonly edge: number;
+  /** The access road's street edge, and the gate: where it meets the street. */
+  readonly road: number;
   readonly gateX: number;
   readonly gateY: number;
+  /** The shed's door: where the access road ends inside the lot. */
+  readonly doorX: number;
+  readonly doorY: number;
   readonly spaces: number;
   /** Buses it owns, wherever they are. */
   readonly buses: number;
@@ -214,6 +217,8 @@ export interface BusOutput {
    * tram bends at its joints. Zeros for buses. busX is a tram's nose.
    */
   readonly tramCars: Float32Array;
+  /** Per vehicle, bit c set while its car c is inside its depot's shed, not to be drawn; 0 for buses. */
+  readonly tramInShed: Uint8Array;
 }
 
 export interface VehiclePlace {

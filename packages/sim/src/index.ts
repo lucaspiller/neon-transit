@@ -4,6 +4,7 @@ export * from './citizens.ts';
 export * from './citizen-detail.ts';
 export * from './bus-network.ts';
 export * from './commands.ts';
+export * from './depot-junction.ts';
 export * from './depots.ts';
 export * from './lanes.ts';
 export * from './network.ts';

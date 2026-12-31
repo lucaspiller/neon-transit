@@ -138,31 +138,26 @@ export function clampHeadway(seconds: number): number {
 }
 
 /**
- * Seconds of bus driving from a depot's gate to every street node
+ * Seconds of bus driving from a depot's door to every street node
  * (`toDepot` false) or from every node to it (true), over nodes at the
- * given time per directed edge, starting half way along its front edge.
- * Turn rules are left out: it's for choosing where a line meets its depot,
- * and the trips themselves are planned with them.
+ * given time per directed edge, along its access road `road` first. Turn
+ * rules are left out: it's for choosing where a line meets its depot, and
+ * the trips themselves are planned with them.
  */
 export function depotDistances(
   network: RoadNetwork,
-  edge: number,
+  road: number,
   time: (d: number) => number,
   toDepot: boolean,
 ): Float64Array {
   const dist = new Float64Array(network.nodeCount).fill(Infinity);
   const heap = new MinHeap(256);
-  for (const d of [2 * edge, 2 * edge + 1]) {
-    const t = time(d);
-    if (t === Infinity) {
-      continue;
-    }
-    // Out of the gate along d reaches its head; in along d comes from its tail.
-    const node = toDepot ? (network.tail[d] ?? 0) : (network.head[d] ?? 0);
-    if (t / 2 < (dist[node] ?? Infinity)) {
-      dist[node] = t / 2;
-      heap.push(t / 2, node);
-    }
+  // Out of the door along 2 * road + 1, or in along 2 * road: either way it meets the street at the road's `from` node.
+  const t = time(toDepot ? 2 * road : 2 * road + 1);
+  const junction = network.tail[2 * road] ?? 0;
+  if (t < Infinity) {
+    dist[junction] = t;
+    heap.push(t, junction);
   }
   while (heap.length > 0) {
     const k = heap.peekKey();

@@ -55,11 +55,15 @@ export interface LineState {
   readonly mode?: VehicleMode;
 }
 
-/** A bus depot: a lot taken over as a garage, fronting `edge`, where buses come and go at its middle. */
+/**
+ * A bus depot: a lot taken over as a garage. Its vehicles come and go along `road`, the access
+ * road from the street to the shed's door (see depot-junction.ts).
+ */
 export interface DepotState {
   readonly id: number;
   readonly lot: number;
-  readonly edge: number;
+  /** The access road's street edge: directed 2 * road runs into the depot, 2 * road + 1 out of it. */
+  readonly road: number;
   /** Buses it can hold, out or in. */
   readonly spaces: number;
   /** 'tram' for a tram depot, whose vehicles are trams; a bus depot otherwise. */
@@ -135,12 +139,6 @@ export const BUS_FIELDS = {
   hold: Int32Array,
   /** Ticks waited to get onto a full segment. */
   wait: Int32Array,
-  /**
-   * Ticks left driving across the depot yard, between the shed at the lot's
-   * centre and the kerb by the gate: above 0 pulling out, below 0 pulling in
-   * (parked when it reaches 0), 0 on the road.
-   */
-  yard: Int32Array,
   /** BusFlag bits. */
   flags: Uint8Array,
   /** Passengers on board. */

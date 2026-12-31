@@ -3,7 +3,8 @@ import type { Command, VehicleMode } from './commands.ts';
 import { planTramPath, tramTime } from './tram-track.ts';
 import type { LinePath, LineState, StopState } from './transit.ts';
 import { BUS_FIELD_NAMES, BusFlag, BusMode, planLinePath } from './transit.ts';
-import { depotSite } from './depots.ts';
+import { depotJunction } from './depot-junction.ts';
+import { depotTrack } from './transit-track.ts';
 import {
   BUS_COST,
   DEFAULT_FARE,
@@ -232,7 +233,7 @@ export class TransitCommands {
     const updated: LineState = { ...line, stops: withoutRepeats(stopIds), path };
     this.w.lines = this.w.lines.map((l) => (l.id === line.id ? updated : l));
     this.w.paths.set(line.id, this.w.pathInfo(path));
-    this.w.yards.forgetMeets(line.id);
+    this.w.garages.forgetMeets(line.id);
     const taken: number[] = [];
     for (const i of onLine) {
       this.w.fleet.spreadOnto(i, updated, taken);
@@ -259,7 +260,7 @@ export class TransitCommands {
     }
     this.w.lines = this.w.lines.filter((l) => l.id !== id);
     this.w.paths.delete(id);
-    this.w.yards.forgetMeets(id);
+    this.w.garages.forgetMeets(id);
     this.w.passengers.revalidate();
     this.changed();
     return true;
@@ -296,7 +297,7 @@ export class TransitCommands {
     if (line === undefined) {
       return this.refuse(`No line ${String(id)}`);
     }
-    const home = this.w.yards.depotById(depot);
+    const home = this.w.garages.depotById(depot);
     if (home === undefined) {
       return this.refuse(`No depot ${String(depot)}`);
     }
@@ -310,13 +311,24 @@ export class TransitCommands {
     return true;
   }
 
+  /**
+   * Places a depot: cuts its road into the lot's street (the city is swapped by the host once
+   * this command is done) and adds it. A tram depot needs track on the street, and the road
+   * linked to it both ways.
+   */
   placeDepot(x: number, y: number, mode: VehicleMode): boolean {
-    const site = depotSite(this.w.host.city, x, y, new Set(this.w.depots.map((d) => d.lot)));
-    if (site === undefined) {
-      return this.refuse('No lot for a depot there');
+    const result = depotJunction(this.w.host.city, x, y, new Set(this.w.depots.map((d) => d.lot)));
+    if ('reason' in result) {
+      return this.refuse(result.reason);
     }
-    if (mode === 'tram' && !this.w.tram.fronts(site.edge)) {
-      return this.refuse('A tram depot must front a street with track');
+    const { city, junction, site } = result;
+    if (mode === 'tram') {
+      if (!this.w.tram.fronts(junction.split)) {
+        return this.refuse('A tram depot must front a street with track');
+      }
+      if (depotTrack(city, this.w.track, junction) === undefined) {
+        return this.refuse("The street's track can't be linked to a depot there");
+      }
     }
     if (!this.spend(site.cost)) {
       return false;
@@ -325,13 +337,14 @@ export class TransitCommands {
     this.w.depots.push({
       id,
       lot: site.lot,
-      edge: site.edge,
+      road: junction.road,
       spaces: DEPOT_SPACES,
       ...(mode === 'tram' && { mode }),
     });
     this.w.lines = this.w.lines.map((l) =>
       l.depot < 0 && (l.mode ?? 'bus') === mode ? { ...l, depot: id } : l,
     );
+    this.w.host.editCity(city, junction);
     this.changed();
     return true;
   }
@@ -359,12 +372,12 @@ export class TransitCommands {
   }
 
   buyBuses(id: number, wanted: number): boolean {
-    const depot = this.w.yards.depotById(id);
+    const depot = this.w.garages.depotById(id);
     if (depot === undefined) {
       return this.refuse(`No depot ${String(id)}`);
     }
     const tram = depot.mode === 'tram';
-    const room = depot.spaces - this.w.yards.ownedBy(id);
+    const room = depot.spaces - this.w.garages.ownedBy(id);
     if (room <= 0) {
       return this.refuse(`The depot holds ${String(depot.spaces)} ${tram ? 'trams' : 'buses'}`);
     }
@@ -389,7 +402,7 @@ export class TransitCommands {
   }
 
   sellBuses(id: number, wanted: number): boolean {
-    if (this.w.yards.depotById(id) === undefined) {
+    if (this.w.garages.depotById(id) === undefined) {
       return this.refuse(`No depot ${String(id)}`);
     }
     const parked: number[] = [];
@@ -427,7 +440,7 @@ export class TransitCommands {
       if ((depot.mode ?? 'bus') !== mode) {
         continue;
       }
-      const [gx, gy] = this.w.yards.gate(depot);
+      const [gx, gy] = this.w.garages.ends(depot).junction;
       const d = Math.hypot(gx - net.x(n), gy - net.y(n));
       if (d < bestD) {
         bestD = d;

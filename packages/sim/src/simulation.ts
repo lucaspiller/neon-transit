@@ -17,7 +17,9 @@ import type { Citizens } from './citizens.ts';
 import { CITIZEN_FIELD_NAMES, CitizenFlag, Phase, copyCitizens, populate } from './citizens.ts';
 import type { Command, StampedCommand } from './commands.ts';
 import { commandNumbers } from './commands.ts';
+import { remapSnapshot } from './city-edit.ts';
 import { Crossings } from './crossings.ts';
+import type { DepotJunction } from './depot-junction.ts';
 import { MinHeap } from './heap.ts';
 import { Parking } from './parking.ts';
 import { RoadNetwork } from './network.ts';
@@ -136,56 +138,58 @@ const DEMAND_DECAY_EVERY = 25;
 const DEMAND_DECAY = 0.5 ** (DEMAND_DECAY_EVERY / (DEMAND_HALF_LIFE_HOURS * TICKS_PER_HOUR));
 
 export class Simulation {
-  readonly city: City;
-  readonly network: RoadNetwork;
-  readonly zones: Zones;
-  tickNow: number;
-  readonly rng: RngState;
-  readonly citizens: Citizens;
+  city!: City;
+  network!: RoadNetwork;
+  zones!: Zones;
+  tickNow!: number;
+  rng!: RngState;
+  citizens!: Citizens;
   /** Kerb parking spaces and the cars in them. */
-  readonly parking: Parking;
+  parking!: Parking;
   /** Per driveway (see Parking): cars in it setting off (driving, CitizenFlag.driveway); one at a time. Rebuilt from the citizens. */
-  drivewayBusy: Uint8Array;
+  drivewayBusy!: Uint8Array;
   /** Per street edge: 1 when closed to vehicles. */
-  private readonly closed: Uint8Array;
+  private closed!: Uint8Array;
   /** Drawing only: per node, how far back from it things stop. */
   kerb: Float64Array | undefined;
   /** Scratch for move: who walks or drives this tick. */
-  readonly moving: Int32Array;
-  readonly load: Int32Array;
-  readonly demandOut: Float32Array;
-  readonly demandIn: Float32Array;
-  routeInputs: RouteInputs;
+  moving!: Int32Array;
+  load!: Int32Array;
+  demandOut!: Float32Array;
+  demandIn!: Float32Array;
+  routeInputs!: RouteInputs;
   /** Per directed edge: what cars leaving it took on it, for the router (see captureRouteInputs). */
-  readonly driveSeconds: Float32Array;
-  readonly driveLeft: Int32Array;
-  routes: RouteTable;
-  private readonly refresh: RouteRefresh;
+  driveSeconds!: Float32Array;
+  driveLeft!: Int32Array;
+  routes!: RouteTable;
+  private refresh!: RouteRefresh;
   private rebuildNow = false;
+  /** City edits the bus network asked for while a command applied; made once it has (see apply). */
+  private readonly cityEdits: { city: City; edit: DepotJunction }[] = [];
   /** The transit network version the kerb parking was last closed for (see closeStopKerbs). */
   private kerbsFor = -1;
-  readonly stats: SimStats;
-  private readonly pending: StampedCommand[];
-  readonly wakes = new MinHeap(1024);
+  stats!: SimStats;
+  private pending!: StampedCommand[];
+  wakes = new MinHeap(1024);
   /** Who has each pedestrian crossing; counts rebuilt every tick. */
-  readonly crossings: Crossings;
-  readonly traffic: Traffic;
-  readonly view: OutputBuilder;
+  crossings!: Crossings;
+  traffic!: Traffic;
+  view!: OutputBuilder;
   /** The parts of the simulation that move citizens (see each class). */
-  readonly walkPaths: WalkPaths;
-  readonly trips: Trips;
-  readonly driving: Driving;
-  readonly pedestrians: Pedestrians;
+  walkPaths!: WalkPaths;
+  trips!: Trips;
+  driving!: Driving;
+  pedestrians!: Pedestrians;
   /** Per citizen: their car's slot in traffic this tick, -1 for none. */
-  carSlot: Int32Array;
-  readonly walkCost: number;
+  carSlot!: Int32Array;
+  walkCost!: number;
   /** Per citizen, findWay's answer: the way on their car plans from the street it is on. */
-  readonly plans: CarPlans;
+  plans!: CarPlans;
   /** Per citizen, drawnScale's answer: for which pavement, way there, destination and route build. */
-  scaleKey: Int32Array;
-  scaleDest: Int32Array;
-  scaleRoutes: Int32Array;
-  scaleOf: Float64Array;
+  scaleKey!: Int32Array;
+  scaleDest!: Int32Array;
+  scaleRoutes!: Int32Array;
+  scaleOf!: Float64Array;
   /** How many times the route table has been built, so findWay knows its answers are stale. */
   routesBuilt = 0;
   /**
@@ -193,13 +197,26 @@ export class Simulation {
    * the next kerb is (Infinity past the last), so a walker far from one
    * needn't look at their path. Dropped when routes change their paths.
    */
-  readonly kerbEdge: Int32Array;
-  readonly kerbShare: Float64Array;
-  readonly planner: Planner;
+  kerbEdge!: Int32Array;
+  kerbShare!: Float64Array;
+  planner!: Planner;
   /** The player's stops, lines and buses, and the money. */
-  readonly transit: BusNetwork;
+  transit!: BusNetwork;
 
   constructor(city: City, snapshot?: SimSnapshot, options: SimOptions = {}) {
+    this.init(city, snapshot, options);
+  }
+
+  /**
+   * Builds all the state for `city`, from `snapshot` or fresh. The constructor
+   * does it, and editCity does it again in place, so everything here is
+   * assigned, never kept from before.
+   */
+  private init(city: City, snapshot: SimSnapshot | undefined, options: SimOptions): void {
+    this.wakes = new MinHeap(1024);
+    this.rebuildNow = false;
+    this.kerbsFor = -1;
+    this.kerb = undefined;
     this.walkPaths = new WalkPaths(this);
     this.trips = new Trips(this);
     this.driving = new Driving(this);
@@ -379,8 +396,9 @@ export class Simulation {
   }
 
   step(): void {
-    const ctz = this.citizens;
     this.applyDue();
+    // After the commands: one may have edited the city, which rebuilds the citizens (see editCity).
+    const ctz = this.citizens;
     if (this.rebuildNow) {
       this.routeInputs = this.captureRouteInputs();
       this.routes = this.build(this.routeInputs);
@@ -611,9 +629,28 @@ export class Simulation {
       this.closed[edge] = command.closed ? 1 : 0;
       this.rebuildNow = true;
     }
-    if (this.transit.apply(command)) {
+    const changed = this.transit.apply(command);
+    const edits = this.cityEdits.splice(0);
+    for (const { city, edit } of edits) {
+      this.editCity(city, edit);
+      this.transit.cityEdited(edit);
+    }
+    // A new city has its routes built already.
+    if (changed && edits.length === 0) {
       this.rebuildNow = true;
     }
+  }
+
+  /**
+   * Swaps in `city`, this one with a depot's junction cut into a street (see
+   * DepotJunction), and carries everyone over: cars, walkers, buses, stops,
+   * lines, kerb parking. The simulation is rebuilt in place, so the objects
+   * it holds (network, zones, citizens, transit...) are new ones: read them
+   * from it again, don't keep them.
+   */
+  editCity(city: City, edit: DepotJunction): void {
+    const snapshot = remapSnapshot(this.snapshot(), this.city, city, edit);
+    this.init(city, snapshot, {});
   }
 
   /** Closes kerb parking at every stop, for its build-out, and opens it where a stop has gone. */
@@ -670,6 +707,9 @@ export class Simulation {
         return sim.routes;
       },
       crossings: this.crossings,
+      editCity: (city, edit) => {
+        this.cityEdits.push({ city, edit });
+      },
       carSpeedOn: (d) => this.carSpeedOn(d),
       place: (from, leave, d, enter, exit, along, axles, through) =>
         this.view.placeVehicle(from, leave, d, enter, exit, along, axles, through),
@@ -690,7 +730,6 @@ export class Simulation {
       schedule: (c, tick) => {
         this.trips.schedule(c, tick);
       },
-      carsNear: (ax, ay, bx, by, r) => this.driving.carsNear(ax, ay, bx, by, r),
       walkOn: (c, node) => {
         this.trips.walkOn(c, node);
       },

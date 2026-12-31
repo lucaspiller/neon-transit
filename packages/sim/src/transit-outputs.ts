@@ -1,4 +1,4 @@
-import { TRAM_BOGIE_INSET, seconds } from './transit-shared.ts';
+import { TRAM_BOGIE_INSET } from './transit-shared.ts';
 import type {
   BusOutput,
   DepotView,
@@ -21,7 +21,6 @@ import {
   TRAM_CARS,
   TRAM_CAR_LENGTH,
   TRAM_CAR_SPACING,
-  YARD_SECONDS,
 } from './tuning.ts';
 import type { BusNetwork } from './bus-network.ts';
 
@@ -106,7 +105,7 @@ export class TransitOutputs {
         visits: this.visitTimes(l),
         depotTimes: this.w.depots.map((d) => ({
           depot: d.id,
-          seconds: this.w.yards.meet(l, d.id)?.outSeconds ?? Infinity,
+          seconds: this.w.garages.meet(l, d.id)?.outSeconds ?? Infinity,
         })),
         points,
         edges: Int32Array.from(edges),
@@ -114,8 +113,8 @@ export class TransitOutputs {
       };
     });
     const depots = this.w.depots.map((d): DepotView => {
-      const centre = this.w.yards.shed(d);
-      const [gateX, gateY] = this.w.yards.gate(d);
+      const centre = this.w.garages.shed(d);
+      const { junction, door } = this.w.garages.ends(d);
       let buses = 0;
       let inDepot = 0;
       let spares = 0;
@@ -134,9 +133,11 @@ export class TransitOutputs {
         mode: d.mode ?? 'bus',
         lot: d.lot,
         ...centre,
-        edge: d.edge,
-        gateX,
-        gateY,
+        road: d.road,
+        gateX: junction[0],
+        gateY: junction[1],
+        doorX: door[0],
+        doorY: door[1],
         spaces: d.spaces,
         buses,
         inDepot,
@@ -172,7 +173,7 @@ export class TransitOutputs {
 
   /** Each call round the loop, and seconds after the first that a bus gets there, at free flow with planned dwells. */
   visitTimes(line: LineState): { stop: number; offset: number }[] {
-    const legs = legSeconds(this.w.host.network, line.path, this.w.yards.freeTime(line.mode));
+    const legs = legSeconds(this.w.host.network, line.path, this.w.garages.freeTime(line.mode));
     let offset = 0;
     return Array.from(line.path.visitStop, (stop, k) => {
       const here = { stop, offset };
@@ -228,7 +229,7 @@ export class TransitOutputs {
       fleetNext: next,
       fleetBoardedToday: b.boardedToday.slice(0, n),
       fleetBoarded: b.boarded.slice(0, n),
-      fleetTram: Uint8Array.from({ length: n }, (_, i) => (this.w.yards.isTram(i) ? 1 : 0)),
+      fleetTram: Uint8Array.from({ length: n }, (_, i) => (this.w.garages.isTram(i) ? 1 : 0)),
     };
   }
 
@@ -250,12 +251,12 @@ export class TransitOutputs {
     return counts;
   }
 
-  /** Positions and loads of the buses on the roads, for the views; parked ones aren't listed. */
+  /** Positions and loads of the buses on the roads, for the views; parked ones, and ones still in the shed, aren't listed. */
   busOutput(): BusOutput {
     const b = this.w.buses;
     const slots: number[] = [];
     for (let i = 0; i < b.count; i++) {
-      if (b.mode[i] !== BusMode.depot) {
+      if (b.mode[i] !== BusMode.depot && !this.w.garages.waitingToGo(i)) {
         slots.push(i);
       }
     }
@@ -269,47 +270,21 @@ export class TransitOutputs {
       busHeading: new Float32Array(n),
       busLine: Int32Array.from(slots, (i) => b.line[i] ?? -1),
       busLoad: Uint16Array.from(slots, (i) => b.load[i] ?? 0),
-      busCapacity: Uint16Array.from(slots, (i) => this.w.yards.capacityOf(i)),
-      busTram: Uint8Array.from(slots, (i) => (this.w.yards.isTram(i) ? 1 : 0)),
+      busCapacity: Uint16Array.from(slots, (i) => this.w.garages.capacityOf(i)),
+      busTram: Uint8Array.from(slots, (i) => (this.w.garages.isTram(i) ? 1 : 0)),
       tramCars: new Float32Array(n * TRAM_CARS * 4),
+      tramInShed: new Uint8Array(n),
       busDwelling: new Uint8Array(n),
       busCondition: Float32Array.from(slots, (i) => b.condition[i] ?? 1),
       busMode: Uint8Array.from(slots, (i) => b.mode[i] ?? 0),
       busDepot: Int32Array.from(slots, (i) => b.depot[i] ?? -1),
     };
-    const sheds = new Map<number, { x: number; y: number; z: number }>();
-    if (slots.some((i) => (b.yard[i] ?? 0) !== 0)) {
-      for (const d of this.w.depots) {
-        sheds.set(d.id, this.w.yards.shed(d));
-      }
-    }
     slots.forEach((i, k) => {
       const place = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
       out.busX[k] = place.x;
       out.busY[k] = place.y;
       out.busZ[k] = place.z;
       out.busHeading[k] = place.heading;
-      const yard = b.yard[i] ?? 0;
-      const shed = yard === 0 ? undefined : sheds.get(b.depot[i] ?? -1);
-      if (shed !== undefined) {
-        // Across the yard: 0 in the shed, 1 at the kerb, eased at both ends.
-        const t = Math.abs(yard) / seconds(YARD_SECONDS);
-        const f = yard > 0 ? 1 - t : t;
-        const e = f * f * (3 - 2 * f);
-        out.busX[k] = shed.x + (place.x - shed.x) * e;
-        out.busY[k] = shed.y + (place.y - shed.y) * e;
-        out.busZ[k] = shed.z + (place.z - shed.z) * e;
-        const dx = place.x - shed.x;
-        const dy = place.y - shed.y;
-        const across = yard > 0 ? PortableMath.atan2(dy, dx) : PortableMath.atan2(-dy, -dx);
-        // Turning into (or out of) the lane over the last stretch by the kerb, not all at once.
-        const g = Math.min(Math.max((e - 0.6) / 0.4, 0), 1);
-        const turn = PortableMath.atan2(
-          PortableMath.sin(place.heading - across),
-          PortableMath.cos(place.heading - across),
-        );
-        out.busHeading[k] = across + turn * g * g * (3 - 2 * g);
-      }
       out.busDwelling[k] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
       if (out.busTram[k] === 1) {
         this.placeCars(i, k, out);
@@ -322,7 +297,7 @@ export class TransitOutputs {
   placeOn(i: number, seg: number, along: number): VehiclePlace {
     const b = this.w.buses;
     if (
-      !this.w.yards.isTram(i) &&
+      !this.w.garages.isTram(i) &&
       seg === b.seg[i] &&
       b.laneOn[i] === (this.w.running.wayOf(i)?.edges[seg] ?? -2) + 1
     ) {
@@ -360,8 +335,8 @@ export class TransitOutputs {
         enter,
         lanes?.[2 * seg + 1] ?? 0,
         along,
-        this.w.yards.isTram(i) ? 0 : BUS_BODY.front / 2,
-        this.w.yards.isTram(i) && from >= 0 && from !== d
+        this.w.garages.isTram(i) ? 0 : BUS_BODY.front / 2,
+        this.w.garages.isTram(i) && from >= 0 && from !== d
           ? this.w.trackWork.tramConnector(from, leave, d, enter)
           : undefined,
       );
@@ -371,8 +346,8 @@ export class TransitOutputs {
     const edges = trip?.edges ?? new Int32Array(1);
     const d = edges[seg] ?? 0;
     const prev = seg > 0 ? (edges[seg - 1] ?? -1) : -1;
-    const right = this.w.yards.tripRight(trip, seg);
-    const leave = prev >= 0 ? this.w.yards.tripRight(trip, seg - 1) : 0;
+    const right = this.w.garages.tripRight(trip, seg);
+    const leave = prev >= 0 ? this.w.garages.tripRight(trip, seg - 1) : 0;
     return this.w.host.place(
       prev,
       leave,
@@ -380,8 +355,8 @@ export class TransitOutputs {
       right,
       right,
       along,
-      this.w.yards.isTram(i) ? 0 : BUS_BODY.front / 2,
-      this.w.yards.isTram(i) && prev >= 0 && prev !== d
+      this.w.garages.isTram(i) ? 0 : BUS_BODY.front / 2,
+      this.w.garages.isTram(i) && prev >= 0 && prev !== d
         ? this.w.trackWork.tramConnector(prev, leave, d, right)
         : undefined,
     );
@@ -416,9 +391,9 @@ export class TransitOutputs {
       const into = this.w.trackWork.through(
         i,
         edges[prev] ?? 0,
-        lanes?.[2 * prev + 1] ?? this.w.yards.tripRight(trip, prev),
+        lanes?.[2 * prev + 1] ?? this.w.garages.tripRight(trip, prev),
         edges[seg] ?? 0,
-        lanes?.[2 * seg] ?? this.w.yards.tripRight(trip, seg),
+        lanes?.[2 * seg] ?? this.w.garages.tripRight(trip, seg),
       ).length;
       if (along >= -into) {
         break;
@@ -431,60 +406,30 @@ export class TransitOutputs {
 
   /**
    * Each car of tram i (out slot k): its middle, between its two bogies, so
-   * the cars bend at the joints and keep over the rails round a corner. The cars follow the way the tram goes: along
-   * the track, and across its yard on the straight between the shed and the
-   * gate, so a tram part way out of its depot (or in) trails back into the
-   * yard rather than swinging out over the lanes.
+   * the cars bend at the joints and keep over the rails round a corner. A tram
+   * leaving its depot has its back cars still in the shed, behind the start of
+   * the access road, and one coming in has them in the shed past its end. A car
+   * is flagged (tramInShed) only once all of it is inside; those aren't drawn.
    */
   placeCars(i: number, k: number, out: BusOutput): void {
     const b = this.w.buses;
     const head = { x: out.busX[k] ?? 0, y: out.busY[k] ?? 0, z: out.busZ[k] ?? 0 };
-    const yard = b.yard[i] ?? 0;
-    const depot = this.w.depots.find((d) => d.id === b.depot[i]);
-    const trip = b.mode[i] === BusMode.out ? this.w.trips.get(b.id[i] ?? -1) : undefined;
-    const shed = depot === undefined ? undefined : this.w.yards.shed(depot);
-    /** `metres` from point `p` towards point `q`, and on past it in a straight line. */
-    const towards = (
-      p: { x: number; y: number; z: number },
-      q: { x: number; y: number; z: number },
-      metres: number,
-    ): { x: number; y: number; z: number } => {
-      const span = Math.max(Math.hypot(q.x - p.x, q.y - p.y), 1e-6);
-      const f = metres / span;
-      return {
-        x: p.x + (q.x - p.x) * f,
-        y: p.y + (q.y - p.y) * f,
-        z: p.z + (q.z - p.z) * Math.min(f, 1),
-      };
-    };
-    let at: (metres: number) => { x: number; y: number; z: number };
-    if (shed !== undefined && yard > 0) {
-      // Pulling out: the nose part way from the shed to the gate, the rest behind it towards (and in) the shed.
-      const gate = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
-      at = (metres) => towards(head, shed, metres);
-      if (Math.hypot(head.x - shed.x, head.y - shed.y) < 1e-3) {
-        // Still in the shed: lined up the way it will go.
-        at = (metres) => towards(head, gate, -metres);
-      }
-    } else if (shed !== undefined && yard < 0) {
-      // Pulling in: the nose across the yard, the rest behind it back to the gate and along the street.
-      const gate = this.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
-      const crossed = Math.hypot(head.x - gate.x, head.y - gate.y);
-      at = (metres) =>
-        metres <= crossed ? towards(head, gate, metres) : this.behind(i, metres - crossed);
-    } else if (shed !== undefined && trip !== undefined && depot !== undefined) {
-      // Out of the yard and off to its line: what hasn't reached the street yet is still crossing the yard.
-      const join = this.w.host.network.lanes.alongOf(trip.edges[0] ?? 0, 0.5);
-      const gate = this.placeOn(i, 0, join);
-      at = (metres) => {
-        const { seg, along } = this.backFrom(i, metres);
-        return seg === 0 && along < join
-          ? towards(gate, shed, join - along)
-          : this.placeOn(i, seg, along);
-      };
-    } else {
-      at = (metres) => (metres <= 0 ? head : this.behind(i, metres));
-    }
+    const depot = this.w.garages.depotById(b.depot[i] ?? -1);
+    const trip = b.mode[i] === BusMode.line ? undefined : this.w.trips.get(b.id[i] ?? -1);
+    const length =
+      depot === undefined || trip === undefined
+        ? 0
+        : this.w.host.network.lanes.laneLength(this.w.garages.into(depot));
+    const leaving =
+      depot !== undefined &&
+      b.mode[i] === BusMode.out &&
+      trip?.edges[0] === this.w.garages.outOf(depot);
+    const entering =
+      depot !== undefined &&
+      b.mode[i] === BusMode.back &&
+      trip?.edges[trip.edges.length - 1] === this.w.garages.into(depot);
+    const at = (metres: number): { x: number; y: number; z: number } =>
+      metres <= 0 ? head : this.behind(i, metres);
     for (let c = 0; c < TRAM_CARS; c++) {
       // On its bogies, both on the rails: its middle between them, its ends overhanging.
       const front = at(c * TRAM_CAR_SPACING + TRAM_BOGIE_INSET);
@@ -494,6 +439,18 @@ export class TransitOutputs {
       out.tramCars[o + 1] = (front.y + rear.y) / 2;
       out.tramCars[o + 2] = (front.z + rear.z) / 2;
       out.tramCars[o + 3] = PortableMath.atan2(front.y - rear.y, front.x - rear.x);
+      // The car's ends, metres from the tram's nose, against the ends of the access road: it is
+      // in the shed only once the whole of it is behind the door.
+      const frontEnd = c * TRAM_CAR_SPACING;
+      const rearEnd = frontEnd + TRAM_CAR_LENGTH;
+      const inShed =
+        (leaving && (b.seg[i] ?? 0) === 0 && (b.along[i] ?? 0) - frontEnd < 0) ||
+        (entering &&
+          (b.seg[i] ?? 0) === trip.edges.length - 1 &&
+          (b.along[i] ?? 0) - rearEnd > length);
+      if (inShed) {
+        out.tramInShed[k] = (out.tramInShed[k] ?? 0) | (1 << c);
+      }
     }
   }
 }

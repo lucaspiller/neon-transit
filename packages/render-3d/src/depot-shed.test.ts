@@ -1,3 +1,4 @@
+import { tuning } from '@neon-transit/sim';
 import { describe, expect, test } from 'vitest';
 import type { Triangles } from './depot-shed.ts';
 import {
@@ -5,7 +6,6 @@ import {
   DOOR_HEIGHT,
   DOOR_WIDTH,
   fitShed,
-  SHED_FRONT_MARGIN,
   SHED_MARGIN,
   SHED_MIN_HALF_LENGTH,
 } from './depot-shed.ts';
@@ -32,22 +32,27 @@ function triangles(t: Triangles): [number, number, number][][] {
 }
 
 describe('the depot shed', () => {
-  test('fills the lot along the drive, keeping its margins', () => {
-    const fit = fitShed(LOT, 0, 0, 0, 1);
-    expect(fit.halfLength).toBeCloseTo(25 - SHED_FRONT_MARGIN);
+  test('stands on the door and fills the lot behind it, keeping its margin', () => {
+    // The door at (0, -10) on the road along +y into the lot; u points out through the door.
+    const fit = fitShed(LOT, 0, -10, 0, -1);
+    expect(fit.halfLength).toBeCloseTo((35 - SHED_MARGIN) / 2);
     expect(fit.halfWidth).toBeCloseTo(Math.min(20 - SHED_MARGIN, 18));
   });
 
-  test('turns with the drive and never gets too short for a bus', () => {
-    const across = fitShed(LOT, 0, 0, 1, 0);
-    expect(across.halfLength).toBeCloseTo(20 - SHED_FRONT_MARGIN);
+  test('turns with the road and is never shorter than a bus plus a little', () => {
+    const across = fitShed(LOT, -10, 0, -1, 0);
+    expect(across.halfLength).toBeCloseTo((30 - SHED_MARGIN) / 2);
     const tiny: [number, number][] = [
       [-5, -5],
       [5, -5],
       [5, 5],
       [-5, 5],
     ];
-    expect(fitShed(tiny, 0, 0, 0, 1).halfLength).toBe(SHED_MIN_HALF_LENGTH);
+    expect(fitShed(tiny, 0, -5, 0, -1).halfLength).toBe(SHED_MIN_HALF_LENGTH);
+    expect(2 * SHED_MIN_HALF_LENGTH).toBe(tuning.DEPOT_SHED_DEPTH);
+    expect(tuning.DEPOT_SHED_DEPTH).toBeGreaterThanOrEqual(
+      tuning.BUS_BODY.front + tuning.BUS_BODY.back,
+    );
   });
 
   test('keeps a diamond lot\u2019s corners in', () => {
@@ -57,9 +62,10 @@ describe('the depot shed', () => {
       [0, 40],
       [-40, 0],
     ];
-    const fit = fitShed(diamond, 0, 0, 0, 1);
-    // |x| + |y| <= 40 at every corner of the box.
-    expect(fit.halfLength + fit.halfWidth).toBeLessThanOrEqual(40);
+    const fit = fitShed(diamond, 0, -20, 0, -1);
+    // Every corner of the box, the shed's centre 20 + halfLength from the door's side, is inside |x| + |y| <= 40.
+    const centre = -20 + fit.halfLength;
+    expect(Math.abs(centre) + fit.halfLength + fit.halfWidth).toBeLessThanOrEqual(40);
   });
 
   test('leaves the doorway open, on the drive, at the front', () => {

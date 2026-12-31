@@ -165,6 +165,8 @@ export const state = {
   view: undefined as MapView | undefined,
   city3d: undefined as CityView | undefined,
   city3dFor: undefined as City | undefined,
+  /** Set when the 3D city is rebuilt for an edited city: its next build leaves the camera alone. */
+  keepPose: false,
   currentCity: undefined as City | undefined,
   streets: undefined as StreetIndex | undefined,
   mode: 'map' as Mode,

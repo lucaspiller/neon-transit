@@ -54,7 +54,15 @@ import {
   showTransit,
 } from './game-show.ts';
 import { clickAt, hover, pick, snap, trackAt } from './game-cursor.ts';
-import { load, resize, setMode, setOverlay, setSpeed, showError } from './game-city.ts';
+import {
+  load,
+  replaceCity,
+  resize,
+  setMode,
+  setOverlay,
+  setSpeed,
+  showError,
+} from './game-city.ts';
 import { isOverlay, start } from './game-url.ts';
 
 declare global {
@@ -241,6 +249,9 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
       periodText.textContent = SERVICE_PERIOD_NAMES[message.transit.period] ?? '--';
       peopleText.textContent = `${String(state.moving.walking)} walking · ${String(state.moving.driving)} driving · ${String(state.moving.stuck)} stuck`;
       state.dirty = true;
+      return;
+    case 'city':
+      replaceCity(message.city);
       return;
     case 'result':
       waiting.get(message.id)?.resolve(message.value);

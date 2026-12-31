@@ -512,7 +512,8 @@ const CROSS: Command[] = [
   { type: 'createLine', stops: [5, 6, 7, 8, 9, 10, 11, 12] },
   { type: 'setLineHeadway', line: 2, headway: 150 },
   // And the tram loop stretched west past the homes: on along the avenue and
-  // back along the south street, with a stop on each and a line round it all.
+  // back along the south street, with a stop on each and a line round it all (road 18 is
+  // what is left of road 3 beyond the bus depot's junction).
   ...(
     [
       [9, 0, 0, 8, 0, 1],
@@ -520,7 +521,8 @@ const CROSS: Command[] = [
       [7, 0, 0, 6, 0, 1],
       [6, 0, 0, 11, 0, 1],
       [11, 0, 0, 3, 2, 0],
-      [3, 2, 1, 4, 2, 0],
+      [3, 2, 1, 18, 2, 0],
+      [18, 2, 1, 4, 2, 0],
       [4, 2, 1, 5, 2, 0],
     ] as const
   ).map(([road, lane, t, toRoad, toLane, toT]): Command => ({

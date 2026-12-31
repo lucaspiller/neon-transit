@@ -38,7 +38,7 @@ export interface MapTransitState {
       /** The street centre line the buses drive, x, y, z triples. */
       readonly points: Float32Array;
     }[];
-    /** Depots: the lot taken, its centre, and the gate on the street it fronts. */
+    /** Depots: the lot taken, its centre, and the two ends of its access road: the gate on the street and the shed's door. */
     readonly depots?:
       | readonly {
           readonly id: number;
@@ -47,6 +47,8 @@ export interface MapTransitState {
           readonly y: number;
           readonly gateX: number;
           readonly gateY: number;
+          readonly doorX: number;
+          readonly doorY: number;
         }[]
       | undefined;
     /** Tram track laid, in Road Lab's terms: drawn as Road Lab draws it. */
@@ -71,9 +73,12 @@ export interface MapTransitState {
   readonly busCondition?: Float32Array | undefined;
 }
 
-/** The lot the Depot tool would take. */
+/** The lot the Depot tool would take, and where its access road would run (metres), if known. */
 export interface MapDepotGhost {
   readonly lot: number;
+  /** Where the road would leave the street, and where it would end inside the lot. */
+  readonly junction?: { readonly x: number; readonly y: number } | undefined;
+  readonly end?: { readonly x: number; readonly y: number } | undefined;
 }
 
 /** What's picked: a line, a stop, a depot, a bus by id. */
@@ -140,14 +145,15 @@ export interface MapView {
 }
 
 /**
- * How big a depot's garage is, from its lot outline, its centre and the
- * unit direction to its gate: render-3d's fitShed, passed in so the map and
- * the 3D view draw the same shed.
+ * How big a depot's garage is, from its lot outline, its door (the end of
+ * its access road) and the unit direction from the garage's back through
+ * the door: render-3d's fitShed, passed in so the map and the 3D view draw
+ * the same shed.
  */
 export type ShedFitter = (
   ring: readonly (readonly [number, number])[],
-  cx: number,
-  cy: number,
+  dx: number,
+  dy: number,
   ux: number,
   uy: number,
 ) => { readonly halfLength: number; readonly halfWidth: number };

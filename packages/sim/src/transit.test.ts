@@ -28,7 +28,6 @@ import {
   PARKED_COST_SHARE,
   START_MONEY,
   URGENT_CONDITION,
-  YARD_SECONDS,
 } from './tuning.ts';
 import { depotSite } from './depots.ts';
 import type { Citizens } from './citizens.ts';
@@ -434,42 +433,6 @@ describe('depots', () => {
     expect(out.transit.depots[0]?.inDepot).toBe(5);
   });
 
-  test('buses drive out of the shed to the street, and back into it', () => {
-    const sim = withLine(1, 600);
-    const depot = () => sim.output().transit.depots[0];
-    // Step to the first tick the bus is out.
-    while (sim.output().busCount === 0) {
-      sim.step();
-    }
-    const start = sim.output();
-    const shed = depot();
-    expect(
-      Math.hypot((start.busX[0] ?? 0) - (shed?.x ?? 0), (start.busY[0] ?? 0) - (shed?.y ?? 0)),
-    ).toBeLessThan(2);
-    sim.runUntil(sim.tick + YARD_SECONDS * 20);
-    const kerb = sim.output();
-    expect(
-      Math.hypot(
-        (kerb.busX[0] ?? 0) - (shed?.gateX ?? 0),
-        (kerb.busY[0] ?? 0) - (shed?.gateY ?? 0),
-      ),
-    ).toBeLessThan(8);
-    // Sent home, it's still drawn crossing the yard after reaching the gate.
-    run(sim, [
-      { type: 'setLineDepot', line: 0, depot: 0 },
-      { type: 'removeLine', line: 0 },
-    ]);
-    let last = sim.output();
-    while (sim.output().busCount > 0) {
-      last = sim.output();
-      sim.step();
-    }
-    expect(
-      Math.hypot((last.busX[0] ?? 0) - (shed?.x ?? 0), (last.busY[0] ?? 0) - (shed?.y ?? 0)),
-    ).toBeLessThan(2);
-    expect(depot()?.inDepot).toBe(1);
-  });
-
   test('worn buses go in, swap with a spare, and come back serviced', () => {
     const sim = withLine(3, 600);
     sim.runUntil(sim.tick + 30 * 60 * 2);
@@ -547,7 +510,7 @@ describe('depots', () => {
     expect(out.economy.money).toBeGreaterThan(before + 3 * BUS_COST * BUS_RESALE);
   });
 
-  test('a version 5 save gets a free depot and a headway from its bus count', () => {
+  test('a version 5 save gets a headway from its bus count, and no depot', () => {
     const sim = new Simulation(street(6), undefined, { population: 0 });
     run(sim, [
       { type: 'placeStop', x: 150, y: 62, side: -1 },
@@ -556,9 +519,8 @@ describe('depots', () => {
     ]);
     const loaded = new Simulation(sim.city, decodeSave(fakeVersion5(sim, 2)).sim);
     const view = loaded.output().transit;
-    expect(view.depots).toHaveLength(1);
-    expect(view.depots[0]?.buses).toBe(2);
-    expect(view.lines[0]?.depot).toBe(0);
+    expect(view.depots).toHaveLength(0);
+    expect(view.lines[0]?.depot).toBe(-1);
     expect(view.lines[0]?.buses).toBe(2);
     expect(view.lines[0]?.baseHeadway).toBeGreaterThanOrEqual(60);
     loaded.runUntil(loaded.tick + 1000);

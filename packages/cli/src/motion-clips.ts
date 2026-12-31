@@ -68,7 +68,8 @@ const LOOK_EVERY = 5;
 const REVERSE_TRAM: Command[] = [
   { type: 'linkTrack', from: { road: 5, lane: 1, t: 0 }, to: { road: 15, lane: 1, t: 0 } },
   { type: 'linkTrack', from: { road: 15, lane: 1, t: 1 }, to: { road: 9, lane: 1, t: 0 } },
-  { type: 'linkTrack', from: { road: 9, lane: 1, t: 1 }, to: { road: 17, lane: 2, t: 1 } },
+  { type: 'linkTrack', from: { road: 9, lane: 1, t: 1 }, to: { road: 20, lane: 2, t: 1 } },
+  { type: 'linkTrack', from: { road: 20, lane: 2, t: 0 }, to: { road: 17, lane: 2, t: 1 } },
   { type: 'linkTrack', from: { road: 17, lane: 2, t: 0 }, to: { road: 5, lane: 1, t: 1 } },
   { type: 'placeStop', x: 475, y: 250, side: -1 },
   { type: 'placeStop', x: 475, y: 400, side: 1 },
@@ -80,8 +81,11 @@ const REVERSE_TRAM: Command[] = [
 const TURN = (55 * Math.PI) / 180;
 const TURN_SECONDS = 3;
 const TURN_AGAIN = 12;
-/** Seconds after crossing its yard a vehicle's turns don't count: that's swinging out of the depot, not a junction. */
-const AFTER_YARD = 20;
+/** The sim's BusMode values for a bus on its way out of the depot and on its way back to it. */
+const BUS_OUT = 1;
+const BUS_BACK = 3;
+/** Metres from its depot's junction or door within which a vehicle's turns don't count: that's swinging out of the depot, not a junction. */
+const NEAR_DEPOT = 30;
 /** Seconds a bus or tram must stand at a stop for its call to make a clip. */
 const STOP_DWELL = 6;
 /** Seconds after the save before anything counts, so every clip has its lead-in. */
@@ -122,15 +126,15 @@ const KINDS = {
     frame: 3,
   },
   'bus-depot-out': {
-    title: 'Bus pulls out of its depot',
-    note: "A bus leaves the shed, crosses the yard and turns out on to the street once there's a gap.",
+    title: 'Bus leaves depot',
+    note: "A bus comes out of the shed, drives along the access road, gives way at its end and turns into the street once there's a gap.",
     lead: 2,
     seconds: 20,
     frame: 10,
   },
   'bus-depot-in': {
-    title: 'Bus pulls in to its depot',
-    note: 'A bus at the end of its shift turns off the street, crosses the yard and parks in the shed.',
+    title: 'Bus enters depot',
+    note: 'A bus at the end of its shift turns off the street, drives down the road into the depot and parks in the shed.',
     lead: 8,
     seconds: 20,
     frame: 10,
@@ -143,15 +147,15 @@ const KINDS = {
     frame: 2,
   },
   'tram-depot-out': {
-    title: 'Tram pulls out of its depot',
-    note: 'A tram leaves the shed, crosses the yard and swings out on to its track.',
+    title: 'Tram leaves depot',
+    note: 'A tram comes out of the shed one car at a time, runs along the access road and swings out on to its track.',
     lead: 2,
     seconds: 24,
     frame: 10,
   },
   'tram-depot-in': {
-    title: 'Tram pulls in to its depot',
-    note: 'The tram stops on the street at the depot gate and waits until its way across the yard is clear (no other tram crossing it, no car in its path), then swings in.',
+    title: 'Tram enters depot',
+    note: 'The tram comes to the junction with the access road, swings in off its track, runs down the access road and into the shed, one car at a time.',
     lead: 10,
     seconds: 24,
     frame: 10,
@@ -324,19 +328,17 @@ interface Inside {
     buses: {
       count: number;
       id: Int32Array;
-      yard: Int32Array;
+      mode: Uint8Array;
+      laneOn: Int32Array;
       dwell: Int32Array;
       depot: Int32Array;
     };
     depots: { id: number; mode?: string }[];
   };
-  placeCar(c: number): { x: number; y: number };
+  view: { placeCar(c: number): { x: number; y: number } };
 }
 
 const DRIVEWAY = 1024;
-/** Ticks a bus takes across its depot's yard (the sim's YARD_SECONDS). */
-const YARD = tuning.YARD_SECONDS * TICKS_PER_SECOND;
-
 /**
  * Saves the grid map with its bus and tram lines at START_HOUR as `saveName`,
  * runs on from it till `until` and finds the clips of the kinds on foot
@@ -374,7 +376,8 @@ async function find(
   /** Per bus id: its heading every half second, newest last, and when it last counted as turning. */
   const headings = new Map<number, number[]>();
   const turnedAt = new Map<number, number>();
-  const yardAt = new Map<number, number>();
+  /** The buses heading home that have been watched on their way in. */
+  const homing = new Set<number>();
   const busAt = (id: number) => (): { x: number; y: number } | undefined => {
     const out = sim.output();
     for (let k = 0; k < out.busCount; k++) {
@@ -429,13 +432,13 @@ async function find(
   const stopAt = (stop: number) => (): { x: number; y: number } | undefined =>
     output().transit.stops.find((st) => st.id === stop);
   const carAt = (c: number) => (): { x: number; y: number } | undefined =>
-    ctz.phase[c] === Phase.drive ? inside.placeCar(c) : undefined;
+    ctz.phase[c] === Phase.drive ? inside.view.placeCar(c) : undefined;
   /** Other cars moving near a point. */
   const busy = (x: number, y: number, not: number): number => {
     let n = 0;
     for (let c = 0; c < ctz.count; c++) {
       if (c !== not && ctz.phase[c] === Phase.drive && (ctz.park[c] ?? 0) === 0) {
-        const p = inside.placeCar(c);
+        const p = inside.view.placeCar(c);
         n += Math.hypot(p.x - x, p.y - y) < NEAR ? 1 : 0;
       }
     }
@@ -485,7 +488,7 @@ async function find(
   let prevPhase = Uint8Array.from(ctz.phase);
   let prevCrossing = Int32Array.from(ctz.crossing);
   let prevPark = Float32Array.from(ctz.park);
-  let prevYard = Int32Array.from(transit.buses.yard);
+  let prevLane = Int32Array.from(transit.buses.laneOn);
   let prevDwell = Int32Array.from(transit.buses.dwell);
   const end = saveTick + Math.round(((until - START_HOUR + 24) % 24) * TICKS_PER_HOUR);
   const full = (): boolean => wanted.every((k) => (kept.get(k)?.length ?? 0) >= PER_KIND);
@@ -561,14 +564,10 @@ async function find(
     for (let i = 0; i < b.count; i++) {
       const id = b.id[i] ?? -1;
       const who = tram(i) ? 'tram' : 'bus';
-      const yard = b.yard[i] ?? 0;
-      const was = prevYard[i] ?? 0;
-      // Once it sets off across the yard, after any wait for a gap in the traffic.
-      if (was === YARD && yard === YARD - 1) {
+      // Once it has come out of its shed, after any wait for a gap in the traffic.
+      if ((b.mode[i] ?? 0) === BUS_OUT && (prevLane[i] ?? 0) === 0 && (b.laneOn[i] ?? 0) !== 0) {
         watch(`${who}-depot-out`, `${who} ${String(id)}`, busAt(id));
-      } else if (was === -YARD && yard === 1 - YARD) {
-        watch(`${who}-depot-in`, `${who} ${String(id)}`, busAt(id));
-      } else if ((prevDwell[i] ?? 0) === 0 && (b.dwell[i] ?? 0) > 0 && yard === 0) {
+      } else if ((prevDwell[i] ?? 0) === 0 && (b.dwell[i] ?? 0) > 0) {
         // A call long enough to see: someone getting on or off, not a moment's pause.
         if ((b.dwell[i] ?? 0) >= STOP_DWELL * TICKS_PER_SECOND) {
           watch(`${who}-stop`, `${who} ${String(id)}`, busAt(id));
@@ -596,6 +595,24 @@ async function find(
       for (let k = 0; k < out.busCount; k++) {
         const id = out.busId[k] ?? -1;
         const i = b.id.indexOf(id);
+        const home = i < 0 ? undefined : out.transit.depots.find((d) => d.id === b.depot[i]);
+        const near = (x: number, y: number): boolean =>
+          Math.hypot((out.busX[k] ?? 0) - x, (out.busY[k] ?? 0) - y) < NEAR_DEPOT;
+        const atDepot =
+          home !== undefined && (near(home.gateX, home.gateY) || near(home.doorX, home.doorY));
+        // Heading home and at the depot's junction: the way in is the clip.
+        if (i >= 0 && (b.mode[i] ?? 0) === BUS_BACK) {
+          if (atDepot && !homing.has(id)) {
+            homing.add(id);
+            watch(
+              `${tram(i) ? 'tram' : 'bus'}-depot-in`,
+              `${tram(i) ? 'tram' : 'bus'} ${String(id)}`,
+              busAt(id),
+            );
+          }
+        } else {
+          homing.delete(id);
+        }
         const list = headings.get(id) ?? [];
         list.push(out.busHeading[k] ?? 0);
         if (list.length > TURN_SECONDS * 2 + 1) {
@@ -606,11 +623,7 @@ async function find(
         const last = list.at(-1) ?? 0;
         const swing = Math.atan2(Math.sin(last - first), Math.cos(last - first));
         const again = sim.tick - (turnedAt.get(id) ?? -Infinity) < TURN_AGAIN * TICKS_PER_SECOND;
-        if (i >= 0 && (b.yard[i] ?? 0) !== 0) {
-          yardAt.set(id, sim.tick);
-        }
-        const depot = sim.tick - (yardAt.get(id) ?? -Infinity) < AFTER_YARD * TICKS_PER_SECOND;
-        if (i >= 0 && (b.yard[i] ?? 0) === 0 && Math.abs(swing) > TURN && !again && !depot) {
+        if (i >= 0 && !atDepot && Math.abs(swing) > TURN && !again) {
           turnedAt.set(id, sim.tick);
           const who = tram(i) ? 'tram' : 'bus';
           // Heading counter-clockwise from east: a left turn adds to it. Kinds not listed (a bus's left turn) aren't kept.
@@ -624,7 +637,7 @@ async function find(
     prevPhase = Uint8Array.from(ctz.phase);
     prevCrossing = Int32Array.from(ctz.crossing);
     prevPark = Float32Array.from(ctz.park);
-    prevYard = Int32Array.from(b.yard);
+    prevLane = Int32Array.from(b.laneOn);
     prevDwell = Int32Array.from(b.dwell);
     // Follows each one through its clip, every half second, to frame it.
     for (let w = watching.length - 1; w >= 0; w--) {

@@ -390,14 +390,8 @@ export const DEFAULT_PROFILE = [1, 1.5, 2, 3] as const;
  * trip, and holding at stops spreads the buses out.
  */
 export const MIN_DISPATCH_SHARE = 0.25;
-/** Seconds a bus takes to drive between the depot shed and the street, each way. */
-export const YARD_SECONDS = 8;
-/** Seconds a bus or tram crossing its yard waits for cars on its way before going anyway. */
-export const YARD_WAIT_MAX = 180;
-/** Seconds ahead a bus or tram about to cross its yard looks for cars coming. */
-export const YARD_LOOK = 3;
-/** Metres beyond a bus or tram's length, either side of its yard's mouth, that cars keep clear while it crosses. */
-export const YARD_MOUTH = 2;
+/** Speed, m/s, a bus or tram creeps into its shed over the end of the access road, and out of it from rest. */
+export const SHED_SPEED = 3;
 /** Buses a new depot holds. */
 export const DEPOT_SPACES = 20;
 /** A depot site's price: this plus DEPOT_ACCESS_COST × the lot's accessibility (0 to 1). */
@@ -407,6 +401,11 @@ export const DEPOT_ACCESS_COST = 16_000;
 export const DEPOT_MIN_AREA = 500;
 /** A depot click picks the eligible lot with its centre nearest, within this many metres. */
 export const DEPOT_SNAP = 80;
+/**
+ * Metres of lot behind the end of a depot's road, for its shed: a bus body (BUS_BODY, 12 m) can
+ * stand half through the door, and the shed must hide all of it, plus a couple of metres.
+ */
+export const DEPOT_SHED_DEPTH = BUS_BODY.front + BUS_BODY.back + 2;
 /**
  * Condition a bus loses per km on the flat, empty. Climbs (over the speed
  * they cost) and load add to it. Tuned so a bus that runs from the morning

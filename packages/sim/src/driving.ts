@@ -1,12 +1,10 @@
 import {
   AIM_CACHE_BYTES,
   AIM_REACH,
-  CARS_NEAR_SLACK,
   MIN_BACK_IN,
   PASSED_GOAL,
   PULL_IN_BRAKE,
   seconds,
-  segmentDistance,
 } from './sim-shared.ts';
 import type { AimSearch } from './sim-shared.ts';
 import {
@@ -36,7 +34,6 @@ import {
   REVERSE_SECONDS,
   SIT_SECONDS,
   STOPPED_SPEED,
-  YARD_LOOK,
 } from './tuning.ts';
 import { walkState } from './walk-routes.ts';
 import { DRIVEWAY_TURN, clampLane, smooth } from './sim-output.ts';
@@ -173,7 +170,7 @@ export class Driving {
     let bestCost = Infinity;
     for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
       const n = net.outEdges[i] ?? 0;
-      if (n === way || (net.carSpeed[n] ?? 0) <= 0 || net.lanes.links(e, n).length === 0) {
+      if (n === way || !net.carsMayTake(n) || net.lanes.links(e, n).length === 0) {
         continue;
       }
       const head = net.head[n] ?? 0;
@@ -267,7 +264,7 @@ export class Driving {
         if (
           via < (dist[p] ?? Infinity) &&
           via <= AIM_REACH &&
-          (net.carSpeed[p] ?? 0) > 0 &&
+          net.carsMayTake(p) &&
           net.lanes.links(p, m).length > 0
         ) {
           dist[p] = via;
@@ -307,7 +304,7 @@ export class Driving {
           const n = net.outEdges[i] ?? 0;
           const head = net.head[n] ?? 0;
           const dist = Math.hypot(net.x(head) - net.x(target), net.y(head) - net.y(target));
-          if ((net.carSpeed[n] ?? 0) > 0 && dist < bestDist) {
+          if (net.carsMayTake(n) && dist < bestDist) {
             best = n;
             bestDist = dist;
           }
@@ -551,11 +548,7 @@ export class Driving {
       const at = net.head[e] ?? 0;
       for (let i = net.outStart[at] ?? 0; i < (net.outStart[at + 1] ?? 0); i++) {
         const n = net.outEdges[i] ?? 0;
-        if (
-          (net.carSpeed[n] ?? 0) > 0 &&
-          net.lanes.links(e, n).length > 0 &&
-          (best < 0 || n !== (e ^ 1))
-        ) {
+        if (net.carsMayTake(n) && net.lanes.links(e, n).length > 0 && (best < 0 || n !== (e ^ 1))) {
           best = n;
         }
       }
@@ -813,44 +806,5 @@ export class Driving {
     ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.gaveUp;
     this.w.trips.arrive(c);
     return true;
-  }
-
-  /** Whether a driving car's centre is, or within YARD_LOOK seconds will be, within r metres (plus its half length) of the stretch from (ax, ay) to (bx, by). */
-  carsNear(ax: number, ay: number, bx: number, by: number, r: number): boolean {
-    const ctz = this.w.citizens;
-    const reach = r + CAR_BODY.front;
-    const net = this.w.network;
-    const lanes = net.lanes;
-    for (let c = 0; c < ctz.count; c++) {
-      if (ctz.phase[c] !== Phase.drive || (this.w.carSlot[c] ?? -1) < 0) {
-        continue;
-      }
-      // A car at `along` on lane e, or on its way in through the junction at e's tail, is no
-      // further than that along the lane from e's tail, nor than the rest of it from e's head,
-      // give or take a junction and its lane: placing it is dear, so skip the ones too far off.
-      const e = ctz.edge[c] ?? 0;
-      const along = ctz.along[c] ?? 0;
-      const slack = CARS_NEAR_SLACK + reach + (ctz.speed[c] ?? 0) * YARD_LOOK;
-      const tail = net.tail[e] ?? 0;
-      const head = net.head[e] ?? 0;
-      if (
-        segmentDistance(net.x(tail), net.y(tail), ax, ay, bx, by) > Math.abs(along) + slack ||
-        segmentDistance(net.x(head), net.y(head), ax, ay, bx, by) >
-          Math.abs(lanes.laneLength(e) - along) + slack
-      ) {
-        continue;
-      }
-      const place = this.w.view.placeCar(c);
-      // Where it is, and where it will be over the next few seconds at its speed.
-      const ahead = (ctz.speed[c] ?? 0) * YARD_LOOK;
-      for (let k = 0; k <= 4; k++) {
-        const x = place.x + (PortableMath.cos(place.heading) * ahead * k) / 4;
-        const y = place.y + (PortableMath.sin(place.heading) * ahead * k) / 4;
-        if (segmentDistance(x, y, ax, ay, bx, by) < reach) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 }

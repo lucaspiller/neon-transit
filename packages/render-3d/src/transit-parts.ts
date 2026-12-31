@@ -125,6 +125,8 @@ export interface Glide {
   /** A tram's cars, from and to (x, y, z, heading each); undefined for a bus. */
   cf?: Float32Array;
   ct?: Float32Array;
+  /** A tram's cars still inside its depot's shed, bit c set for car c: those aren't drawn. */
+  inShed: number;
   /** How far its doors are open, 0 shut to 1, eased towards `hazard`. */
   open: number;
 }

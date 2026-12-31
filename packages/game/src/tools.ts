@@ -172,6 +172,11 @@ export class Tools {
     }
   }
 
+  /** The city was edited, so street ids and places along them mean something else: drops what holds them. */
+  cityChanged(): void {
+    this.trackStart = undefined;
+  }
+
   setTrackMode(mode: TrackMode): void {
     this.trackMode = mode;
     this.trackStart = undefined;

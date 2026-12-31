@@ -299,8 +299,8 @@ export class Trips {
     const lx = zones.lotX[lot] ?? 0;
     const ly = zones.lotY[lot] ?? 0;
     const dz = zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
-    const from = this.w.routes.driveFrom;
-    const base = dz * net.nodeCount;
+    const after = this.w.routes.driveAfter;
+    const base = dz * 2 * net.edgeCount;
     let car = -1;
     let carCost = CAR_WALK;
     let free = -1;
@@ -321,7 +321,8 @@ export class Trips {
         return;
       }
       const d = p.edge[i] ?? 0;
-      const away = (from[base + (net.head[d] ?? 0)] ?? 0) > (from[base + (net.tail[d] ?? 0)] ?? 0);
+      // Facing away: on from the end it points at is longer than on from the other.
+      const away = (after[base + d] ?? 0) > (after[base + (d ^ 1)] ?? 0);
       const cost = walk + (away ? FACING_AWAY : 0);
       if (cost < carCost) {
         car = i;
@@ -377,15 +378,15 @@ export class Trips {
     }
     const d0 = front >> 1;
     const along0 = zones.frontAlong[lot] ?? 0;
-    const base = (zones.lotZone[ctz.dest[c] ?? 0] ?? 0) * net.nodeCount;
-    const from = this.w.routes.driveFrom;
+    const base = (zones.lotZone[ctz.dest[c] ?? 0] ?? 0) * 2 * net.edgeCount;
+    const after = this.w.routes.driveAfter;
     let best = -1;
     let bestCost = Infinity;
     for (const d of [d0, d0 ^ 1]) {
       const near =
         (d === d0 ? along0 : net.lengthOf(d0) - along0) - (net.lanes.laneFromNode[d] ?? 0);
       const i = this.w.parking.drivewayNear(d, near);
-      const cost = from[base + (net.head[d] ?? 0)] ?? Infinity;
+      const cost = after[base + d] ?? Infinity;
       if (i >= 0 && (best < 0 || cost < bestCost)) {
         best = d;
         bestCost = cost;

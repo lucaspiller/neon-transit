@@ -71,7 +71,6 @@ export default defineConfig(
       'packages/assets/src/generators/vektor.ts',
       'packages/assets/src/generators/vektorVan.ts',
       'packages/assets/src/generators/frontage.ts',
-      'packages/citygen/src/validate.ts',
       'packages/game/src/main.ts',
       'packages/game/src/panels.ts',
       'packages/render-3d/src/transit.ts',

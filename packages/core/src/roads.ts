@@ -206,7 +206,23 @@ export interface CityRoads {
   readonly problems: readonly Problem[];
 }
 
-const cache = new WeakMap<City, CityRoads>();
+/**
+ * By the city's edges, as a city with only its lots changed (see removeLots) keeps those, its
+ * nodes and its terrain: the same roads.
+ */
+const cache = new WeakMap<
+  City['edges'],
+  { readonly nodes: City['nodes']; readonly terrain: City['terrain']; readonly roads: CityRoads }
+>();
+
+function known(city: City): CityRoads | undefined {
+  const entry = cache.get(city.edges);
+  return entry?.nodes === city.nodes && entry.terrain === city.terrain ? entry.roads : undefined;
+}
+
+function keep(city: City, roads: CityRoads): void {
+  cache.set(city.edges, { nodes: city.nodes, terrain: city.terrain, roads });
+}
 
 /**
  * The city's road network and its Road Lab layout, worked out once per city. The checks that
@@ -215,7 +231,7 @@ const cache = new WeakMap<City, CityRoads>();
  * The layout is the same either way.
  */
 export function cityRoads(city: City): CityRoads {
-  let roads = cache.get(city);
+  let roads = known(city);
   if (roads === undefined) {
     const network = cityNetwork(city);
     let found: Problem[] | undefined;
@@ -230,7 +246,7 @@ export function cityRoads(city: City): CityRoads {
         return found;
       },
     };
-    cache.set(city, roads);
+    keep(city, roads);
   }
   return roads;
 }
@@ -240,11 +256,11 @@ export function cityRoads(city: City): CityRoads {
  * kept as its `cityRoads`, so a check that goes on to read the layout doesn't pay for it twice.
  */
 export function cityRoadProblems(city: City): readonly Problem[] {
-  const known = cache.get(city);
-  if (known !== undefined) return known.problems;
+  const roads = known(city);
+  if (roads !== undefined) return roads.problems;
   const network = cityNetwork(city);
   const problems: Problem[] = [];
-  cache.set(city, { network, layout: layout(network, { problems }), problems });
+  keep(city, { network, layout: layout(network, { problems }), problems });
   return problems;
 }
 

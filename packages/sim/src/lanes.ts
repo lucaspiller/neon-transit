@@ -3,7 +3,7 @@ export type { Connector, LanePlace } from './lane-shared.ts';
 export { turnSpeed } from './lane-shared.ts';
 import { NO_CONNECTOR, turnSpeed } from './lane-shared.ts';
 import type { Connector, LanePlace } from './lane-shared.ts';
-import type { City } from '@neon-transit/core';
+import type { City, CityRoads } from '@neon-transit/core';
 import { PortableMath, cityRoads, laneAt } from '@neon-transit/core';
 import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
 import { priorities } from '@neon-transit/roadlab/priority.ts';
@@ -61,14 +61,16 @@ const TURN_FIT_TRIES = 40;
 /** Turns sharper than this (cosine; about 160 degrees) are not fitted: one cubic instead. */
 const TURN_FIT_COS = -0.94;
 
-const cache = new WeakMap<City, StreetLanes>();
+/** By the city's roads: a city with only its lots changed has the same lanes. */
+const cache = new WeakMap<CityRoads, StreetLanes>();
 
 /** The city's lanes, worked out once per city. */
 export function streetLanes(city: City): StreetLanes {
-  let lanes = cache.get(city);
+  const roads = cityRoads(city);
+  let lanes = cache.get(roads);
   if (lanes === undefined) {
     lanes = new StreetLanes(city);
-    cache.set(city, lanes);
+    cache.set(roads, lanes);
   }
   return lanes;
 }

@@ -30,6 +30,7 @@ import {
   peopleText,
   saveButton,
   speedButtons,
+  tipFor,
   toggleDebug,
   toolButtons,
   trackModeButtons,
@@ -240,7 +241,15 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
       showTransit(message);
       clockText.textContent = formatClock(state.tick);
       periodText.textContent = SERVICE_PERIOD_NAMES[message.transit.period] ?? '--';
-      peopleText.textContent = `${String(state.moving.walking)} walking · ${String(state.moving.driving)} driving · ${String(state.moving.stuck)} stuck`;
+      peopleText.textContent = (
+        state.moving.walking +
+        state.moving.driving +
+        state.moving.stuck
+      ).toLocaleString('en');
+      tipFor(
+        peopleText,
+        `On the move: ${String(state.moving.walking)} walking · ${String(state.moving.driving)} driving · ${String(state.moving.stuck)} stuck`,
+      );
       state.dirty = true;
       return;
     case 'result':

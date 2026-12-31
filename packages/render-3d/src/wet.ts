@@ -90,6 +90,11 @@ const F0 = 0.02;
 const GAIN = 6.5;
 /** Linear light where highlights start to roll off. */
 const ROLL_OFF = 3;
+/**
+ * A source whose lobe, as seen from its middle, is this far down in widths squared (so about
+ * 1 / LOBE_CUT² of its peak) is skipped.
+ */
+const LOBE_CUT = 10;
 /** The glossy lobe's least width across the view. */
 const ACROSS_MIN = 0.07;
 /** How much longer the glossy lobe runs along the view than across it. */
@@ -472,13 +477,20 @@ export class WetRoads {
         const coarseBlur = smoothstep(0.15, 0.5, pixelAngle.mul(STREAK_ACROSS));
         const bar = (noise: Float): Float =>
           mix(float(STREAK_GAP), float(1), smoothstep(-0.2, 0.4, noise));
-        const coarse = bar(mx_noise_float(vec3(ray.mul(STREAK_ACROSS), out.mul(STREAK_ALONG))));
-        const fine = bar(
-          mx_noise_float(vec3(ray.mul(STREAK_FINE), out.mul(STREAK_ALONG * 2).add(17))),
-        );
-        const bars = mix(coarse, float(STREAK_MEAN), coarseBlur).mul(
-          mix(fine, float(STREAK_MEAN), fineBlur),
-        );
+        // Noise is dear: where a pixel is too wide for a layer, it is its mean and costs none.
+        const coarse = float(STREAK_MEAN).toVar();
+        If(coarseBlur.lessThan(1), () => {
+          const v = bar(mx_noise_float(vec3(ray.mul(STREAK_ACROSS), out.mul(STREAK_ALONG))));
+          coarse.assign(mix(v, float(STREAK_MEAN), coarseBlur));
+        });
+        const fine = float(STREAK_MEAN).toVar();
+        If(fineBlur.lessThan(1), () => {
+          const v = bar(
+            mx_noise_float(vec3(ray.mul(STREAK_FINE), out.mul(STREAK_ALONG * 2).add(17))),
+          );
+          fine.assign(mix(v, float(STREAK_MEAN), fineBlur));
+        });
+        const bars = coarse.mul(fine);
         const at = ab.mul(STRETCH);
 
         /** One rectangular source: centre C, outward normal S, half sizes, colour per metre². */
@@ -497,38 +509,61 @@ export class WetRoads {
           const toC = C.sub(X);
           // Fades over the outer half of its reach, measured on the ground.
           const fade = smoothstep(reach, reach.mul(0.5), length(toC.xz));
-          // Where the reflected ray crosses the source's plane, clamped onto its rectangle.
-          const facing = dot(R, S);
-          const t = dot(toC, S).div(min(facing, -1e-3));
-          const hit = select(facing.lessThan(-1e-3).and(t.greaterThan(0)), X.add(R.mul(t)), C);
-          const across = normalize(vec3(S.z.negate(), 0, S.x).add(vec3(1e-4, 0, 0)));
-          const up = cross(S, across);
-          const local = hit.sub(C);
-          const pu = clamp(dot(local, across), hw.negate(), hw);
-          const pv = clamp(dot(local, up), hh.negate(), hh);
-          const P = C.add(across.mul(pu)).add(up.mul(pv));
-          const Lv = P.sub(X);
-          const dist = max(length(Lv), 0.5);
-          const L = Lv.div(dist);
-          const NoL = max(dot(N, L), 0);
-          // Only out of its front, sharper for headlamps.
-          const emit = pow(clamp(dot(S, L.negate()), 0, 1), focus);
-          const H = normalize(L.add(V));
-          const ht = dot(H, T).div(lobeAlong);
-          const hb = dot(H, B).div(lobeAcross);
-          const hn = dot(H, N);
-          const k = ht.mul(ht).add(hb.mul(hb)).add(hn.mul(hn));
-          const lobe = float(1).div(lobeAlong.mul(lobeAcross).mul(Math.PI).mul(k.mul(k)));
-          // The rectangle widens the lobe: keep its energy (Karis' representative point).
-          const size = hw.add(hh).div(dist.mul(2));
-          const norm = lobeAlong.mul(lobeAcross).div(lobeAlong.add(size).mul(lobeAcross.add(size)));
-          const VoH = clamp(dot(V, H), 0, 1);
-          const F = float(F0).add(float(1 - F0).mul(pow(float(1).sub(VoH), 5)));
-          const LoH = max(dot(L, H), 0.1);
-          const vis = float(0.25).div(LoH.mul(LoH));
-          return color
-            .mul(lobe.mul(norm).mul(F).mul(vis).mul(NoL).mul(emit).mul(fade).mul(bars))
-            .div(dist.mul(dist));
+          // The full lobe is dear and most sources are nowhere near it: one cheap look from the
+          // source's middle first. The rectangle blurs that look by what it subtends.
+          const far = max(length(toC), 0.5);
+          const toward = toC.div(far);
+          const slack = length(vec2(hw, hh)).div(far);
+          const Hc = normalize(toward.add(V));
+          const off = max(dot(Hc, B).abs().sub(slack), 0).div(lobeAcross);
+          const offT = max(dot(Hc, T).abs().sub(slack), 0).div(lobeAlong);
+          const front = dot(S, toward.negate()).greaterThan(slack.negate());
+          const shone = vec3(0, 0, 0).toVar();
+          If(
+            fade
+              .greaterThan(0)
+              .and(front)
+              .and(off.mul(off).add(offT.mul(offT)).lessThan(LOBE_CUT)),
+            () => {
+              // Where the reflected ray crosses the source's plane, clamped onto its rectangle.
+              const facing = dot(R, S);
+              const t = dot(toC, S).div(min(facing, -1e-3));
+              const hit = select(facing.lessThan(-1e-3).and(t.greaterThan(0)), X.add(R.mul(t)), C);
+              const across = normalize(vec3(S.z.negate(), 0, S.x).add(vec3(1e-4, 0, 0)));
+              const up = cross(S, across);
+              const local = hit.sub(C);
+              const pu = clamp(dot(local, across), hw.negate(), hw);
+              const pv = clamp(dot(local, up), hh.negate(), hh);
+              const P = C.add(across.mul(pu)).add(up.mul(pv));
+              const Lv = P.sub(X);
+              const dist = max(length(Lv), 0.5);
+              const L = Lv.div(dist);
+              const NoL = max(dot(N, L), 0);
+              // Only out of its front, sharper for headlamps.
+              const emit = pow(clamp(dot(S, L.negate()), 0, 1), focus);
+              const H = normalize(L.add(V));
+              const ht = dot(H, T).div(lobeAlong);
+              const hb = dot(H, B).div(lobeAcross);
+              const hn = dot(H, N);
+              const k = ht.mul(ht).add(hb.mul(hb)).add(hn.mul(hn));
+              const lobe = float(1).div(lobeAlong.mul(lobeAcross).mul(Math.PI).mul(k.mul(k)));
+              // The rectangle widens the lobe: keep its energy (Karis' representative point).
+              const size = hw.add(hh).div(dist.mul(2));
+              const norm = lobeAlong
+                .mul(lobeAcross)
+                .div(lobeAlong.add(size).mul(lobeAcross.add(size)));
+              const VoH = clamp(dot(V, H), 0, 1);
+              const F = float(F0).add(float(1 - F0).mul(pow(float(1).sub(VoH), 5)));
+              const LoH = max(dot(L, H), 0.1);
+              const vis = float(0.25).div(LoH.mul(LoH));
+              shone.assign(
+                color
+                  .mul(lobe.mul(norm).mul(F).mul(vis).mul(NoL).mul(emit).mul(fade).mul(bars))
+                  .div(dist.mul(dist)),
+              );
+            },
+          );
+          return shone;
         };
 
         // Static sources, this cell's shortlist.

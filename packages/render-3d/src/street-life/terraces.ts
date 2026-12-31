@@ -3,7 +3,6 @@ import { polygon, Random } from '@neon-transit/assets';
 import {
   cityRoads,
   fromRoadLab,
-  heightAt,
   polygonCount,
   ROAD_TYPE,
   StreetFlag,
@@ -14,6 +13,7 @@ import { types } from '@neon-transit/roadlab/network.ts';
 import type { FittedLot } from '../fit.ts';
 import { fitLot } from '../fit.ts';
 import type { FittedFrontage } from '../frontage.ts';
+import { lotFloor } from '../floors.ts';
 import { fitFrontage } from '../frontage.ts';
 import { drawnGround } from '../terrain.ts';
 import { hash3, liveliness, mix, unit } from './noise.ts';
@@ -379,12 +379,8 @@ class Forecourt {
     this.random = random;
     const { world, fit } = front;
     const { city } = world;
-    let high = -Infinity;
-    for (const [x, y] of fit.input.footprint) {
-      high = Math.max(high, heightAt(city, x + fit.x, y + fit.y));
-    }
     // The floor the building stands at, as the tile builder works it out.
-    this.framed = fitFrontage(city, fit, high);
+    this.framed = fitFrontage(city, fit, lotFloor(city, fit));
     this.cos = Math.cos(this.framed?.rotation ?? 0);
     this.sin = Math.sin(this.framed?.rotation ?? 0);
     this.length = this.framed?.input.length ?? 0;

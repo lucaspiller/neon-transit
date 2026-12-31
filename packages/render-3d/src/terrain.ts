@@ -1,4 +1,5 @@
 import type { City } from '@neon-transit/core';
+import { groundCaps } from './floors.ts';
 import type { TerrainGrid } from './parks/site.ts';
 import { cityRoads } from '@neon-transit/core';
 import { layers } from '@neon-transit/roadlab/draw.ts';
@@ -141,10 +142,11 @@ export function earthworkedGround(
     return maxX >= bx0 - reach && minX <= bx1 + reach && maxY >= by0 - reach && minY <= by1 + reach;
   });
   const heights = earthworkArea(terrain, fields, near, i0, i1 + 1, from, to);
+  const caps = groundCaps(city);
   const at = (i: number, j: number): number => {
     const ci = Math.min(i1, Math.max(i0, i));
     const cj = Math.min(j1, Math.max(j0, j));
-    return heights[(rows - 1 - cj - from) * w + (ci - i0)] ?? 0;
+    return Math.min(heights[(rows - 1 - cj - from) * w + (ci - i0)] ?? 0, caps(ci, cj));
   };
   return (x, y) => {
     const gx = Math.min(i1, Math.max(i0, (x - x0) / spacing));
@@ -161,6 +163,8 @@ export function earthworkedGround(
 
 export function terrainJobs(city: City): TerrainJobs {
   const { terrain, fields, paved, cols, rows, x0, spacing } = cityEarthworks(city);
+  // Held under the floors of the buildings on it.
+  const caps = groundCaps(city);
   const across = Math.ceil((cols - 1) / CHUNK);
   // Per row of chunks, its ground heights: earthworking is most of the cost, and a
   // worker building one chunk at a time comes back to the same rows.
@@ -180,7 +184,7 @@ export function terrainJobs(city: City): TerrainJobs {
     const at = (i: number, j: number): number => {
       const ci = Math.min(cols - 1, Math.max(0, i));
       const cj = Math.min(rows - 1, Math.max(0, j));
-      return heights[(rows - 1 - cj - from) * cols + ci] ?? 0;
+      return Math.min(heights[(rows - 1 - cj - from) * cols + ci] ?? 0, caps(ci, cj));
     };
     bands.set(job, at);
     return at;
@@ -382,6 +386,8 @@ export function drawnGround(city: City): (x: number, y: number) => number {
   // Further than the earthworks look from a block, with room to spare.
   const reach = 20 * spacing;
   const blocks = new Map<number, Float32Array>();
+  // Held under the floors of the buildings on it.
+  const caps = groundCaps(city);
   // The mesh's vertex (i, j), j counting north; Road Lab's rows run south.
   const at = (i: number, j: number): number => {
     const ci = Math.min(cols - 1, Math.max(0, i));
@@ -410,7 +416,10 @@ export function drawnGround(city: City): (x: number, y: number) => number {
       block = earthworkArea(terrain, fields, near, left, right, from, to);
       blocks.set(key, block);
     }
-    return block[(r - from) * (right - left) + ci - left] ?? 0;
+    return Math.min(
+      block[(r - from) * (right - left) + ci - left] ?? 0,
+      caps(ci, Math.min(rows - 1, Math.max(0, j))),
+    );
   };
   const ground = (x: number, y: number): number => {
     const fx = (x - x0) / spacing;

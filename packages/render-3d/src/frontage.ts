@@ -1,17 +1,17 @@
 import type { FrontageInput, Vec2 } from '@neon-transit/assets';
 import { FRONTAGE_STEP, frontageFlight, polygon } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import {
-  cityRoads,
-  fromRoadLab,
-  polygonCount,
-  STREET_WIDTH,
-  StreetFlag,
-  toRoadLab,
-} from '@neon-transit/core';
+import { polygonCount, STREET_WIDTH } from '@neon-transit/core';
 import type { StreetKind } from '@neon-transit/core';
-import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import type { FittedLot } from './fit.ts';
+import {
+  DECK_HEIGHT,
+  KERB_TOP,
+  nearestStation,
+  SHORTEST,
+  streetOf,
+  TUCK,
+} from './front-station.ts';
 import { drawnGround } from './terrain.ts';
 import { lotRing } from './fit.ts';
 
@@ -33,19 +33,12 @@ export interface FittedFrontage {
   readonly rotation: number;
 }
 
-/** The path tucks this far under the pavement, so there's no seam. */
-const TUCK = 0.25;
-/** Pavement tops are this far over Road Lab's road line. */
-const KERB_TOP = 0.15;
 /** The paving's end sits this far under the pavement's top, ground to top of paving. */
 const SUNK = 0.1;
-/** No path when the wall is this close to the pavement, or this far from it. */
-const SHORTEST = 0.8;
+/** No path when the wall is this far from the pavement (or closer than SHORTEST). */
 const LONGEST = 45;
 /** No path when it would leave the wall at more than this to square (cos 35°). */
 const MOST_SKEW = Math.cos((35 * Math.PI) / 180);
-/** A street this far over the ground is on a deck: nothing to walk out onto. */
-const DECK_HEIGHT = 2;
 /** Room either side is the front's width, less this, so nothing touches the next lot. */
 const MARGIN = 0.25;
 
@@ -107,12 +100,8 @@ function onOtherLot(grid: LotGrid, lot: number, x: number, y: number): boolean {
  */
 export function fitFrontage(city: City, fit: FittedLot, floor: number): FittedFrontage | undefined {
   const e = city.lots.frontEdge[fit.lot] ?? -1;
-  if (e < 0 || ((city.edges.flags[e] ?? 0) & StreetFlag.path) !== 0) {
-    return undefined;
-  }
-  const { network, layout } = cityRoads(city);
-  const rows = layout.streets[e]?.rows ?? [];
-  if (rows.length < 2) {
+  const street = streetOf(city, e);
+  if (street === undefined) {
     return undefined;
   }
   const { footprint, front } = fit.input;
@@ -122,36 +111,7 @@ export function fitFrontage(city: City, fit: FittedLot, floor: number): FittedFr
   const dy = fit.y + (a[1] + b[1]) / 2;
   const [nx, ny] = polygon.edgeNormal(footprint, front);
 
-  // The nearest point on the street's centre line, in city space.
-  const door = toRoadLab(dx, dy);
-  let best = Infinity;
-  let at = { x: 0, y: 0 };
-  let along = { x: 1, y: 0 };
-  let station = rows[0]?.p ?? { x: 0, y: 0 };
-  // Whether the door is past either end of the street, where the way square to it misses.
-  let past = false;
-  for (let i = 1; i < rows.length; i++) {
-    const p = rows[i - 1]?.p ?? { x: 0, y: 0 };
-    const q = rows[i]?.p ?? p;
-    const sx = q.x - p.x;
-    const sy = q.y - p.y;
-    const span = sx * sx + sy * sy;
-    const t =
-      span > 0 ? Math.min(1, Math.max(0, ((door.x - p.x) * sx + (door.y - p.y) * sy) / span)) : 0;
-    const px = p.x + sx * t;
-    const py = p.y + sy * t;
-    const d = Math.hypot(door.x - px, door.y - py);
-    if (d < best) {
-      best = d;
-      station = { x: px, y: py };
-      at = fromRoadLab(station);
-      const l = Math.sqrt(span) || 1;
-      along = { x: sx / l, y: -sy / l };
-      past = (i === 1 && t <= 0) || (i === rows.length - 1 && t >= 1);
-    }
-  }
-  const field = roadField(network, layout, e);
-  const road = field.at(station);
+  const { station, at, along, past, field, road } = nearestStation(street, dx, dy);
   if (past || road - field.ground(station) > DECK_HEIGHT) {
     return undefined;
   }

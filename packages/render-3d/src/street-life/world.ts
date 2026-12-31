@@ -13,6 +13,7 @@ import {
 import { types } from '@neon-transit/roadlab/network.ts';
 import { zebras } from '@neon-transit/roadlab/zebras.ts';
 import { fitLot, frontEdge, lotRing } from '../fit.ts';
+import { lotFloor } from '../floors.ts';
 import { fitFrontage } from '../frontage.ts';
 import { placeLamps } from '../lamps.ts';
 import { parkSites } from '../park-sites.ts';
@@ -216,11 +217,7 @@ export class World {
     if (fit === undefined) {
       return undefined;
     }
-    let high = -Infinity;
-    for (const [x, y] of fit.input.footprint) {
-      high = Math.max(high, heightAt(city, x + fit.x, y + fit.y));
-    }
-    const front = fitFrontage(city, fit, high);
+    const front = fitFrontage(city, fit, lotFloor(city, fit));
     if (front === undefined) {
       return undefined;
     }

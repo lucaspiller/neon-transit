@@ -170,8 +170,8 @@ function facade(): AssetMaterial {
       vec3(...srgb(0xffa078)),
       select(
         hue.lessThan(0.42),
-        vec3(...srgb(0xffe0b8)),
-        select(hue.greaterThan(0.9), vec3(...srgb(0xffd890)), amber),
+        vec3(...srgb(0xffc890)).mul(0.9),
+        select(hue.greaterThan(0.9), vec3(...srgb(0xffc27a)).mul(0.95), amber),
       ),
     ),
   );
@@ -179,7 +179,7 @@ function facade(): AssetMaterial {
   // A TV's pane is dimmer and cool; the rest as bright as before.
   const tvPane = dressed.mul(step(hue, 0.1));
   const paneLevel = float(1).sub(tvPane.mul(0.3));
-  const accent = h3.greaterThan(0.9).and(dressed.lessThan(0.5));
+  const accent = h3.greaterThan(0.9);
   // Near enough to read, someone stands in some lit panes.
   const seen = smoothstep(0.05, 0.025, fwidth(p.y)).mul(dressed).mul(step(h2, 0.2));
   const figure = silhouette(

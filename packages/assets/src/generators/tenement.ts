@@ -215,7 +215,8 @@ export function tenement(input: BuildingInput): AssetBuild {
   const slate: Paint = { color: scale(srgb(covering.color), random.range(0.8, 1.2)) };
   const roofMat: MaterialName = covering.metal ? 'metal' : 'roof';
   const seam: Paint = { color: scale(slate.color, 1.35) };
-  const litShare = paint.windows?.[2] ?? 0.3;
+  // The dormers' own share: not the brightened one, which would shift the roll after them.
+  const litShare = grid.lit;
   const solar = random.chance(solarShare);
   let flatTop: Polygon;
   let flatZ: number;

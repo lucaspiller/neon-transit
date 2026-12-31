@@ -23,6 +23,7 @@ const VIEWS = [
   'avenue-close',
   'airport',
   'airport-close',
+  'airport-top',
 ] as const;
 type View = (typeof VIEWS)[number];
 
@@ -336,6 +337,15 @@ function poseFor(city: City, view: View): CameraPose {
           : { at: avenueJunction(city), heading: 20 };
       const g = ground(city, aim.at[0], aim.at[1]);
       return avenuePose(aim, g, 56, 35);
+    }
+    case 'airport-top': {
+      // Straight down on the terminal and the apron in front of it.
+      const { t, c } = airportAim(city);
+      const len = Math.max(1, Math.hypot(c[0] - t[0], c[1] - t[1]));
+      const x = t[0] + ((c[0] - t[0]) / len) * 50;
+      const y = t[1] + ((c[1] - t[1]) / len) * 50;
+      const g = ground(city, x, y);
+      return { eye: [x, y - 1, g + 260], target: [x, y, g] };
     }
     case 'airport':
     case 'airport-close': {

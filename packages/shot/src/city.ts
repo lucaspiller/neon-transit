@@ -32,6 +32,7 @@ export const CITY_VIEWS = [
   'avenue-close',
   'airport',
   'airport-close',
+  'airport-top',
 ] as const;
 /** What --view all shows: the original four, so full-city sheets stay as they were. */
 const ALL_VIEWS = ['overview', 'district', 'street', 'river'] as const;
@@ -43,7 +44,7 @@ const SHOT_SAVE = 'shot-city.json';
 
 const USAGE = [
   'usage: yarn shot city <save> | --seed N | --map NAME',
-  '         [--view overview|district|street|river|avenue|avenue-close|avenue-street|avenue-high|airport|airport-close|all|avenues]',
+  '         [--view overview|district|street|river|avenue|avenue-close|avenue-street|avenue-high|airport|airport-close|airport-top|all|avenues]',
   '         [--size 1600x1000] [--scale 1] [--frames 120] [--samples 1]',
   '         [--traffic N] [--traffic-steps N] [--car-lights 0|1] [--night] [--solid]',
   '         [--wet 0..1] [--reflect 0|1] [--moving-lights 0|1] [--signs off|spill|reflect]',

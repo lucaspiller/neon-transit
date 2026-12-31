@@ -70,12 +70,16 @@ interface LampGroup {
 export class LampLayer {
   readonly root = new Group();
   /** Triangles with every lamp at the default level. */
-  readonly triangles: number;
-  readonly draws: number;
-  private readonly groups: LampGroup[] = [];
-  private readonly levelOf: Uint8Array[] = [];
+  triangles = 0;
+  draws = 0;
+  private groups: LampGroup[] = [];
+  private levelOf: Uint8Array[] = [];
   private readonly materials: Record<MaterialName, AssetMaterial>[];
-  private readonly geometries: BufferGeometry[] = [];
+  private geometries: BufferGeometry[] = [];
+  private readonly geometryFor: (
+    build: AssetBuild,
+    name: MaterialName,
+  ) => BufferGeometry | undefined;
   private readonly tint = uniform(0);
   private lastEye: readonly number[] | undefined;
 
@@ -98,6 +102,21 @@ export class LampLayer {
       }
       return materials;
     });
+    this.geometryFor = geometryFor;
+    this.setLamps(lamps);
+  }
+
+  /** Puts up these lamps in place of those it had (a city edited), with the same materials. */
+  setLamps(lamps: readonly Lamp[]): void {
+    for (const geometry of this.geometries) {
+      geometry.dispose();
+    }
+    this.root.clear();
+    this.groups = [];
+    this.levelOf = [];
+    this.geometries = [];
+    this.lastEye = undefined;
+    const { geometryFor } = this;
     const byKey = new Map<string, Lamp[]>();
     for (const lamp of lamps) {
       const key = `${lamp.style}:${lamp.sodium ? 'sodium' : 'led'}`;

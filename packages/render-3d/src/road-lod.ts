@@ -2,7 +2,8 @@ import type { MeshStandardNodeMaterial } from 'three/webgpu';
 import { BufferAttribute, BufferGeometry, Group, Mesh } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import type { RoadBlock } from './roads.ts';
-import { ROAD_DETAIL } from './roads.ts';
+import { ROAD_BLOCK, ROAD_CHUNK, ROAD_DETAIL } from './roads.ts';
+import type { Area } from './city-change.ts';
 import type { StreetLight } from './surfaces.ts';
 import { roadMaterial } from './surfaces.ts';
 import type { LodWorkers } from './lod.ts';
@@ -65,13 +66,75 @@ export class RoadLayer {
       const group = this.group(coarsest, block);
       const built: (Group | undefined)[] = [];
       built[coarsest] = group;
-      const { i, j } = block;
-      this.units.add(block.box, built, (level) => ({ kind: 'road', i, j, level }));
+      this.addBlock(block.i, block.j, block.box, built);
       triangles += block.triangles;
       drawables += group.children.length;
     }
     this.triangles = triangles;
     this.drawables = drawables;
+  }
+
+  private addBlock(
+    i: number,
+    j: number,
+    box: readonly number[],
+    built: readonly (Group | undefined)[],
+  ): void {
+    this.units.add(box, built, (level) => ({ kind: 'road', i, j, level }), blockKey(i, j));
+  }
+
+  /**
+   * Builds the blocks that `area` reaches into again from the city `workers` now have (an edit),
+   * `size` its side in metres, and returns the swap, to make together with the rest of the edit.
+   * A block is the chunks a surface's middle falls in (see roadChunks), so it goes by those.
+   */
+  async rebuild(area: Area, size: number, workers: LodWorkers): Promise<() => void> {
+    const chunks = Math.ceil(size / ROAD_CHUNK);
+    const side = Math.ceil(chunks / ROAD_BLOCK);
+    const clamp = (v: number): number => Math.min(side - 1, Math.max(0, v));
+    // Road Lab's rows run south from the north edge.
+    const rowOf = (y: number): number =>
+      clamp(Math.floor((Math.floor(-y / ROAD_CHUNK) + chunks) / ROAD_BLOCK));
+    const swaps: (() => void)[] = [];
+    const builds: Promise<void>[] = [];
+    for (let j = rowOf(area[3]); j <= rowOf(area[1]); j++) {
+      for (
+        let i = clamp(Math.floor(area[0] / ROAD_CHUNK / ROAD_BLOCK));
+        i <= clamp(Math.floor(area[2] / ROAD_CHUNK / ROAD_BLOCK));
+        i++
+      ) {
+        const u = this.units.find(blockKey(i, j));
+        const levels = this.units.editLevels(u);
+        builds.push(
+          Promise.all(levels.map(async (level) => workers.run({ kind: 'road', i, j, level }))).then(
+            (done) => {
+              const built: (Group | undefined)[] = [];
+              let box: readonly number[] | undefined;
+              done.forEach((d, k) => {
+                const level = levels[k] ?? 0;
+                if (d.kind === 'road' && d.block !== undefined) {
+                  built[level] = this.group(level, d.block);
+                  box = d.block.box;
+                }
+              });
+              swaps.push(() => {
+                if (u !== undefined) {
+                  this.units.replace(u, box ?? this.units.boxOf(u) ?? [], built);
+                } else if (box !== undefined) {
+                  this.addBlock(i, j, box, built);
+                }
+              });
+            },
+          ),
+        );
+      }
+    }
+    await Promise.all(builds);
+    return () => {
+      for (const swap of swaps) {
+        swap();
+      }
+    };
   }
 
   private materialOf(coat: string, level: number): MeshStandardNodeMaterial {
@@ -122,3 +185,5 @@ export class RoadLayer {
     }
   }
 }
+
+const blockKey = (i: number, j: number): number => j * 10_000 + i;

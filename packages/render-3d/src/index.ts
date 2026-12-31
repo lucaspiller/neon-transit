@@ -6,6 +6,7 @@ export type { Lamp, Pool } from './lamps.ts';
 export { lampPools, placeLamps } from './lamps.ts';
 export type { CityScene, CitySceneOptions, CitySceneStats } from './scene.ts';
 export { createCityScene } from './scene.ts';
+export { sameLand } from './city-change.ts';
 export { startSceneWorkers } from './parts.ts';
 export type { BuildOut } from './build-outs.ts';
 export { buildOutMeshes } from './build-outs.ts';

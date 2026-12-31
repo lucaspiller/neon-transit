@@ -71,7 +71,6 @@ export default defineConfig(
       'packages/assets/src/generators/vektor.ts',
       'packages/assets/src/generators/vektorVan.ts',
       'packages/assets/src/generators/frontage.ts',
-      'packages/game/src/panels.ts',
       'packages/roadlab-editor/src/main.ts',
     ],
     rules: { 'max-lines': 'off' },

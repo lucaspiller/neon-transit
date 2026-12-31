@@ -90,6 +90,7 @@ export function addPools(
       }
     }
   }
+  softCeiling(data);
   if (half === undefined) {
     return;
   }
@@ -110,12 +111,38 @@ export function addPools(
   }
 }
 
+/** Light past KNEE (brightest channel, linear) rolls off towards CEILING, hue kept. */
+const KNEE = 0.45;
+const CEILING = 0.9;
+
+/**
+ * Where pools stack (a shop's room, its fascia and a lamp), their sum blew the pavement out to
+ * white: roll each texel's light off past KNEE so it stays the colour of what lights it. Meant
+ * for one call of addPools over the whole set of pools, since a second would roll off again.
+ */
+function softCeiling(data: Float32Array): void {
+  for (let at = 0; at < data.length; at += 4) {
+    const r = data[at] ?? 0;
+    const g = data[at + 1] ?? 0;
+    const b = data[at + 2] ?? 0;
+    const peak = Math.max(r, g, b);
+    if (peak <= KNEE) {
+      continue;
+    }
+    const over = peak - KNEE;
+    const k = (KNEE + over / (1 + over / (CEILING - KNEE))) / peak;
+    data[at] = r * k;
+    data[at + 1] = g * k;
+    data[at + 2] = b * k;
+  }
+}
+
 /**
  * Mounting heights under this are taken as this: a shop window's light
  * spreads over the pavement rather than burning a line at its foot, and the
  * map's 1.5 m texels couldn't draw a narrower pool anyway.
  */
-const LOWEST_FACE = 3;
+const LOWEST_FACE = 4.5;
 
 /**
  * A lit face's pool: what a small flat source facing (nx, ny, nz) gives the

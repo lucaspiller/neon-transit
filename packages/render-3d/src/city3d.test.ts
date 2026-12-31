@@ -169,14 +169,33 @@ describe('light map', () => {
       size: 100,
       terrain: { samples: 2, heights: new Float32Array([5, 5, 5, 5]) },
     };
-    const map = buildLightMap(flat, [{ x: 50, y: 50, radius: 10, color: [1, 0.5, 0.25] }], 100);
+    // Under the soft ceiling's knee, so the pool's own shape shows.
+    const map = buildLightMap(flat, [{ x: 50, y: 50, radius: 10, color: [0.4, 0.2, 0.1] }], 100);
     const at = (x: number, y: number, c: number): number =>
       map.data[(Math.floor(y) * map.size + Math.floor(x)) * 4 + c] ?? NaN;
-    expect(at(50, 50, 0)).toBeGreaterThan(0.9);
+    expect(at(50, 50, 0)).toBeGreaterThan(0.36);
     expect(at(50, 50, 1)).toBeCloseTo(at(50, 50, 0) / 2, 5);
     expect(at(55, 50, 0)).toBeLessThan(at(50, 50, 0));
     expect(at(61, 50, 0)).toBe(0);
     expect(at(10, 10, 3)).toBe(5);
+  });
+
+  test('stacked pools roll off under a ceiling and keep their colour', () => {
+    const flat: City = {
+      ...city,
+      size: 100,
+      terrain: { samples: 2, heights: new Float32Array([5, 5, 5, 5]) },
+    };
+    const pool = { x: 50, y: 50, radius: 10, color: [1, 0.5, 0.25] as [number, number, number] };
+    const one = buildLightMap(flat, [pool], 100);
+    const three = buildLightMap(flat, [pool, pool, pool], 100);
+    const at = (map: { data: Float32Array; size: number }, c: number): number =>
+      map.data[(50 * map.size + 50) * 4 + c] ?? NaN;
+    // More light is still brighter, but never past the ceiling, so it never blows to white.
+    expect(at(three, 0)).toBeGreaterThan(at(one, 0));
+    expect(at(three, 0)).toBeLessThan(0.9);
+    expect(at(three, 1)).toBeCloseTo(at(three, 0) / 2, 5);
+    expect(at(three, 2)).toBeCloseTo(at(three, 0) / 4, 5);
   });
 
   test('a sign lights the ground in front of it, never behind, dimmer mounted higher', () => {

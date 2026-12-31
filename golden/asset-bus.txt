@@ -1,5 +1,5 @@
-hash       169807d2
-triangles  1064
+hash       fc0037f9
+triangles  1605
 size       11.7 x 2.6 x 3.4
 lights     1
 parts      glass glow metal paint rubber sign

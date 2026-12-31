@@ -93,6 +93,9 @@ const CAR_WALL_REACH = 3.5;
 /** Car light on cars and buses: enough to show on dark paint without blowing out light paint and chrome. */
 const VEHICLE_GAIN = 2;
 
+/** Bare earth takes lamp light like the verges: dark, so the paving round it reads pale. */
+const EARTH_FLOOR = 0.1;
+
 /** Bare ground between lots: dark earth and paving, damp. */
 export function groundMaterial(
   lit: StreetLight,
@@ -103,11 +106,7 @@ export function groundMaterial(
   const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
   const base: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
   const color = mix(base, vec3(...srgb(0x6f7a5c)), lit.day).mul(grit);
-  const emissive = base
-    .mul(grit)
-    .mul(GROUND_GAIN)
-    .add(GROUND_FLOOR * 0.7)
-    .mul(lit.light);
+  const emissive = base.mul(grit).mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light);
   if (tint === undefined) {
     material.colorNode = color;
     material.emissiveNode = emissive;
@@ -139,17 +138,26 @@ export function waterMaterial(): MeshStandardNodeMaterial {
 const COATS: Readonly<Record<string, { night: number; day: number }>> = {
   deck: { night: 0x2a2826, day: 0x8a8782 },
   piers: { night: 0x24221f, day: 0x7a7670 },
-  pavement: { night: 0x24242a, day: 0x9a9a94 },
-  asphalt: { night: 0x0f1013, day: 0x45484e },
+  pavement: { night: 0x4c4a47, day: 0x9a9a94 },
+  asphalt: { night: 0x0a0b0e, day: 0x45484e },
   reservation: { night: 0x141c12, day: 0x5f7a4a },
-  kerbs: { night: 0x3a3a40, day: 0xc4c4bc },
+  kerbs: { night: 0x5e5c58, day: 0xc4c4bc },
   markings: { night: 0x8a8a80, day: 0xf2f2ea },
 };
 
 /** Coats that hold water: asphalt and paint fully, pavement a little. */
 const WET_COATS: Readonly<Record<string, number>> = { asphalt: 1, markings: 1, pavement: 0.2 };
+/**
+ * The lamp light every coat shows whatever its colour (GROUND_FLOOR elsewhere): asphalt much
+ * less, so from above roads read dark between pale pavements and plazas, the pools on them warm.
+ */
+const COAT_FLOOR: Readonly<Record<string, number>> = {
+  asphalt: 0.1,
+  markings: 0.2,
+  reservation: 0.1,
+};
 /** How much of the lamp pools a soaked road loses to its reflections. */
-const WET_POOL_LOSS = 0.7;
+const WET_POOL_LOSS = 0.8;
 /** And of the headlight cones. */
 const WET_CONE_LOSS = 0.6;
 
@@ -168,6 +176,7 @@ export function roadMaterial(
   const colors = COATS[coat] ?? COATS['pavement'] ?? { night: 0, day: 0 };
   const shade = attribute('shade', 'float');
   const holds = WET_COATS[coat] ?? 0;
+  const floor = COAT_FLOOR[coat] ?? GROUND_FLOOR;
   const grain = groundNoise(1.3, 5.5).mul(0.12).add(1);
   const color = mix(vec3(...srgb(colors.night)), vec3(...srgb(colors.day)), lit.day).mul(grain);
   const { wet } = lit;
@@ -179,7 +188,7 @@ export function roadMaterial(
     .mul(float(1).sub(soak.mul(WET_POOL_LOSS)))
     .add(lit.cars.mul(float(1).sub(soak.mul(WET_CONE_LOSS))));
   if (holds === 0) {
-    const plain = color.mul(shade).mul(GROUND_GAIN).add(GROUND_FLOOR).mul(pooled);
+    const plain = color.mul(shade).mul(GROUND_GAIN).add(floor).mul(pooled);
     material.colorNode = color.mul(shade);
     material.emissiveNode = plain;
     material.roughnessNode = float(0.85);
@@ -204,7 +213,7 @@ export function roadMaterial(
     .mul(float(1).sub(film.mul(0.15)));
   // Puddles throw a little more of the lamp back, as a sheen: less where the reflections show the lamp itself.
   const sheen = puddles.mul(float(0.15).sub(wet.reflect.mul(0.1)));
-  const emissive = albedo.mul(GROUND_GAIN).add(sheen.add(GROUND_FLOOR)).mul(pooled);
+  const emissive = albedo.mul(GROUND_GAIN).add(sheen.add(floor)).mul(pooled);
   // Dry, rough as the ground: a glossier road catches the sun so tightly that a street sloping
   // a degree or two more than the junction it meets reads as a lighter patch, edged at the seam.
   // Paint stays a little rougher than the water on asphalt, so streaks break at it.
@@ -248,6 +257,12 @@ export function roadMaterial(
   return material;
 }
 
+/**
+ * Paving slabs (plazas, forecourts, kerbside) are laid pale: their colour times this, so they
+ * read light grey in moonlight and cream under a lamp, apart from the dark roads.
+ */
+const PAVING_PALE = 2.1;
+
 /** How much of their own glow buildings keep by day. */
 const DAY_GLOW = 0.15;
 
@@ -280,9 +295,12 @@ export function lightBuildings(
   for (const name of MATERIALS) {
     const { material, nodes } = materials[name];
     const own = nodes.emissive.mul(glow);
-    material.emissiveNode = WALLS.includes(name)
-      ? own.add(nodes.color.mul(light).mul(WALL_GAIN))
-      : own;
+    const color =
+      name === 'paving' ? nodes.color.mul(mix(float(PAVING_PALE), float(1), lit.day)) : nodes.color;
+    if (name === 'paving') {
+      material.colorNode = color;
+    }
+    material.emissiveNode = WALLS.includes(name) ? own.add(color.mul(light).mul(WALL_GAIN)) : own;
   }
 }
 

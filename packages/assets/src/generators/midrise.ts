@@ -28,6 +28,7 @@ import {
   facadePaint,
   flatRoof,
   place,
+  quarterNeon,
   quarterRandom,
   sideEdges,
   safeInset,
@@ -215,9 +216,9 @@ export function midrise(input: BuildingInput): AssetBuild {
     const shops = Math.max(1, Math.round(width / random.range(6, 9)));
     const shopW = width / shops;
     for (let i = 0; i < shops; i++) {
-      const color = light(random.pick(SIGN), 1);
+      const color = light(random.pick(quarterNeon(input)), 1);
       b.include(
-        shopfront(random, shopW - 0.6, ground - 0.2, color),
+        shopfront(random, shopW - 0.6, ground - 0.2, color, detail),
         edgeFrame(lot, front, (i + 0.5) / shops, 0),
       );
       if (recessed) {
@@ -437,7 +438,7 @@ export function midrise(input: BuildingInput): AssetBuild {
   // Night accents from a seed of their own, so the rest of the building stays as it was.
   const accents = new Random(input.seed * 31 + 7);
   // A cool strip along the parapet, picking the roof out of the dark.
-  if (accents.chance(0.35)) {
+  if (accents.chance(0.12)) {
     const cool = light(accents.pick([HEX.led, 0x24e1ff, 0x9fd8ff]), accents.range(1.5, 2.5));
     b.include(parapetStrip(roofRing, roofZ + (shows(parapet) ? parapet : 0), cool));
   }
@@ -447,7 +448,7 @@ export function midrise(input: BuildingInput): AssetBuild {
   const openWalls = open.filter((e) => edgeLength(lot, e) >= 9);
   const side = longest(lot, openWalls.length > 0 ? openWalls : sideEdges(lot, front));
   const sideLength = side === undefined ? 0 : edgeLength(lot, side);
-  if (side !== undefined && sideLength >= 9 && accents.chance(openWalls.length > 0 ? 0.8 : 0.3)) {
+  if (side !== undefined && sideLength >= 9 && accents.chance(openWalls.length > 0 ? 0.45 : 0.12)) {
     const width = Math.min(sideLength * 0.6, accents.range(7, 11));
     const height = Math.min((posterTop - ground) * 0.8, width * accents.range(1, 1.5));
     const z = ground + (posterTop - ground - height) * 0.5;

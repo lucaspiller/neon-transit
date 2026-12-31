@@ -27,6 +27,7 @@ import { BuildingLayer } from './building-layer.ts';
 import { LodWorkers } from './lod.ts';
 import { TILE_SIZE } from './buildings.ts';
 import { LampLayer } from './lamp-layer.ts';
+import { CafeCrowd } from './street-life/sitters.ts';
 import { TerrainLayer } from './terrain-lod.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
 import type { MovingHighlights } from './wet.ts';
@@ -92,6 +93,8 @@ export interface CityScene {
   setDetailTint(on: boolean): void;
   /** The stops' build-outs: the pavement out over the parking strip, in the road coats' materials. */
   setBuildOuts(outs: readonly BuildOut[]): void;
+  /** Lots a depot has cleared: their cafés' sitters go with the terrace. */
+  setClearedLots(lots: readonly number[]): void;
   dispose(): void;
 }
 
@@ -258,6 +261,13 @@ export async function createCityScene(
   triangles += signals.triangles;
   drawables += signals.draws;
 
+  // People sat at the café terraces: one draw, its levels picked in the shader.
+  const sitters = new CafeCrowd(city, TILE_SIZE, frontMaterials, carLight);
+  root.add(sitters.root);
+  owned.push(sitters);
+  triangles += sitters.stats.nearTriangles;
+  drawables += sitters.stats.draws;
+
   // Light pools, baked into the light map.
   pools.push(...lampPools(lamps));
   const lightStarted = performance.now();
@@ -272,15 +282,10 @@ export async function createCityScene(
     ...signReflections(signSources(tileLights), (x, y) => heightAt(city, x, y)),
   ];
   // The lenses go last, so their colours are one run the wet roads rewrite on a change of lights.
-  // shortcut: wet.recolor is coming in the night rendering branch; until it lands, no lens streaks.
-  const recolor = (wet as Partial<{ recolor(first: number, rgb: Float32Array): void }>).recolor;
   let lensColors = new Float32Array(0);
   const setSources = (): void => {
-    lensColors = new Float32Array(recolor === undefined ? 0 : signals.lights.heads.length * 3);
-    wet.setSources(
-      recolor === undefined ? fixedSources : [...fixedSources, ...signalSources(signals.lights)],
-      city.size,
-    );
+    lensColors = new Float32Array(signals.lights.heads.length * 3);
+    wet.setSources([...fixedSources, ...signalSources(signals.lights)], city.size);
   };
   setSources();
   let signalSeconds = 0;
@@ -289,12 +294,8 @@ export async function createCityScene(
   const setSignalTime = (seconds: number): void => {
     signalSeconds = seconds;
     const shown = signals.setTime(seconds);
-    if (
-      shown !== undefined &&
-      recolor !== undefined &&
-      signalColors(signals.lights, shown, lensColors)
-    ) {
-      recolor.call(wet, fixedSources.length, lensColors);
+    if (shown !== undefined && signalColors(signals.lights, shown, lensColors)) {
+      wet.recolor(fixedSources.length, lensColors);
     }
   };
   setSignalTime(0);
@@ -350,9 +351,7 @@ export async function createCityScene(
       signals.dispose();
       signals = signalsWith(laid);
       root.add(signals.root);
-      if (recolor !== undefined) {
-        setSources();
-      }
+      setSources();
       Object.assign(stats, { trafficLights: signals.lights.heads.length });
       setSignalTime(signalSeconds);
       if (signalEye !== undefined) {
@@ -390,6 +389,9 @@ export async function createCityScene(
     },
     setBuildOuts(outs) {
       buildOuts.set(outs);
+    },
+    setClearedLots(lots) {
+      sitters.setCleared(lots);
     },
     setSeeThrough(on) {
       for (const name of MATERIALS) {

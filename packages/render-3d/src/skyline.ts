@@ -38,9 +38,9 @@ const MIST_FROM = -5;
 const MIST_TOP = 170;
 /** And more of it the higher the eye: looking down through more haze, only the tallest things clear it. */
 const MIST_PER_EYE_METRE = 1;
-/** Seen from higher than this the ring thins out, and is gone by FADE_TO: from the air it is no horizon. */
-const FADE_FROM = 450;
-const FADE_TO = 1100;
+/** Seen from higher than this the ring thins out, and is gone by FADE_TO: above the roofs it floats clear of the ground haze, so it is no horizon. */
+const FADE_FROM = 70;
+const FADE_TO = 160;
 
 /** A dome's outline (radius, height) at the reference radius. */
 const DOME: readonly (readonly [number, number])[] = [

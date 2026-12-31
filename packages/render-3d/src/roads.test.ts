@@ -3,6 +3,8 @@ import { cityRoads } from '@neon-transit/core';
 import { draw } from '@neon-transit/roadlab/draw.ts';
 import { coatRegion, triangulate } from '@neon-transit/roadlab/roads3d.ts';
 import { decodeSave } from '@neon-transit/sim';
+import { roadKey } from '@neon-transit/roadlab/elevation.ts';
+import { types } from '@neon-transit/roadlab/network.ts';
 import { roadChunks, roadNormals } from './roads.ts';
 import demo from '../../../saves/demo.json' with { type: 'json' };
 
@@ -73,6 +75,49 @@ describe('road tops', () => {
         }
         if (Math.abs(got - want) > 1e-3 * want + 0.5) {
           wrong.push(`chunk ${String(chunk)} ${coat.id}`);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  // A street drawn without its junction (the two in different chunks) once kept a hairline of
+  // pavement across its end, where the asphalt cut rounded away from the pavement's edge: a 9 cm
+  // fin at kerb height that read as a dark line across the road (966 street ends on seed 42).
+  test('no pavement across the carriageway at a street end drawn alone (seed 42)', () => {
+    const { city } = decodeSave(JSON.stringify(demo));
+    const { network, layout } = cityRoads(city);
+    const wrong: number[] = [];
+    for (const [i, road] of network.roads.entries()) {
+      const street = layout.streets[i];
+      if (street === undefined || road.type === 'rail' || road.type === 'path') {
+        continue;
+      }
+      const coat = draw(network, layout, undefined, new Set([roadKey(i)])).find(
+        ({ id }) => id === 'pavement',
+      );
+      const region = coat === undefined ? [] : coatRegion(coat);
+      const half = types[road.type].half - 0.05;
+      const ends = [
+        street.fromJunction ? street.rows[0] : undefined,
+        street.toJunction ? street.rows.at(-1) : undefined,
+      ];
+      for (const row of ends) {
+        if (row === undefined) {
+          continue;
+        }
+        const across = region.some((ring) =>
+          ring.some(({ x, y }) => {
+            const dx = x - row.p.x;
+            const dy = y - row.p.y;
+            return (
+              Math.abs(dx * row.dir.x + dy * row.dir.y) < 0.01 &&
+              Math.abs(dy * row.dir.x - dx * row.dir.y) < half
+            );
+          }),
+        );
+        if (across) {
+          wrong.push(i);
         }
       }
     }

@@ -1,11 +1,14 @@
 // yarn shot asset <name> [--seed N] [--sheet N | --seeds 1-20 | --turntable N | --views | --grid]
 //                        [--view beauty] [--tile 480] [--cols 5] [--pitch 25] [--yaw 0]
 //                        [--distance M] [--day] [--type T] [--detail D] [--real] [--out <png>]
+// yarn shot asset <name> --review [--seed N] [--type T] [--details a,b] [--yaws 0,-35,...]
+//                                 [--headlight 0.3] [--tile 450] [--out <dir>]
 // Renders a generator in the asset viewer (asset.html) on WebGPU: one tile,
 // a contact sheet of seeds, a turntable of one seed, every debug view, or
 // the viewer's grid: every detail level at night, by day and in --view
 // (wireframe unless given); --real draws each lit level from the distance
-// the city starts drawing it at.
+// the city starts drawing it at. --review writes a whole art review from one
+// page load (see review.ts).
 import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -21,6 +24,7 @@ import {
 import type { Tile } from './compose.ts';
 import { compose } from './compose.ts';
 import { startHarness } from './harness.ts';
+import { review } from './review.ts';
 
 export const ASSET_VIEWS = [
   'beauty',
@@ -37,6 +41,8 @@ const USAGE = [
   '                              [--view beauty|albedo|emissive|normals|depth|wireframe]',
   '                              [--tile 480] [--cols 5] [--pitch 25] [--yaw 0]',
   '                              [--distance M] [--day] [--type T] [--detail D] [--real] [--out <png>]',
+  '       yarn shot asset <name> --review [--seed N] [--type T] [--details ultra,high]',
+  '                              [--yaws 0,-35,35,-90,90,180] [--headlight 0.3] [--tile 450] [--out <dir>]',
 ].join('\n');
 
 /** What the page's show() returns (see packages/game/src/asset/main.ts). */
@@ -58,6 +64,10 @@ interface Shot {
 }
 
 export async function asset(args: string[]): Promise<void> {
+  if (args.includes('--review')) {
+    await review(args);
+    return;
+  }
   const started = performance.now();
   const { values, positionals } = parseArgs({
     args,

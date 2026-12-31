@@ -35,7 +35,7 @@ import {
 } from 'three/tsl';
 import { LAND_USES } from '@neon-transit/core';
 import type { AssetBuild, MaterialName } from './kit/build.ts';
-import { srgb, USE_HEX } from './palette.ts';
+import { light, srgb, USE_HEX } from './palette.ts';
 
 /** The node graph of a material, kept so debug views can show one part of it. */
 export interface MaterialNodes {
@@ -268,6 +268,25 @@ function sign(): AssetMaterial {
   const plain = step(f.x, -0.5);
   const emissive = vertexColor().mul(mix(on.mul(0.85).add(0.12), float(0.3), plain));
   return standard({ color: vec3(0, 0, 0), emissive, roughness: float(0.3), metalness: float(0) });
+}
+
+/** Smoked cabin glass by day: dark blue-grey, a faint cool glow off the cabin behind it. */
+const CABIN_GLASS = srgb(0x1c2430);
+const CABIN_DAY_GLOW = light(0x4a6a90, 0.3);
+
+/**
+ * A vehicle's windows onto its cabin: dark, glossy smoked glass with a faint cool glow by
+ * day; at night (fading through dusk with nightAmount) the vertex colour as HDR glow, the
+ * cabin lit warm behind it.
+ */
+function cabin(): AssetMaterial {
+  const night = nightAmount();
+  return standard({
+    color: mix(vec3(...CABIN_GLASS), vec3(0, 0, 0), night),
+    emissive: mix(vec3(...CABIN_DAY_GLOW), vertexColor(), night),
+    roughness: float(0.15),
+    metalness: float(0),
+  });
 }
 
 function standard(nodes: MaterialNodes): AssetMaterial {
@@ -571,5 +590,6 @@ export function createMaterials(options?: {
     clear: clear(),
     glow: glow(),
     sign: sign(),
+    cabin: cabin(),
   };
 }

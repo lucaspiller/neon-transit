@@ -25,23 +25,28 @@ function frame(dwelling: boolean, x = 100, y = 100): TransitFrame {
   };
 }
 
-function mesh(layer: TransitLayer, suffix: string): InstancedMesh {
-  for (const child of layer.root.children) {
-    if (child.name.endsWith(suffix) && child instanceof InstancedMesh) {
-      return child as InstancedMesh;
-    }
-  }
-  throw new Error(`no ${suffix}`);
+/** Every level's mesh ending in `suffix`. */
+function meshes(layer: TransitLayer, suffix: string): InstancedMesh[] {
+  return layer.root.children.filter(
+    (child): child is InstancedMesh =>
+      child.name.endsWith(suffix) && child instanceof InstancedMesh,
+  );
 }
 
-/** Where each drawn leaf is, city space. */
+/** How many of a mesh are drawn, over every level's fleet. */
+function drawn(layer: TransitLayer, suffix: string): number {
+  return meshes(layer, suffix).reduce((n, m) => n + m.count, 0);
+}
+
+/** Where each drawn leaf is, city space, over every level's fleet. */
 function leaves(layer: TransitLayer): Vector3[] {
-  const leaf = mesh(layer, '-leaf-rubber');
   const m = new Matrix4();
-  return Array.from({ length: leaf.count }, (_, i) => {
-    leaf.getMatrixAt(i, m);
-    return new Vector3().setFromMatrixPosition(m);
-  });
+  return meshes(layer, '-leaf-rubber').flatMap((leaf) =>
+    Array.from({ length: leaf.count }, (_, i) => {
+      leaf.getMatrixAt(i, m);
+      return new Vector3().setFromMatrixPosition(m);
+    }),
+  );
 }
 
 describe('bus doors', () => {
@@ -88,15 +93,61 @@ describe('bus doors', () => {
     const layer = new TransitLayer(city, createMaterials());
     layer.set(frame(true), 0);
     layer.update(16, [100, 90, 3]);
-    expect(mesh(layer, '-interior-metal').count).toBe(1);
+    expect(drawn(layer, '-interior-metal')).toBe(1);
     layer.update(32, [100, 900, 3]);
-    expect(mesh(layer, '-interior-metal').count).toBe(0);
+    expect(drawn(layer, '-interior-metal')).toBe(0);
 
     layer.set(frame(false), 100);
     for (let t = 116; t < 3000; t += 100) {
       layer.update(t, [100, 90, 3]);
     }
-    expect(mesh(layer, '-interior-metal').count).toBe(0);
+    expect(drawn(layer, '-interior-metal')).toBe(0);
+    layer.dispose();
+  });
+});
+
+describe('bus detail levels', () => {
+  /** The level the one bus is drawn at, with the camera `d` metres from it. */
+  function levelAt(layer: TransitLayer, d: number, t: number): string[] {
+    layer.update(t, [100, 100 + d, 0]);
+    return ['ultra', 'high', 'standard', 'low', 'lowest'].filter(
+      (level) => drawn(layer, `bus-${level}-0-hazard`) > 0,
+    );
+  }
+
+  test('each level by distance, as the generators set out', () => {
+    for (const [d, level] of [
+      [10, 'ultra'],
+      [50, 'high'],
+      [120, 'standard'],
+      [250, 'low'],
+      [400, 'lowest'],
+    ] as const) {
+      const layer = new TransitLayer(city, createMaterials());
+      layer.set(frame(false), 0);
+      expect(levelAt(layer, d, 16), `${String(d)} m`).toEqual([level]);
+      layer.dispose();
+    }
+  });
+
+  test('a bus on the line between two levels keeps its level until past the slack', () => {
+    const layer = new TransitLayer(city, createMaterials());
+    layer.set(frame(false), 0);
+    const walk = [10, 21, 23, 19, 17, 79, 83, 86, 77, 74].map((d, i) =>
+      levelAt(layer, d, 16 * (i + 1)),
+    );
+    expect(walk.flat()).toEqual([
+      'ultra',
+      'ultra',
+      'high',
+      'high',
+      'ultra',
+      'high',
+      'high',
+      'standard',
+      'standard',
+      'high',
+    ]);
     layer.dispose();
   });
 });

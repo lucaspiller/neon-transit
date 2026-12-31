@@ -21,6 +21,8 @@ import { dropHidden } from './hidden.ts';
  *   on uv in metres (x across, y along): one quad paves a whole path.
  * - `glow`: plain light; the vertex colour is HDR light.
  * - `sign`: light with a glyph pattern, for signs and screens.
+ * - `cabin`: a vehicle's windows onto its lit cabin: dark smoked glass by day, the vertex
+ *   colour as HDR glow at night.
  */
 export const MATERIALS = [
   'facade',
@@ -34,6 +36,7 @@ export const MATERIALS = [
   'clear',
   'glow',
   'sign',
+  'cabin',
 ] as const;
 export type MaterialName = (typeof MATERIALS)[number];
 

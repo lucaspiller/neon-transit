@@ -32,7 +32,8 @@ import { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './gener
 import { midrise, sampleMidrise } from './generators/midrise.ts';
 import { INTERIOR_RANGE } from './generators/doors.ts';
 import { busStop } from './generators/stop.ts';
-import { tram } from './generators/tram.ts';
+import { tram, tramCar } from './generators/tram.ts';
+import { commuterCar, commuterTrain } from './generators/commuterTrain.ts';
 import { sampleTenement, tenement } from './generators/tenement.ts';
 import { sampleTower, tower } from './generators/tower.ts';
 
@@ -146,6 +147,21 @@ function doorOptions(options?: GenerateOptions): {
   };
 }
 
+/** Every vehicle's levels, as the trucks have them, and where each takes over. */
+const VEHICLE_DETAILS = ['ultra', 'high', 'standard', 'low', 'lowest'] as const;
+const VEHICLE_DETAIL_FROM = [0, 20, 80, 200, 300];
+type VehicleDetail = (typeof VEHICLE_DETAILS)[number];
+
+/** One of VEHICLE_DETAILS, else standard. */
+function vehicleDetail(options?: GenerateOptions): VehicleDetail {
+  return VEHICLE_DETAILS.find((d) => d === options?.detail) ?? 'standard';
+}
+
+/** The bus and tram: their doors and every vehicle level. */
+function ultraOptions(options?: GenerateOptions): { open: number; detail: VehicleDetail } {
+  return { ...doorOptions(options), detail: vehicleDetail(options) };
+}
+
 export const GENERATORS: readonly AssetGenerator[] = [
   {
     name: 'tenement',
@@ -215,7 +231,10 @@ export const GENERATORS: readonly AssetGenerator[] = [
     summary: 'Standard 12 m city bus',
     front: 50,
     ...VEHICLE_DOORS,
-    generate: (seed, options) => bus({ seed, ...doorOptions(options) }),
+    details: VEHICLE_DETAILS,
+    // Ultra for the close-up, under BUS_ULTRA_RANGE in the city.
+    detailFrom: VEHICLE_DETAIL_FROM,
+    generate: (seed, options) => bus({ seed, ...ultraOptions(options) }),
   },
   {
     name: 'tram',
@@ -223,7 +242,71 @@ export const GENERATORS: readonly AssetGenerator[] = [
     summary: 'Articulated 4-car low-floor tram, 34 m',
     front: 50,
     ...VEHICLE_DOORS,
-    generate: (seed, options) => tram({ seed, ...doorOptions(options) }),
+    details: VEHICLE_DETAILS,
+    detailFrom: VEHICLE_DETAIL_FROM,
+    generate: (seed, options) => tram({ seed, ...ultraOptions(options) }),
+  },
+  {
+    name: 'tramCab',
+    kind: 'kit',
+    summary: 'Tram front car, 8 m, for close-ups',
+    front: 50,
+    ...VEHICLE_DOORS,
+    details: VEHICLE_DETAILS,
+    detailFrom: VEHICLE_DETAIL_FROM,
+    generate: (seed, options) =>
+      tramCar({ seed, end: 'front', length: 8, ...ultraOptions(options) }),
+  },
+  {
+    name: 'commuterTrain',
+    kind: 'kit',
+    summary: 'Commuter train: a 4-car electric set',
+    front: 50,
+    details: VEHICLE_DETAILS,
+    detail: 'standard',
+    detailFrom: VEHICLE_DETAIL_FROM,
+    variants: ['shut', 'open'],
+    generate: (seed, options) =>
+      commuterTrain({
+        seed,
+        open: options?.variant === 'open' ? 1 : 0,
+        detail: vehicleDetail(options),
+      }),
+  },
+  {
+    name: 'commuterCab',
+    kind: 'kit',
+    summary: 'Commuter train cab car, close-up',
+    front: 50,
+    // Ultra unless asked: these are the close-up cars.
+    details: VEHICLE_DETAILS,
+    detail: 'ultra',
+    detailFrom: VEHICLE_DETAIL_FROM,
+    generate: (seed, options) =>
+      commuterCar({
+        seed,
+        end: 'cab',
+        detail: options?.detail === undefined ? 'ultra' : vehicleDetail(options),
+        pantograph: false,
+      }),
+  },
+  {
+    name: 'commuterMiddle',
+    kind: 'kit',
+    summary: 'Commuter train middle car with pantograph, close-up',
+    front: 50,
+    variants: ['shut', 'open'],
+    details: VEHICLE_DETAILS,
+    detail: 'ultra',
+    detailFrom: VEHICLE_DETAIL_FROM,
+    generate: (seed, options) =>
+      commuterCar({
+        seed,
+        end: 'middle',
+        detail: options?.detail === undefined ? 'ultra' : vehicleDetail(options),
+        pantograph: true,
+        open: options?.variant === 'open' ? 1 : 0,
+      }),
   },
   {
     name: 'car',

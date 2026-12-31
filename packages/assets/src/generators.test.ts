@@ -20,11 +20,42 @@ const BUDGET: Record<string, number> = {
   // In front of every building near the camera, and only there.
   frontage: 1200,
   'frontage-full': 2500,
-  bus: 2000,
-  tram: 5000,
-  // With the interior seen through open doors.
-  'bus-high': 3000,
-  'tram-high': 6000,
+  // Buses, trams and trains, every level: about 10% over the worst of seeds
+  // 1-20, open doors included. High adds the interior seen through open doors;
+  // low and lowest are for 200 m and 300 m out.
+  'bus-ultra': 3350,
+  'bus-high': 1950,
+  bus: 1600,
+  'bus-low': 175,
+  'bus-lowest': 66,
+  'tram-ultra': 8400,
+  'tram-high': 3300,
+  tram: 2550,
+  'tram-low': 480,
+  'tram-lowest': 170,
+  // One 8 m front car, for close-ups.
+  'tramCab-ultra': 2300,
+  'tramCab-high': 920,
+  tramCab: 740,
+  'tramCab-low': 156,
+  'tramCab-lowest': 58,
+  // A whole 4-car set.
+  'commuterTrain-ultra': 14800,
+  'commuterTrain-high': 6800,
+  commuterTrain: 4100,
+  'commuterTrain-low': 730,
+  'commuterTrain-lowest': 255,
+  // One close-up car each: plain names are ultra.
+  commuterCab: 3800,
+  'commuterCab-high': 1900,
+  'commuterCab-standard': 1120,
+  'commuterCab-low': 210,
+  'commuterCab-lowest': 70,
+  commuterMiddle: 3450,
+  'commuterMiddle-high': 1400,
+  'commuterMiddle-standard': 860,
+  'commuterMiddle-low': 140,
+  'commuterMiddle-lowest': 48,
   // Drawn thousands of times: a few hundred at most, and far less far away.
   car: 300,
   'car-high': 1500,
@@ -139,7 +170,12 @@ const HEIGHT: Record<string, [number, number]> = {
   house: [4, 15],
   shed: [7, 40],
   bus: [3, 3.6],
-  tram: [3.4, 4],
+  // Low and lowest drop the roof gear.
+  tram: [3.2, 4],
+  tramCab: [3.2, 4],
+  commuterTrain: [4.2, 4.8],
+  commuterCab: [4.1, 4.8],
+  commuterMiddle: [4.2, 4.8],
   car: [1.3, 2.1],
   kroner: [1.1, 2.1],
   vektor: [1.1, 2.1],

@@ -3,14 +3,12 @@ import { StopPieces } from './transit-stops.ts';
 import { RoutePieces } from './transit-routes.ts';
 import { Fleets } from './transit-fleets.ts';
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
-import { INTERIOR_RANGE, busStop, srgb } from '@neon-transit/assets';
+import { busStop, srgb } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { polygonRange } from '@neon-transit/core';
 import { routeLine, streetLanes } from '@neon-transit/sim';
 import type { Connector } from '@neon-transit/sim';
-import type {
-  InstancedBufferAttribute,
-  InstancedMesh} from 'three/webgpu';
+import type { InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
 import {
   BoxGeometry,
   Color,
@@ -56,6 +54,10 @@ import {
   TRAM_CARS,
   TRAM_CAR_LENGTH,
   TRAM_KEY,
+  LEVEL_KEY,
+  TRANSIT_DEFAULT_DETAIL,
+  TRANSIT_INTERIOR_DETAIL,
+  transitDetail,
   TRAM_PER_KIND,
   VEHICLE_SHADOW_SPREAD,
 } from './transit-parts.ts';
@@ -490,8 +492,6 @@ export class TransitLayer {
     }
     const seen = eye ?? this.eye;
     this.eye = seen;
-    const near = (x: number, y: number, z: number): boolean =>
-      seen !== undefined && Math.hypot(x - seen[0], y - seen[1], z - seen[2]) < INTERIOR_RANGE;
     const used = new Map<number, number>();
     this.drawn.length = 0;
     const picked = this.selectedBus === undefined ? undefined : this.glides.get(this.selectedBus);
@@ -505,7 +505,22 @@ export class TransitLayer {
     }
     this.neonUsed = 0;
     for (const [id, g] of this.glides) {
-      const key = g.ct === undefined ? g.line : TRAM_KEY + g.line;
+      if (seen !== undefined) {
+        // A tram is as close as its nearest car.
+        let d = Math.hypot(g.tx - seen[0], g.ty - seen[1], g.tz - seen[2]);
+        for (let c = 0; g.ct !== undefined && c + 2 < g.ct.length; c += 4) {
+          const x = g.ct[c] ?? 0;
+          const y = g.ct[c + 1] ?? 0;
+          const z = g.ct[c + 2] ?? 0;
+          d = Math.min(d, Math.hypot(x - seen[0], y - seen[1], z - seen[2]));
+        }
+        g.level = transitDetail(d, g.level);
+      }
+      const level = g.level ?? TRANSIT_DEFAULT_DETAIL;
+      const far = g.ct !== undefined ? TRAM_KEY + g.line : g.line;
+      const key = level * LEVEL_KEY + far;
+      // Interiors through open doors only at high and nearer.
+      const near = level <= TRANSIT_INTERIOR_DETAIL;
       const fleet = this.fleets.get(key);
       if (fleet === undefined) {
         continue;
@@ -533,7 +548,7 @@ export class TransitLayer {
       if (marked) {
         this.routesOf.shell(fleet.bodies[0]);
       }
-      fleet.doors[0]?.add(this.matrix, g.open, -1, near(this.at.x, this.at.y, this.at.z));
+      fleet.doors[0]?.add(this.matrix, g.open, -1, near);
     }
     this.neon.children.forEach((mesh, k) => {
       mesh.visible = k < this.neonUsed;
@@ -575,7 +590,7 @@ export class TransitLayer {
     fleet: Fleet,
     slot: number,
     alpha: number,
-    near: (x: number, y: number, z: number) => boolean,
+    near: boolean,
     marked: boolean,
   ): void {
     const from = g.cf ?? g.ct;
@@ -601,7 +616,7 @@ export class TransitLayer {
       if (marked) {
         this.routesOf.shell(fleet.bodies[kind]);
       }
-      fleet.doors[kind]?.add(this.matrix, g.open, -1, near(this.at.x, this.at.y, this.at.z));
+      fleet.doors[kind]?.add(this.matrix, g.open, -1, near);
     }
     // Each joint sits between the back of one car and the front of the next, turned halfway.
     const half = TRAM_CAR_LENGTH / 2;

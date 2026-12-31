@@ -1,4 +1,4 @@
-import { HAZARD_OFF } from '@neon-transit/assets';
+import { findGenerator, HAZARD_OFF } from '@neon-transit/assets';
 import type { BufferGeometry, InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
 import type { DoorSet } from './vehicle-doors.ts';
 
@@ -68,6 +68,54 @@ export const TRAM_CARS = 4;
 /** Tram fleets are kept apart from bus fleets under this key offset. */
 export const TRAM_KEY = 1 << 20;
 
+/** A line has a fleet per detail level: level n's is kept under n times this key offset. */
+export const LEVEL_KEY = 1 << 21;
+
+/** A bus's and a tram's detail levels, most detailed first, as the bus generator has them. */
+export const TRANSIT_DETAILS: readonly string[] = findGenerator('bus')?.details ?? ['standard'];
+
+/** Metres from the camera at which each of TRANSIT_DETAILS takes over (the generators' detailFrom). */
+export const TRANSIT_DETAIL_FROM: readonly number[] = findGenerator('bus')?.detailFrom ?? [0];
+
+/** The level drawn when there's no camera to measure from. */
+export const TRANSIT_DEFAULT_DETAIL = Math.max(0, TRANSIT_DETAILS.indexOf('standard'));
+
+/** Interiors show through open doors at this level and nearer. */
+export const TRANSIT_INTERIOR_DETAIL = Math.max(0, TRANSIT_DETAILS.indexOf('high'));
+
+/** A vehicle switches into or out of ultra only this far past the line, metres, so one on it doesn't flicker. */
+export const BUS_ULTRA_SLACK = 2;
+
+/** The other lines' slack, as a share of the distance: the cars' DETAIL_SLACK. */
+const TRANSIT_SLACK = 0.06;
+
+/**
+ * The level a vehicle `d` metres from the camera is drawn at: the one whose
+ * band it's in, kept from `level` until it's past the slack.
+ */
+export function transitDetail(d: number, level = TRANSIT_DEFAULT_DETAIL): number {
+  const slack = (n: number): number =>
+    n === 1 ? BUS_ULTRA_SLACK : (TRANSIT_DETAIL_FROM[n] ?? 0) * TRANSIT_SLACK;
+  let l = Math.min(level, TRANSIT_DETAIL_FROM.length - 1);
+  while (
+    l + 1 < TRANSIT_DETAIL_FROM.length &&
+    d > (TRANSIT_DETAIL_FROM[l + 1] ?? 0) + slack(l + 1)
+  ) {
+    l++;
+  }
+  while (l > 0 && d < (TRANSIT_DETAIL_FROM[l] ?? 0) - slack(l)) {
+    l--;
+  }
+  return l;
+}
+
+/** The line a fleet key is for: a bus line's or a tram line's, at any level. */
+export function lineOfKey(key: number): number {
+  // Keys start at -1, a bus with no line.
+  const far = key - Math.floor((key + 1) / LEVEL_KEY) * LEVEL_KEY;
+  return far >= TRAM_KEY - 1 ? far - TRAM_KEY : far;
+}
+
 /** A tram fleet's kinds of mesh, and how many of each a tram has: cabs, middle cars, joints. */
 export const TRAM_KINDS = ['front', 'middle', 'rear', 'joint'] as const;
 
@@ -135,6 +183,8 @@ export interface Glide {
   ct?: Float32Array;
   /** How far its doors are open, 0 shut to 1, eased towards `hazard`. */
   open: number;
+  /** Its detail level, an index into TRANSIT_DETAILS. */
+  level?: number;
 }
 
 /** One line's buses: the bus model in its livery, a mesh per material sharing one matrix buffer. */

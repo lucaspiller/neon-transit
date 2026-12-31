@@ -458,7 +458,7 @@ export class Simulation {
    */
   prepare(command: Command): Generator<void, void, void> {
     const taken = new Set(this.transit.depots.flatMap((d) => d.lots));
-    return prepareEdit(this.city, command, taken);
+    return prepareEdit(this.city, command, taken, this.network.lanes, this.traffic);
   }
 
   /**

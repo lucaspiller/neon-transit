@@ -55,6 +55,15 @@ export const STREET_WIDTH: Readonly<Record<StreetKind, number>> = {
   4: fullWidth('sixLane'),
 };
 
+/** Metres from a street's centre line to its kerb, by kind: half the carriageway. */
+export const KERB_HALF: Readonly<Record<StreetKind, number>> = {
+  0: types.lane.half,
+  1: types.street.half,
+  2: types.avenue.half,
+  3: types.boulevard.half,
+  4: types.sixLane.half,
+};
+
 /** Metres from a street's centre line to the middle of its pavements, where people walk and wait. */
 export const PAVEMENT_CENTRE: Readonly<Record<StreetKind, number>> = {
   0: pavementCentre('lane'),

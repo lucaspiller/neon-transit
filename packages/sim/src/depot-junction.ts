@@ -64,7 +64,9 @@ export type DepotJunctionResult =
 export const DEPOT_ROAD_KIND = StreetKind.street;
 /** Metres a depot's road runs inside its lots, from their street side to its end: the forecourt before the shed's door. */
 export const DEPOT_ROAD_INSET = 8;
-/** Least length of a depot's road, junction to end: Road Lab trims 10 m at the junction, and a bus needs some road left. */
+/** Metres a depot's road runs on past the shed's door, so it, and its tram track, carry on inside. */
+export const DEPOT_ROAD_INSIDE = 10;
+/** Least length of a depot's road, junction to the shed's door: Road Lab trims 10 m at the junction, and a bus needs some road left. */
 export const DEPOT_ROAD_MIN = 22;
 /** Metres of street a T junction with the depot's road takes up each side of it, at most (Road Lab trims 10 m). */
 export const DEPOT_JUNCTION_TRIM = 11;
@@ -85,7 +87,7 @@ interface Plan {
   readonly jy: number;
   readonly nx: number;
   readonly ny: number;
-  /** Metres from the junction to the road's end, the shed's door. */
+  /** Metres from the junction to the road's end, DEPOT_ROAD_INSIDE inside the shed's door. */
   readonly reach: number;
   readonly shed: ShedRect;
   readonly capacity: number;
@@ -99,7 +101,7 @@ const HALF_WIDTH = STREET_WIDTH[DEPOT_ROAD_KIND] / 2;
  * The depot takes whole lots along one street (see depotLots). The junction is the point on
  * their street nearest the middle of their frontage, kept DEPOT_JUNCTION_TRIM from nodes; the
  * road runs straight in, square to the street, DEPOT_ROAD_INSET metres inside the lots, to the
- * door of the shed that fills the rest of them. A spot that passes here can still be refused by
+ * door of the shed that fills the rest of them, and DEPOT_ROAD_INSIDE on into it. A spot that passes here can still be refused by
  * depotJunction, once Road Lab lays the new city out.
  */
 export function depotSpot(
@@ -201,22 +203,22 @@ function planRoad(city: City, chosen: DepotLots, mode: VehicleMode): Plan | Refu
   if (span === undefined) {
     return { reason: "Lots too narrow for the depot's road" };
   }
-  const reach = Math.max(span.enter + DEPOT_ROAD_INSET, DEPOT_ROAD_MIN);
+  const door = Math.max(span.enter + DEPOT_ROAD_INSET, DEPOT_ROAD_MIN);
   // The shed fills the lots behind the road's end: as deep as the shallowest of them, centred on the road.
   let back = Infinity;
   for (const ring of rings) {
     back = Math.min(back, Math.max(...ring.map((p) => (p.x - jx) * nx + (p.y - jy) * ny)));
   }
   let half = Math.min(along - chosen.from, chosen.to - along) - DEPOT_SHED_MARGIN;
-  let depth = back - DEPOT_SHED_MARGIN - reach;
+  let depth = back - DEPOT_SHED_MARGIN - door;
   // Lots that aren't squares to the street can leave a corner out: shrink till the shed's inside them.
   let fits = false;
   for (let i = 0; i < 16 && half > 0 && depth > 0 && !fits; i++) {
     const corners = [
-      [-half, reach],
-      [half, reach],
-      [-half, reach + depth],
-      [half, reach + depth],
+      [-half, door],
+      [half, door],
+      [-half, door + depth],
+      [half, door + depth],
     ].map(([u = 0, v = 0]) => ({ x: jx + sx * u + nx * v, y: jy + sy * u + ny * v }));
     fits = corners.every((p) =>
       rings.some((ring) => inside(p, ring) || boundaryDistance(ring, p) <= KERB_SLACK),
@@ -240,13 +242,14 @@ function planRoad(city: City, chosen: DepotLots, mode: VehicleMode): Plan | Refu
     };
   }
   const shed: ShedRect = {
-    x: jx + nx * (reach + depth / 2),
-    y: jy + ny * (reach + depth / 2),
+    x: jx + nx * (door + depth / 2),
+    y: jy + ny * (door + depth / 2),
     dx: nx,
     dy: ny,
     width,
     depth,
   };
+  const reach = door + DEPOT_ROAD_INSIDE;
   const plan: Plan = { edge, along, length, jx, jy, nx, ny, reach, shed, capacity };
   const reason = crowded(city, plan, lots);
   return reason === undefined ? plan : { reason };

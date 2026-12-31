@@ -599,7 +599,7 @@ async function find(
         const near = (x: number, y: number): boolean =>
           Math.hypot((out.busX[k] ?? 0) - x, (out.busY[k] ?? 0) - y) < NEAR_DEPOT;
         const atDepot =
-          home !== undefined && (near(home.gateX, home.gateY) || near(home.doorX, home.doorY));
+          home !== undefined && (near(home.gateX, home.gateY) || near(home.endX, home.endY));
         // Heading home and at the depot's junction: the way in is the clip.
         if (i >= 0 && (b.mode[i] ?? 0) === BUS_BACK) {
           if (atDepot && !homing.has(id)) {

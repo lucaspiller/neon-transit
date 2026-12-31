@@ -66,8 +66,8 @@ describe('depotJunction on the stops map', () => {
     expect(flags[junction.road]).toBe(StreetFlag.depot);
     const { x, y } = next.nodes;
     expect([x[junction.junction], y[junction.junction]]).toEqual([300, 100]);
-    // Straight in, square to the street, 8 m inside the lot's 25 m gap.
-    expect([x[junction.end], y[junction.end]]).toEqual([300, 133]);
+    // Straight in, square to the street, to the door 8 m inside the lot's 25 m gap and 10 m on.
+    expect([x[junction.end], y[junction.end]]).toEqual([300, 143]);
   });
 
   test('leaves the old city alone and gives the new one its own arrays', () => {
@@ -115,12 +115,12 @@ describe('depotJunction on the stops map', () => {
       shed: result.shed,
       capacity: result.capacity,
       junction: { x: 300, y: 100 },
-      end: { x: 300, y: 133 },
+      end: { x: 300, y: 143 },
     });
   });
 
   test('puts the shed behind the road, the lot between its walls and the 1.5 m margin', () => {
-    // From the road's end (y = 133) to the lot's back (y = 185), less the margin; the lot's 50 m less it across.
+    // From the door (y = 133, the road runs on 10 m inside) to the lot's back (y = 185), less the margin; the lot's 50 m less it across.
     expect(result.shed).toMatchObject({ x: 300, y: 133 + 50.5 / 2, dy: 1, width: 47, depth: 50.5 });
     expect(result.shed.dx).toBeCloseTo(0);
     expect(result.lots).toEqual([YARD.lot]);

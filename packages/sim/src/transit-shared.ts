@@ -149,9 +149,9 @@ export interface DepotView {
   readonly road: number;
   readonly gateX: number;
   readonly gateY: number;
-  /** The shed's door: where the access road ends inside the lot. */
-  readonly doorX: number;
-  readonly doorY: number;
+  /** Where the access road ends, inside the shed (its door is on the shed's front, see `shed`). */
+  readonly endX: number;
+  readonly endY: number;
   readonly spaces: number;
   /** Buses it owns, wherever they are. */
   readonly buses: number;

@@ -53,10 +53,11 @@ export interface MapTransitState {
           };
           readonly x: number;
           readonly y: number;
+          readonly road: number;
           readonly gateX: number;
           readonly gateY: number;
-          readonly doorX: number;
-          readonly doorY: number;
+          readonly endX: number;
+          readonly endY: number;
         }[]
       | undefined;
     /** Tram track laid, in Road Lab's terms: drawn as Road Lab draws it. */

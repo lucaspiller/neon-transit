@@ -4,7 +4,8 @@ import { RoutePieces } from './transit-routes.ts';
 import { Fleets } from './transit-fleets.ts';
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { INTERIOR_RANGE, busStop, srgb } from '@neon-transit/assets';
-import type { City } from '@neon-transit/core';
+import type { City, StreetKind } from '@neon-transit/core';
+import { KERB_HALF } from '@neon-transit/core';
 import { routeLine, streetLanes } from '@neon-transit/sim';
 import type { Connector, ShedRect } from '@neon-transit/sim';
 import type { InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
@@ -126,8 +127,8 @@ export interface TransitFrame {
           readonly road: number;
           readonly gateX: number;
           readonly gateY: number;
-          readonly doorX: number;
-          readonly doorY: number;
+          readonly endX: number;
+          readonly endY: number;
         }[]
       | undefined;
     /** Tram track laid, drawn as rails. */
@@ -695,22 +696,30 @@ export class TransitLayer {
   // --- Depots ---
 
   /**
-   * The depot's garage: the sim's shed rectangle, its front (the door) on the end of the access road
-   * and its body running back from it into the lots.
+   * The depot's garage: the sim's shed rectangle, its front, with a door the road's width, across the
+   * access road short of its end, and its body running back into the lots.
    */
   buildShed(depot: {
     readonly road: number;
-    readonly doorX: number;
-    readonly doorY: number;
+    readonly endX: number;
+    readonly endY: number;
     readonly shed: ShedRect;
   }): void {
     const { x, y } = depot.shed;
     // From the shed's back to its door, out to the street.
     const ux = -depot.shed.dx;
     const uy = -depot.shed.dy;
-    const fit = { halfLength: depot.shed.depth / 2, halfWidth: depot.shed.width / 2 };
+    // The road runs on through the door, from the shed's front to its end.
+    const front = depot.shed.depth / 2;
+    const roadInside = (depot.endX - x) * depot.shed.dx + (depot.endY - y) * depot.shed.dy + front;
+    const fit = {
+      halfLength: front,
+      halfWidth: depot.shed.width / 2,
+      doorHalfWidth: KERB_HALF[(this.city.edges.kind[depot.road] ?? 0) as StreetKind],
+      roadInside,
+    };
     // The floor is the road's end.
-    const z = surfaceAt(this.city, depot.road, 1, depot.doorX, depot.doorY) + STREET_LIFT;
+    const z = surfaceAt(this.city, depot.road, 1, depot.endX, depot.endY) + STREET_LIFT;
     let base = z;
     for (const a of [-1, 1]) {
       for (const c of [-1, 1]) {

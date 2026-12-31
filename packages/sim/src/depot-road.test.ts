@@ -53,13 +53,13 @@ describe('buses on a depot road', () => {
       x: number | undefined,
       y: number | undefined,
     ): number => Math.hypot((out.busX[0] ?? 0) - (x ?? 0), (out.busY[0] ?? 0) - (y ?? 0));
-    // Step to the first tick the bus is out: it comes off the end of the road, at the shed's door.
+    // Step to the first tick the bus is out: it comes off the end of the road, inside the shed.
     while (sim.output().busCount === 0) {
       sim.step();
     }
     const road = depot()?.road ?? -1;
     expect((sim.city.edges.flags[road] ?? 0) & StreetFlag.depot).toBe(StreetFlag.depot);
-    expect(from(sim.output(), depot()?.doorX, depot()?.doorY)).toBeLessThan(8);
+    expect(from(sim.output(), depot()?.endX, depot()?.endY)).toBeLessThan(8);
     // It reaches the junction with the street, and is on its line.
     let atGate = false;
     for (let k = 0; k < 40 * 20 && !atGate; k++) {
@@ -70,7 +70,7 @@ describe('buses on a depot road', () => {
     expect(sim.output().busMode[0]).toBe(BusMode.out);
     sim.runUntil(sim.tick + 30 * 120);
     expect(sim.output().busMode[0]).toBe(BusMode.line);
-    // Sent home, it drives back down the road and parks at the door.
+    // Sent home, it drives back down the road and parks in the shed.
     run(sim, [
       { type: 'setLineDepot', line: 0, depot: 0 },
       { type: 'removeLine', line: 0 },
@@ -80,7 +80,7 @@ describe('buses on a depot road', () => {
       last = sim.output();
       sim.step();
     }
-    expect(from(last, depot()?.doorX, depot()?.doorY)).toBeLessThan(12);
+    expect(from(last, depot()?.endX, depot()?.endY)).toBeLessThan(12);
     expect(depot()?.inDepot).toBe(1);
   });
 

@@ -1,5 +1,6 @@
 import type { City } from '@neon-transit/core';
-import { cityRoads, lotsOutline } from '@neon-transit/core';
+import type { StreetKind } from '@neon-transit/core';
+import { KERB_HALF, cityRoads, lotsOutline } from '@neon-transit/core';
 import { linkTrack, visibleLaneTrack } from '@neon-transit/roadlab/tram.ts';
 import type { Mesh, Vector3 } from 'three';
 import { BufferAttribute, BufferGeometry, Group, Points, ShaderMaterial } from 'three';
@@ -21,9 +22,6 @@ export const DEPOT_GHOST = 0xffd400;
 
 /** A bus with no line (driving home from one removed). */
 export const NO_LINE = 0x8a8fa3;
-
-/** The garage's bay door, metres wide (render-3d's DOOR_WIDTH). */
-export const SHED_DOOR = 5.2;
 
 /** Buses driving between their depot and their line, against ones on it. */
 export const OFF_LINE_DIM = 0.45;
@@ -217,8 +215,7 @@ export function createTransit(city: City): {
 
   /**
    * The garage's footprint as the 3D view builds it: its front, broken by
-   * the bay door with a bright post either side, on the end of the depot's
-   * access road, and the walls running back into the lot.
+   * the bay door, the access road's width, with a bright post either side, and the walls running back into the lot.
    */
   function shedOutline(
     depot: NonNullable<MapTransitState['transit']['depots']>[number],
@@ -231,7 +228,8 @@ export function createTransit(city: City): {
     const uy = -shed.dy;
     const L = shed.depth / 2;
     const W = shed.width / 2;
-    const door = Math.min(SHED_DOOR / 2, W - 1);
+    // The door is as wide as the access road, kerb to kerb.
+    const door = Math.min(KERB_HALF[(city.edges.kind[depot.road] ?? 0) as StreetKind], W - 1);
     // Relative to the shed's centre.
     const at = (a: number, c: number): [number, number] => [
       shed.x + ux * a - uy * c,

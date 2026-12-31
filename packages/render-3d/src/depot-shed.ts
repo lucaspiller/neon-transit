@@ -1,7 +1,7 @@
 /**
- * A depot's garage: a long low shed on the depot's lots, standing at the
- * end of the access road with its bay door exactly on the road's last point,
- * the building running back from it into the lots, under a saw-tooth roof.
+ * A depot's garage: a long low shed on the depot's lots, its bay door as wide
+ * as the access road's carriageway and the road running on through it a little
+ * way, the building running back into the lots, under a saw-tooth roof.
  * Its size comes from the sim (DepotView.shed). Pure: it only works out
  * triangles, so it's tested without a GPU.
  *
@@ -13,9 +13,8 @@
 export const SHED_HEIGHT = 7.5;
 export const TOOTH_RISE = 1.6;
 const TOOTH_LENGTH = 7;
-/** The bay door, metres. */
-export const DOOR_WIDTH = 5.2;
-export const DOOR_HEIGHT = 5.2;
+/** The bay door's height, metres. */
+export const DOOR_HEIGHT = 6;
 /** The band of windows along each side, metres above the floor. */
 const WINDOWS_LOW = 5;
 const WINDOWS_HIGH = 5.9;
@@ -28,6 +27,10 @@ export type Rgb = readonly [number, number, number];
 export interface ShedFit {
   readonly halfLength: number;
   readonly halfWidth: number;
+  /** Half the door's width: the access road's, kerb to kerb. */
+  readonly doorHalfWidth: number;
+  /** Metres the road runs on inside the door, left bare of the shed's floor so it shows. */
+  readonly roadInside: number;
 }
 
 /** Plain triangles with a colour per vertex, xyz and rgb triples. */
@@ -79,7 +82,8 @@ export function buildShed(fit: ShedFit, place: ShedPlace): ShedMesh {
   const H = SHED_HEIGHT;
   const floor = 0;
   const base = Math.min(place.base - place.z, 0) - 0.5;
-  const dw = Math.min(DOOR_WIDTH, W * 2 - 2) / 2;
+  const dw = Math.min(fit.doorHalfWidth, W - 1);
+  const bare = Math.min(Math.max(fit.roadInside, 0), 2 * L);
   const dh = Math.min(DOOR_HEIGHT, H - 1.2);
   const vx = -place.uy;
   const vy = place.ux;
@@ -152,13 +156,22 @@ export function buildShed(fit: ShedFit, place: ShedPlace): ShedMesh {
       [L, dw, floor],
     ]);
   }
-  // Inside: a floor, and the bay's reveal so the doorway has depth.
-  quad(body, INSIDE_FLOOR, [
-    [-L, -W, floor + 0.05],
-    [L, -W, floor + 0.05],
-    [L, W, floor + 0.05],
-    [-L, W, floor + 0.05],
-  ]);
+  // Inside: a floor, but not over the road where it runs on in through the door.
+  const inside = floor + 0.05;
+  for (const [a0, a1, c0, c1] of [
+    [-L, L - bare, -W, W],
+    [L - bare, L, -W, -dw],
+    [L - bare, L, dw, W],
+  ] as const) {
+    if (a1 > a0 && c1 > c0) {
+      quad(body, INSIDE_FLOOR, [
+        [a0, c0, inside],
+        [a1, c0, inside],
+        [a1, c1, inside],
+        [a0, c1, inside],
+      ]);
+    }
+  }
 
   // Saw-tooth roof: each tooth slopes up towards the back and drops
   // through a glazed face, the ridges running across the shed.

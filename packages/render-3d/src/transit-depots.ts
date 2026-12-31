@@ -66,7 +66,7 @@ export class DepotPieces {
 
   /**
    * Each depot: its lots ringed in light, a garage on them with its bay
-   * door facing the end of its access road, and a sign on a pylon beside
+   * door on its access road, the road running on in through it, and a sign on a pylon beside
    * the road, the picked one pink.
    */
   buildDepots(frame: TransitFrame): void {
@@ -80,11 +80,11 @@ export class DepotPieces {
       const marked = depot.id === this.w.selection.depot;
       const colour = srgb(marked ? STOP_MARKED : DEPOT_COLOUR);
       this.lotBand(out, depot.lots, 0.6, colour);
-      // The access road is a street of its own, running from the gate to the shed's door at its end.
-      const len = Math.hypot(depot.doorX - depot.gateX, depot.doorY - depot.gateY) || 1;
-      const rx = (depot.doorX - depot.gateX) / len;
-      const ry = (depot.doorY - depot.gateY) / len;
-      // The shed's front is on the door, facing back along the road to the street.
+      // The access road is a street of its own, running from the gate in through the shed's door.
+      const len = Math.hypot(depot.endX - depot.gateX, depot.endY - depot.gateY) || 1;
+      const rx = (depot.endX - depot.gateX) / len;
+      const ry = (depot.endY - depot.gateY) / len;
+      // The shed's front faces back along the road to the street.
       this.w.buildShed(depot);
       // The pylon stands beside the road just in from the street, where buses don't drive through it.
       const aside = halfWidth(this.w.city, depot.road) + 2;

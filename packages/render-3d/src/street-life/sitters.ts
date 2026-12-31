@@ -2,6 +2,7 @@ import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { Random } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import type { Node } from 'three/webgpu';
+import { Group } from 'three/webgpu';
 import { Crowd } from '../crowd.ts';
 import { cafeSeats } from './furniture.ts';
 import { allStreetThings } from './placement.ts';
@@ -20,6 +21,8 @@ export interface CafeSitter {
   readonly z: number;
   readonly heading: number;
   readonly seed: number;
+  /** The lot of the café whose terrace it is. */
+  readonly lot: number;
 }
 
 /**
@@ -41,23 +44,69 @@ export function cafeSitters(city: City, tileSize: number): CafeSitter[] {
     const first = random.int(0, seats.length - 1);
     seats.forEach((seat, k) => {
       if (k === first || random.chance(COMPANY)) {
-        sitters.push({ ...seat, seed: random.int(0, 0x7fffffff) });
+        sitters.push({ ...seat, seed: random.int(0, 0x7fffffff), lot: thing.lot });
       }
     });
   }
   return sitters;
 }
 
-/** The café sitters as one crowd: a draw, whatever their number. */
-export function cafeCrowd(
-  city: City,
-  tileSize: number,
-  materials: Readonly<Record<MaterialName, AssetMaterial>>,
-  cars?: Node<'vec3'>,
-): ReturnType<Crowd['build']> {
-  const crowd = new Crowd();
-  for (const s of cafeSitters(city, tileSize)) {
-    crowd.add('sitter', new Random(s.seed), s.x, s.y, s.z, s.heading);
+/**
+ * The café sitters as one crowd: a draw, whatever their number. A depot that
+ * clears a lot takes its terrace with it (the tiles hide it by lot), so
+ * `setCleared` rebuilds the crowd without that lot's sitters; there are few
+ * enough of them that a rebuild is cheap.
+ */
+export class CafeCrowd {
+  readonly root = new Group();
+  private readonly sitters: readonly CafeSitter[];
+  private built: ReturnType<Crowd['build']> | undefined;
+  private key: string | undefined;
+  private readonly materials: Readonly<Record<MaterialName, AssetMaterial>>;
+  private readonly cars: Node<'vec3'> | undefined;
+
+  constructor(
+    city: City,
+    tileSize: number,
+    materials: Readonly<Record<MaterialName, AssetMaterial>>,
+    cars?: Node<'vec3'>,
+  ) {
+    this.materials = materials;
+    this.cars = cars;
+    this.root.name = 'café sitters';
+    this.sitters = cafeSitters(city, tileSize);
+    this.setCleared([]);
   }
-  return crowd.build(materials, cars);
+
+  /** How many are drawn, the draws, and the triangles at full detail. */
+  get stats(): { people: number; draws: number; nearTriangles: number } {
+    return this.built?.stats ?? { people: 0, draws: 0, nearTriangles: 0 };
+  }
+
+  /** Draws everyone but those at the cafés on these lots. */
+  setCleared(lots: readonly number[]): void {
+    const key = [...lots].sort((a, b) => a - b).join(',');
+    if (key === this.key) {
+      return;
+    }
+    this.key = key;
+    const gone = new Set(lots);
+    const crowd = new Crowd();
+    for (const s of this.sitters) {
+      if (!gone.has(s.lot)) {
+        crowd.add('sitter', new Random(s.seed), s.x, s.y, s.z, s.heading);
+      }
+    }
+    this.dispose();
+    this.built = crowd.build(this.materials, this.cars);
+    this.root.add(this.built.root);
+  }
+
+  dispose(): void {
+    if (this.built !== undefined) {
+      this.built.root.removeFromParent();
+      this.built.dispose();
+      this.built = undefined;
+    }
+  }
 }

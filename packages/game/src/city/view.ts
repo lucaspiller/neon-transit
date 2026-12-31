@@ -327,7 +327,9 @@ export class CityView {
           : [{ edge: stop.edge, side: stop.side, ...stop.buildOut }],
       ),
     );
-    this.current?.cleared.set((state.transit.depots ?? []).map((d) => d.lot));
+    const cleared = (state.transit.depots ?? []).map((d) => d.lot);
+    this.current?.cleared.set(cleared);
+    this.current?.built.setClearedLots(cleared);
   }
 
   /** The line being drawn with the line tool, if any. */

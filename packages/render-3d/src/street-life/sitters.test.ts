@@ -3,7 +3,8 @@ import { beforeAll, describe, expect, test } from 'vitest';
 import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { TILE_SIZE } from '../buildings.ts';
 import { allStreetThings } from './placement.ts';
-import { cafeSitters } from './sitters.ts';
+import { createMaterials } from '@neon-transit/assets';
+import { CafeCrowd, cafeSitters } from './sitters.ts';
 
 let city: City;
 beforeAll(() => {
@@ -30,5 +31,19 @@ describe('café sitters', () => {
         Math.abs(Math.atan2(Math.sin(s.heading - toTable), Math.cos(s.heading - toTable))),
       ).toBeLessThan(0.01);
     }
+  });
+
+  test("leave with their café's terrace when a depot clears its lot", () => {
+    const sitters = cafeSitters(city, TILE_SIZE);
+    const lot = sitters[0]?.lot ?? -1;
+    const there = sitters.filter((s) => s.lot === lot).length;
+    expect(there).toBeGreaterThan(0);
+    const crowd = new CafeCrowd(city, TILE_SIZE, createMaterials());
+    expect(crowd.stats.people).toBe(sitters.length);
+    crowd.setCleared([lot]);
+    expect(crowd.stats.people).toBe(sitters.length - there);
+    crowd.setCleared([]);
+    expect(crowd.stats.people).toBe(sitters.length);
+    crowd.dispose();
   });
 });

@@ -27,7 +27,7 @@ import { BuildingLayer } from './building-layer.ts';
 import { LodWorkers } from './lod.ts';
 import { TILE_SIZE } from './buildings.ts';
 import { LampLayer } from './lamp-layer.ts';
-import { cafeCrowd } from './street-life/sitters.ts';
+import { CafeCrowd } from './street-life/sitters.ts';
 import { TerrainLayer } from './terrain-lod.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
 import type { MovingHighlights } from './wet.ts';
@@ -83,6 +83,8 @@ export interface CityScene {
   setDetailTint(on: boolean): void;
   /** The stops' build-outs: the pavement out over the parking strip, in the road coats' materials. */
   setBuildOuts(outs: readonly BuildOut[]): void;
+  /** Lots a depot has cleared: their cafés' sitters go with the terrace. */
+  setClearedLots(lots: readonly number[]): void;
   dispose(): void;
 }
 
@@ -233,7 +235,7 @@ export async function createCityScene(
   drawables += lampLayer.draws;
 
   // People sat at the café terraces: one draw, its levels picked in the shader.
-  const sitters = cafeCrowd(city, TILE_SIZE, frontMaterials, carLight);
+  const sitters = new CafeCrowd(city, TILE_SIZE, frontMaterials, carLight);
   root.add(sitters.root);
   owned.push(sitters);
   triangles += sitters.stats.nearTriangles;
@@ -323,6 +325,9 @@ export async function createCityScene(
     },
     setBuildOuts(outs) {
       buildOuts.set(outs);
+    },
+    setClearedLots(lots) {
+      sitters.setCleared(lots);
     },
     setSeeThrough(on) {
       for (const name of MATERIALS) {

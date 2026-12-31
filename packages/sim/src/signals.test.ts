@@ -2,7 +2,7 @@ import { SECONDS_PER_TICK, TICKS_PER_HOUR } from '@neon-transit/core';
 import { ALL_RED } from '@neon-transit/roadlab/priority.ts';
 import { describe, expect, test } from 'vitest';
 import type { StreetLanes } from './lanes.ts';
-import { Light, lightOf } from './signals.ts';
+import { Light, MIN_WALK, lightOf, walkOf } from './signals.ts';
 import { CitizenFlag } from './citizens.ts';
 import { Simulation } from './simulation.ts';
 import { GRID_LINES, TEST_MAPS, testMapOptions } from './test-maps.ts';
@@ -23,6 +23,7 @@ describe('traffic lights', () => {
       greens: [21, 12],
       arms: [0, 1],
       phases: [0, 1],
+      clears: [0, 0],
     };
     const at = (phase: number, t: number): number => lightOf(plan, phase, t);
     expect([
@@ -63,6 +64,28 @@ describe('traffic lights', () => {
     for (let t = 0; t < 2 * plan.cycle; t += 0.25) {
       expect(at(0, t) === Light.green && at(1, t) === Light.green).toBe(false);
     }
+  });
+
+  test("walkers' green ends its clearance before their traffic's red does, keeping MIN_WALK", () => {
+    const plan = {
+      node: 0,
+      cycle: 41,
+      offset: 0,
+      starts: [0, 25],
+      greens: [21, 12],
+      arms: [0, 1],
+      phases: [0, 1],
+      clears: [0, 0],
+    };
+    // Phase 0 has plain red from 24 to 39: 15 seconds.
+    const walk = (clear: number): number[] =>
+      [20, 24, 28.9, 30.9, 31, 38.9].map((t) => walkOf(plan, 0, clear, t));
+    const { green, red } = Light;
+    expect(walk(0)).toEqual([red, green, green, green, green, green]);
+    expect(walk(8)).toEqual([red, green, green, green, red, red]);
+    // Longer than the red allows: still MIN_WALK of green.
+    expect(walk(30)).toEqual([red, green, green, red, red, red]);
+    expect(MIN_WALK).toBe(5);
   });
 
   test('on the grid, nobody drives into a junction past the all-red, cars wait at the lights, and some rush the amber', () => {

@@ -294,7 +294,12 @@ export class StreetLanes {
           junction.rule === 'equal' ? Standing.equal : arm.major ? Standing.major : Standing.minor;
       }
     }
-    this.signals = new Signals(priorities(network, layout), into, m);
+    this.signals = new Signals(
+      priorities(network, layout),
+      into,
+      m,
+      (road) => network.roads[road]?.type ?? 'street',
+    );
     this.inX = new Float64Array(2 * m);
     this.inY = new Float64Array(2 * m);
     for (let e = 0; e < m; e++) {

@@ -17,7 +17,7 @@ import {
 import { priorities } from '@neon-transit/roadlab/priority.ts';
 import { end, zebraDepth, zebras } from '@neon-transit/roadlab/zebras.ts';
 import type { SignalPlan } from '@neon-transit/sim';
-import { makePlan } from '@neon-transit/sim';
+import { makePlan, walkClear } from '@neon-transit/sim';
 
 /**
  * Where the traffic lights stand, from Road Lab's signalled junctions: per
@@ -45,6 +45,8 @@ export interface Head {
   readonly shape: number;
   /** Hung from an overhead frame rather than on a pole. */
   readonly overhead: boolean;
+  /** A walkers' head: its clearance, seconds (walkOf). */
+  readonly clear?: number;
 }
 
 /** A pole or a frame's post, standing on (x, y, z). */
@@ -71,7 +73,7 @@ export interface TrafficLights {
   readonly beams: readonly Beam[];
   /** Overhead frames' countdowns: beside the kerb lane's head, its plan and phase. */
   readonly countdowns: readonly Head[];
-  /** The walkers' heads: the plan and phase of the traffic over their crossing (see walkLight). */
+  /** The walkers' heads: the plan and phase of the traffic over their crossing, and their clearance (see walkOf). */
   readonly walkers: readonly Head[];
 }
 
@@ -271,6 +273,7 @@ export function placeOn(network: Network, layout: Parameters<typeof giveWays>[1]
           phase: arm.phase,
           shape: Shape.walk,
           overhead: false,
+          clear: walkClear(road.type),
         });
       }
       const reach = Math.hypot(station.p.x - centre.x, station.p.y - centre.y);

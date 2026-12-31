@@ -44,6 +44,7 @@ export function trackSignals(city: City, track: TrackState): Signals {
     priorities(graph, layout),
     (road, node) => (to[road] === node ? 2 * road : 2 * road + 1),
     to.length,
+    (road) => graph.roads[road]?.type ?? 'street',
   );
 }
 

@@ -5,7 +5,7 @@
 import { generateCity } from '@neon-transit/citygen';
 import type { City } from '@neon-transit/core';
 import { cityRoads, heightAt, StreetKind } from '@neon-transit/core';
-import type { AgentStats, CitySceneStats } from '@neon-transit/render-3d';
+import type { AgentStats, CityScene, CitySceneStats } from '@neon-transit/render-3d';
 import { FakeTraffic, surfaceAt } from '@neon-transit/render-3d';
 import { decodeSave, isTestMap, TEST_MAPS } from '@neon-transit/sim';
 import { GPUTimer, InstancedMesh, Mesh } from 'three/webgpu';
@@ -93,6 +93,8 @@ interface CityPageApi {
   setSignalTime(seconds: number): void;
   /** Shows or hides the traffic lights, to measure what they cost. */
   setTrafficLights(on: boolean): void;
+  /** Tram track for the traffic lights (no rails drawn): the sim's TrackState. */
+  setTrack(track: Parameters<CityScene['setTrack']>[0]): void;
   /** Visible meshes (draws before culling) and their triangles, instances counted. */
   shown(): { drawCalls: number; triangles: number };
   /** Made-up traffic drawn last frame (?traffic=N); zeros without it. */
@@ -540,6 +542,9 @@ async function start(): Promise<void> {
     },
     setSignalTime: (seconds) => {
       built.setSignalTime(seconds);
+    },
+    setTrack: (track) => {
+      built.setTrack(track);
     },
     shown: () => {
       let drawCalls = 0;

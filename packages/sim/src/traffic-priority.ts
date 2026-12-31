@@ -238,7 +238,7 @@ export class Priority {
     if (inside) {
       return true;
     }
-    const { planOf, phaseOf } = lanes.signals;
+    const { planOf, phaseOf } = this.w.signals;
     const plan = planOf[d] ?? -1;
     if (plan >= 0 && plan === planOf[a] && phaseOf[d] !== phaseOf[a]) {
       // Under lights, someone coming on another phase has red: it stops for it, not s for them.

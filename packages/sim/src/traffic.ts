@@ -20,7 +20,7 @@ import { Priority } from './traffic-priority.ts';
 import type { Body, Crossings } from './crossings.ts';
 import type { StreetLanes } from './lanes.ts';
 import { Turn } from './lanes.ts';
-import { stopFor } from './signals.ts';
+import { type Signals, stopFor } from './signals.ts';
 import type { RoadNetwork } from './network.ts';
 import {
   CAR_DRIVE,
@@ -136,6 +136,8 @@ export class Traffic {
   readonly priority: Priority;
   readonly net: RoadNetwork;
   readonly lanes: StreetLanes;
+  /** The lights with the laid tram track (trackSignals), handed over by transit each tick. */
+  signals: Signals;
   readonly crossings: Crossings;
   /** Fill in, then add(). */
   readonly spec: VehicleSpec = {
@@ -269,6 +271,7 @@ export class Traffic {
     this.priority = new Priority(this);
     this.net = net;
     this.lanes = net.lanes;
+    this.signals = net.lanes.signals;
     this.crossings = crossings;
     const n = this.lanes.laneCount;
     this.laneStart = new Int32Array(n + 1);
@@ -578,7 +581,7 @@ export class Traffic {
 
     // Traffic lights (stopFor). Every car judges them, not only the first: one close behind a car that
     // made it on amber stops too, and so does one with no way on yet (it picks one at the line).
-    const forLight = stopFor(lanes.signals.light(d, this.tick * DT), v, gate - along, style);
+    const forLight = stopFor(this.signals.light(d, this.tick * DT), v, gate - along, style);
 
     // A stop line ahead: the junction's, a bus stop, a walker on the crossing inside the junction.
     let stopAt = Infinity;

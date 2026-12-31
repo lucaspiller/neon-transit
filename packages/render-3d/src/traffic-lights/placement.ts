@@ -5,7 +5,7 @@ import { giveWays } from '@neon-transit/roadlab/giveway.ts';
 import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
 import { atDistance, required } from '@neon-transit/roadlab/math.ts';
 import type { Point } from '@neon-transit/roadlab/math.ts';
-import type { Network, RoadType } from '@neon-transit/roadlab/network.ts';
+import type { Network, RoadType, TramLane, TramLink } from '@neon-transit/roadlab/network.ts';
 import {
   carriageHalf,
   isReservationLane,
@@ -100,9 +100,18 @@ const MOUTH_GAP = 1;
 /** Turns a head to face against `travel` (city space). */
 const facing = (travel: { x: number; y: number }): number => Math.atan2(travel.x, -travel.y);
 
-export function placeTrafficLights(city: City): TrafficLights {
+/** The city's lights; with tram track laid, the junctions its links turn through too, and tram heads. */
+export function placeTrafficLights(
+  city: City,
+  track?: { readonly lanes: readonly TramLane[]; readonly links: readonly TramLink[] },
+): TrafficLights {
   const { network, layout } = cityRoads(city);
-  return placeOn(network, layout);
+  return placeOn(
+    track === undefined
+      ? network
+      : { ...network, tramLanes: [...track.lanes], tramLinks: [...track.links] },
+    layout,
+  );
 }
 
 export function placeOn(network: Network, layout: Parameters<typeof giveWays>[1]): TrafficLights {

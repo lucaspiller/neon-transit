@@ -3,8 +3,8 @@ import { describe, expect, test } from 'vitest';
 import type { StreetLanes } from './lanes.ts';
 import { Light, lightOf } from './signals.ts';
 import { Simulation } from './simulation.ts';
-import { TEST_MAPS, testMapOptions } from './test-maps.ts';
-import { Held } from './traffic-shared.ts';
+import { GRID_LINES, TEST_MAPS, testMapOptions } from './test-maps.ts';
+import { Held, VehicleKind } from './traffic-shared.ts';
 import type { Traffic } from './traffic.ts';
 
 interface Inside {
@@ -95,6 +95,48 @@ describe('traffic lights', () => {
     sim.runUntil(Math.round(8.5 * TICKS_PER_HOUR));
     expect(held).toBeGreaterThan(0);
     expect(through).toBeGreaterThan(100);
+    expect(onRed).toBe(0);
+  }, 60_000);
+
+  test('laid tram track gets the junctions it turns through lights, and trams keep to them', () => {
+    const sim = new Simulation(TEST_MAPS.grid(), undefined, testMapOptions());
+    const traffic = (sim as unknown as Inside).traffic;
+    const streets = new Set(traffic.lanes.signals.plans.map((p) => p.node));
+    for (const command of GRID_LINES) {
+      sim.enqueue({ tick: sim.tick, command });
+    }
+    sim.step();
+    const signals = traffic.signals;
+    const nodes = signals.plans.map((p) => p.node);
+    expect(nodes.filter((n) => !streets.has(n))).not.toEqual([]);
+    expect([...streets].every((n) => nodes.includes(n))).toBe(true);
+    let trams = 0;
+    let onRed = 0;
+    let held = 0;
+    const run = traffic.run.bind(traffic);
+    traffic.run = (): void => {
+      run();
+      const seconds = traffic.tick * SECONDS_PER_TICK;
+      for (let s = 0; s < traffic.count; s++) {
+        const d = traffic.edge[s] ?? 0;
+        if (traffic.kind[s] !== VehicleKind.tram || (signals.planOf[d] ?? -1) < 0) {
+          continue;
+        }
+        if (traffic.outHeld[s] === Held.signal) {
+          held++;
+        }
+        if (traffic.outEdge[s] !== d) {
+          trams++;
+          const shown = signals.light(d, seconds);
+          if (shown === Light.red || shown === Light.redAmber) {
+            onRed++;
+          }
+        }
+      }
+    };
+    sim.runUntil(Math.round(8.5 * TICKS_PER_HOUR));
+    expect(trams).toBeGreaterThan(10);
+    expect(held).toBeGreaterThan(0);
     expect(onRed).toBe(0);
   }, 60_000);
 });

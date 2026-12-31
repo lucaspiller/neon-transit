@@ -33,6 +33,7 @@ import type { MovingHighlights } from './wet.ts';
 import { WetRoads } from './wet.ts';
 import { lampSources, signReflections } from './reflect-sources.ts';
 import { TrafficLightLayer } from './traffic-lights/layer.ts';
+import type { RailTrack } from './rails.ts';
 import { placeTrafficLights } from './traffic-lights/placement.ts';
 import { signalColors, signalSources } from './traffic-lights/reflect.ts';
 
@@ -73,6 +74,8 @@ export interface CityScene {
   setReflections(on: boolean): void;
   /** Sets the traffic lights to `seconds` into the simulation (its tick times SECONDS_PER_TICK). */
   setSignalTime(seconds: number): void;
+  /** The laid tram track: its junctions get lights and its lanes tram heads. Cheap when unchanged. */
+  setTrack(track: RailTrack | undefined): void;
   /** Just the cars' reflected lights. */
   setMovingHighlights(on: boolean): void;
   /** See-through buildings, to look at the roads behind them. */
@@ -239,12 +242,19 @@ export async function createCityScene(
   drawables += lampLayer.draws;
 
   // Traffic lights, at the junctions Road Lab signals; their lenses follow the sim's clock.
-  const signals = new TrafficLightLayer(placeTrafficLights(city), lit, (build, name) => {
-    const packed = packMesh(build, name);
-    return packed === undefined ? undefined : geometryOf(packed);
-  });
+  // Laid tram track signals more junctions and adds tram heads: setTrack builds them again.
+  const signalsWith = (track?: RailTrack): TrafficLightLayer =>
+    new TrafficLightLayer(placeTrafficLights(city, track), lit, (build, name) => {
+      const packed = packMesh(build, name);
+      return packed === undefined ? undefined : geometryOf(packed);
+    });
+  let signals = signalsWith();
   root.add(signals.root);
-  owned.push(signals);
+  owned.push({
+    dispose: () => {
+      signals.dispose();
+    },
+  });
   triangles += signals.triangles;
   drawables += signals.draws;
 
@@ -264,12 +274,20 @@ export async function createCityScene(
   // The lenses go last, so their colours are one run the wet roads rewrite on a change of lights.
   // shortcut: wet.recolor is coming in the night rendering branch; until it lands, no lens streaks.
   const recolor = (wet as Partial<{ recolor(first: number, rgb: Float32Array): void }>).recolor;
-  const lensColors = new Float32Array(recolor === undefined ? 0 : signals.lights.heads.length * 3);
-  wet.setSources(
-    recolor === undefined ? fixedSources : [...fixedSources, ...signalSources(signals.lights)],
-    city.size,
-  );
+  let lensColors = new Float32Array(0);
+  const setSources = (): void => {
+    lensColors = new Float32Array(recolor === undefined ? 0 : signals.lights.heads.length * 3);
+    wet.setSources(
+      recolor === undefined ? fixedSources : [...fixedSources, ...signalSources(signals.lights)],
+      city.size,
+    );
+  };
+  setSources();
+  let signalSeconds = 0;
+  let signalEye: readonly [number, number, number] | undefined;
+  let trackKey = '';
   const setSignalTime = (seconds: number): void => {
+    signalSeconds = seconds;
     const shown = signals.setTime(seconds);
     if (
       shown !== undefined &&
@@ -321,6 +339,26 @@ export async function createCityScene(
       wet.reflect.value = on ? 1 : 0;
     },
     setSignalTime,
+    setTrack(track) {
+      const laid = track !== undefined && track.lanes.length > 0 ? track : undefined;
+      const key = laid === undefined ? '' : JSON.stringify([laid.lanes, laid.links]);
+      if (key === trackKey) {
+        return;
+      }
+      trackKey = key;
+      signals.root.removeFromParent();
+      signals.dispose();
+      signals = signalsWith(laid);
+      root.add(signals.root);
+      if (recolor !== undefined) {
+        setSources();
+      }
+      Object.assign(stats, { trafficLights: signals.lights.heads.length });
+      setSignalTime(signalSeconds);
+      if (signalEye !== undefined) {
+        signals.update(signalEye);
+      }
+    },
     setMovingHighlights(on) {
       wet.moving.on.value = on ? 1 : 0;
     },
@@ -329,6 +367,7 @@ export async function createCityScene(
       buildingLayer.update(eye);
       roads.update(eye);
       lampLayer.update(eye);
+      signalEye = [eye[0], eye[1], eye[2]];
       signals.update(eye);
       workers.dispatch();
     },

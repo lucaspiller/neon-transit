@@ -116,13 +116,26 @@ export function depotLabel(depot: DepotView | undefined): string {
   return `Depot ${String(depot.id + 1)}${name === undefined ? '' : ` · ${name}`}`;
 }
 
+/** The scene and transit version the 3D lights last saw track for. */
+const trackShown: { built: unknown; version: number } = { built: undefined, version: -1 };
+
 /** Hands the sim's moving things to the 3D view. */
 export function showAgents(output: OutputMessage): void {
   const agents = state.city3d?.agents;
   if (agents === undefined || state.city3dFor !== state.currentCity) {
     return;
   }
-  state.city3d?.built?.setSignalTime(output.tick * SECONDS_PER_TICK);
+  const built = state.city3d?.built;
+  if (
+    built !== undefined &&
+    (built !== trackShown.built || output.transit.version !== trackShown.version)
+  ) {
+    // Laid track signals the junctions it turns through and puts up tram heads.
+    built.setTrack(output.transit.track);
+    trackShown.built = built;
+    trackShown.version = output.transit.version;
+  }
+  built?.setSignalTime(output.tick * SECONDS_PER_TICK);
   agents.setFrame(
     {
       count: output.agentCount,

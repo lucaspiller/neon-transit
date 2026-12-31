@@ -201,7 +201,8 @@ export class Traffic {
   afters = new Int32Array(0);
   afterCount = new Uint8Array(0);
   driveTime: Float32Array = new Float32Array(0);
-  driveFrom: Float32Array = new Float32Array(0);
+  driveAfter: Float32Array = new Float32Array(0);
+  nextAfter: Int32Array = new Int32Array(0);
   /** -1 or 1: the way it needs to move over (rank down or up), 0 for not. */
   want = new Int8Array(0);
 
@@ -374,7 +375,7 @@ export class Traffic {
           v < STOPPED_SPEED &&
           along >= gate - LANE_CHANGE_MIN - 1))
     ) {
-      const other = this.ahead.otherTurn(d, leaveRank);
+      const other = this.ahead.otherTurn(s, d, leaveRank);
       if (other >= 0) {
         next = other;
         this.next[s] = other;
@@ -938,8 +939,8 @@ export class Traffic {
     return this.books.pullOutAt(d, rank, along, body);
   }
 
-  useRoutes(driveTime: Float32Array, driveFrom: Float32Array): void {
-    this.ahead.useRoutes(driveTime, driveFrom);
+  useRoutes(driveTime: Float32Array, driveAfter: Float32Array, nextAfter: Int32Array): void {
+    this.ahead.useRoutes(driveTime, driveAfter, nextAfter);
   }
 
   yieldsTo(

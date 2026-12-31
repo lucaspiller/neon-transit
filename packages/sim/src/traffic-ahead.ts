@@ -2,6 +2,7 @@ import { ALL } from './traffic-shared.ts';
 import {
   COURTESY_REACH,
   DETOUR_EXTRA,
+  DETOUR_LOOK,
   DETOUR_STRETCH,
   LANE_CHANGE_TIGHT_GAP,
   STOPPED_SPEED,
@@ -17,23 +18,46 @@ export class LookAhead {
     this.w = w;
   }
 
-  /** The seconds to drive each directed edge and on from each node to each zone (RouteTable.driveFrom), for detours. */
-  useRoutes(driveTime: Float32Array, driveFrom: Float32Array): void {
+  /**
+   * The seconds to drive each directed edge, and on from the end of each to
+   * each zone with the way there (RouteTable.driveAfter, nextAfter), for detours.
+   */
+  useRoutes(driveTime: Float32Array, driveAfter: Float32Array, nextAfter: Int32Array): void {
     this.w.driveTime = driveTime;
-    this.w.driveFrom = driveFrom;
+    this.w.driveAfter = driveAfter;
+    this.w.nextAfter = nextAfter;
   }
 
-  /** Seconds from the start of n to s's destination; Infinity when not known. */
+  /**
+   * Whether s's way on from n comes back through `node` within DETOUR_LOOK
+   * streets: round the block, or into a dead end to turn, to the junction it
+   * left. As a detour from there that only goes round to the same queue.
+   */
+  comesBack(s: number, n: number, node: number): boolean {
+    const dz = this.w.dest[s] ?? -1;
+    if (dz < 0) {
+      return false;
+    }
+    const net = this.w.net;
+    const base = dz * 2 * net.edgeCount;
+    let e = n;
+    for (let k = 0; k < DETOUR_LOOK && e >= 0; k++) {
+      if (net.head[e] === node) {
+        return true;
+      }
+      e = this.w.nextAfter[base + e] ?? -1;
+    }
+    return false;
+  }
+
+  /** Seconds from the start of n to s's destination, by turns cars can make; Infinity when not known. */
   costVia(s: number, n: number): number {
     const dz = this.w.dest[s] ?? -1;
     if (dz < 0) {
       return Infinity;
     }
-    const nodes = this.w.net.nodeCount;
-    return (
-      (this.w.driveTime[n] ?? Infinity) +
-      (this.w.driveFrom[dz * nodes + (this.w.net.head[n] ?? 0)] ?? Infinity)
-    );
+    const D = 2 * this.w.net.edgeCount;
+    return (this.w.driveTime[n] ?? Infinity) + (this.w.driveAfter[dz * D + n] ?? Infinity);
   }
 
   /**
@@ -53,6 +77,9 @@ export class LookAhead {
         continue;
       }
       const cost = this.costVia(s, n);
+      if (cost <= bestCost && this.comesBack(s, n, node)) {
+        continue;
+      }
       if (!(cost <= bestCost)) {
         continue;
       }
@@ -72,11 +99,17 @@ export class LookAhead {
     return best;
   }
 
-  /** Another way on from d that lane `rank` leads to, avoiding a turn back; -1 for none. */
-  otherTurn(d: number, rank: number): number {
+  /**
+   * Another way on from d that lane `rank` leads to for vehicle s, the
+   * quickest (costVia; ties, and a bus, which has none, to the first),
+   * avoiding a turn back; -1 for none.
+   */
+  otherTurn(s: number, d: number, rank: number): number {
     const net = this.w.net;
     const node = net.head[d] ?? 0;
     let back = -1;
+    let best = -1;
+    let bestCost = Infinity;
     for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
       const n = net.outEdges[i] ?? 0;
       if ((net.carSpeed[n] ?? 0) <= 0) {
@@ -85,14 +118,20 @@ export class LookAhead {
       const links = this.w.lanes.links(d, n);
       for (let k = 0; k < links.length; k += 2) {
         if (links[k] === rank) {
-          if (n !== (d ^ 1)) {
-            return n;
+          if (n === (d ^ 1)) {
+            back = n;
+          } else {
+            const cost = Math.min(this.costVia(s, n), Number.MAX_VALUE);
+            if (best < 0 || cost < bestCost) {
+              best = n;
+              bestCost = cost;
+            }
           }
-          back = n;
+          break;
         }
       }
     }
-    return back;
+    return best >= 0 ? best : back;
   }
 
   /** The end (exclusive) of lane key's entries. */

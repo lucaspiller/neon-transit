@@ -1,4 +1,5 @@
 import { MinHeap } from './heap.ts';
+import { DEAD_END_TURN } from './tuning.ts';
 import type { RoadNetwork } from './network.ts';
 import type { TransitInputs, TransitTable } from './transit.ts';
 import { buildTransitTable, NO_TRANSIT } from './transit.ts';
@@ -29,10 +30,17 @@ export interface RouteTable {
   readonly drive: Float32Array;
   /** Per destination zone, the walking tree toward its node (see walk-routes.ts). */
   readonly nextWalk: readonly Int32Array[];
-  /** Next directed edge toward each zone's node: destination × nodes + node; -1 at the node or when unreachable. */
-  readonly nextDrive: Int32Array;
-  /** Seconds of driving to each zone's node from each node, same layout as nextDrive; Infinity when unreachable. */
-  readonly driveFrom: Float32Array;
+  /**
+   * The directed edge to take next toward each zone's node, having come along
+   * directed edge e: destination × directed edges + e; -1 at the node or when
+   * unreachable. By the turns cars can make there, so never back down e except
+   * at a dead end (see allowedTurns). Starting from a node, see firstDrive.
+   */
+  readonly nextAfter: Int32Array;
+  /** Seconds of driving to each zone's node from the end of each directed edge, same layout as nextAfter; Infinity when unreachable. */
+  readonly driveAfter: Float32Array;
+  /** RouteInputs.driveTime it was built with. */
+  readonly driveTime: Float32Array;
   readonly parkingPenalty: Float32Array;
   /** Walk → bus → walk journeys, with the stop-level choices. */
   readonly transit: TransitTable;
@@ -59,9 +67,10 @@ export class RouteBuild {
   private readonly walk: Float32Array;
   private readonly drive: Float32Array;
   private readonly nextWalk: Int32Array[] = [];
-  private readonly nextDrive: Int32Array;
-  private readonly driveFrom: Float32Array;
+  private readonly nextAfter: Int32Array;
+  private readonly driveAfter: Float32Array;
   private readonly dist: Float64Array;
+  private readonly turns: Turns;
   private readonly heap: MinHeap;
   private readonly network: RoadNetwork;
   private readonly walking: WalkTrees;
@@ -74,33 +83,39 @@ export class RouteBuild {
     this.zones = zones;
     this.inputs = inputs;
     const Z = zones.count;
-    const N = network.nodeCount;
+    const D = 2 * network.edgeCount;
     this.walk = new Float32Array(Z * Z);
     this.drive = new Float32Array(Z * Z);
-    this.nextDrive = new Int32Array(Z * N);
-    this.driveFrom = new Float32Array(Z * N);
-    this.dist = new Float64Array(N);
-    this.heap = new MinHeap(N);
+    this.nextAfter = new Int32Array(Z * D);
+    this.driveAfter = new Float32Array(Z * D);
+    this.dist = new Float64Array(D);
+    this.heap = new MinHeap(D);
+    this.turns = allowedTurns(network, inputs.driveTime);
   }
 
   /** Builds up to `count` more destination zones. */
   run(count: number): void {
     const { network, zones, dist } = this;
     const Z = zones.count;
-    const N = network.nodeCount;
+    const D = 2 * network.edgeCount;
+    const { driveTime } = this.inputs;
     const end = Math.min(Z, this.zone + count);
     for (let dz = this.zone; dz < end; dz++) {
       const target = zones.node[dz] ?? 0;
-      const offset = dz * N;
+      const offset = dz * D;
       const tree = this.walking.tree(target);
       this.nextWalk.push(tree.next);
       for (let oz = 0; oz < Z; oz++) {
         this.walk[oz * Z + dz] = tree.dist[zones.node[oz] ?? 0] ?? Infinity;
       }
-      towards(network, target, this.inputs.driveTime, dist, this.nextDrive, offset, this.heap);
-      this.driveFrom.set(dist, offset);
+      towards(network, this.turns, target, driveTime, dist, this.nextAfter, offset, this.heap);
+      this.driveAfter.set(dist, offset);
       for (let oz = 0; oz < Z; oz++) {
-        this.drive[oz * Z + dz] = dist[zones.node[oz] ?? 0] ?? Infinity;
+        const from = zones.node[oz] ?? 0;
+        this.drive[oz * Z + dz] =
+          from === target
+            ? 0
+            : startCost(driveTime, dist, firstEdge(network, driveTime, dist, from));
       }
     }
     this.zone = end;
@@ -130,8 +145,9 @@ export class RouteBuild {
       walk: this.walk,
       drive: this.drive,
       nextWalk: this.nextWalk,
-      nextDrive: this.nextDrive,
-      driveFrom: this.driveFrom,
+      nextAfter: this.nextAfter,
+      driveAfter: this.driveAfter,
+      driveTime: this.inputs.driveTime,
       parkingPenalty: Float32Array.from(this.inputs.parkingPenalty),
       transit: buildTransitTable(walking, zones, transit, egress),
     };
@@ -139,11 +155,95 @@ export class RouteBuild {
 }
 
 /**
- * Dijkstra backwards from the target over incoming edges: dist[v] is the
- * cost from v to the target and next[offset + v] the edge v should take.
+ * The turns cars can make, for the search: per directed edge e, the directed
+ * edges p a car can come along and turn onto e from (e's tail is p's head),
+ * as inStart / inEdges. A turn is one the lanes link; going back down the
+ * street it came along only at a dead end, where no other way on is open
+ * (and it costs DEAD_END_TURN more).
+ */
+export interface Turns {
+  readonly inStart: Int32Array;
+  readonly inEdges: Int32Array;
+}
+
+export function allowedTurns(network: RoadNetwork, driveTime: ArrayLike<number>): Turns {
+  const D = 2 * network.edgeCount;
+  const { outStart, outEdges, tail, head } = network;
+  const open = (n: number): boolean => (driveTime[n] ?? Infinity) < Infinity;
+  const deadEnd = (p: number): boolean => {
+    const v = head[p] ?? 0;
+    for (let i = outStart[v] ?? 0; i < (outStart[v + 1] ?? 0); i++) {
+      const n = outEdges[i] ?? 0;
+      if (n !== (p ^ 1) && open(n)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const inStart = new Int32Array(D + 1);
+  const list: number[] = [];
+  for (let e = 0; e < D; e++) {
+    inStart[e] = list.length;
+    const v = tail[e] ?? 0;
+    for (let i = network.inStart[v] ?? 0; i < (network.inStart[v + 1] ?? 0); i++) {
+      const p = network.inEdges[i] ?? 0;
+      if (p === (e ^ 1) ? deadEnd(p) : network.lanes.links(p, e).length > 0) {
+        list.push(p);
+      }
+    }
+  }
+  inStart[D] = list.length;
+  return { inStart, inEdges: Int32Array.from(list) };
+}
+
+/**
+ * The directed edge to start along from `node` toward the zone whose
+ * driveAfter part is `after` (no way in to turn from yet, so any way out);
+ * -1 when none gets there.
+ */
+export function firstEdge(
+  network: RoadNetwork,
+  driveTime: ArrayLike<number>,
+  after: ArrayLike<number>,
+  node: number,
+): number {
+  let best = -1;
+  let bestCost = Infinity;
+  for (let i = network.outStart[node] ?? 0; i < (network.outStart[node + 1] ?? 0); i++) {
+    const n = network.outEdges[i] ?? 0;
+    const cost = startCost(driveTime, after, n);
+    if (cost < bestCost) {
+      best = n;
+      bestCost = cost;
+    }
+  }
+  return best;
+}
+
+/** Seconds from the start of n to the zone whose driveAfter part is `after`. */
+function startCost(driveTime: ArrayLike<number>, after: ArrayLike<number>, n: number): number {
+  return n < 0 ? Infinity : (driveTime[n] ?? Infinity) + (after[n] ?? Infinity);
+}
+
+/** The first directed edge from `node` toward zone dz by table `routes`; -1 at its node or when unreachable. */
+export function firstDrive(
+  routes: RouteTable,
+  network: RoadNetwork,
+  dz: number,
+  node: number,
+): number {
+  const D = 2 * network.edgeCount;
+  return firstEdge(network, routes.driveTime, routes.driveAfter.subarray(dz * D, dz * D + D), node);
+}
+
+/**
+ * Dijkstra backwards from the target over the turns cars can make, one state
+ * per directed edge: dist[e] is the cost from the end of e to the target and
+ * next[offset + e] the edge to turn onto there.
  */
 function towards(
   network: RoadNetwork,
+  turns: Turns,
   target: number,
   cost: ArrayLike<number>,
   dist: Float64Array,
@@ -151,32 +251,35 @@ function towards(
   offset: number,
   heap: MinHeap,
 ): void {
-  const N = network.nodeCount;
+  const D = dist.length;
   dist.fill(Infinity);
-  next.fill(-1, offset, offset + N);
-  const { inStart, inEdges, tail } = network;
-  dist[target] = 0;
+  next.fill(-1, offset, offset + D);
   heap.clear();
-  heap.push(0, target);
+  for (let i = network.inStart[target] ?? 0; i < (network.inStart[target + 1] ?? 0); i++) {
+    const e = network.inEdges[i] ?? 0;
+    dist[e] = 0;
+    heap.push(0, e);
+  }
+  const { inStart, inEdges } = turns;
   while (heap.length > 0) {
     const d = heap.peekKey();
-    const u = heap.pop();
-    if (d > (dist[u] ?? Infinity)) {
+    const e = heap.pop();
+    if (d > (dist[e] ?? Infinity)) {
       continue;
     }
-    const end = inStart[u + 1] ?? 0;
-    for (let i = inStart[u] ?? 0; i < end; i++) {
-      const edge = inEdges[i] ?? 0;
-      const c = cost[edge] ?? Infinity;
-      if (c === Infinity) {
-        continue;
-      }
-      const v = tail[edge] ?? 0;
-      const nd = d + c;
-      if (nd < (dist[v] ?? Infinity)) {
-        dist[v] = nd;
-        next[offset + v] = edge;
-        heap.push(nd, v);
+    const c = cost[e] ?? Infinity;
+    if (c === Infinity) {
+      continue;
+    }
+    const nd = d + c;
+    const end = inStart[e + 1] ?? 0;
+    for (let i = inStart[e] ?? 0; i < end; i++) {
+      const p = inEdges[i] ?? 0;
+      const np = p === (e ^ 1) ? nd + DEAD_END_TURN : nd;
+      if (np < (dist[p] ?? Infinity)) {
+        dist[p] = np;
+        next[offset + p] = e;
+        heap.push(np, p);
       }
     }
   }

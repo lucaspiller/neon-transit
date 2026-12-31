@@ -220,7 +220,7 @@ export async function createCityScene(
   add(waterMesh, 2);
 
   // The country round the city, to the horizon.
-  const surroundings = createSurroundings(city, parts.terrain, materials);
+  const surroundings = createSurroundings(city, materials);
   root.add(surroundings.root);
   owned.push(surroundings);
   triangles += surroundings.stats.triangles;

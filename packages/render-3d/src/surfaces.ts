@@ -62,8 +62,8 @@ export interface StreetLight {
 }
 
 /** The ground this far in from the city's edge or less is meadow, then fades to bare earth over the next, metres. */
-const RIM_MEADOW = 40;
-const RIM_FADE = 100;
+export const RIM_MEADOW = 40;
+export const RIM_FADE = 100;
 
 /**
  * Reads the light map at the fragment's position (three space: city y is

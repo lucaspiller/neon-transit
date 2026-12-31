@@ -1,5 +1,6 @@
 import type { City } from '@neon-transit/core';
-import { heightAt } from '@neon-transit/core';
+import { heightAt, roadTerrain } from '@neon-transit/core';
+import { groundAt } from '@neon-transit/roadlab/terrain.ts';
 import { fbm, mix, ridged, smoothstep } from './surroundings-noise.ts';
 import { carveRivers, findRivers } from './surroundings-rivers.ts';
 
@@ -9,9 +10,10 @@ import { carveRivers, findRivers } from './surroundings-rivers.ts';
  * way, over a kilometre or two, to country of its own: rolling meadow, then hills, then
  * mountains on the horizon.
  *
- * - The seam: at the edge the height is exactly the city's (`heightAt`), and the correction
- *   that makes it so dies away with distance, so there is no step and no stripes running
- *   straight out from the edge.
+ * - The seam: at the edge the height is exactly the ground the city's mesh is drawn from (its
+ *   terrain with the water pushed down, as Road Lab has it: `edge`), and the correction that
+ *   makes it so dies away with distance, so there is no step and no stripes running straight
+ *   out from the edge.
  * - The sea: where the city's edge is under water the water goes on. Its shore is smoothed
  *   with distance, so it turns into bays and headlands, and it keeps the mountains back
  *   from the coast. Water has no far shore: it runs to the horizon.
@@ -35,8 +37,8 @@ const HOLD_SIGMA = 120;
 /** Land held in front of a dry border gives way to the landscape's own coast over these distances, metres. */
 const HOLD_LAND_FROM = 400;
 const HOLD_LAND_TO = 1500;
-/** How far a shallow sea's bed takes to dive from the border's depth to the floor, metres. */
-const DIVE = 0.5;
+/** How far the sea's bed takes to dive from the border's depth to the floor, metres. */
+const DIVE = 150;
 /**
  * Where the city's coast meets its border, the landscape's coast carries on in the coast's own
  * direction (measured this deep inside the border), and turns away from it over CARRY_TURN
@@ -60,6 +62,11 @@ export interface Landscape {
   outside(x: number, y: number): number;
   /** The land's height: the city's own inside the square, below SEA_LEVEL under water. */
   height(x: number, y: number): number;
+  /**
+   * The ground of the city's mesh before the earthworks, at the nearest point of the square:
+   * the terrain with the water pushed down. What `height` is on and carries out of the border.
+   */
+  edge(x: number, y: number): number;
   /** How much of the sea is round (x, y), a few kilometres wide: 0 to 1. */
   coast(x: number, y: number, d?: number): number;
   /** The mountains' share at (x, y): 0 on the plain, 1 under the highest crest. */
@@ -74,7 +81,11 @@ export function createLandscape(city: Cityish): Landscape {
   const clamp = (v: number): number => Math.min(size, Math.max(0, v));
   const outside = (x: number, y: number): number =>
     Math.hypot(Math.max(-x, 0, x - size), Math.max(-y, 0, y - size));
-  const edge = (x: number, y: number): number => heightAt(city, clamp(x), clamp(y));
+  // The ground the city's mesh is drawn from: its terrain with the water pushed down (Road Lab's
+  // river bed), so the land starts from what the city shows, not the heightmap under it.
+  const drawnTerrain = roadTerrain(city.terrain, size);
+  const edge = (x: number, y: number): number =>
+    groundAt(drawnTerrain, { x: clamp(x), y: -clamp(y) });
   const rivers = findRivers(city);
 
   /** The border's four sides: the point `depth` metres inside, `t` metres along. */
@@ -171,7 +182,8 @@ export function createLandscape(city: Cityish): Landscape {
   };
 
   /** How wet the city's edge is at the point nearest (x, y): 1 under water, 0 dry. */
-  const wet = (x: number, y: number): number => smoothstep(1, -1, edge(x, y));
+  const wet = (x: number, y: number): number =>
+    smoothstep(1, -1, heightAt(city, clamp(x), clamp(y)));
   const blurred = (x: number, y: number, sigma: number): number => {
     let sum = 0;
     for (let k = 0; k < BLUR_SAMPLES; k++) {
@@ -244,6 +256,7 @@ export function createLandscape(city: Cityish): Landscape {
     size,
     outside,
     coast: coastAt,
+    edge,
     mountains: (x, y) => {
       const d = outside(x, y);
       return mountainShare(x, y, d, coastAt(x, y, d));

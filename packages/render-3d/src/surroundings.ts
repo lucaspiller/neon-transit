@@ -15,8 +15,9 @@ import { createLandscape } from './surroundings-field.ts';
 import type { Landscape } from './surroundings-field.ts';
 import { createVillages } from './surroundings-villages.ts';
 import { createForest } from './surroundings-trees.ts';
-import { BANDS, meshEdgeFix, ringMesh } from './surroundings-mesh.ts';
-import type { TerrainChunk } from './terrain.ts';
+import { BANDS, borderFix, ringMesh } from './surroundings-mesh.ts';
+import { RIM_FADE, RIM_MEADOW } from './surfaces.ts';
+import { drawnEdge } from './terrain.ts';
 
 /**
  * The country round the city: hills rising to mountains on the horizon, in rings of coarser
@@ -40,16 +41,16 @@ export interface Surroundings {
 }
 
 /**
- * `chunks` are the city's coarsest terrain chunks (to meet their edge exactly); `materials`
- * are the city's, for its trees.
+ * The first ring starts from the city terrain mesh's own border vertices (`drawnEdge`) so the two
+ * meet exactly; `materials` are the city's, for its trees.
  */
 export function createSurroundings(
-  city: Pick<City, 'size' | 'terrain' | 'seed'>,
-  chunks: readonly TerrainChunk[],
+  city: City,
   materials: Readonly<Record<MaterialName, AssetMaterial>>,
 ): Surroundings {
   const land = createLandscape(city);
-  const fix = meshEdgeFix(city, chunks);
+  const border = drawnEdge(city);
+  const fix = borderFix(land, border);
   const seed = city.seed & 0xffff;
   const size = city.size;
 
@@ -57,13 +58,24 @@ export function createSurroundings(
   material.side = DoubleSide;
   const day = uniform(0);
   const grass = grassSurface(attribute('color', 'vec3'), normalWorld, day);
-  // Under shallow water the ground is the city's earth, as it is inside the border.
-  const bed = smoothstep(float(0.5), float(-0.5), positionWorld.y);
+  // Under shallow water the ground is the city's earth, but along the border it is meadow, as the
+  // city's ground is there (surfaces.ts: RIM_MEADOW, RIM_FADE).
+  const out = positionWorld.x
+    .negate()
+    .max(positionWorld.x.sub(city.size))
+    .max(positionWorld.z)
+    .max(positionWorld.z.negate().sub(city.size));
+  const bed = smoothstep(float(0.5), float(-0.5), positionWorld.y).mul(
+    smoothstep(float(RIM_MEADOW), float(RIM_FADE), out),
+  );
   const earth = earthSurface(day);
   material.colorNode = mix(grass.color, earth.color, bed);
   material.emissiveNode = grass.emissive.mul(float(1).sub(bed));
   material.roughnessNode = float(1);
   material.metalnessNode = float(0);
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = 1;
+  material.polygonOffsetUnits = 1;
 
   const root = new Group();
   root.name = 'surroundings';
@@ -74,7 +86,7 @@ export function createSurroundings(
   BANDS.forEach((band, k) => {
     const outer0 = -band.reach;
     const outer1 = size + band.reach;
-    const ring = ringMesh(land, seed, fix, inner0, inner1, outer0, outer1, band.cell);
+    const ring = ringMesh(land, seed, fix, border, inner0, inner1, outer0, outer1, band.cell);
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', new BufferAttribute(ring.positions, 3));
     geometry.setAttribute('normal', new BufferAttribute(ring.normals, 3));

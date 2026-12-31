@@ -9,7 +9,7 @@ const city = testCity(1);
 const land = createLandscape(city);
 
 describe('surroundings', () => {
-  test("the land meets the city: its height at the edge is the city's own", () => {
+  test("the land meets the city: its height at the edge is the ground the city's mesh is drawn from", () => {
     for (let t = 0; t <= city.size; t += city.size / 12) {
       for (const [x, y] of [
         [t, 0],
@@ -17,7 +17,9 @@ describe('surroundings', () => {
         [0, t],
         [city.size, t],
       ] as const) {
-        expect(land.height(x, y)).toBeCloseTo(heightAt(city, x, y), 5);
+        const h = heightAt(city, x, y);
+        // Dry ground is the city's own; under water the city mesh sinks it 12 m (Road Lab's river bed).
+        expect(land.height(x, y)).toBeCloseTo(h < 0 ? h - 12 : h, 4);
       }
     }
   });
@@ -37,7 +39,7 @@ describe('surroundings', () => {
         }
       }
     }
-    expect(wet).toBeGreaterThanOrEqual(0);
+    expect(wet).toBeGreaterThan(0);
   });
 
   test('is the same every time and rises to hills far out', () => {

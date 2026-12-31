@@ -298,28 +298,40 @@ export function terrainJobs(city: City): TerrainJobs {
           quad(top(p1), top(p0), under(p0), under(p1));
         }
       };
-      wall(
-        (x) => x,
-        (x) => south + x,
-        ids(w),
-      );
-      wall(
-        (x) => (h - 1) * w + x,
-        (x) => north + x,
-        ids(w),
-      );
-      wall(
-        (y) => y * w,
-        (y) => west + y,
-        ids(h),
-      );
-      wall(
-        (y) => y * w + w - 1,
-        (y) => east + y,
-        ids(h),
-      );
+      // At the finest level the land round the city starts from this mesh's own border vertices
+      // (drawnEdge), so there is no crack to hide there, and a skirt on the border only shows as
+      // a dark dotted line along it. Coarser levels have fewer vertices there: they keep theirs.
+      const meets = level === 0;
+      if (!(meets && j0 === 0)) {
+        wall(
+          (x) => x,
+          (x) => south + x,
+          ids(w),
+        );
+      }
+      if (!(meets && j1 === rows - 1)) {
+        wall(
+          (x) => (h - 1) * w + x,
+          (x) => north + x,
+          ids(w),
+        );
+      }
+      if (!(meets && i0 === 0)) {
+        wall(
+          (y) => y * w,
+          (y) => west + y,
+          ids(h),
+        );
+      }
+      if (!(meets && i1 === cols - 1)) {
+        wall(
+          (y) => y * w + w - 1,
+          (y) => east + y,
+          ids(h),
+        );
+      }
     }
-    return { positions, normals, uvs, index, box };
+    return { positions, normals, uvs, index: index.subarray(0, k), box };
   }
 }
 
@@ -342,7 +354,17 @@ export function buildTerrain(city: City, level = 0): TerrainChunk[] {
 /** Vertices along a side of the blocks drawnGround works the ground out in. */
 const BLOCK = 8;
 
-const drawn = new WeakMap<City, (x: number, y: number) => number>();
+interface Drawn {
+  readonly ground: (x: number, y: number) => number;
+  /** The mesh's vertex (i, j) height, j counting north: clamped to the grid. */
+  readonly at: (i: number, j: number) => number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly x0: number;
+  readonly spacing: number;
+}
+
+const drawn = new WeakMap<City, Drawn>();
 
 /**
  * The ground's height where the terrain mesh draws it, city metres: the
@@ -352,6 +374,64 @@ const drawn = new WeakMap<City, (x: number, y: number) => number>();
  * time as it's asked for, and keeps it.
  */
 export function drawnGround(city: City): (x: number, y: number) => number {
+  return drawnTerrain(city).ground;
+}
+
+/** One side of the terrain mesh's border: its vertices at the finest level, with their normals. */
+export interface DrawnEdgeSide {
+  /** Where along the side each vertex is, city metres, south to north or west to east. */
+  readonly t: Float64Array;
+  readonly z: Float64Array;
+  /** x, y, z of each vertex's normal, as the mesh has it. */
+  readonly normals: Float32Array;
+}
+
+const edges = new WeakMap<City, readonly DrawnEdgeSide[]>();
+
+/**
+ * The terrain mesh's border at its finest level, as the four sides (west, east, south, north):
+ * every vertex's height and normal exactly as the chunks have them, for the land round the city
+ * to start from.
+ */
+export function drawnEdge(city: City): readonly DrawnEdgeSide[] {
+  const known = edges.get(city);
+  if (known !== undefined) {
+    return known;
+  }
+  const { at, cols, rows, x0, spacing } = drawnTerrain(city);
+  const side = (
+    n: number,
+    vertex: (k: number) => [number, number],
+    along: 0 | 1,
+  ): DrawnEdgeSide => {
+    const t = new Float64Array(n);
+    const z = new Float64Array(n);
+    const normals = new Float32Array(n * 3);
+    for (let k = 0; k < n; k++) {
+      const [i, j] = vertex(k);
+      t[k] = along === 0 ? x0 + i * spacing : j * spacing;
+      z[k] = at(i, j);
+      // As a chunk's vertices have it: a central difference, clamped at the grid's edge.
+      const dx = (at(i + 1, j) - at(i - 1, j)) / (2 * spacing);
+      const dy = (at(i, j + 1) - at(i, j - 1)) / (2 * spacing);
+      const l = Math.hypot(dx, dy, 1);
+      normals[k * 3] = -dx / l;
+      normals[k * 3 + 1] = -dy / l;
+      normals[k * 3 + 2] = 1 / l;
+    }
+    return { t, z, normals };
+  };
+  const out = [
+    side(rows, (k) => [0, k], 1),
+    side(rows, (k) => [cols - 1, k], 1),
+    side(cols, (k) => [k, 0], 0),
+    side(cols, (k) => [k, rows - 1], 0),
+  ];
+  edges.set(city, out);
+  return out;
+}
+
+function drawnTerrain(city: City): Drawn {
   const known = drawn.get(city);
   if (known !== undefined) {
     return known;
@@ -435,6 +515,7 @@ export function drawnGround(city: City): (x: number, y: number) => number {
       ? a + (at(i + 1, j) - a) * u + (c - at(i + 1, j)) * v
       : a + (at(i, j + 1) - a) * v + (c - at(i, j + 1)) * u;
   };
-  drawn.set(city, ground);
-  return ground;
+  const made = { ground, at, cols, rows, x0, spacing };
+  drawn.set(city, made);
+  return made;
 }

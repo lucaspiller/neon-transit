@@ -1,11 +1,8 @@
-import type { City } from '@neon-transit/core';
-import { heightAt } from '@neon-transit/core';
 import { srgb } from '@neon-transit/assets';
 import type { Landscape } from './surroundings-field.ts';
 import { woodsAt } from './surroundings-cover.ts';
 import { meadowAlbedo } from './grass.ts';
 import { fbm, mix, smoothstep } from './surroundings-noise.ts';
-import type { TerrainChunk } from './terrain.ts';
 
 /**
  * The land round the city as meshes, in city space (z up): square rings of ever coarser grids
@@ -23,12 +20,23 @@ export const BANDS: readonly { readonly reach: number; readonly cell: number }[]
   { reach: 8200, cell: 320 },
 ];
 
-/** The thin cell along the city's border, metres. */
-const EDGE_CELL = 1;
 /** How far a skirt hangs, metres. */
 const SKIRT = 30;
 /** The edge's mismatch with the drawn ground (earthworks) fades out over this many metres. */
 const FIX_REACH = 250;
+/**
+ * The first ring meets the city's border through fine rows of vertices: how far each is from the
+ * border, and how far apart its vertices are along it. The border itself (0) has the city mesh's
+ * own vertices; the last row is where the ring's regular grid takes over.
+ */
+const ROWS: readonly (readonly [number, number])[] = [
+  [3, 3],
+  [6, 6],
+  [12, 6],
+  [24, 12],
+  [48, 12],
+  [96, 0],
+];
 
 export interface RingMesh {
   readonly positions: Float32Array;
@@ -37,72 +45,36 @@ export interface RingMesh {
   readonly index: Uint32Array;
 }
 
-/** How far the city mesh's edge differs from its heightmap's, along the four sides. */
-export function meshEdgeFix(
-  city: Pick<City, 'size' | 'terrain' | 'seed'>,
-  chunks: readonly TerrainChunk[],
-): (x: number, y: number) => number {
-  const size = city.size;
-  // Per side: the top of the mesh by position along it.
-  const sides = [
-    new Map<number, number>(),
-    new Map<number, number>(),
-    new Map<number, number>(),
-    new Map<number, number>(),
-  ];
-  const eps = 1e-3;
-  for (const chunk of chunks) {
-    const p = chunk.positions;
-    for (let i = 0; i < p.length; i += 3) {
-      const x = p[i] ?? 0;
-      const y = p[i + 1] ?? 0;
-      const z = p[i + 2] ?? 0;
-      const put = (side: number, t: number): void => {
-        const map = sides[side];
-        if (map !== undefined && z > (map.get(t) ?? -Infinity)) {
-          map.set(t, z);
-        }
-      };
-      if (x < eps) put(0, y);
-      if (x > size - eps) put(1, y);
-      if (y < eps) put(2, x);
-      if (y > size - eps) put(3, x);
-    }
-  }
-  const lines = sides.map((map, side) =>
-    [...map.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([t, z]) => {
-        const [x, y] =
-          side === 0 ? [0, t] : side === 1 ? [size, t] : side === 2 ? [t, 0] : [t, size];
-        const base = heightAt(city, x, y);
-        // Only where it is dry: water is the sea's.
-        return [t, base < 0.5 ? 0 : Math.max(-15, Math.min(15, z - base))] as const;
-      }),
+/** The city mesh's border, the four sides: west, east, south, north (see drawnEdge). */
+export type Border = readonly {
+  readonly t: Float64Array;
+  readonly z: Float64Array;
+  readonly normals: Float32Array;
+}[];
+
+/**
+ * How far the city mesh's border differs from the land's height there (the earthworks), along the
+ * four sides, fading out away from it.
+ */
+export function borderFix(land: Landscape, border: Border): (x: number, y: number) => number {
+  const size = land.size;
+  const lines = border.map((side, s) =>
+    Array.from(side.t, (t, k) => {
+      const [x, y] = s === 0 ? [0, t] : s === 1 ? [size, t] : s === 2 ? [t, 0] : [t, size];
+      return Math.max(-15, Math.min(15, (side.z[k] ?? 0) - land.height(x, y)));
+    }),
   );
-  const along = (side: number, t: number): number => {
-    const line = lines[side] ?? [];
-    if (line.length === 0) {
+  const along = (s: number, t: number): number => {
+    const side = border[s];
+    const line = lines[s];
+    if (side === undefined || line === undefined || line.length === 0) {
       return 0;
     }
-    let lo = 0;
-    let hi = line.length - 1;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if ((line[mid]?.[0] ?? 0) <= t) lo = mid;
-      else hi = mid;
-    }
-    const a = line[lo];
-    const b = line[hi];
-    if (a === undefined || b === undefined || b[0] === a[0]) {
-      return a?.[1] ?? 0;
-    }
-    const k = Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0])));
-    // Between dry and wet the earthworks stop at the water, not lift the sea's bed above it.
-    if ((a[1] === 0) !== (b[1] === 0)) {
-      return k < 0.5 ? a[1] : b[1];
-    }
-    return mix(a[1], b[1], k);
+    const n = side.t.length;
+    const step = ((side.t[n - 1] ?? 0) - (side.t[0] ?? 0)) / (n - 1);
+    const f = Math.min(n - 1 - 1e-9, Math.max(0, (t - (side.t[0] ?? 0)) / step));
+    const i = Math.floor(f);
+    return mix(line[i] ?? 0, line[i + 1] ?? 0, f - i);
   };
   return (x, y) => {
     const d = Math.hypot(Math.max(-x, 0, x - size), Math.max(-y, 0, y - size));
@@ -117,14 +89,7 @@ export function meshEdgeFix(
 }
 
 /** Grid lines from `a` to `b` and `b` to `c`, to `d`, each stretch with cells of about `cell` metres. */
-function axis(
-  a: number,
-  b: number,
-  c: number,
-  d: number,
-  cell: number,
-  edgeCell: number,
-): number[] {
+function axis(a: number, b: number, c: number, d: number, cell: number): number[] {
   const out: number[] = [];
   const stretch = (from: number, to: number): void => {
     const n = Math.max(1, Math.ceil((to - from) / cell - 1e-6));
@@ -132,15 +97,9 @@ function axis(
       out.push(from + ((to - from) * i) / n);
     }
   };
-  // Where the ring meets the city's border itself, a thin cell either side: the sea bed there
-  // dives from the border's depth to the deep within a metre, so no strip of it shows above
-  // the water along the shore.
-  const t = edgeCell !== 0 ? Math.min(edgeCell, (b - a) / 2) : 0;
-  stretch(a, b - t);
-  if (t > 0) stretch(b - t, b);
+  stretch(a, b);
   stretch(b, c);
-  if (t > 0) stretch(c, c + t);
-  stretch(c + t, d);
+  stretch(c, d);
   out.push(d);
   return out;
 }
@@ -178,27 +137,40 @@ export function landColor(
   return out;
 }
 
-/** One ring: cells in [outer0, outer1]² except those inside [inner0, inner1]². */
+/**
+ * One ring: cells in [outer0, outer1]² except those inside [inner0, inner1]². The first ring
+ * (`border` given, inner0 0) is cut short of the city by fine rows of vertices (ROWS): the row
+ * on the border is the city mesh's own vertices (position, height and normal), and each row
+ * out from it is stitched to the last with triangles, so nothing is cracked, overlapped or
+ * stepped where the two meshes meet.
+ */
 export function ringMesh(
   land: Landscape,
   seed: number,
   fix: (x: number, y: number) => number,
+  border: Border | undefined,
   inner0: number,
   inner1: number,
   outer0: number,
   outer1: number,
   cell: number,
 ): RingMesh {
-  const xs = axis(outer0, inner0, inner1, outer1, cell, inner0 === 0 ? EDGE_CELL : 0);
+  const banded = border !== undefined && inner0 === 0;
+  const last = ROWS[ROWS.length - 1]?.[0] ?? 0;
+  const hole0 = banded ? inner0 - last : inner0;
+  const hole1 = banded ? inner1 + last : inner1;
+  const xs = axis(outer0, hole0, hole1, outer1, cell);
   const n = xs.length - 1;
   const eps = 1e-6;
   const inside = (i: number, j: number): boolean =>
-    (xs[i] ?? 0) >= inner0 - eps &&
-    (xs[i + 1] ?? 0) <= inner1 + eps &&
-    (xs[j] ?? 0) >= inner0 - eps &&
-    (xs[j + 1] ?? 0) <= inner1 + eps;
-  const used = (i: number, j: number): boolean =>
-    i >= 0 && j >= 0 && i < n && j < n && !inside(i, j);
+    (xs[i] ?? 0) >= hole0 - eps &&
+    (xs[i + 1] ?? 0) <= hole1 + eps &&
+    (xs[j] ?? 0) >= hole0 - eps &&
+    (xs[j + 1] ?? 0) <= hole1 + eps;
+  const inRange = (i: number, j: number): boolean => i >= 0 && j >= 0 && i < n && j < n;
+  const used = (i: number, j: number): boolean => inRange(i, j) && !inside(i, j);
+  // Where a ring's cells stop a skirt hangs, except at the first ring's fine rows: they go on.
+  const free = (i: number, j: number): boolean => !used(i, j) && !(banded && inRange(i, j));
 
   const ids = new Map<number, number>();
   const pos: number[] = [];
@@ -211,11 +183,7 @@ export function ringMesh(
     const x = xs[i] ?? 0;
     const y = xs[j] ?? 0;
     const id = pos.length / 3;
-    const z = land.height(x, y) + fix(x, y);
-    // Along the city's border itself the shallow shelf is let down under the water (as far as a
-    // shelf is let down by the time it is 2.5 m deep), so no strip of bed shows along the shore.
-    const t = Math.min(1, Math.max(0, -z / 2.5));
-    pos.push(x, y, land.outside(x, y) === 0 ? z - 4 * t * t * (3 - 2 * t) : z);
+    pos.push(x, y, land.height(x, y) + fix(x, y));
     ids.set(key, id);
     return id;
   };
@@ -236,10 +204,101 @@ export function ringMesh(
         tris.push(a, b, d, b, c, d);
       }
       // Free edges get a skirt, running so its face looks out (counter-clockwise from outside).
-      if (!used(i, j - 1)) edges.push([a, b]);
-      if (!used(i + 1, j)) edges.push([b, c]);
-      if (!used(i, j + 1)) edges.push([c, d]);
-      if (!used(i - 1, j)) edges.push([d, a]);
+      if (free(i, j - 1)) edges.push([a, b]);
+      if (free(i + 1, j)) edges.push([b, c]);
+      if (free(i, j + 1)) edges.push([c, d]);
+      if (free(i - 1, j)) edges.push([d, a]);
+    }
+  }
+
+  // The first ring's fine rows, border to grid, and the normals the border's vertices must keep.
+  const keep = new Map<number, [number, number, number]>();
+  if (banded) {
+    const size = land.size;
+    const rowIds = new Map<string, number>();
+    const put = (x: number, y: number, z: number): number => {
+      const key = `${x.toFixed(4)},${y.toFixed(4)}`;
+      const known = rowIds.get(key);
+      if (known !== undefined) {
+        return known;
+      }
+      const id = pos.length / 3;
+      pos.push(x, y, z);
+      rowIds.set(key, id);
+      return id;
+    };
+    /** A side's vertices at distance `d` out, along it from corner to corner: [t, id]. */
+    const row = (side: number, k: number): (readonly [number, number])[] => {
+      const d = k === 0 ? 0 : (ROWS[k - 1]?.[0] ?? 0);
+      const at = (t: number): [number, number] =>
+        side === 0 ? [-d, t] : side === 1 ? [size + d, t] : side === 2 ? [t, -d] : [t, size + d];
+      if (k === 0) {
+        const data = border[side];
+        return Array.from(data?.t ?? [], (t, m) => {
+          const [x, y] = at(t);
+          const id = put(x, y, data?.z[m] ?? 0);
+          keep.set(id, [
+            data?.normals[m * 3] ?? 0,
+            data?.normals[m * 3 + 1] ?? 0,
+            data?.normals[m * 3 + 2] ?? 1,
+          ]);
+          return [t, id] as const;
+        });
+      }
+      const step = ROWS[k - 1]?.[1] ?? 0;
+      if (step === 0) {
+        // The grid's own vertices round the hole.
+        const lo = xs.findIndex((v) => Math.abs(v - hole0) < eps);
+        const hi = xs.findIndex((v) => Math.abs(v - hole1) < eps);
+        const out: (readonly [number, number])[] = [];
+        for (let m = lo; m <= hi; m++) {
+          const [i, j] =
+            side === 0 ? [lo, m] : side === 1 ? [hi, m] : side === 2 ? [m, lo] : [m, hi];
+          out.push([xs[m] ?? 0, vertex(i, j)] as const);
+        }
+        return out;
+      }
+      const count = Math.ceil((size + 2 * d) / step - eps);
+      return Array.from({ length: count + 1 }, (_, m) => {
+        const t = -d + ((size + 2 * d) * m) / count;
+        const [x, y] = at(t);
+        return [t, put(x, y, land.height(x, y) + fix(x, y))] as const;
+      });
+    };
+    const up = (a: number, b: number, c: number): void => {
+      const cross =
+        ((pos[b * 3] ?? 0) - (pos[a * 3] ?? 0)) * ((pos[c * 3 + 1] ?? 0) - (pos[a * 3 + 1] ?? 0)) -
+        ((pos[b * 3 + 1] ?? 0) - (pos[a * 3 + 1] ?? 0)) * ((pos[c * 3] ?? 0) - (pos[a * 3] ?? 0));
+      if (cross >= 0) tris.push(a, b, c);
+      else tris.push(a, c, b);
+    };
+    for (let side = 0; side < 4; side++) {
+      let inner = row(side, 0);
+      // A thin wall under the border, both ways round, so a hairline between the two meshes
+      // shows ground, not the sea's dark plane far below.
+      for (let m = 0; m + 1 < inner.length; m++) {
+        const p = inner[m]?.[1] ?? 0;
+        const q = inner[m + 1]?.[1] ?? 0;
+        edges.push([p, q], [q, p]);
+      }
+      for (let k = 1; k <= ROWS.length; k++) {
+        const outer = row(side, k);
+        // Zip the two rows: always step along the one whose next vertex is nearer.
+        let a = 0;
+        let b = 0;
+        while (a < inner.length - 1 || b < outer.length - 1) {
+          const nextA = inner[a + 1]?.[0] ?? Infinity;
+          const nextB = outer[b + 1]?.[0] ?? Infinity;
+          if (nextA <= nextB && a < inner.length - 1) {
+            up(inner[a]?.[1] ?? 0, inner[a + 1]?.[1] ?? 0, outer[b]?.[1] ?? 0);
+            a++;
+          } else {
+            up(inner[a]?.[1] ?? 0, outer[b + 1]?.[1] ?? 0, outer[b]?.[1] ?? 0);
+            b++;
+          }
+        }
+        inner = outer;
+      }
     }
   }
   const ground = pos.length / 3;
@@ -287,6 +346,11 @@ export function ringMesh(
   }
   for (let v = 0; v < ground; v++) {
     const k = v * 3;
+    const own = keep.get(v);
+    if (own !== undefined) {
+      normals.set(own, k);
+      continue;
+    }
     const l = Math.hypot(normals[k] ?? 0, normals[k + 1] ?? 0, normals[k + 2] ?? 0) || 1;
     normals[k] = (normals[k] ?? 0) / l;
     normals[k + 1] = (normals[k + 1] ?? 0) / l;

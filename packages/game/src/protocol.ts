@@ -17,19 +17,9 @@ export interface Calls {
     args: { seed: number; map?: string | undefined };
     result: { city: City; generateMs: number };
   };
-  /**
-   * Starts a fresh simulation, paused, on the city `generate` made, with `population` people.
-   * With `startTick` it starts then, everyone where their day's plan has them (see SimOptions.startTick).
-   */
-  populate: {
-    args: { population?: number | undefined; startTick?: number | undefined };
-    result: { tick: number };
-  };
-  /**
-   * Steps up to a tick (never backwards), in slices, so the worker stays responsive
-   * and a long run reports `progress`; posts output first. Calls and commands
-   * that arrive meanwhile wait their turn.
-   */
+  /** Starts a fresh simulation, paused, on the city `generate` made, with `population` people. */
+  populate: { args: { population?: number | undefined }; result: { tick: number } };
+  /** Steps synchronously up to a tick (never backwards); posts output first. */
   advanceTo: { args: { tick: number }; result: number };
   /** The current state as save file text. */
   save: { args: object; result: string };
@@ -64,6 +54,4 @@ export type OutputMessage = { type: 'output' } & SimOutput;
 export type FromWorker =
   | OutputMessage
   | { type: 'result'; id: number; value: unknown }
-  /** A long advanceTo (call `id`) has reached `tick` of its `from` to `to`. */
-  | { type: 'progress'; id: number; from: number; to: number; tick: number }
   | { type: 'failed'; id: number; message: string };

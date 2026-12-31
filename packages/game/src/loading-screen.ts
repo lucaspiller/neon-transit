@@ -311,20 +311,6 @@ class Loader {
     }
   }
 
-  /** Replaces the stage's lines with `text` and puts the bar `fraction` (0..1) of the way through the stage. */
-  progress(text: string, fraction: number): void {
-    if (this.finished || this.stage === undefined) {
-      return;
-    }
-    const info = STAGES[this.stage];
-    window.clearInterval(this.timer);
-    if (this.status.textContent !== text) {
-      this.status.textContent = text;
-    }
-    this.fill.style.transition = 'transform 0.2s linear';
-    this.fill.style.transform = `scaleX(${String(info.from + (info.to - info.from) * Math.min(1, Math.max(0, fraction)))})`;
-  }
-
   private say(text: string): void {
     this.status.textContent = text;
     this.status.classList.remove('ld-swap');
@@ -402,9 +388,4 @@ init();
 /** Start-up reached `stage`: the line and the bar follow. A no-op without the loader. */
 export function loadStage(stage: LoadStage): void {
   loader?.enter(stage);
-}
-
-/** A long stage knows how far along it is: `text` on the line and the bar `fraction` of the way. A no-op without the loader. */
-export function loadProgress(text: string, fraction: number): void {
-  loader?.progress(text, fraction);
 }

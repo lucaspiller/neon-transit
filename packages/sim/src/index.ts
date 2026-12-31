@@ -11,7 +11,6 @@ export * from './ridership.ts';
 export * from './router.ts';
 export * from './save.ts';
 export * from './simulation.ts';
-export { START_WARM_UP_TICKS } from './sim-start.ts';
 export * as tuning from './tuning.ts';
 export * from './transit.ts';
 export * from './zones.ts';

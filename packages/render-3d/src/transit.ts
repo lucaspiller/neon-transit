@@ -2,11 +2,10 @@ import { DepotPieces } from './transit-depots.ts';
 import { StopPieces } from './transit-stops.ts';
 import { RoutePieces } from './transit-routes.ts';
 import { Fleets } from './transit-fleets.ts';
-import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
-import { boundsOf, busStop, srgb } from '@neon-transit/assets';
+import type { AssetBuild, AssetMaterial, LightSpec, MaterialName } from '@neon-transit/assets';
+import { boundsOf, busStop, createMaterials, srgb } from '@neon-transit/assets';
 import type { Footprint } from './marker.ts';
-import type { City, StreetKind } from '@neon-transit/core';
-import { KERB_HALF } from '@neon-transit/core';
+import type { City } from '@neon-transit/core';
 import { routeLine, streetLanes } from '@neon-transit/sim';
 import type { Connector, ShedRect } from '@neon-transit/sim';
 import type { InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
@@ -24,9 +23,8 @@ import {
   SpriteNodeMaterial,
   Vector3,
 } from 'three/webgpu';
-import { attribute, uniform } from 'three/tsl';
+import { attribute } from 'three/tsl';
 import type { CarLights } from './carlight.ts';
-import { buildShed } from './depot-shed.ts';
 import type { RailTrack } from './rails.ts';
 import { VEHICLE_SHADOW_LIFT, shadowMesh } from './shadows.ts';
 import { vehicleShadowShape } from './vehicle-shadow.ts';
@@ -52,7 +50,6 @@ import {
   ROUTE_LIFT,
   ROUTE_STEP,
   ROUTE_WIDTH,
-  SHED_GLOW,
   SHELTER_SETBACK,
   SIGN_GLOW,
   TRAM_CARS,
@@ -76,7 +73,6 @@ import {
   neonShell,
   routeMaterial,
   signTexture,
-  trianglesGeometry,
 } from './transit-draw.ts';
 
 /**
@@ -126,7 +122,13 @@ export interface TransitFrame {
     readonly depots?:
       | readonly {
           readonly id: number;
+          /** What it keeps; buses when missing. */
+          readonly mode?: 'bus' | 'tram' | undefined;
+          /** The lot it was placed at, and every lot it takes. */
+          readonly lot: number;
           readonly lots: readonly number[];
+          /** Line ids that have it as home. */
+          readonly lines?: readonly number[] | undefined;
           readonly shed: ShedRect;
           readonly x: number;
           readonly y: number;
@@ -166,6 +168,9 @@ export interface TransitFrame {
 }
 
 /** A line being drawn: straight between its stops so far. */
+/** A depot as a frame gives it. */
+export type FrameDepot = NonNullable<TransitFrame['transit']['depots']>[number];
+
 /** A route as directed edges, with the lane offsets the sim drives (see the lines' `lanes`). */
 export interface TransitRoute {
   readonly edges: Int32Array;
@@ -245,9 +250,12 @@ export class TransitLayer {
   readonly signMarked: SpriteNodeMaterial;
   readonly poleMaterial: MeshBasicNodeMaterial;
   readonly poleGeometry = new BoxGeometry(0.6, 0.6, PYLON_HEIGHT);
-  readonly shedBody: MeshBasicNodeMaterial;
-  readonly shedGlow: MeshBasicNodeMaterial;
+  /** The depots' own set of the city's materials: the view lights it as it does the buildings. */
+  readonly depotMaterials = createMaterials();
   readonly sheds = new Group();
+  /** What the depots' yards light, and a count that goes up when it changes. */
+  depotLights: readonly LightSpec[] = [];
+  depotLightsVersion = 0;
   shedMeshes: Mesh[] = [];
   /** Each shed's door light, brightened while a bus is in the doorway. */
   doors: {
@@ -346,10 +354,6 @@ export class TransitLayer {
     this.poleMaterial = new MeshBasicNodeMaterial({ color: 0x15161f });
     this.signs.name = 'depot-signs';
     this.root.add(this.signs);
-    this.shedBody = new MeshBasicNodeMaterial();
-    this.shedBody.colorNode = attribute('color', 'vec3');
-    this.shedBody.side = DoubleSide;
-    this.shedGlow = glowMaterial(SHED_GLOW);
     this.sheds.name = 'depot-sheds';
     this.root.add(this.sheds);
   }
@@ -741,10 +745,11 @@ export class TransitLayer {
       this.signMarked,
       this.poleMaterial,
       this.poleGeometry,
-      this.shedBody,
-      this.shedGlow,
     ]) {
       thing.dispose();
+    }
+    for (const { material } of Object.values(this.depotMaterials)) {
+      material.dispose();
     }
     this.signMaterial.map?.dispose();
     for (const mesh of this.ghostMeshes) {
@@ -794,64 +799,6 @@ export class TransitLayer {
       z: surfaceAt(city, p.edge, p.t, p.x, p.y) + lift,
     }));
     return { points, half: width(0) / 2 };
-  }
-
-  // --- Depots ---
-
-  /**
-   * The depot's garage: the sim's shed rectangle, its front, with a door the road's width, across the
-   * access road short of its end, and its body running back into the lots.
-   */
-  buildShed(depot: {
-    readonly road: number;
-    readonly endX: number;
-    readonly endY: number;
-    readonly shed: ShedRect;
-  }): void {
-    const { x, y } = depot.shed;
-    // From the shed's back to its door, out to the street.
-    const ux = -depot.shed.dx;
-    const uy = -depot.shed.dy;
-    // The road runs on through the door, from the shed's front to its end.
-    const front = depot.shed.depth / 2;
-    const roadInside = (depot.endX - x) * depot.shed.dx + (depot.endY - y) * depot.shed.dy + front;
-    const fit = {
-      halfLength: front,
-      halfWidth: depot.shed.width / 2,
-      doorHalfWidth: KERB_HALF[(this.city.edges.kind[depot.road] ?? 0) as StreetKind],
-      roadInside,
-    };
-    // The floor is the road's end.
-    const z = surfaceAt(this.city, depot.road, 1, depot.endX, depot.endY) + STREET_LIFT;
-    let base = z;
-    for (const a of [-1, 1]) {
-      for (const c of [-1, 1]) {
-        base = Math.min(
-          base,
-          ground(
-            this.city,
-            x + ux * fit.halfLength * a - uy * fit.halfWidth * c,
-            y + uy * fit.halfLength * a + ux * fit.halfWidth * c,
-          ),
-        );
-      }
-    }
-    const built = buildShed(fit, { x, y, z, ux, uy, base });
-    const level = uniform(DOOR_IDLE);
-    const doorMaterial = new MeshBasicNodeMaterial();
-    doorMaterial.colorNode = attribute('color', 'vec3').mul(level);
-    doorMaterial.side = DoubleSide;
-    for (const [part, material, name] of [
-      [built.body, this.shedBody, 'body'],
-      [built.glow, this.shedGlow, 'glow'],
-      [built.door, doorMaterial, 'door'],
-    ] as const) {
-      const mesh = new Mesh(trianglesGeometry(part), material);
-      mesh.name = `depot-shed-${name}`;
-      this.sheds.add(mesh);
-      this.shedMeshes.push(mesh);
-    }
-    this.doors.push({ x: built.doorX, y: built.doorY, level, material: doorMaterial });
   }
 
   // --- Stops ---

@@ -126,6 +126,8 @@ export class CityView {
   private wetness: number | undefined;
   private reflectionsOn: boolean;
   private movingHighlightsOn: boolean;
+  /** The depots' lights last baked into the light map. */
+  private depotLightsVersion = 0;
   /** Signs light the pavement: read once, at setCity. */
   private readonly signSpill: boolean;
   /** Canvas pixels per device pixel, up to 1: below 1 renders smaller and scales up. */
@@ -268,6 +270,8 @@ export class CityView {
     const marks = new PersonMarks(city, materials);
     overlay.set(this.overlayName);
     const transit = new TransitLayer(city, moving, carLights);
+    // Depots stand among the buildings and are lit as they are.
+    built.lightMaterials(transit.depotMaterials);
     transit.setDraft(this.draft);
     transit.setSelection(this.selection);
     built.root.add(agents.root, overlay.ribbons, transit.root, marks.root);
@@ -288,6 +292,7 @@ export class CityView {
     }
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
+    this.depotLightsVersion = 0;
     this.current = {
       city,
       built,
@@ -350,7 +355,12 @@ export class CityView {
   /** Sim output for the overlays and the bus network. */
   setSim(state: OverlayState & TransitFrame): void {
     this.current?.overlay.setSim(state);
-    this.current?.transit.set(state, performance.now());
+    const transit = this.current?.transit;
+    transit?.set(state, performance.now());
+    if (transit !== undefined && transit.depotLightsVersion !== this.depotLightsVersion) {
+      this.depotLightsVersion = transit.depotLightsVersion;
+      this.current?.built.setAddedLights(transit.depotLights);
+    }
     this.current?.built.setBuildOuts(
       state.transit.stops.flatMap((stop) =>
         stop.buildOut === null || stop.buildOut === undefined

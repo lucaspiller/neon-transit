@@ -60,18 +60,107 @@ export function addPools(
   half?: Uint16Array,
 ): void {
   const { size, data } = map;
-  const texel = city.size / size;
+  sumPools(data, size, city.size / size, pools);
+  softCeiling(data);
+  if (half === undefined) {
+    return;
+  }
+  // Again over each pool's square: a texel two pools light gets its sum either time.
+  for (const [i0, i1, j0, j1] of squares(pools, size, city.size / size)) {
+    for (let j = j0; j <= j1; j++) {
+      for (let at = (j * size + i0) * 4; at <= (j * size + i1) * 4; at += 4) {
+        toHalf(data, half, at);
+      }
+    }
+  }
+}
+
+/**
+ * Light added to a map after it was baked and taken away again, for what is
+ * built during play (a depot's floodlit yard): each set replaces the last.
+ * It keeps the bake, so the map goes back to exactly that where a light goes.
+ */
+export class AddedLight {
+  private readonly city: City;
+  private readonly map: LightMap;
+  private readonly half: Uint16Array;
+  private readonly baked: Float32Array;
+  private last: readonly Pool[] = [];
+
+  /** Call once the map holds every pool it is baked with. */
+  constructor(city: City, map: LightMap, half: Uint16Array) {
+    this.city = city;
+    this.map = map;
+    this.half = half;
+    this.baked = map.data.slice();
+  }
+
+  /** Replaces the pools added last with these; true if any texel changed. */
+  set(pools: readonly Pool[]): boolean {
+    if (pools.length === 0 && this.last.length === 0) {
+      return false;
+    }
+    const { size, data } = this.map;
+    const texel = this.city.size / size;
+    const touched = new Uint8Array(size * size);
+    const lit = [...squares(this.last, size, texel), ...squares(pools, size, texel)];
+    // Back to the bake, its light before the soft ceiling, where either set lights.
+    for (const [i0, i1, j0, j1] of lit) {
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const t = j * size + i;
+          if (touched[t] === 0) {
+            touched[t] = 1;
+            uncap(this.baked, data, t * 4);
+          }
+        }
+      }
+    }
+    sumPools(data, size, texel, pools);
+    for (let t = 0; t < touched.length; t++) {
+      if (touched[t] === 1) {
+        cap(data, t * 4);
+        toHalf(data, this.half, t * 4);
+      }
+    }
+    this.last = pools;
+    return true;
+  }
+}
+
+function toHalf(data: Float32Array, half: Uint16Array, at: number): void {
+  half[at] = DataUtils.toHalfFloat(data[at] ?? 0);
+  half[at + 1] = DataUtils.toHalfFloat(data[at + 1] ?? 0);
+  half[at + 2] = DataUtils.toHalfFloat(data[at + 2] ?? 0);
+}
+
+/** Each pool's square of texels: i0, i1, j0, j1, inclusive. */
+function squares(
+  pools: readonly Pool[],
+  size: number,
+  texel: number,
+): [number, number, number, number][] {
+  return pools.map((pool) => {
+    const r = pool.radius;
+    return [
+      Math.max(0, Math.floor((pool.x - r) / texel)),
+      Math.min(size - 1, Math.ceil((pool.x + r) / texel)),
+      Math.max(0, Math.floor((pool.y - r) / texel)),
+      Math.min(size - 1, Math.ceil((pool.y + r) / texel)),
+    ];
+  });
+}
+
+/** Adds pools' light to the texels, before any ceiling. */
+function sumPools(data: Float32Array, size: number, texel: number, pools: readonly Pool[]): void {
   for (const pool of pools) {
     if (pool.face !== undefined) {
       bakeFacePool(data, size, texel, pool, pool.face);
       continue;
     }
     const r = pool.radius;
-    const i0 = Math.max(0, Math.floor((pool.x - r) / texel));
-    const i1 = Math.min(size - 1, Math.ceil((pool.x + r) / texel));
-    const j0 = Math.max(0, Math.floor((pool.y - r) / texel));
-    const j1 = Math.min(size - 1, Math.ceil((pool.y + r) / texel));
     const [cr, cg, cb] = pool.color;
+    const [[i0, i1, j0, j1] = [0, -1, 0, -1]] = squares([pool], size, texel);
     for (let j = j0; j <= j1; j++) {
       const dy = (j + 0.5) * texel - pool.y;
       for (let i = i0; i <= i1; i++) {
@@ -90,25 +179,6 @@ export function addPools(
       }
     }
   }
-  softCeiling(data);
-  if (half === undefined) {
-    return;
-  }
-  // Again over each pool's square: a texel two pools light gets its sum either time.
-  for (const pool of pools) {
-    const r = pool.radius;
-    const i0 = Math.max(0, Math.floor((pool.x - r) / texel));
-    const i1 = Math.min(size - 1, Math.ceil((pool.x + r) / texel));
-    const j0 = Math.max(0, Math.floor((pool.y - r) / texel));
-    const j1 = Math.min(size - 1, Math.ceil((pool.y + r) / texel));
-    for (let j = j0; j <= j1; j++) {
-      for (let at = (j * size + i0) * 4; at <= (j * size + i1) * 4; at += 4) {
-        half[at] = DataUtils.toHalfFloat(data[at] ?? 0);
-        half[at + 1] = DataUtils.toHalfFloat(data[at + 1] ?? 0);
-        half[at + 2] = DataUtils.toHalfFloat(data[at + 2] ?? 0);
-      }
-    }
-  }
 }
 
 /** Light past KNEE (brightest channel, linear) rolls off towards CEILING, hue kept. */
@@ -122,19 +192,39 @@ const CEILING = 0.9;
  */
 function softCeiling(data: Float32Array): void {
   for (let at = 0; at < data.length; at += 4) {
-    const r = data[at] ?? 0;
-    const g = data[at + 1] ?? 0;
-    const b = data[at + 2] ?? 0;
-    const peak = Math.max(r, g, b);
-    if (peak <= KNEE) {
-      continue;
-    }
-    const over = peak - KNEE;
-    const k = (KNEE + over / (1 + over / (CEILING - KNEE))) / peak;
-    data[at] = r * k;
-    data[at + 1] = g * k;
-    data[at + 2] = b * k;
+    cap(data, at);
   }
+}
+
+/** One texel's light rolled off past KNEE. */
+function cap(data: Float32Array, at: number): void {
+  const r = data[at] ?? 0;
+  const g = data[at + 1] ?? 0;
+  const b = data[at + 2] ?? 0;
+  const peak = Math.max(r, g, b);
+  if (peak <= KNEE) {
+    return;
+  }
+  const over = peak - KNEE;
+  const k = (KNEE + over / (1 + over / (CEILING - KNEE))) / peak;
+  data[at] = r * k;
+  data[at + 1] = g * k;
+  data[at + 2] = b * k;
+}
+
+/** Into `data`, one texel of `from` as it was before cap rolled it off. */
+function uncap(from: Float32Array, data: Float32Array, at: number): void {
+  const r = from[at] ?? 0;
+  const g = from[at + 1] ?? 0;
+  const b = from[at + 2] ?? 0;
+  const peak = Math.max(r, g, b);
+  // cap's roll-off, undone: rolled = KNEE + over / (1 + over / span).
+  const span = CEILING - KNEE;
+  const rolled = Math.min(peak - KNEE, span * 0.999);
+  const k = peak <= KNEE ? 1 : (KNEE + rolled / (1 - rolled / span)) / peak;
+  data[at] = r * k;
+  data[at + 1] = g * k;
+  data[at + 2] = b * k;
 }
 
 /**

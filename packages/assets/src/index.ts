@@ -77,6 +77,7 @@ export { carReflectionLevel, createMaterials, nightPaint, setCarBody } from './m
 export { faceLight, SIGN_INTENSITY, SIGN_LIT_SHARE } from './components.ts';
 export { toGeometry, toObject3D } from './object.ts';
 export { Random } from './random.ts';
+export { GLYPHS, glyphRects } from './brand-livery.ts';
 export { boundsOf, hashBuild, sizeOf, summariseBuild } from './summary.ts';
 export { HEX, light, scale, srgb, USE_HEX } from './palette.ts';
 export type { Detail } from './kit/detail.ts';

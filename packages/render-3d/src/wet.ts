@@ -696,6 +696,11 @@ const HEAD: readonly [number, number, number] = [20, 20, 23];
 const BRAKE_GAIN = 1.8;
 
 function replace(texture: DataTexture, data: Float32Array, width: number, height: number): void {
+  // WebGPU can't write a texture of another size into the old one: let it make a new one.
+  const was = texture.image as { width: number; height: number };
+  if (was.width !== width || was.height !== height) {
+    texture.dispose();
+  }
   texture.image = { data, width, height };
   texture.needsUpdate = true;
 }

@@ -186,6 +186,28 @@ export class Junctions {
 
   /** Vehicle s's connector through the junction it's in and metres into it, or null when it's not in one on a lane's connector. */
   pathOf(s: number): { path: Connector; p: number } | null {
+    // The same till the next index (vehicles only move once all have stepped): once per slot.
+    if (this.pathRound[s] === this.round) {
+      return this.paths[s] ?? null;
+    }
+    if (s >= this.pathRound.length) {
+      const grown = new Int32Array(Math.max(256, 2 * s + 2));
+      grown.set(this.pathRound);
+      this.pathRound = grown;
+    }
+    const found = this.findPath(s);
+    this.paths[s] = found;
+    this.pathRound[s] = this.round;
+    return found;
+  }
+
+  /** Counts up each time the vehicles are indexed afresh: paths found before are stale. */
+  round = 1;
+  /** Per slot, the round its path was found in, and what it was (see pathOf). */
+  private pathRound = new Int32Array(0);
+  private readonly paths: ({ path: Connector; p: number } | null)[] = [];
+
+  private findPath(s: number): { path: Connector; p: number } | null {
     const from = this.w.from[s] ?? -1;
     const d = this.w.edge[s] ?? 0;
     const lane = this.w.lane[s] ?? -1;

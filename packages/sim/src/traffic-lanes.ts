@@ -22,6 +22,9 @@ export class LaneBooks {
   private stagePos = new Float64Array(0);
   private stageGhost = new Uint8Array(0);
 
+  /** Per lane key, the tick (plus one) something was last kept in it (keepAt): most lanes have nothing, and skip the lookup. */
+  private keptTick = new Int32Array(0);
+
   constructor(w: Traffic) {
     this.w = w;
   }
@@ -34,6 +37,12 @@ export class LaneBooks {
   keepAt(d: number, rank: number, along: number, body: Body, firm = false): void {
     const key = this.w.lanes.key(d, rank);
     const kept = firm ? this.w.keptHard : this.w.kept;
+    if (key >= this.keptTick.length) {
+      const grown = new Int32Array(Math.max(256, 2 * key + 2));
+      grown.set(this.keptTick);
+      this.keptTick = grown;
+    }
+    this.keptTick[key] = this.w.tick + 1;
     const list = kept.get(key);
     const back = along - body.back - CAR_DRIVE.gap;
     // Firm: where it starts and ends, so that a car already inside stops too (see keptInside).
@@ -58,6 +67,9 @@ export class LaneBooks {
 
   /** The nearest place a car at the kerb is let out from (keepAt) ahead of a front `head` metres into lane key, Infinity for none. */
   keptAhead(key: number, head: number, firm = false): number {
+    if (this.keptTick[key] !== this.w.tick + 1) {
+      return Infinity;
+    }
     const list = (firm ? this.w.keptHard : this.w.kept).get(key);
     let best = Infinity;
     if (list !== undefined) {
@@ -73,6 +85,9 @@ export class LaneBooks {
 
   /** Whether a front `head` metres into lane key is already inside a firmly kept stretch (keepAt). */
   keptInside(key: number, head: number): boolean {
+    if (this.keptTick[key] !== this.w.tick + 1) {
+      return false;
+    }
     const list = this.w.keptHard.get(key);
     if (list !== undefined) {
       for (let i = 0; i + 1 < list.length; i += 2) {
@@ -193,6 +208,7 @@ export class LaneBooks {
   /** Sorts the vehicles added into their lanes. Call once, after every add. */
   index(): void {
     const w = this.w;
+    w.junctions.round++;
     const lanes = w.lanes;
     const junctions = w.junctions;
     const n = w.count;

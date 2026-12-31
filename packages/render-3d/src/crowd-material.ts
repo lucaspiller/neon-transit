@@ -37,7 +37,7 @@ import { carLit } from './surfaces.ts';
 
 /**
  * How the people are posed and painted, on the GPU. One material draws every
- * person type: each instance carries (as `crowdPlace`, `crowdWalk`, `crowdCoat`,
+ * person type (and, for the walkers, level): each instance carries (as `crowdPlace`, `crowdWalk`, `crowdCoat`,
  * `crowdAccent` and `crowdShade`, see PersonSlots) where they stand, how far
  * they have walked, how they are dressed and whether they are marked. The vertex
  * shader keeps the level of detail for the person's distance and the parts
@@ -100,11 +100,15 @@ export function crowdGeometry(
  * The people's paint: the kit's paint, tinted per person, moved and posed per
  * person. `cars` is the headlight light map (they light the people as they do
  * everything else), `tint` the debug switch that paints each level its colour.
+ * With `byDistance` (the default) the level is picked here from the distance to
+ * the camera, for a mesh holding every level. Without, the mesh holds one
+ * level (the walkers', bucketed by the CPU) and its vertices' own tag is the level.
  */
 export function crowdMaterial(
   paint: AssetMaterial,
   cars?: Node<'vec3'>,
   tint?: Node<'float'>,
+  byDistance = true,
 ): MeshStandardNodeMaterial {
   const where = attribute('crowdPlace', 'vec4');
   const walk = attribute('crowdWalk', 'vec4');
@@ -118,7 +122,9 @@ export function crowdMaterial(
   const heading = where.w;
   // The level for this distance, from the camera to the person's feet.
   const seen = distance(modelWorldMatrix.mul(vec4(origin, 1)).xyz, cameraPosition);
-  const level = step(PERSON_LEVEL_FROM[1] ?? 70, seen).add(step(PERSON_LEVEL_FROM[2] ?? 240, seen));
+  const level = byDistance
+    ? step(PERSON_LEVEL_FROM[1] ?? 70, seen).add(step(PERSON_LEVEL_FROM[2] ?? 240, seen))
+    : tags.w;
 
   const material = new MeshStandardNodeMaterial();
   material.positionNode = Fn(() => {

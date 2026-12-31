@@ -447,7 +447,7 @@ export class AgentLayer {
     const walkerShadowArray = this.walkerShadows.instanceMatrix.array;
     let shadows = 0;
     let walkers = 0;
-    this.walkers.begin(now);
+    this.walkers.begin(now, eye);
     let dropped = 0;
     const highlights = this.dayOn || eye === undefined ? undefined : this.highlights;
     highlights?.begin(eye ?? [0, 0, 0]);

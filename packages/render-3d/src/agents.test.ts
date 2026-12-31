@@ -20,8 +20,9 @@ function person(
   type: PersonType,
   slot: 'crowdPlace' | 'crowdWalk' | 'crowdCoat' | 'crowdShade',
   n: number,
+  level = 0,
 ): number[] {
-  const mesh = layer.root.getObjectByName(`walkers-${type}`) as Mesh;
+  const mesh = layer.root.getObjectByName(`walkers-${type}-${String(level)}`) as Mesh;
   const attribute = mesh.geometry.getAttribute(slot) as InterleavedBufferAttribute;
   const from = n * attribute.data.stride + attribute.offset;
   return Array.from(attribute.data.array.slice(from, from + 4));
@@ -93,23 +94,25 @@ describe('AgentLayer', () => {
     layer.dispose();
   });
 
-  test("walkers are the city's people: facing their way, one draw per type, thinned by the shader far off", () => {
+  test("walkers are the city's people: facing their way, one draw per type and level, thinner far off", () => {
     const layer = new AgentLayer(city, createMaterials(), 64);
     layer.setFrame(frame(0, 0, Math.PI / 2, AgentKind.walker), 0);
     layer.setFrame(frame(0, 1.4, Math.PI / 2, AgentKind.walker), 100);
     const visible = (): string[] =>
       layer.root
         .getObjectByName('walkers')
-        ?.children.filter((child) => child.visible && child.name !== 'walkers-dog')
+        ?.children.filter((child) => child.visible && !child.name.startsWith('walkers-dog'))
         .map((child) => child.name) ?? [];
     layer.update(200, [0, 10, 2]);
     const type = walkerType(0);
-    expect(visible()).toEqual([`walkers-${type}`]);
+    expect(visible()).toEqual([`walkers-${type}-0`]);
     expect(layer.stats.walkers).toBe(1);
     expect(person(layer, type, 'crowdPlace', 0)[3]).toBeCloseTo(Math.PI / 2, 5);
-    // The same draw at any distance: the level is picked on the GPU.
+    // Far off, only the far level's draw is submitted.
     layer.update(200, [0, 400, 2]);
-    expect(visible()).toEqual([`walkers-${type}`]);
+    expect(visible()).toEqual([`walkers-${type}-2`]);
+    layer.update(200, [0, 120, 2]);
+    expect(visible()).toEqual([`walkers-${type}-1`]);
     // Blob shadows by day, one per walker.
     layer.day = true;
     layer.update(200, [0, 400, 2]);
@@ -156,6 +159,28 @@ describe('AgentLayer', () => {
     layer.dispose();
   });
 
+  test('a walker near a level boundary stays at their level until well past it', () => {
+    const layer = new AgentLayer(city, createMaterials(), 64);
+    const type = walkerType(0);
+    const level = (): number =>
+      [0, 1, 2].find(
+        (l) => layer.root.getObjectByName(`walkers-${type}-${String(l)}`)?.visible ?? false,
+      ) ?? -1;
+    layer.setFrame(frame(0, 0, 0, AgentKind.walker), 0);
+    layer.update(0, [0, 100, 2]);
+    expect(level()).toBe(1);
+    // A hair under the boundary of 70 m, or a hair over: still level 1 (the slack is a few metres).
+    layer.update(0, [0, 68, 2]);
+    expect(level()).toBe(1);
+    layer.update(0, [0, 60, 2]);
+    expect(level()).toBe(0);
+    layer.update(0, [0, 72, 2]);
+    expect(level()).toBe(0);
+    layer.update(0, [0, 80, 2]);
+    expect(level()).toBe(1);
+    layer.dispose();
+  });
+
   test('the marked citizen is drawn in neon, as their own figure', () => {
     const layer = new AgentLayer(city, createMaterials(), 64);
     const type = walkerType(0);
@@ -183,14 +208,14 @@ describe('AgentLayer', () => {
       },
       0,
     );
-    layer.update(0, [0, 10, 2]);
+    layer.update(0, [60, 10, 2]);
     const coats = new Set<string>();
     const types = new Set<PersonType>();
     for (let id = 100; id < 100 + count; id++) {
       types.add(walkerType(id));
     }
     for (const type of types) {
-      const mesh = layer.root.getObjectByName(`walkers-${type}`) as Mesh;
+      const mesh = layer.root.getObjectByName(`walkers-${type}-0`) as Mesh;
       for (let n = 0; n < instances(mesh); n++) {
         coats.add(person(layer, type, 'crowdCoat', n).slice(0, 3).join());
       }

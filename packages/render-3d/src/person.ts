@@ -66,6 +66,19 @@ export function personMesh(type: PersonType): MeshData {
   return mesh;
 }
 
+const levelModels = new Map<string, MeshData>();
+
+/** Just `level`'s triangles of a type's crowd mesh, tagged as personMesh's are: for draws that hold one level. */
+export function personLevelMesh(type: PersonType, level: number): MeshData {
+  const key = `${type}:${String(level)}`;
+  let mesh = levelModels.get(key);
+  if (mesh === undefined) {
+    mesh = buildLevel(type, level);
+    levelModels.set(key, mesh);
+  }
+  return mesh;
+}
+
 /** Triangles a person of `type` shows at `level`: with all their parts on, or just those `flags` show. */
 export function levelTriangles(type: PersonType, level: number, flags?: number): number {
   const mesh = personMesh(type);

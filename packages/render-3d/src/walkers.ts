@@ -6,16 +6,19 @@ import { DynamicDrawUsage, Group, Mesh } from 'three/webgpu';
 import { crowdGeometry, crowdMaterial, PERSON_FLOATS } from './crowd-material.ts';
 import { writePerson } from './crowd.ts';
 import type { Dress, PersonType } from './person.ts';
-import { dress, PERSON_TYPES, personMesh } from './person.ts';
+import { dress, PERSON_TYPES, personLevelMesh } from './person.ts';
+import { PERSON_LEVEL_FROM } from './person-tags.ts';
 
 /**
  * The simulation's walkers, drawn as the city's people: one instanced draw
- * per type (person.ts), each walker's type, clothes and hat picked from their
+ * per type and level of detail (person.ts), each walker's type, clothes and hat picked from their
  * id so they never change. The agent layer tells this class where each
  * walker is every frame; it keeps what the legs need, how far each has
  * walked (from the places the sim gave, so a foot planted on the pavement
  * stays there) and how fully they are walking (so people stood at a crossing
- * stop stepping), and fills the instance buffers.
+ * stop stepping), and fills the instance buffers. The level is bucketed here, by
+ * distance from the eye with a little slack so nobody flickers between two, so
+ * a draw holds only the triangles its people show.
  */
 
 /** The types a walker takes, and how common each is. */
@@ -36,7 +39,11 @@ const STILL = 0.25;
 /** How fast a walker settles into a stride or out of one, per second. */
 const SETTLE = 4;
 
-/** One person type's draw. */
+/** Past a level's distance by this much (a fraction of it) to change to it or back. */
+const SLACK = 0.06;
+const LEVELS = PERSON_LEVEL_FROM.length;
+
+/** One person type's draw at one level of detail. */
 interface Batch {
   readonly mesh: Mesh;
   readonly geometry: InstancedBufferGeometry;
@@ -73,7 +80,8 @@ export function walksDog(id: number, type: PersonType): boolean {
 
 export class Walkers {
   readonly root = new Group();
-  private readonly batches = new Map<PersonType, Batch>();
+  /** Per type, a batch for each level of detail. */
+  private readonly batches = new Map<PersonType, Batch[]>();
   private readonly owned: { dispose(): void }[] = [];
   /** Per id: the PERSON_TYPES index + 1 of the walker, 0 before they are dressed. */
   private typeOf = new Uint8Array(0);
@@ -81,6 +89,9 @@ export class Walkers {
   /** Where the walker being put is, reused. */
   private readonly at = { x: 0, y: 0, z: 0, heading: 0 };
   private readonly dogs = new Map<number, Dress>();
+  /** Per id: the level of detail they were last drawn at. */
+  private levelOf = new Uint8Array(0);
+  private eye: readonly [number, number, number] | undefined;
   /** Per id: metres walked at the last output and the one before, and the pace between them. */
   private walkedTo = new Float32Array(0);
   private walkedFrom = new Float32Array(0);
@@ -97,7 +108,7 @@ export class Walkers {
     capacity: number,
   ) {
     this.root.name = 'walkers';
-    const material = crowdMaterial(paint, cars, tint);
+    const material = crowdMaterial(paint, cars, tint, false);
     this.owned.push(material);
     const share = new Map<PersonType, number>(MIX);
     share.set('dog', 0.1);
@@ -106,19 +117,24 @@ export class Walkers {
       if (of === undefined) {
         continue;
       }
-      // Ids spread by hash over the types; leave room for an uneven spread.
+      // Ids spread by hash over the types; leave room for an uneven spread, and for
+      // everyone being at one level.
       const room = Math.min(capacity, Math.ceil(capacity * of * 1.5) + 64);
-      const base = toGeometry(personMesh(type));
-      const { geometry, data, buffer } = crowdGeometry(base, room);
-      buffer.setUsage(DynamicDrawUsage);
-      const mesh = new Mesh(geometry, material);
-      mesh.name = `walkers-${type}`;
-      mesh.frustumCulled = false;
-      mesh.visible = false;
-      geometry.instanceCount = 0;
-      this.root.add(mesh);
-      this.owned.push(geometry, base);
-      this.batches.set(type, { mesh, geometry, buffer, data, capacity: room, count: 0 });
+      const levels: Batch[] = [];
+      for (let level = 0; level < LEVELS; level++) {
+        const base = toGeometry(personLevelMesh(type, level));
+        const { geometry, data, buffer } = crowdGeometry(base, room);
+        buffer.setUsage(DynamicDrawUsage);
+        const mesh = new Mesh(geometry, material);
+        mesh.name = `walkers-${type}-${String(level)}`;
+        mesh.frustumCulled = false;
+        mesh.visible = false;
+        geometry.instanceCount = 0;
+        this.root.add(mesh);
+        this.owned.push(geometry, base);
+        levels.push({ mesh, geometry, buffer, data, capacity: room, count: 0 });
+      }
+      this.batches.set(type, levels);
     }
   }
 
@@ -127,6 +143,9 @@ export class Walkers {
     const types = new Uint8Array(size);
     types.set(this.typeOf);
     this.typeOf = types;
+    const levels = new Uint8Array(size);
+    levels.set(this.levelOf);
+    this.levelOf = levels;
     const grow = (old: Float32Array): Float32Array<ArrayBuffer> => {
       const next = new Float32Array(size);
       next.set(old);
@@ -168,8 +187,9 @@ export class Walkers {
     }
   }
 
-  /** Starts a frame at `now` milliseconds. */
-  begin(now: number): void {
+  /** Starts a frame at `now` milliseconds, the camera at `eye` (city space; none draws everyone whole). */
+  begin(now: number, eye?: readonly [number, number, number]): void {
+    this.eye = eye;
     // Stills settle the layer at Infinity: a quarter second's settling then, and the clock kept.
     const dt = Number.isFinite(now)
       ? Math.min(Math.max((now - this.lastNow) / 1000, 0), 0.25)
@@ -178,8 +198,10 @@ export class Walkers {
       this.lastNow = now;
     }
     this.settle = dt * SETTLE;
-    for (const batch of this.batches.values()) {
-      batch.count = 0;
+    for (const levels of this.batches.values()) {
+      for (const batch of levels) {
+        batch.count = 0;
+      }
     }
   }
 
@@ -194,7 +216,8 @@ export class Walkers {
     marked: boolean,
   ): boolean {
     const type = this.typeAt(id);
-    const batch = type === undefined ? undefined : this.batches.get(type);
+    const level = this.detail(id, x, y, z);
+    const batch = type === undefined ? undefined : this.batches.get(type)?.[level];
     if (type === undefined || batch === undefined || batch.count >= batch.capacity) {
       return false;
     }
@@ -215,7 +238,7 @@ export class Walkers {
     const mark = marked ? 1 : 0;
     writePerson(batch.data, batch.count++, type, look, at, walked, gait, mark);
     const dog = this.dogs.get(id);
-    const dogBatch = dog === undefined ? undefined : this.batches.get('dog');
+    const dogBatch = dog === undefined ? undefined : this.batches.get('dog')?.[level];
     if (dog !== undefined && dogBatch !== undefined && dogBatch.count < dogBatch.capacity) {
       // The dog's legs go by the same metres walked, on their own shorter stride.
       writePerson(dogBatch.data, dogBatch.count++, 'dog', dog, at, walked, gait, mark);
@@ -226,19 +249,39 @@ export class Walkers {
   /** Ends the frame: sets each draw's count. Returns the walkers drawn. */
   end(): number {
     let people = 0;
-    for (const [type, batch] of this.batches) {
-      batch.geometry.instanceCount = batch.count;
-      batch.mesh.visible = batch.count > 0;
-      if (batch.count > 0) {
-        batch.buffer.clearUpdateRanges();
-        batch.buffer.addUpdateRange(0, batch.count * PERSON_FLOATS);
-        batch.buffer.needsUpdate = true;
-      }
-      if (type !== 'dog') {
-        people += batch.count;
+    for (const [type, levels] of this.batches) {
+      for (const batch of levels) {
+        batch.geometry.instanceCount = batch.count;
+        batch.mesh.visible = batch.count > 0;
+        if (batch.count > 0) {
+          batch.buffer.clearUpdateRanges();
+          batch.buffer.addUpdateRange(0, batch.count * PERSON_FLOATS);
+          batch.buffer.needsUpdate = true;
+        }
+        if (type !== 'dog') {
+          people += batch.count;
+        }
       }
     }
     return people;
+  }
+
+  /** The level of detail walker `id` at (x, y, z) is drawn at, as far as the eye is, with slack. */
+  private detail(id: number, x: number, y: number, z: number): number {
+    const eye = this.eye;
+    if (eye === undefined) {
+      return 0;
+    }
+    const d = Math.hypot(x - eye[0], y - eye[1], z - eye[2]);
+    let level = Math.min(this.levelOf[id] ?? 0, LEVELS - 1);
+    while (level + 1 < LEVELS && d > (PERSON_LEVEL_FROM[level + 1] ?? 0) * (1 + SLACK)) {
+      level++;
+    }
+    while (level > 0 && d < (PERSON_LEVEL_FROM[level] ?? 0) * (1 - SLACK)) {
+      level--;
+    }
+    this.levelOf[id] = level;
+    return level;
   }
 
   dispose(): void {

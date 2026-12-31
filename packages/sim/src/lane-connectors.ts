@@ -215,8 +215,8 @@ export class Connectors {
     return out;
   }
 
-  /** A spot `u` metres into a connector onto directed edge d (at its tail node, for the height). */
-  onConnector(connector: Connector, u: number, d: number, from = -1): LanePlace {
+  /** A spot `u` metres into a connector onto directed edge d. */
+  onConnector(connector: Connector, u: number, d: number): LanePlace {
     const { x, y, s } = connector;
     const last = s.length - 1;
     let lo = 0;
@@ -252,38 +252,10 @@ export class Connectors {
       dx: hx / norm,
       dy: hy / norm,
       heading: PortableMath.atan2(hy, hx),
-      ...this.under(connector, u, d, from),
+      // Off any street's line (a long one reaches out of the junction onto them): its height is
+      // looked up where it is (see surfaceAt), on d's layer.
+      edge: d >> 1,
+      t: -1,
     };
-  }
-
-  /**
-   * The street a spot `u` metres into a connector from `from` onto d is on, for its height: the
-   * first half, `from` run on past its lane's end; the rest, d run back before its lane's start.
-   * A long connector reaches out of the junction onto those streets, whose own height it then
-   * takes; inside the junction either gives the junction's.
-   */
-  private under(
-    connector: Connector,
-    u: number,
-    d: number,
-    from: number,
-  ): { edge: number; t: number } {
-    const lanes = this.w;
-    const first = from >= 0 && u < connector.length / 2;
-    const way = first ? from : d;
-    const e = way >> 1;
-    const forward = (way & 1) === 0;
-    const start = lanes.laneStart[e] ?? 0;
-    const end = lanes.laneEnd[e] ?? 0;
-    // Metres from e's `from` node.
-    const s = first
-      ? forward
-        ? end + u
-        : start - u
-      : forward
-        ? start - (connector.length - u)
-        : end + (connector.length - u);
-    const length = lanes.roadLength[e] ?? 0;
-    return { edge: e, t: length > 0 ? Math.min(Math.max(s / length, 0), 1) : forward ? 0 : 1 };
   }
 }

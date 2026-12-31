@@ -1,4 +1,3 @@
-import { PortableMath } from './portable-math.ts';
 import {
   checkGrades,
   clearance,
@@ -7,53 +6,34 @@ import {
   separation,
   surfaces as heights,
 } from './elevation.ts';
-import {
-  required,
-  add,
-  atDistance,
-  cross,
-  dot,
-  frame,
-  hasBendRadius,
-  length,
-  mix,
-  mul,
-  normal,
-  offset,
-  overlaps,
-  simple,
-  stations,
-  sub,
-} from './math.ts';
+import { atDistance, overlaps, required, simple } from './math.ts';
 import type { Curve, Point, Station } from './math.ts';
-import { sameNetwork, types, verge } from './network.ts';
+import { types, verge } from './network.ts';
 import type { Network, RoadType, TramLink } from './network.ts';
-import { KEEP, layoutMemo, mixHash } from './memo.ts';
-import type {
-  CornerPlan,
-  LayoutMemo,
-  NodePiece,
-  NodePlan,
-  Piece,
-  Shape,
-  StreetPiece,
-} from './memo.ts';
+import { KEEP, layoutMemo } from './memo.ts';
+import type { LayoutMemo, NodePiece, NodePlan, Piece, Shape, StreetPiece } from './memo.ts';
 
 import { railDirections } from './rail.ts';
 import { checkArms } from './arms.ts';
 import { checkSpacing } from './spacing.ts';
 import { trackConnection } from './tram.ts';
 import type { TrackConnection } from './tram.ts';
+export { sweepEdge, sweepStrip, sweep } from './geometry-sweep.ts';
 
-const sidewalk = verge('street');
-const radius = 4;
-const tau = 2 * Math.PI;
+import { bounds, crossing, sweep } from './geometry-sweep.ts';
+import { curveHash, makeShape, planNode, sameCurve } from './geometry-plan.ts';
+import type { Reach } from './geometry-node.ts';
+import { makeNodePiece } from './geometry-node.ts';
+
+export const sidewalk = verge('street');
+export const radius = 4;
+export const tau = 2 * Math.PI;
 const insideBendRoom = (type: RoadType): number =>
   types[type].lanes >= 6 ? 10 : types[type].lanes >= 4 ? 7 : 2.5;
 /** Radius of a bend's centre line on a road of this type. */
 export const roadBendRadius = (type: RoadType): number =>
   types[type].half + verge(type) + insideBendRoom(type);
-interface Arm {
+export interface Arm {
   id: number;
   start: boolean;
   angle: number;
@@ -147,416 +127,6 @@ export interface Layout {
   layers: Map<string, number>;
 }
 
-function ring(a: Point[], b: Point[]): Point[] {
-  const out = a.slice();
-  for (let k = b.length - 1; k >= 0; k--) {
-    out.push(required(b[k]));
-  }
-  return out;
-}
-
-export function sweepEdge(rows: Station[], width: number): Point[] {
-  return rows.map(({ p, dir }) => offset(p, dir, width));
-}
-
-export function sweepStrip(rows: Station[], from: number, to: number): Point[] {
-  return ring(sweepEdge(rows, from), sweepEdge(rows, to));
-}
-
-// Each edge, at -half and half, runs forward from every sample to the next. Written out in
-// scalars (the arithmetic of offset, sub and dot) as layout checks every road with it.
-function checkWidth(rows: Station[], half: number): boolean {
-  for (let i = 0; i + 1 < rows.length; i++) {
-    const r = required(rows[i]);
-    const q = required(rows[i + 1]);
-    const fx = r.dir.x + q.dir.x;
-    const fy = r.dir.y + q.dir.y;
-    for (let side = 0; side < 2; side++) {
-      const w = side === 0 ? -half : half;
-      const dx = q.p.x + -q.dir.y * w - (r.p.x + -r.dir.y * w);
-      const dy = q.p.y + q.dir.x * w - (r.p.y + r.dir.x * w);
-      if (dx * fx + dy * fy <= 0) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
-export function sweep(rows: Station[], type: RoadType, capStart = false, capEnd = false): Surface {
-  const half = types[type].half;
-  const border = verge(type);
-  const side = (width: number): Point[] => sweepEdge(rows, width);
-  const left = side(-half - border);
-  const right = side(half + border);
-  for (const edge of [left, right]) {
-    if (capStart) {
-      edge[0] = sub(required(edge[0]), mul(required(rows[0]).dir, border));
-    }
-    if (capEnd) {
-      edge[edge.length - 1] = add(required(edge.at(-1)), mul(required(rows.at(-1)).dir, border));
-    }
-  }
-  if (type === 'path') {
-    // All pavement: no carriageway, so no kerbs either.
-    return { kerbs: [], asphalt: [], pavement: ring(left, right) };
-  }
-  const l = side(-half);
-  const r = side(half);
-  const kerbs = [l, r];
-  if (capStart) {
-    kerbs.push([required(l[0]), required(r[0])]);
-  }
-  if (capEnd) {
-    kerbs.push([required(l.at(-1)), required(r.at(-1))]);
-  }
-  return { kerbs, asphalt: ring(l, r), pavement: ring(left, right) };
-}
-
-function bounds(poly: Point[]): [number, number, number, number] {
-  let l = Infinity;
-  let t = Infinity;
-  let r = -Infinity;
-  let b = -Infinity;
-  for (const p of poly) {
-    l = Math.min(l, p.x);
-    t = Math.min(t, p.y);
-    r = Math.max(r, p.x);
-    b = Math.max(b, p.y);
-  }
-  return [l, t, r, b];
-}
-
-function crossing(road: Street, rail: Street, roadHalf: number): Point[] {
-  const hits: Point[] = [];
-  const trackHalf = types.rail.half + verge('rail');
-  for (const [i, a] of road.rows.entries()) {
-    const b = road.rows[i + 1];
-    if (b === undefined) {
-      break;
-    }
-    const ab = sub(b.p, a.p);
-    for (const [j, c] of rail.rows.entries()) {
-      const d = rail.rows[j + 1];
-      if (d === undefined) {
-        break;
-      }
-      const cd = sub(d.p, c.p);
-      const determinant = cross(ab, cd);
-      if (Math.abs(determinant) < 1e-8) {
-        continue;
-      }
-      const diff = sub(c.p, a.p);
-      const t = cross(diff, cd) / determinant;
-      const u = cross(diff, ab) / determinant;
-      if (t < -1e-8 || t > 1 + 1e-8 || u < -1e-8 || u > 1 + 1e-8) {
-        continue;
-      }
-      const p = mix(a.p, b.p, t);
-      // Adjacent sample chords can report the same crossing on their common endpoint.
-      if (hits.some((q) => length(sub(p, q)) < 1e-5)) {
-        continue;
-      }
-      const sin = Math.abs(determinant) / (length(ab) * length(cd));
-      const hasRoom = (street: Street, s: number, across: number): boolean =>
-        Math.min(s - required(street.rows[0]).s, required(street.rows.at(-1)).s - s) >
-        across / sin + 0.5;
-      if (
-        sin < 0.5 - 1e-8 ||
-        !hasRoom(road, a.s + (b.s - a.s) * t, trackHalf) ||
-        !hasRoom(rail, c.s + (d.s - c.s) * u, roadHalf + sidewalk)
-      ) {
-        throw new Error('Cross at 30° or more and extend both lines beyond the crossing.');
-      }
-      hits.push(p);
-    }
-  }
-  return hits;
-}
-
-let serials = 0;
-
-function sameCurve(a: Curve, b: Curve): boolean {
-  for (let k = 0; k < 4; k++) {
-    const p = a[k];
-    const q = b[k];
-    if (p === undefined || q === undefined || !Object.is(p.x, q.x) || !Object.is(p.y, q.y)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function curveHash(curve: Curve, type: RoadType): number {
-  let h = 0x811c9dc5 ^ type.length ^ (type.charCodeAt(0) << 8);
-  for (const { x, y } of curve) {
-    h = mixHash(mixHash(h, x), y);
-  }
-  return h;
-}
-
-// A road's samples, end directions and the rules its curve breaks on its own.
-function makeShape(curve: Curve, type: RoadType, hash: number): Shape {
-  const samples = stations(curve, type === 'rail' ? 0.5 : 2);
-  const handles: [boolean, boolean] = [false, false];
-  const dirs = ([true, false] as const).map((start, end) => {
-    let dir = mul(frame(curve, start ? 0 : 1).dir, start ? 1 : -1);
-    if (length(dir) < 0.5) {
-      handles[end] = true;
-      const chord = sub(curve[start ? 3 : 0], curve[start ? 0 : 3]);
-      dir = mul(chord, 1 / Math.max(1e-9, length(chord)));
-    }
-    return dir;
-  }) as [Point, Point];
-  return {
-    serial: serials++,
-    round: 0,
-    hash,
-    curve: curve.map(({ x, y }) => ({ x, y })) as unknown as Curve,
-    type,
-    samples,
-    length: required(samples[samples.length - 1]).s,
-    dirs,
-    handles,
-    wide: types[type].lanes >= 4 && !hasBendRadius(curve, roadBendRadius(type)),
-    tight: !checkWidth(samples, types[type].half + verge(type)),
-  };
-}
-
-// What the roads meeting at a node make of it: corners, a bend or a transition, and how far each
-// arm is trimmed back. Arms are numbered by their place in `list`, which is the order they arrive.
-function planNode(shapes: Shape[], starts: boolean[], hash: number, key: number[]): NodePlan {
-  const list: Arm[] = shapes.map((shape, id) => {
-    const start = required(starts[id]);
-    const dir = required(shape.dirs[start ? 0 : 1]);
-    return {
-      id,
-      start,
-      dir,
-      angle: PortableMath.atan2(dir.y, dir.x),
-      half: types[shape.type].half,
-      type: shape.type,
-      trim: 0,
-      junction: false,
-    };
-  });
-  const arms = list.slice();
-  const plan: NodePlan = {
-    serial: serials++,
-    round: 0,
-    hash,
-    key,
-    trims: [],
-    junction: [],
-    partner: list.map(() => -1),
-    many: list.length >= 3,
-    problems: [],
-  };
-  const done = (): NodePlan => {
-    plan.trims = arms.map((arm) => arm.trim);
-    plan.junction = arms.map((arm) => arm.junction);
-    return plan;
-  };
-  const fail = (message: string, roads: number[] = []): void => {
-    plan.problems.push({ message, roads });
-  };
-  list.sort((a, b) => a.angle - b.angle);
-  const [a, b] = list as [Arm, Arm, ...Arm[]];
-  const type = a.type;
-  if (list.some((arm) => !sameNetwork(arm.type, type))) {
-    fail('A level crossing does not join railway and road nodes.');
-    return done();
-  }
-  if (type === 'rail' && list.length > 2) {
-    fail('For a rail switch, leave a gap and use Tram → Link tracks.');
-    return done();
-  }
-  if (list.length === 2) {
-    plan.partner[a.id] = b.id;
-    plan.partner[b.id] = a.id;
-    const turn = PortableMath.acos(Math.max(-1, Math.min(1, -dot(a.dir, b.dir))));
-    if (b.type !== type) {
-      if (turn > Math.PI / 6 + 1e-8) {
-        fail(
-          'Change road type on a gentler stretch (30° or less). Keep the same type through the bend.',
-          [a.id, b.id],
-        );
-      }
-    } else if (turn > Math.PI - Math.PI / 12) {
-      // Too sharp to round: falls through to the corners below, which report it.
-    } else {
-      if (turn > 1e-5) {
-        // Round the corner on the centreline, then sweep the whole road over it.
-        const bendRadius = type === 'rail' ? 10 : roadBendRadius(type);
-        a.trim = b.trim = bendRadius * PortableMath.tan(turn / 2);
-        plan.bend = {
-          a: a.id,
-          b: b.id,
-          type,
-          handle: ((4 * bendRadius) / 3) * PortableMath.tan(turn / 4),
-        };
-      }
-      return done();
-    }
-  }
-  plan.corners = list.map((a, i): CornerPlan => {
-    const b = required(list[(i + 1) % list.length]);
-    let gap = b.angle - a.angle + (i === list.length - 1 ? tau : 0);
-    if (gap < Math.PI / 12) {
-      fail('Roads need at least 15° between approaches.', [a.id, b.id]);
-      gap = Math.PI / 12;
-    }
-    let from = 6;
-    let to = 6;
-    let handle = 3.5;
-    let outerHandle = handle;
-    if (gap < Math.PI - 0.12) {
-      // Intersect the facing kerb rays, then advance by the fillet tangent length.
-      const diff = sub(mul(normal(b.dir), -b.half), mul(normal(a.dir), a.half));
-      const sin = cross(a.dir, b.dir);
-      const advance = radius / PortableMath.tan(gap / 2);
-      from = Math.max(2, cross(diff, b.dir) / sin + advance);
-      to = Math.max(2, cross(diff, a.dir) / sin + advance);
-      handle = ((4 * radius) / 3) * PortableMath.tan((Math.PI - gap) / 4);
-      outerHandle = (handle * (radius - sidewalk)) / radius;
-    }
-    a.trim = Math.max(a.trim, from);
-    b.trim = Math.max(b.trim, to);
-    a.junction = b.junction = list.length >= 3;
-    return { a: a.id, b: b.id, from, to, handle, outerHandle };
-  });
-  plan.ring = list.map(({ id }) => id);
-  return done();
-}
-
-// An arm as the surfaces at a node see it: its road's shape and its trim once streets are cut.
-interface Reach {
-  shape: Shape;
-  start: boolean;
-  trim: number;
-  half: number;
-}
-
-function at(arm: Reach, distance: number, width: number): { p: Point; dir: Point } {
-  const { curve, samples, length: total } = arm.shape;
-  const row = atDistance(curve, samples, arm.start ? distance : total - distance);
-  const dir = mul(row.dir, arm.start ? 1 : -1);
-  return { p: offset(row.p, dir, width), dir };
-}
-
-function edge(arm: Reach, from: number, to: number, width: number): Point[] {
-  const rows = arm.shape.samples;
-  const total = arm.shape.length;
-  const out = [at(arm, from, width).p];
-  for (let k = 0; k < rows.length; k++) {
-    const s = arm.start ? required(rows[k]).s : total - required(rows[rows.length - 1 - k]).s;
-    if (s > from && s < to) {
-      out.push(at(arm, s, width).p);
-    }
-  }
-  out.push(at(arm, to, width).p);
-  return out;
-}
-
-function corner(c: CornerPlan, arms: Reach[], outer: boolean): Point[] {
-  // The kerb, or the back of the pavement.
-  const extra = outer ? sidewalk : 0;
-  const armA = required(arms[c.a]);
-  const armB = required(arms[c.b]);
-  const widthA = armA.half + extra;
-  const widthB = -(armB.half + extra);
-  const a = at(armA, c.from, widthA);
-  const b = at(armB, c.to, widthB);
-  const handle = outer ? c.outerHandle : c.handle;
-  const curve: Curve = [a.p, sub(a.p, mul(a.dir, handle)), sub(b.p, mul(b.dir, handle)), b.p];
-  // Edge a from the far end back to the corner, the fillet, then edge b out from it.
-  const before = edge(armA, c.from, armA.trim, widthA);
-  const out: Point[] = [];
-  for (let k = before.length - 1; k >= 1; k--) {
-    out.push(required(before[k]));
-  }
-  for (const { p } of stations(curve)) {
-    out.push(p);
-  }
-  const after = edge(armB, c.to, armB.trim, widthB);
-  for (let k = 1; k < after.length; k++) {
-    out.push(required(after[k]));
-  }
-  return out;
-}
-
-const seamAt = (arm: Reach): number => (arm.start ? arm.trim : arm.shape.length - arm.trim);
-
-// The surface at a node: a bend, a transition or a junction, from its plan and its arms.
-function makeNodePiece(plan: NodePlan, arms: Reach[], round: number): NodePiece {
-  const trims = arms.map((arm) => arm.trim);
-  if (plan.bend !== undefined) {
-    const { type, handle } = plan.bend;
-    const a = required(arms[plan.bend.a]);
-    const b = required(arms[plan.bend.b]);
-    const start = at(a, a.trim, 0);
-    const end = at(b, b.trim, 0);
-    const rows = stations(
-      [start.p, sub(start.p, mul(start.dir, handle)), sub(end.p, mul(end.dir, handle)), end.p],
-      type === 'rail' ? 0.5 : 2,
-    );
-    return {
-      round,
-      plan,
-      trims,
-      surface: sweep(rows, type),
-      corners: [],
-      rows,
-      curve: undefined,
-      seams: [seamAt(a), seamAt(b)],
-      tight: !checkWidth(rows, a.half + verge(type)),
-    };
-  }
-  const corners = plan.corners ?? [];
-  const kerbs = corners.map((c) => corner(c, arms, false));
-  const surface = {
-    kerbs,
-    asphalt: kerbs.flat(),
-    pavement: corners.flatMap((c) => corner(c, arms, true)),
-  };
-  const first = required(corners[0]);
-  const a = required(arms[first.a]);
-  const b = required(arms[first.b]);
-  if (plan.many) {
-    return {
-      round,
-      plan,
-      trims,
-      surface,
-      corners: kerbs,
-      rows: [],
-      curve: undefined,
-      seams: [0, 0],
-      tight: false,
-    };
-  }
-  const start = at(a, a.trim, 0);
-  const end = at(b, b.trim, 0);
-  const handle = length(sub(end.p, start.p)) / 3;
-  const curve: Curve = [
-    start.p,
-    sub(start.p, mul(start.dir, handle)),
-    sub(end.p, mul(end.dir, handle)),
-    end.p,
-  ];
-  return {
-    round,
-    plan,
-    trims,
-    surface,
-    corners: kerbs,
-    rows: stations(curve, 0.75),
-    curve,
-    seams: [seamAt(a), seamAt(b)],
-    tight: false,
-  };
-}
-
 const sameNumbers = (a: readonly number[], b: readonly number[]): boolean =>
   a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
 
@@ -579,7 +149,7 @@ function cells(box: readonly [number, number, number, number], visit: (key: numb
 
 // Orders two surfaces by where they lie, then by their outline, so that the order does not depend
 // on how the network is numbered.
-function first(p: Piece, q: Piece): boolean {
+export function first(p: Piece, q: Piece): boolean {
   for (let k = 0; k < 4; k++) {
     const a = p.box[k] ?? 0;
     const b = q.box[k] ?? 0;

@@ -76,9 +76,6 @@ export default defineConfig(
       'packages/render-3d/src/transit.ts',
       'packages/render-map/src/map-view.ts',
       'packages/roadlab-editor/src/main.ts',
-      'packages/roadlab/src/draw.ts',
-      'packages/roadlab/src/elevation.ts',
-      'packages/roadlab/src/geometry.ts',
     ],
     rules: { 'max-lines': 'off' },
   },
@@ -90,7 +87,7 @@ export default defineConfig(
       '**/*.test.ts',
       '**/*.testing.ts',
       // Drawing only: nothing here feeds back into the simulation.
-      'packages/roadlab/src/{draw,roads3d}.ts',
+      'packages/roadlab/src/{draw,draw-markings,draw-marks,roads3d}.ts',
       'packages/sim/src/{boarding,waiting}.ts',
     ],
     rules: {

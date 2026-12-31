@@ -37,6 +37,8 @@ import {
 } from 'three/tsl';
 import { LAND_USES } from '@neon-transit/core';
 import type { AssetBuild, MaterialName } from './kit/build.ts';
+import { blade } from './blade-sign.ts';
+import { hash3 } from './material-nodes.ts';
 import { srgb, USE_HEX } from './palette.ts';
 
 /** The node graph of a material, kept so debug views can show one part of it. */
@@ -57,7 +59,9 @@ export interface AssetMaterial {
  * There are 2 levels, a lamp-lit room and a dimmer one; a spread of
  * brighter ones bloomed into white dots and fought the signs.
  */
-const WINDOW_LIGHT = 1.4;
+const WINDOW_LIGHT = 1.6;
+/** Warm windows' light: under the accent colours', so amber never clips to white. */
+const WARM_WINDOW_LIGHT = 1.15;
 const WINDOW_DIM = 0.7;
 
 /**
@@ -74,11 +78,6 @@ type Vec3Node = Node<'vec3'>;
 const vertexColor = (): Vec3Node => attribute('color', 'vec3');
 const facadeParams = (): Node<'vec4'> => attribute('facade', 'vec4');
 const windowParams = (): Node<'vec4'> => attribute('windows', 'vec4');
-
-/** A uint-safe hash of a few non-negative whole numbers. */
-function hash3(a: Float, b: Float, c: Float): Float {
-  return hash(a.add(b.mul(1013)).add(c.mul(4099)).add(100_000));
-}
 
 /** Lit-window colour for a land-use index (0 to 5). */
 function useColor(index: Float): Vec3Node {
@@ -142,7 +141,7 @@ function facade(): AssetMaterial {
   const h2 = hash3(cx.add(57), cy, seed);
   const h3 = hash3(cx.add(113), cy, seed);
   const darkFloor = step(hash3(float(7), cy, seed), 0.08);
-  const lit = step(h1, w.z).mul(float(1).sub(darkFloor)).mul(inWindow);
+  const lit = step(h1, w.z.mul(1.15)).mul(float(1).sub(darkFloor)).mul(inWindow);
   const pair = w.w;
   const first = pair.sub(floor(pair.div(8)).mul(8));
   const second = floor(pair.div(8));
@@ -153,7 +152,14 @@ function facade(): AssetMaterial {
   const area = float(1.25).sub(w.x.mul(w.y)).clamp(0.4, 1);
   const level = select(h2.fract().mul(7).fract().lessThan(0.5), float(1), float(WINDOW_DIM));
   const brightness = level.mul(curtain).mul(area);
-  const emissive = useColor(useIdx).mul(lit.mul(brightness).mul(WINDOW_LIGHT));
+  // Warm windows stay amber: a deeper pale tone and less light, so none blow to white.
+  const warmTone = select(h2.lessThan(0.55), vec3(...srgb(0xffb45a)), vec3(...srgb(0xffbc6e)));
+  const accent = h3.greaterThan(0.9);
+  const emissive = select(
+    accent,
+    useColor(useIdx).mul(WINDOW_LIGHT),
+    warmTone.mul(WARM_WINDOW_LIGHT),
+  ).mul(lit.mul(brightness));
 
   const base = vertexColor().mul(WALL_ALBEDO);
   const groundDarken = mix(float(0.55), float(1), smoothstep(0, 3, p.y));
@@ -164,7 +170,7 @@ function facade(): AssetMaterial {
   const glass = vec3(0.012, 0.014, 0.02);
   const color = mix(mix(wall, wall.mul(0.45), inFrame), glass, inWindow);
   const wet = smoothstep(0.6, 0, p.y);
-  const roughness = mix(mix(float(0.85), float(0.35), wet), float(0.06), inWindow);
+  const roughness = mix(mix(float(0.85), float(0.35), wet), float(0.2), inWindow);
   const metalness = inWindow.mul(0.4);
   return standard({ color, emissive, roughness, metalness });
 }
@@ -269,8 +275,13 @@ function sign(): AssetMaterial {
   // spreads an even band more than broken strokes.
   const plain = step(f.x, -0.5);
   const glyphs = vertexColor().mul(mix(on.mul(0.85).add(0.12), float(0.3), plain));
-  // facade.y above 0 picks a poster design instead (see poster()).
-  const emissive = select(f.y.greaterThan(0.5), poster(f), glyphs);
+  // facade.y above 0 picks a poster design instead (see poster()); below 0, a blade sign's.
+  const bladed = vertexColor().mul(select(plain.greaterThan(0.5), float(0.3), blade(f)));
+  const emissive = select(
+    f.y.greaterThan(0.5),
+    poster(f),
+    select(f.y.lessThan(-0.5), bladed, glyphs),
+  );
   return standard({ color: vec3(0, 0, 0), emissive, roughness: float(0.3), metalness: float(0) });
 }
 

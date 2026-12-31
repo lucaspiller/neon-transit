@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { DataUtils, type Vector4 } from 'three/webgpu';
+import { DataUtils, Vector4 } from 'three/webgpu';
 import { lampSources, signReflections } from './reflect-sources.ts';
 import type { ReflectSource } from './wet.ts';
 import {
@@ -189,6 +189,36 @@ describe('moving highlights', () => {
     expect(xs).toContain(500);
   });
 
+  test('marks every car in the cells its lamps reach', () => {
+    const moving = new MovingHighlights();
+    moving.begin([0, 0, 0]);
+    for (let k = 0; k < MOVING_CARS; k++) {
+      moving.offer(((k * 37) % 300) - 150, ((k * 61) % 200) - 100, 0, 0, false);
+    }
+    moving.end();
+    const cars = moving.cars.array as Vector4[];
+    const mask = moving.grid.image.data as Uint32Array;
+    const at = moving.gridAt.value;
+    const cell = moving.gridCell.value;
+    const side = Math.sqrt(mask.length);
+    let missed = 0;
+    for (let k = 0; k < MOVING_CARS; k++) {
+      const c = cars[k * 2] ?? new Vector4();
+      // Points round the car out to its lamps' reach, 21 m.
+      for (let t = 0; t < 64; t++) {
+        const a = (t / 64) * 2 * Math.PI;
+        const r = 20.9 * ((t % 4) + 1) * 0.25;
+        const i = Math.floor((c.x + Math.cos(a) * r - at.x) / cell);
+        const j = Math.floor((c.z + Math.sin(a) * r - at.y) / cell);
+        const word = i >= 0 && j >= 0 && i < side && j < side ? (mask[j * side + i] ?? 0) : 0;
+        missed += (word >>> k) & 1 ? 0 : 1;
+      }
+    }
+    expect(missed).toBe(0);
+    // A cell far from every car lists none.
+    expect(mask.filter((w) => w === 0).length).toBeGreaterThan(0);
+  });
+
   test('off lists none', () => {
     const moving = new MovingHighlights();
     moving.on.value = 0;
@@ -196,6 +226,7 @@ describe('moving highlights', () => {
     moving.offer(1, 1, 0, 0, false);
     moving.end();
     expect(moving.count.value).toBe(0);
+    expect((moving.grid.image.data as Uint32Array).every((w) => w === 0)).toBe(true);
   });
 });
 

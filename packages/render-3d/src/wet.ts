@@ -5,12 +5,16 @@ import {
   FloatType,
   NearestFilter,
   RGBAFormat,
+  RedIntegerFormat,
   RGBAIntegerFormat,
   UnsignedIntType,
+  Vector2,
   Vector4,
 } from 'three/webgpu';
 import {
   Break,
+  bitAnd,
+  countTrailingZeros,
   atan,
   clamp,
   cross,
@@ -39,6 +43,7 @@ import {
   unpackHalf2x16,
   uniform,
   uniformArray,
+  uint,
   vec2,
   vec3,
   vec4,
@@ -313,6 +318,22 @@ export class MovingHighlights {
   readonly count = uniform(0, 'int');
   /** 0 turns moving highlights off. */
   readonly on = uniform(1);
+  /**
+   * Which cars can reflect where: a CAR_GRID square of cells, three space, from `gridAt` (x, z)
+   * and `gridCell` metres each; per cell a bit for each car whose lamps reach some of it. A
+   * pixel then tries only those, not all MOVING_CARS.
+   */
+  readonly grid = texture(
+    new DataTexture(
+      new Uint32Array(CAR_GRID * CAR_GRID),
+      CAR_GRID,
+      CAR_GRID,
+      RedIntegerFormat,
+      UnsignedIntType,
+    ),
+  );
+  readonly gridAt = uniform(new Vector2());
+  readonly gridCell = uniform(1);
   private picked: {
     d: number;
     x: number;
@@ -379,6 +400,49 @@ export class MovingHighlights {
       values[k * 2 + 1]?.set(Math.sin(c.h), c.brake, weight, c.length);
     }
     this.count.value = this.on.value > 0 ? n : 0;
+    this.bin(this.count.value);
+  }
+
+  /** Marks in the grid the cells each of the first `n` cars reaches. */
+  private bin(n: number): void {
+    const values = this.cars.array as Vector4[];
+    let x0 = Infinity;
+    let z0 = Infinity;
+    let x1 = -Infinity;
+    let z1 = -Infinity;
+    for (let k = 0; k < n; k++) {
+      const v = values[k * 2];
+      if (v !== undefined) {
+        x0 = Math.min(x0, v.x);
+        z0 = Math.min(z0, v.z);
+        x1 = Math.max(x1, v.x);
+        z1 = Math.max(z1, v.z);
+      }
+    }
+    const mask = this.grid.image.data as Uint32Array;
+    mask.fill(0);
+    if (n > 0) {
+      x0 -= CAR_REACH;
+      z0 -= CAR_REACH;
+      const cell = Math.max(CAR_CELL_MIN, (Math.max(x1 - x0, z1 - z0) + CAR_REACH) / CAR_GRID);
+      this.gridAt.value.set(x0, z0);
+      this.gridCell.value = cell;
+      const at = (v: number, from: number): number =>
+        Math.min(CAR_GRID - 1, Math.max(0, Math.floor((v - from) / cell)));
+      for (let k = 0; k < n; k++) {
+        const v = values[k * 2];
+        if (v === undefined) {
+          continue;
+        }
+        for (let j = at(v.z - CAR_REACH, z0); j <= at(v.z + CAR_REACH, z0); j++) {
+          for (let i = at(v.x - CAR_REACH, x0); i <= at(v.x + CAR_REACH, x0); i++) {
+            const c = j * CAR_GRID + i;
+            mask[c] = ((mask[c] ?? 0) | (1 << k)) >>> 0;
+          }
+        }
+      }
+    }
+    this.grid.needsUpdate = true;
   }
 }
 
@@ -682,7 +746,21 @@ export class WetRoads {
         // A reflection lies on from the pixel, away from the eye: a car well off that line can't
         // show here, so its four lamps aren't tried. How far off it may be widens with the lobe.
         const swing = min(carAcross.mul(CAR_SWING), 1);
-        Loop(moving.count, ({ i }) => {
+        // Only the cars whose lamps reach this pixel's cell: one bit each.
+        const g = X.xz.sub(moving.gridAt).div(moving.gridCell).floor();
+        const inGrid = g.x
+          .greaterThanEqual(0)
+          .and(g.y.greaterThanEqual(0))
+          .and(max(g.x, g.y).lessThan(CAR_GRID));
+        const gi = ivec2(clamp(g, 0, CAR_GRID - 1));
+        const word = (textureLoad(moving.grid, gi) as unknown as Node<'uvec4'>).x;
+        const mask = select(inGrid, word, uint(0)).toVar();
+        // A while loop: three's types offer Loop only a count or a range.
+        const whileLoop = Loop as unknown as (go: Node<'bool'>, body: () => void) => void;
+        whileLoop(mask.notEqual(uint(0)), () => {
+          // A var, read before the bit is cleared: an expression would be worked out again after.
+          const i = int(countTrailingZeros(mask) as unknown as Node<'uint'>).toVar();
+          mask.assign(bitAnd(mask, mask.sub(uint(1))));
           const p = moving.cars.element(i.mul(2)) as unknown as Node<'vec4'>;
           const q = moving.cars.element(i.mul(2).add(1)) as unknown as Node<'vec4'>;
           const centre = p.xz;
@@ -782,6 +860,9 @@ export class WetRoads {
 
 /** How far from a car its lamps' reflections can reach, metres. */
 const CAR_REACH = 21;
+/** Cells per side of the grid that sorts cars by where they reflect, and their least size, metres. */
+const CAR_GRID = 32;
+const CAR_CELL_MIN = 8;
 /** Metres from a car's middle to its furthest lamp, and some. */
 const CAR_SPAN = 3;
 /** How far a car may lie off the reflected line, per metre on and per unit of lobe width: generous. */

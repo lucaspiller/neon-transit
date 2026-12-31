@@ -69,7 +69,7 @@ export interface CityViewOptions {
   readonly carLights?: boolean;
   /** Daylight instead of night, for looking at the roads. On unless the address says ?night=1. */
   readonly day?: boolean;
-  /** See-through buildings, so the roads behind them show. On unless the address says ?solid=1. */
+  /** See-through buildings, so the roads behind them show. Off unless the address says ?solid=0. */
   readonly seeThrough?: boolean;
 }
 
@@ -121,8 +121,13 @@ export class CityView {
   private dayOn: boolean;
   private seeThroughOn: boolean;
   private detailTintOn: boolean;
-  /** The car finishes on buildings at full detail; on unless ?showroombuildings=0. */
-  private showroomBuildingsOn: boolean;
+  /**
+   * The Asset Bureau's finishes on near cars (?carfinish= levels, 3 by default) and on metal and
+   * glass of buildings at full detail; on unless ?showroom=0.
+   */
+  private showroomOn: boolean;
+  /** Car levels the showroom finish covers when on: ?carfinish=, 3 by default. */
+  private finishLevels = 3;
   private bloomOn: boolean;
   private fogOn: boolean;
   /** Road wetness 0 to 1, or undefined for wet by night and dry by day. */
@@ -179,12 +184,12 @@ export class CityView {
     // Three space, y up: high and a little south-west.
     this.sun.position.set(-0.4, 3, -1);
     this.scene.add(this.sun, this.sky);
-    // The page's address can turn either off: ?night=1, ?solid=1; ?lod=1 colours cars by detail level.
+    // The page's address can change either: ?night=1, ?solid=0 (see-through); ?lod=1 colours cars by detail level.
     const params = new URLSearchParams(window.location.search);
     this.detailTintOn = params.get('lod') === '1';
-    this.showroomBuildingsOn = params.get('showroombuildings') !== '0';
+    this.showroomOn = params.get('showroom') !== '0';
     this.dayOn = options.day ?? params.get('night') !== '1';
-    this.seeThroughOn = options.seeThrough ?? params.get('solid') !== '1';
+    this.seeThroughOn = options.seeThrough ?? params.get('solid') === '0';
     // Debug: ?bloom=0, ?fog=0, ?scale=0.75 (render smaller and scale up).
     this.bloomOn = params.get('bloom') !== '0';
     this.fogOn = params.get('fog') !== '0';
@@ -274,9 +279,10 @@ export class CityView {
     // The asset viewer's car finish on the nearest levels: ultra, high and standard by default,
     // ?carfinish=2 ultra and high, 1 ultra only, 0 none (cityPage.setCarFinish switches it live).
     const finish = Number(new URLSearchParams(window.location.search).get('carfinish') ?? '3');
+    this.finishLevels = Number.isFinite(finish) ? finish : 3;
     const agents = new AgentLayer(city, moving, undefined, carLights, {
       materials: createMaterials({ automotive: true, instanced: true }),
-      levels: Number.isFinite(finish) ? finish : 3,
+      levels: this.showroomOn ? this.finishLevels : 0,
     });
     const overlay = new CityOverlay(city);
     tintBuildings(materials, overlay.nodes);
@@ -322,7 +328,7 @@ export class CityView {
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
     this.setDetailTint(this.detailTintOn);
-    built.showroomBuildings = this.showroomBuildingsOn;
+    this.setShowroom(this.showroomOn);
     built.setWetness(this.wetness);
     built.setReflections(this.reflectionsOn);
     built.setMovingHighlights(this.movingHighlightsOn);
@@ -607,14 +613,15 @@ export class CityView {
     this.numbers.shown = on;
   }
 
-  get showroomBuildings(): boolean {
-    return this.showroomBuildingsOn;
+  get showroom(): boolean {
+    return this.showroomOn;
   }
 
-  /** The car finishes' chrome and mirrored glass on buildings at full detail. */
-  setShowroomBuildings(on: boolean): void {
-    this.showroomBuildingsOn = on;
+  /** The car finishes on near cars, and their chrome and mirrored glass on buildings at full detail. */
+  setShowroom(on: boolean): void {
+    this.showroomOn = on;
     if (this.current !== undefined) {
+      this.current.agents.carFinish = on ? this.finishLevels : 0;
       this.current.built.showroomBuildings = on;
     }
   }

@@ -80,7 +80,7 @@ interface CityPageApi {
   setGlow(strength: number): void;
   /** Daylight, or the night. Day is the default; ?night=1 starts at night. */
   setDay(on: boolean): void;
-  /** See-through buildings. On by default; ?solid=1 starts them solid. */
+  /** See-through buildings. Off by default; ?solid=0 starts them see-through. */
   setSeeThrough(on: boolean): void;
   /** Pauses the car light map's pass (the materials still read it), to time the pass alone. */
   setCarLights(on: boolean): void;

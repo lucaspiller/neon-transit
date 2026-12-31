@@ -99,7 +99,7 @@ export interface CitySource {
   readonly carLights?: boolean;
   /** At night rather than by day (city.html?night=1). */
   readonly night?: boolean;
-  /** Solid buildings rather than see-through ones (city.html?solid=1). */
+  /** Solid buildings (city.html?solid=1; also the default now, see-through is ?solid=0). */
   readonly solid?: boolean;
   /** A hand-built test map (TEST_MAPS in the sim) instead of a save or seed (city.html?map=). */
   readonly map?: string;

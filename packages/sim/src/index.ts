@@ -18,3 +18,4 @@ export * from './tram-track.ts';
 export { Held } from './traffic.ts';
 export * from './test-maps.ts';
 export * from './scenario-network.ts';
+export * from './signals.ts';

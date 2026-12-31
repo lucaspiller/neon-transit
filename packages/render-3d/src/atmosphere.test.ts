@@ -1,0 +1,23 @@
+import { Color, Scene } from 'three/webgpu';
+import { describe, expect, test } from 'vitest';
+import { addSkyGlow } from './atmosphere.ts';
+
+/** A light's colour times its intensity: what it adds to the scene. */
+function shines(color: number, intensity: number): number[] {
+  return new Color(color).multiplyScalar(intensity).toArray();
+}
+
+describe('sky glow', () => {
+  test('one fill light is the night fill at 0 and the day sky light at 1, never hidden', () => {
+    const glow = addSkyGlow(new Scene());
+    glow.setDaylight(0);
+    expect(glow.fill.color.toArray()).toEqual(shines(0x7480a0, 6));
+    expect(glow.fill.groundColor.toArray()).toEqual(shines(0x2a2e3a, 6));
+    glow.setDaylight(1);
+    expect(glow.fill.color.toArray()).toEqual(shines(0xdde8ff, 1.2));
+    expect(glow.fill.groundColor.toArray()).toEqual(shines(0x807060, 1.2));
+    // Hiding it would change the scene's set of lights and rebuild every shader.
+    glow.setDaylight(0.5);
+    expect(glow.fill.visible).toBe(true);
+  });
+});

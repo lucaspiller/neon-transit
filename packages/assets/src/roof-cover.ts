@@ -105,7 +105,7 @@ export function roofCovering(
   const px = max(fwidth(u), fwidth(v));
   const detail = fade(px, 0.02, 0.07);
   const aa = px.mul(0.7);
-  const slate = tiled(base, u, v, 0.17, 0.3, 0.16, vec3(0.92, 0.96, 1.06), detail, aa);
+  const slate = tiled(base, u, v, 0.17, 0.3, 0.16, vec3(1, 1, 1), detail, aa);
   const clay = tiled(base, u, v, 0.105, 0.18, 0.22, vec3(1.14, 0.9, 0.78), detail, aa);
   const metal = seamed(base, u, v, detail, aa);
   const isSlate = select(kind.greaterThan(0.5).and(kind.lessThan(1.5)), float(1), float(0));
@@ -132,7 +132,7 @@ export function roofCovering(
   const weathered = mix(covering.mul(streaked), mossColor, moss.mul(0.55));
   const roughness = select(
     isSeam.greaterThan(0.5),
-    float(0.38),
+    float(0.78),
     mix(float(0.85), float(0.9), moss),
   );
   return { color: weathered, roughness, covered };

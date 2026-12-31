@@ -17,9 +17,10 @@ import type { AssetBuilder } from './building.ts';
  * parts that `shows` drops from far off.
  */
 
-const SLATE = [0x343a44, 0x3c424c, 0x2f353f, 0x40464f];
+// Warm greys: the moonlight is blue, so a grey that reads blue-grey by day glows royal blue at night.
+const SLATE = [0x514a43, 0x58504a, 0x453f3a, 0x5a524a];
 const CLAY = [0x8a432d, 0x7a3a28, 0x934d33, 0x6e3828];
-const SEAM = [0x6a737b, 0x4a5d58, 0x363b42, 0x7a8087];
+const SEAM = [0x4a4540, 0x433f38, 0x38342f, 0x524b44];
 
 export interface Covering {
   readonly kind: RoofKind;

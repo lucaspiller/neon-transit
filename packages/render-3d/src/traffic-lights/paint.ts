@@ -38,6 +38,11 @@ export const SIGNAL_COLORS = {
   green: srgb(0x1ee6a0),
   tram: srgb(0xdff4ff),
 } as const;
+/**
+ * The red lens's colour by day and at dusk: hardly any green, as ACES turns a bright red with any
+ * green in it orange. Night keeps SIGNAL_COLORS.red; between them it blends with daylight.
+ */
+const RED_DAY = srgb(0xff0600);
 
 /**
  * How bright a lit lens is by night and by day, up close (the bloom takes
@@ -72,6 +77,12 @@ const POINT_FADE = 2000;
 const is = (a: Float, b: number): Float => float(1).sub(step(0.5, abs(a.sub(b))));
 const inside = (a: Float, lo: number, hi: number): Float => step(lo, a).mul(step(a, hi));
 const rgb = (c: readonly number[]): Vec3 => vec3(c[0] ?? 0, c[1] ?? 0, c[2] ?? 0);
+/**
+ * `night` at day 0 to `day` at 1, evenly in log space (night^(1-d) * day^d), so dusk sits at
+ * the geometric middle rather than over half the night's brightness.
+ */
+const blend = (night: number, day: number, d: Float): Float =>
+  float(night).mul(exp(d.mul(Math.log(day / night))));
 
 /** Which lens glows for `light`: red, amber, green, each 0 or 1. */
 function lit(light: Float): [Float, Float, Float] {
@@ -204,7 +215,7 @@ export function lensMaterial(day: UniformNode<'float', number>): MeshStandardNod
   const [red, amber, green] = lit(state.x);
   const tram = is(state.y, Shape.tram);
   const colour = mix(
-    rgb(SIGNAL_COLORS.red)
+    mix(rgb(SIGNAL_COLORS.red), rgb(RED_DAY), day)
       .mul(is(lens, 0))
       .add(rgb(SIGNAL_COLORS.amber).mul(is(lens, 1)))
       .add(rgb(SIGNAL_COLORS.green).mul(is(lens, 2))),
@@ -214,9 +225,9 @@ export function lensMaterial(day: UniformNode<'float', number>): MeshStandardNod
   const on = is(lens, 0).mul(red).add(is(lens, 1).mul(amber)).add(is(lens, 2).mul(green));
   // The walkers' figures dimmer, so the glow round them doesn't swallow their shape.
   const far = smoothstep(LENS_NEAR, LENS_FAR, positionWorld.sub(cameraPosition).length());
-  const gain = mix(float(NIGHT_GAIN), float(DAY_GAIN), day)
+  const gain = blend(NIGHT_GAIN, DAY_GAIN, day)
     .mul(mix(float(1), float(WALK_DIM), is(state.y, Shape.walk)))
-    .mul(mix(float(1), mix(float(LENS_FAR_NIGHT), float(LENS_FAR_DAY), day), far));
+    .mul(mix(float(1), blend(LENS_FAR_NIGHT, LENS_FAR_DAY, day), far));
   // The countdown: two digits, the seconds left, in amber.
   const seconds = min(state.x, 99);
   const tens = floor(seconds.div(10));
@@ -265,7 +276,7 @@ export function pointMaterial(day: UniformNode<'float', number>): MeshBasicNodeM
   const fade = exp(positionWorld.sub(cameraPosition).length().div(POINT_FADE).negate());
   const grey = vec3(colour.dot(vec3(0.2126, 0.7152, 0.0722)));
   material.colorNode = mix(colour, grey, day.mul(POINT_GREY_DAY)).mul(
-    mix(float(POINT_NIGHT), float(POINT_DAY), day),
+    blend(POINT_NIGHT, POINT_DAY, day),
   );
   material.opacityNode = mix(float(POINT_ALPHA_NIGHT), float(POINT_ALPHA_DAY), day).mul(fade);
   return material;

@@ -10,7 +10,14 @@ import type { DriveStyle } from './tuning.ts';
  */
 
 /** What an approach's light shows. */
-export const Light = { none: -1, green: 0, amber: 1, red: 2 } as const;
+export const Light = { none: -1, green: 0, amber: 1, red: 2, redAmber: 3 } as const;
+
+/**
+ * Seconds of red and amber together just before a phase's green, as Nordic and Baltic lights
+ * show it: get ready. Drivers still wait. It comes out of the red, inside the phase before's
+ * amber and all-red.
+ */
+export const RED_AMBER = 2;
 
 /** One junction's lights. */
 export interface SignalPlan {
@@ -85,30 +92,30 @@ export class Signals {
 
 /** What phase `phase` of `plan` shows `seconds` into the simulation. */
 export function lightOf(plan: SignalPlan, phase: number, seconds: number): number {
-  const t = (((seconds + plan.offset) % plan.cycle) + plan.cycle) % plan.cycle;
-  const into = t - (plan.starts[phase] ?? 0);
+  const { cycle } = plan;
+  const into = (((seconds + plan.offset - (plan.starts[phase] ?? 0)) % cycle) + cycle) % cycle;
   const green = plan.greens[phase] ?? 0;
-  if (into >= 0 && into < green) {
+  if (into < green) {
     return Light.green;
   }
-  if (into >= green && into < green + AMBER) {
+  if (into < green + AMBER) {
     return Light.amber;
   }
-  return Light.red;
+  return into >= cycle - RED_AMBER ? Light.redAmber : Light.red;
 }
 
 /**
  * Whether a vehicle `dist` metres short of the stop line at `v` m/s stops for `light`: 0 not, 1
- * gently, 2 braking hard. On red it stops, hard if it must; on amber only if it can stop gently,
+ * gently, 2 braking hard. On red (or red and amber) it stops, hard if it must; on amber only if it can stop gently,
  * else it goes on through. (Too fast even to stop hard on red, it goes too: that can't be undone.)
  */
 export function stopFor(light: number, v: number, dist: number, style: DriveStyle): number {
-  if (light !== Light.red && light !== Light.amber) {
+  if (light === Light.none || light === Light.green) {
     return 0;
   }
   const room = Math.max(0, dist) + 0.1;
   if ((v * v) / (3 * style.brake) <= room) {
     return 1;
   }
-  return light === Light.red && (v * v) / (2 * style.hardBrake) <= room ? 2 : 0;
+  return light !== Light.amber && (v * v) / (2 * style.hardBrake) <= room ? 2 : 0;
 }

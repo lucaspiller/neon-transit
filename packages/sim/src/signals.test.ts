@@ -23,16 +23,34 @@ describe('traffic lights', () => {
       phases: [0, 1],
     };
     const at = (phase: number, t: number): number => lightOf(plan, phase, t);
-    expect([at(0, 0), at(0, 20.9), at(0, 21), at(0, 23.9), at(0, 24), at(0, 40)]).toEqual([
+    expect([
+      at(0, 0),
+      at(0, 20.9),
+      at(0, 21),
+      at(0, 23.9),
+      at(0, 24),
+      at(0, 38.9),
+      at(0, 39),
+    ]).toEqual([
       Light.green,
       Light.green,
       Light.amber,
       Light.amber,
       Light.red,
       Light.red,
+      Light.redAmber,
     ]);
-    expect([at(1, 24.9), at(1, 25), at(1, 36.9), at(1, 37), at(1, 40), at(1, 41)]).toEqual([
+    expect([
+      at(1, 22.9),
+      at(1, 23),
+      at(1, 25),
+      at(1, 36.9),
+      at(1, 37),
+      at(1, 40),
+      at(1, 41),
+    ]).toEqual([
       Light.red,
+      Light.redAmber,
       Light.green,
       Light.green,
       Light.amber,
@@ -67,7 +85,8 @@ describe('traffic lights', () => {
         }
         if (traffic.outEdge[s] !== d) {
           through++;
-          if (lanes.signals.light(d, seconds) === Light.red) {
+          const shown = lanes.signals.light(d, seconds);
+          if (shown === Light.red || shown === Light.redAmber) {
             onRed++;
           }
         }

@@ -55,7 +55,6 @@ export default defineConfig(
   {
     // Over the limit today. Delete a line here when its file is split; never add one.
     files: [
-      'packages/assets/src/brands.ts',
       'packages/assets/src/generators/ambulance.ts',
       'packages/assets/src/generators/articulatedLorry.ts',
       'packages/assets/src/generators/fireEngine.ts',

@@ -140,6 +140,7 @@ export class Trips {
           return;
         }
         this.w.drivewayBusy[i] = 1;
+        ctz.driveway[c] = i + 1;
       }
       if ((ctz.space[c] ?? 0) > 0) {
         this.w.parking.set((ctz.space[c] ?? 0) - 1, Space.held);

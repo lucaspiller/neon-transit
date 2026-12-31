@@ -666,7 +666,9 @@ export class Driving {
       return;
     }
     ctz.flags[c] = (ctz.flags[c] ?? 0) & ~CitizenFlag.driveway;
-    const i = this.drivewayAt(e, along);
+    // The one it took: worked out again from where it is, it can come out the next one along.
+    const i = (ctz.driveway[c] ?? 0) > 0 ? (ctz.driveway[c] ?? 0) - 1 : this.drivewayAt(e, along);
+    ctz.driveway[c] = 0;
     this.w.drivewayBusy[i] = Math.max(0, (this.w.drivewayBusy[i] ?? 0) - 1);
   }
 

@@ -50,7 +50,6 @@ const PATH_STEP = [2.5, 3, 6, 12] as const;
 /** How far a path's line may be straightened per level, metres: its smoothed curves cost a row of vertices per point. */
 const PATH_SIMPLIFY = [0, 0.05, 0.15, 0.4] as const;
 
-const LAWN = [0x1c3118, 0x213719, 0x1a2e1c, 0x22341a] as const;
 const FOREST_FLOOR = 0x1e2516;
 const SLAB: Paint = { color: scale(srgb(0x4c4842), 0.8) };
 const EDGE: Paint = { color: scale(srgb(0x6e6a63), 0.8) };
@@ -76,7 +75,6 @@ function build(plan: ParkPlan): AssetBuild {
   const parts = new Parts();
   const { cells, height } = groundFor(plan, level);
   const lift = GROUND_LIFT[level] ?? 0.35;
-  const random = new Random(plan.seed);
 
   // The ground: paved for a square, grass (or leaf litter in a wood) otherwise.
   const ground = new MeshData();
@@ -90,11 +88,12 @@ function build(plan: ParkPlan): AssetBuild {
       strip(kerb, [...inner, inner[0] ?? [0, 0]], 0.35, height, lift + 0.08, EDGE);
       parts.add('stone', kerb);
     }
-  } else {
-    const tone = plan.style === 'wooded' ? FOREST_FLOOR : random.pick(LAWN);
-    drape(ground, plan.ring, cells, height, lift, { color: scale(srgb(tone), 0.9) });
+  } else if (plan.style === 'wooded') {
+    drape(ground, plan.ring, cells, height, lift, { color: scale(srgb(FOREST_FLOOR), 0.9) });
     parts.add('stone', ground);
   }
+  // Any other park's grass is the terrain's own: the lawn mask paints it in the ground's
+  // material, as the landscape's meadow (lawn-mask.ts), so it takes no geometry here.
 
   // Paths and rounds, just above the lawn.
   const paving = new MeshData();

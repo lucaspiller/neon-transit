@@ -7,18 +7,9 @@ import {
   Mesh,
   MeshBasicNodeMaterial,
 } from 'three/webgpu';
-import {
-  attribute,
-  cameraPosition,
-  float,
-  mix,
-  normalWorld,
-  positionWorld,
-  smoothstep,
-  uniform,
-  vec3,
-} from 'three/tsl';
+import { attribute, float, mix, normalWorld, uniform } from 'three/tsl';
 import type { SkyGlow } from './atmosphere.ts';
+import { grassLook } from './grass-look.ts';
 import { createLandscape } from './surroundings-field.ts';
 import type { Landscape } from './surroundings-field.ts';
 import { createVillages } from './surroundings-villages.ts';
@@ -36,15 +27,9 @@ import type { TerrainChunk } from './terrain.ts';
  * (it takes less of the haze than the city does, so the glow stays behind it).
  */
 
-/** The sun for relief: lower than the city's, so hills read from far off. Three space. */
-const SUN = [-0.5, 1, -0.35] as const;
-const NIGHT = [0.09, 0.105, 0.15] as const;
 /** The share of the scene's haze the land takes, by night and by day (`hazed`). */
 const HAZE_NIGHT = 0.4;
 const HAZE_DAY = 1;
-/** Far land turns blue-grey by day, from this far to this far, as a share. */
-const FAR_BLUE = [0x6c, 0x82, 0xa4].map((c) => (c / 255) ** 2.2);
-
 export interface Surroundings {
   readonly root: Group;
   readonly landscape: Landscape;
@@ -73,17 +58,7 @@ export function createSurroundings(
   material.side = DoubleSide;
   const day = uniform(0);
   const albedo = attribute('color', 'vec3');
-  const sun = vec3(SUN[0], SUN[1], SUN[2]).normalize();
-  const shade = float(0.5).add(float(0.75).mul(normalWorld.dot(sun).max(0)));
-  const far = smoothstep(float(2500), float(9000), positionWorld.sub(cameraPosition).length()).mul(
-    0.6,
-  );
-  const blue = vec3(FAR_BLUE[0] ?? 0, FAR_BLUE[1] ?? 0, FAR_BLUE[2] ?? 0);
-  const lit = mix(
-    albedo.mul(vec3(NIGHT[0], NIGHT[1], NIGHT[2])),
-    mix(albedo, blue, far).mul(shade),
-    day,
-  );
+  const lit = grassLook(albedo, normalWorld, day);
   if (sky === undefined) {
     material.colorNode = lit;
   } else {

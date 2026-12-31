@@ -3,6 +3,7 @@ import { heightAt } from '@neon-transit/core';
 import { srgb } from '@neon-transit/assets';
 import type { Landscape } from './surroundings-field.ts';
 import { woodsAt } from './surroundings-cover.ts';
+import { meadowAlbedo } from './grass.ts';
 import { fbm, mix, smoothstep } from './surroundings-noise.ts';
 import type { TerrainChunk } from './terrain.ts';
 
@@ -125,8 +126,6 @@ function axis(a: number, b: number, c: number, d: number, cell: number): number[
 }
 
 const SAND = srgb(0x9a9270);
-const MEADOW = srgb(0x70844f);
-const MEADOW_DRY = srgb(0x8a8a58);
 const FOREST = srgb(0x35552f);
 const ROCK = srgb(0x7d7a72);
 const SNOW = srgb(0xdfe6ea);
@@ -141,10 +140,7 @@ export function landColor(
   outside: number,
 ): [number, number, number] {
   const patch = fbm(x / 380 + 17, y / 380, seed + 7, 3) * 0.5 + 0.5;
-  const dry = fbm(x / 1500 - 3, y / 1500 + 8, seed + 8, 2) * 0.5 + 0.5;
-  const meadow = [0, 1, 2].map(
-    (k) => mix(MEADOW[k] ?? 0, MEADOW_DRY[k] ?? 0, dry) * (0.7 + 0.5 * patch),
-  );
+  const meadow = meadowAlbedo(seed, x, y);
   const woods = woodsAt(seed, x, y, height, slope, outside);
   const rocky = Math.max(smoothstep(0.5, 0.85, slope), smoothstep(820, 1050, height));
   const snow = smoothstep(1060, 1180, height) * (1 - smoothstep(0.8, 1.1, slope));

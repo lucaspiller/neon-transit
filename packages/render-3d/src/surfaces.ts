@@ -7,6 +7,7 @@ import {
   float,
   mix,
   mx_noise_float,
+  normalWorld,
   positionWorld,
   smoothstep,
   step,
@@ -16,6 +17,7 @@ import {
   vec3,
 } from 'three/tsl';
 import { MATERIALS, srgb } from '@neon-transit/assets';
+import { grassLook } from './grass-look.ts';
 import { WetRoads } from './wet.ts';
 
 /**
@@ -50,9 +52,18 @@ export interface StreetLight {
   readonly day: UniformNode<'float', number>;
   /** Wetness, and the reflections on wet roads (see wet.ts). */
   readonly wet: WetRoads;
-  /** 1 on the lawns of gardens, 0 elsewhere, from the lawn mask (see lawn-mask.ts). */
+  /**
+   * 1 on lawn, 0 elsewhere: the gardens and parks from the lawn mask (see lawn-mask.ts), and the
+   * ground along the city's edge, which turns to meadow to meet the landscape.
+   */
   readonly lawn: Float;
+  /** The albedo of the meadow here, linear: what the landscape paints (see grass.ts). */
+  readonly meadow: Vec3Node;
 }
+
+/** The ground this far in from the city's edge or less is meadow, then fades to bare earth over the next, metres. */
+const RIM_MEADOW = 40;
+const RIM_FADE = 100;
 
 /**
  * Reads the light map at the fragment's position (three space: city y is
@@ -64,12 +75,15 @@ export function streetLight(
   cars: Vec3Node = vec3(0, 0, 0),
   wet: WetRoads = new WetRoads(),
   lawns?: Texture,
+  meadow?: Texture,
 ): StreetLight {
   const p = vec2(positionWorld.x, positionWorld.z.negate()).div(citySize);
   const sample = texture(map, p);
   const inside = step(0, p.x).mul(step(p.x, 1)).mul(step(0, p.y)).mul(step(p.y, 1));
   const day = uniform(0);
   const night = float(1).sub(day);
+  const edge = p.x.min(p.y).min(float(1).sub(p.x)).min(float(1).sub(p.y)).mul(citySize);
+  const rim = float(1).sub(smoothstep(RIM_MEADOW, RIM_FADE, edge));
   const lamps = sample.rgb.mul(inside).mul(night);
   const carLight = cars.mul(night);
   return {
@@ -79,7 +93,8 @@ export function streetLight(
     aboveGround: positionWorld.y.sub(sample.a),
     day,
     wet,
-    lawn: lawns === undefined ? float(0) : texture(lawns, p).r.mul(inside),
+    lawn: lawns === undefined ? float(0) : texture(lawns, p).r.max(rim).mul(inside),
+    meadow: meadow === undefined ? vec3(0, 0, 0) : texture(meadow, p).rgb,
   };
 }
 
@@ -98,6 +113,9 @@ const CAR_WALL_REACH = 3.5;
 /** Car light on cars and buses: enough to show on dark paint without blowing out light paint and chrome. */
 const VEHICLE_GAIN = 2;
 
+/** How much of the lamp light the old dark lawns caught a lawn of the meadow's albedo catches. */
+const LAWN_LAMP = 0.2;
+
 /** Bare earth takes lamp light like the verges: dark, so the paving round it reads pale. */
 const EARTH_FLOOR = 0.1;
 
@@ -110,14 +128,16 @@ export function groundMaterial(
   const patch = groundNoise(0.02, 1.7).mul(0.5).add(0.5);
   const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
   const earth: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
-  // Lawns: mown in patches, green by night under the lamps and fresher by day.
-  const mown = groundNoise(0.05, 6.1).mul(0.5).add(0.5);
-  const grass = mix(vec3(...srgb(0x1e3a1a)), vec3(...srgb(0x2a4a1e)), mown);
-  const base: Vec3Node = mix(earth, grass, lit.lawn);
-  const dayGrass = mix(vec3(...srgb(0x547a40)), vec3(...srgb(0x628646)), mown);
-  const dayColor = mix(vec3(...srgb(0x6f7a5c)), dayGrass, lit.lawn);
-  const color = mix(base, dayColor, lit.day).mul(grit);
-  const emissive = base.mul(grit).mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light);
+  // Earth takes the sun and the lamps like any ground. Lawns do not: they are the landscape's
+  // meadow, flat and unlit, so the ground runs into the land with no seam; only the lamps'
+  // pools add to them, at the strength they had on the old dark lawns.
+  const dayEarth = vec3(...srgb(0x6f7a5c));
+  const color = mix(earth, dayEarth, lit.day).mul(grit).mul(float(1).sub(lit.lawn));
+  const earthLight = earth.mul(grit).mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light);
+  const lawnLight = grassLook(lit.meadow, normalWorld, lit.day).add(
+    lit.meadow.mul(LAWN_LAMP).mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light),
+  );
+  const emissive = mix(earthLight, lawnLight, lit.lawn);
   if (tint === undefined) {
     material.colorNode = color;
     material.emissiveNode = emissive;
@@ -127,7 +147,7 @@ export function groundMaterial(
     material.colorNode = mix(color, paint, tint.on);
     material.emissiveNode = mix(emissive, paint.mul(0.35), tint.on);
   }
-  material.roughnessNode = float(0.75).add(patch.mul(0.2));
+  material.roughnessNode = mix(float(0.75).add(patch.mul(0.2)), float(1), lit.lawn);
   material.metalnessNode = float(0);
   material.polygonOffset = true;
   material.polygonOffsetFactor = 1;

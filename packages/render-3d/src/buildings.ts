@@ -3,6 +3,7 @@ import {
   atDetail,
   doorSteps,
   doorStepCount,
+  forecourtPaving,
   frontage,
   MeshData,
   place,
@@ -138,9 +139,14 @@ export function tileJobs(city: City): TileJobs {
         if (steps !== undefined && FRONTAGE_DETAILS.has(detail)) {
           batch?.add(turned(steps.build, steps.rotation), steps.x, steps.y, floor, fit.lot, true);
         }
-        if (front !== undefined && FRONTAGE_DETAILS.has(detail)) {
-          const built = atDetail(detail, () => frontage(front.input));
-          batch?.add(turned(built, front.rotation), front.x, front.y, front.z, fit.lot, true);
+        if (front !== undefined) {
+          // Far off, only a forecourt's paving: a yard is a pale slab beside the street at any distance.
+          const built = FRONTAGE_DETAILS.has(detail)
+            ? atDetail(detail, () => frontage(front.input))
+            : forecourtPaving(front.input);
+          if (built !== undefined) {
+            batch?.add(turned(built, front.rotation), front.x, front.y, front.z, fit.lot, true);
+          }
         }
       });
       byArchetype[fit.archetype]++;
@@ -194,9 +200,10 @@ export function tileJobs(city: City): TileJobs {
 }
 
 /**
- * The levels that draw frontages: paths and gardens are low and small, so
+ * The levels that draw whole frontages: paths and gardens are low and small, so
  * from the low level's distance (400 m) they're not worth their triangles
- * or the draw calls of their own materials.
+ * or the draw calls of their own materials. Forecourts' paving is, being broad
+ * and pale, and is all those levels keep of them.
  */
 const FRONTAGE_DETAILS: ReadonlySet<Detail> = new Set(['full', 'medium']);
 

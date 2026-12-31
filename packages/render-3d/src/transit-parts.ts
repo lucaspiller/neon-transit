@@ -109,16 +109,6 @@ export const DEPOT_GHOST = 0xffd400;
 
 export const DEPOT_GLOW = 1.3;
 
-/** The sign pylon by a depot's gate: height to the sign's foot, and the sign's size, metres. */
-export const PYLON_HEIGHT = 13;
-
-export const SIGN_WIDTH = 20;
-
-export const SIGN_HEIGHT = 5;
-
-/** Over 1 so the sign's letters catch the bloom. */
-export const SIGN_GLOW = 1.6;
-
 /** A bus with no line (driving home from one removed). */
 export const NO_LINE = 0x8a8fa3;
 

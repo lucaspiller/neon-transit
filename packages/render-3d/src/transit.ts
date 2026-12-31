@@ -10,7 +10,6 @@ import { routeLine, streetLanes } from '@neon-transit/sim';
 import type { Connector, ShedRect } from '@neon-transit/sim';
 import type { InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
 import {
-  BoxGeometry,
   Color,
   DoubleSide,
   Euler,
@@ -20,7 +19,6 @@ import {
   MeshBasicNodeMaterial,
   Quaternion,
   RingGeometry,
-  SpriteNodeMaterial,
   Vector3,
 } from 'three/webgpu';
 import { attribute } from 'three/tsl';
@@ -45,13 +43,11 @@ import {
   DRAFT_DASH,
   DRAFT_GLOW,
   NEON_GROW,
-  PYLON_HEIGHT,
   ROUTE_GLOW,
   ROUTE_LIFT,
   ROUTE_STEP,
   ROUTE_WIDTH,
   SHELTER_SETBACK,
-  SIGN_GLOW,
   TRAM_CARS,
   TRAM_CAR_LENGTH,
   BUS_LENGTH,
@@ -72,7 +68,6 @@ import {
   lerp,
   neonShell,
   routeMaterial,
-  signTexture,
 } from './transit-draw.ts';
 
 /**
@@ -243,13 +238,8 @@ export class TransitLayer {
   depotGhost: Mesh | undefined;
   /** What the ghost shows now (its lot and road), so an unchanged one isn't rebuilt. */
   ghostKey: string | undefined;
-  readonly signs = new Group();
   readonly depotMaterial: MeshBasicNodeMaterial;
   readonly hazardMaterial = hazardMaterial();
-  readonly signMaterial: SpriteNodeMaterial;
-  readonly signMarked: SpriteNodeMaterial;
-  readonly poleMaterial: MeshBasicNodeMaterial;
-  readonly poleGeometry = new BoxGeometry(0.6, 0.6, PYLON_HEIGHT);
   /** The depots' own set of the city's materials: the view lights it as it does the buildings. */
   readonly depotMaterials = createMaterials();
   readonly sheds = new Group();
@@ -341,19 +331,6 @@ export class TransitLayer {
     this.ringMaterial.polygonOffsetFactor = -3;
     this.ringMaterial.polygonOffsetUnits = -6;
     this.depotMaterial = glowMaterial(DEPOT_GLOW);
-    const texture = signTexture();
-    // Sprites, so the sign turns to face the camera from wherever it looks.
-    this.signMaterial = new SpriteNodeMaterial({
-      map: texture,
-      color: new Color(SIGN_GLOW, SIGN_GLOW, SIGN_GLOW),
-    });
-    this.signMarked = new SpriteNodeMaterial({
-      map: texture,
-      color: new Color(SIGN_GLOW, 0.45 * SIGN_GLOW, 0.9 * SIGN_GLOW),
-    });
-    this.poleMaterial = new MeshBasicNodeMaterial({ color: 0x15161f });
-    this.signs.name = 'depot-signs';
-    this.root.add(this.signs);
     this.sheds.name = 'depot-sheds';
     this.root.add(this.sheds);
   }
@@ -738,20 +715,12 @@ export class TransitLayer {
     this.fleetsOf.clearFleets();
     this.depotsOf.clearDepots();
     this.depotsOf.setDepotGhost(undefined);
-    for (const thing of [
-      this.depotMaterial,
-      this.hazardMaterial,
-      this.signMaterial,
-      this.signMarked,
-      this.poleMaterial,
-      this.poleGeometry,
-    ]) {
+    for (const thing of [this.depotMaterial, this.hazardMaterial]) {
       thing.dispose();
     }
     for (const { material } of Object.values(this.depotMaterials)) {
       material.dispose();
     }
-    this.signMaterial.map?.dispose();
     for (const mesh of this.ghostMeshes) {
       mesh.geometry.dispose();
     }

@@ -85,7 +85,12 @@ export function coatRegion({ fills, strokes, keep, cut }: Coat): PathsD {
     precision,
   );
   if (keep !== undefined) region = intersectD(region, positive(keep), FillRule.NonZero, precision);
-  if (cut !== undefined) region = differenceD(region, positive(cut), FillRule.NonZero, precision);
+  // A cut along an edge the coat shares with it leaves a hairline where the two round apart at
+  // `precision`: pavement across a street's end, at kerb height, where its junction's asphalt
+  // is drawn in another chunk. Opening by a millimetre drops it.
+  if (cut !== undefined) {
+    region = opened(differenceD(region, positive(cut), FillRule.NonZero, precision));
+  }
   return region;
 }
 

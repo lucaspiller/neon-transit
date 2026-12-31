@@ -27,6 +27,7 @@ import { BuildingLayer } from './building-layer.ts';
 import { LodWorkers } from './lod.ts';
 import { TILE_SIZE } from './buildings.ts';
 import { LampLayer } from './lamp-layer.ts';
+import { cafeCrowd } from './street-life/sitters.ts';
 import { TerrainLayer } from './terrain-lod.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
 import type { MovingHighlights } from './wet.ts';
@@ -230,6 +231,13 @@ export async function createCityScene(
   owned.push(lampLayer);
   triangles += lampLayer.triangles;
   drawables += lampLayer.draws;
+
+  // People sat at the café terraces: one draw, its levels picked in the shader.
+  const sitters = cafeCrowd(city, TILE_SIZE, frontMaterials, carLight);
+  root.add(sitters.root);
+  owned.push(sitters);
+  triangles += sitters.stats.nearTriangles;
+  drawables += sitters.stats.draws;
 
   // Light pools, baked into the light map.
   pools.push(...lampPools(lamps));

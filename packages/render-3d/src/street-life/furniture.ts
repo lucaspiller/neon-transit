@@ -107,13 +107,55 @@ function plants(random: Random, w: number, d: number, lush: number): Plant[] {
   return list;
 }
 
+/** A seat round a café table, in the table's frame: its middle, and the way it faces. */
+interface Seat {
+  readonly x: number;
+  readonly y: number;
+  readonly face: number;
+}
+
+/** How a café table is laid out: its top, its chairs, and where they stand. */
+function tableLayout(
+  random: Random,
+  size: number,
+): { round: boolean; chair: Paint; seats: Seat[] } {
+  const count = size >= 4 ? 4 : 2;
+  const round = count <= 2 || random.chance(0.5);
+  const chair = random.chance(0.5) ? CHAIR : RATTAN;
+  const turn0 = random.range(-0.2, 0.2) + (count === 2 ? Math.PI / 2 : 0);
+  const seats: Seat[] = [];
+  for (let k = 0; k < count; k++) {
+    const a = turn0 + (k * Math.PI * 2) / count + random.range(-0.15, 0.15);
+    // Four round a table sit further out, so their knees don't meet under it.
+    const d = count > 2 ? random.range(0.74, 0.8) : random.range(0.62, 0.7);
+    // The chair faces the table: its front points back at the middle.
+    seats.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, face: a + Math.PI });
+  }
+  return { round, chair, seats };
+}
+
+/**
+ * A café table's seats in city space: the middle of each seat, on the ground
+ * (its top is SEAT_HEIGHT plus 0.04 up: the people's SEAT), and the heading of
+ * someone sat on it facing the table.
+ */
+export function cafeSeats(
+  thing: StreetThing,
+): { x: number; y: number; z: number; heading: number }[] {
+  const c = Math.cos(thing.turn);
+  const s = Math.sin(thing.turn);
+  return tableLayout(new Random(thing.seed), thing.size).seats.map((seat) => ({
+    x: thing.x + c * seat.x - s * seat.y,
+    y: thing.y + s * seat.x + c * seat.y,
+    z: thing.z,
+    heading: seat.face + thing.turn,
+  }));
+}
+
 /** A café table with two or four chairs, its candle a warm dot. */
 function cafeTable(random: Random, size: number, level: number): Model {
   const m: Model = { parts: new Parts(), lights: [] };
-  const seats = size >= 4 ? 4 : 2;
-  const round = seats <= 2 || random.chance(0.5);
-  const chair = random.chance(0.5) ? CHAIR : RATTAN;
-  const turn0 = random.range(-0.2, 0.2) + (seats === 2 ? Math.PI / 2 : 0);
+  const { round, chair, seats } = tableLayout(random, size);
   if (level <= 1) {
     const top = round
       ? shapes.cylinder(0.36, 0.03, TABLE, level === 0 ? 8 : 6)
@@ -127,14 +169,8 @@ function cafeTable(random: Random, size: number, level: number): Model {
     const candle = { color: light(WARM, 4) };
     m.parts.add('glow', shapes.cylinder(0.035, 0.08, candle, 5), place(0, 0, TABLE_HEIGHT + 0.03));
   }
-  for (let k = 0; k < seats; k++) {
-    const a = turn0 + (k * Math.PI * 2) / seats + random.range(-0.15, 0.15);
-    // Four round a table sit further out, so their knees don't meet under it.
-    const d = seats > 2 ? random.range(0.74, 0.8) : random.range(0.62, 0.7);
-    const x = Math.cos(a) * d;
-    const y = Math.sin(a) * d;
-    // The chair faces the table: its front points back at the middle.
-    const face = a + Math.PI;
+  for (const { x, y, face } of seats) {
+    const a = face - Math.PI;
     if (level > 1) {
       continue;
     }

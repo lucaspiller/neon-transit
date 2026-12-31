@@ -106,11 +106,16 @@ export function lightOf(plan: SignalPlan, phase: number, seconds: number): numbe
 
 /**
  * Whether a vehicle `dist` metres short of the stop line at `v` m/s stops for `light`: 0 not, 1
- * gently, 2 braking hard. On red (or red and amber) it stops, hard if it must; on amber only if it can stop gently,
- * else it goes on through. (Too fast even to stop hard on red, it goes too: that can't be undone.)
+ * gently, 2 braking hard. On red (or red and amber) it stops, hard if it must. On amber a driver
+ * who rushes (`style.rush`) puts its foot down for the line if it can make it, at that speed,
+ * within the amber; otherwise, as anyone else, it stops if it can do so gently, else goes on
+ * through. (Too fast even to stop hard on red, it goes too: that can't be undone.)
  */
 export function stopFor(light: number, v: number, dist: number, style: DriveStyle): number {
   if (light === Light.none || light === Light.green) {
+    return 0;
+  }
+  if (light === Light.amber && rushes(v, dist, style)) {
     return 0;
   }
   const room = Math.max(0, dist) + 0.1;
@@ -118,4 +123,14 @@ export function stopFor(light: number, v: number, dist: number, style: DriveStyl
     return 1;
   }
   return light !== Light.amber && (v * v) / (2 * style.hardBrake) <= room ? 2 : 0;
+}
+
+/** Whether a driver short of the line on amber guns it to get through: it can make it in time. */
+function rushes(v: number, dist: number, style: DriveStyle): boolean {
+  return style.rush !== undefined && dist >= 0 && dist <= v * style.rush * AMBER;
+}
+
+/** What a driver's free speed is multiplied by for `light`: over the limit while it rushes an amber. */
+export function rushFor(light: number, v: number, dist: number, style: DriveStyle): number {
+  return light === Light.amber && rushes(v, dist, style) ? (style.rush ?? 1) : 1;
 }

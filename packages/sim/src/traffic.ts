@@ -20,7 +20,7 @@ import { Priority } from './traffic-priority.ts';
 import type { Body, Crossings } from './crossings.ts';
 import type { StreetLanes } from './lanes.ts';
 import { Turn } from './lanes.ts';
-import { type Signals, stopFor } from './signals.ts';
+import { rushFor, type Signals, stopFor } from './signals.ts';
 import type { RoadNetwork } from './network.ts';
 import {
   CAR_DRIVE,
@@ -344,10 +344,10 @@ export class Traffic {
 
     // How fast it would go with the road to itself: the street, its own top, round corners.
     // On its own track (rank NO_LANE) a tram keeps its own speed.
+    // Amber ahead and the line in reach: a driver who rushes puts its foot down (rushFor).
     let v0 =
-      rank === NO_LANE
-        ? (this.top[s] ?? 0)
-        : Math.min(this.top[s] ?? Infinity, net.carSpeed[d] ?? 0);
+      rushFor(this.signals.light(d, this.tick * DT), v, gate - along, style) *
+      Math.min(this.top[s] ?? 0, rank === NO_LANE ? Infinity : (net.carSpeed[d] ?? 0));
     let crossAt = Infinity;
     let crossP = 0;
     if (along < 0 && from >= 0 && !fixed && rank >= 0) {

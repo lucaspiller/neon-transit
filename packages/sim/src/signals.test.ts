@@ -1,4 +1,5 @@
 import { SECONDS_PER_TICK, TICKS_PER_HOUR } from '@neon-transit/core';
+import { ALL_RED } from '@neon-transit/roadlab/priority.ts';
 import { describe, expect, test } from 'vitest';
 import type { StreetLanes } from './lanes.ts';
 import { Light, lightOf } from './signals.ts';
@@ -64,12 +65,13 @@ describe('traffic lights', () => {
     }
   });
 
-  test('on the grid, nobody drives into a junction on red, and cars do wait at the lights', () => {
+  test('on the grid, nobody drives into a junction past the all-red, cars wait at the lights, and some rush the amber', () => {
     const sim = new Simulation(TEST_MAPS.grid(), undefined, testMapOptions());
     const traffic = (sim as unknown as Inside).traffic;
     const lanes: StreetLanes = traffic.lanes;
     expect(lanes.signals.plans.length).toBeGreaterThan(0);
     let onRed = 0;
+    let onAmber = 0;
     let through = 0;
     let held = 0;
     const run = traffic.run.bind(traffic);
@@ -86,9 +88,16 @@ describe('traffic lights', () => {
         }
         if (traffic.outEdge[s] !== d) {
           through++;
-          const shown = lanes.signals.light(d, seconds);
-          if (shown === Light.red || shown === Light.redAmber) {
+          // The second of red all round is the slack for drivers who rushed an amber and just missed it.
+          const red = (light: number): boolean => light === Light.red || light === Light.redAmber;
+          if (
+            red(lanes.signals.light(d, seconds)) &&
+            red(lanes.signals.light(d, seconds - ALL_RED))
+          ) {
             onRed++;
+          }
+          if (lanes.signals.light(d, seconds) === Light.amber) {
+            onAmber++;
           }
         }
       }
@@ -97,6 +106,7 @@ describe('traffic lights', () => {
     expect(held).toBeGreaterThan(0);
     expect(through).toBeGreaterThan(100);
     expect(onRed).toBe(0);
+    expect(onAmber).toBeGreaterThan(30);
   }, 60_000);
 
   test('laid tram track gets the junctions it turns through lights, and trams keep to them', () => {

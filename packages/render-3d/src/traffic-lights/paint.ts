@@ -15,6 +15,7 @@ import {
   mod,
   positionWorld,
   select,
+  smoothstep,
   step,
   vec2,
   vec3,
@@ -38,16 +39,35 @@ export const SIGNAL_COLORS = {
   tram: srgb(0xdff4ff),
 } as const;
 
-/** How bright a lit lens is by night and by day (above 1 it blooms), and the far points'. */
+/**
+ * How bright a lit lens is by night and by day, up close (the bloom takes
+ * luminance over 0.85). By day a lit lens barely blooms: lit glass, not a glow.
+ */
 const NIGHT_GAIN = 30;
-const DAY_GAIN = 4;
-const POINT_NIGHT = 14;
-const POINT_DAY = 3;
+const DAY_GAIN = 2.5;
+/**
+ * A lens's gain fades with distance from the camera to this share between
+ * these metres, so a junction seen from a block away is not a ball of bloom.
+ */
+const LENS_NEAR = 50;
+const LENS_FAR = 300;
+const LENS_FAR_NIGHT = 0.3;
+const LENS_FAR_DAY = 0.7;
+/**
+ * The far points: their colour's gain (low, so a city's worth of them doesn't
+ * bloom into confetti), how opaque they are near the camera (the rest is the
+ * road behind showing through) and how far toward grey they go by day.
+ */
+const POINT_NIGHT = 2.2;
+const POINT_DAY = 1.4;
+const POINT_ALPHA_NIGHT = 0.85;
+const POINT_ALPHA_DAY = 0.8;
+const POINT_GREY_DAY = 0.3;
 const COUNTDOWN_GAIN = 9;
 /** A walkers' figure's share of a lens's gain. */
 const WALK_DIM = 0.4;
 /** Metres over which a far point fades to a third: further than the fog takes buildings. */
-const POINT_FADE = 2500;
+const POINT_FADE = 2000;
 
 const is = (a: Float, b: number): Float => float(1).sub(step(0.5, abs(a.sub(b))));
 const inside = (a: Float, lo: number, hi: number): Float => step(lo, a).mul(step(a, hi));
@@ -193,9 +213,10 @@ export function lensMaterial(day: UniformNode<'float', number>): MeshStandardNod
   );
   const on = is(lens, 0).mul(red).add(is(lens, 1).mul(amber)).add(is(lens, 2).mul(green));
   // The walkers' figures dimmer, so the glow round them doesn't swallow their shape.
-  const gain = mix(float(NIGHT_GAIN), float(DAY_GAIN), day).mul(
-    mix(float(1), float(WALK_DIM), is(state.y, Shape.walk)),
-  );
+  const far = smoothstep(LENS_NEAR, LENS_FAR, positionWorld.sub(cameraPosition).length());
+  const gain = mix(float(NIGHT_GAIN), float(DAY_GAIN), day)
+    .mul(mix(float(1), float(WALK_DIM), is(state.y, Shape.walk)))
+    .mul(mix(float(1), mix(float(LENS_FAR_NIGHT), float(LENS_FAR_DAY), day), far));
   // The countdown: two digits, the seconds left, in amber.
   const seconds = min(state.x, 99);
   const tens = floor(seconds.div(10));
@@ -236,9 +257,16 @@ export function pointMaterial(day: UniformNode<'float', number>): MeshBasicNodeM
     is(state.y, Shape.tram),
   );
   const material = new MeshBasicNodeMaterial();
-  // Out of the scene's fog, with a gentler fade of its own, so junctions show as pinpricks far off.
+  // Out of the scene's fog, with a gentler fade of its own, so junctions show as pinpricks far off:
+  // see-through, more so by day and further off, so they tint the road rather than sit on it.
   material.fog = false;
+  material.transparent = true;
+  material.depthWrite = false;
   const fade = exp(positionWorld.sub(cameraPosition).length().div(POINT_FADE).negate());
-  material.colorNode = colour.mul(mix(float(POINT_NIGHT), float(POINT_DAY), day)).mul(fade);
+  const grey = vec3(colour.dot(vec3(0.2126, 0.7152, 0.0722)));
+  material.colorNode = mix(colour, grey, day.mul(POINT_GREY_DAY)).mul(
+    mix(float(POINT_NIGHT), float(POINT_DAY), day),
+  );
+  material.opacityNode = mix(float(POINT_ALPHA_NIGHT), float(POINT_ALPHA_DAY), day).mul(fade);
   return material;
 }

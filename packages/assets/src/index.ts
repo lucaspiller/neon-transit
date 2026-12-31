@@ -10,6 +10,8 @@ export { midrise } from './generators/midrise.ts';
 export { tenement } from './generators/tenement.ts';
 export { tower } from './generators/tower.ts';
 export { house } from './generators/house.ts';
+export { garden } from './generators/garden.ts';
+export type { GardenInput } from './generators/garden.ts';
 export { shed } from './generators/shed.ts';
 export { airliner, AIRLINER_LENGTH, AIRLINER_SPAN } from './generators/airliner.ts';
 export { terminal } from './generators/terminal.ts';

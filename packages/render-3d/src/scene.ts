@@ -1,4 +1,5 @@
 import type { BuildOut } from './build-outs.ts';
+import { LAWN_MASK_SIZE, lawnMask } from './lawn-mask.ts';
 import { BuildOutLayer } from './build-outs.ts';
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
@@ -14,7 +15,9 @@ import {
   LinearFilter,
   Mesh,
   PlaneGeometry,
+  RedFormat,
   RGBAFormat,
+  UnsignedByteType,
 } from 'three/webgpu';
 import type { BuildingStats } from './buildings.ts';
 import type { Pool } from './lamps.ts';
@@ -167,12 +170,22 @@ export async function createCityScene(
   lightTexture.magFilter = LinearFilter;
   lightTexture.minFilter = LinearFilter;
   const wet = new WetRoads(options.highlights);
-  const lit = streetLight(lightTexture, city.size, carLight, wet);
+  const lawns = new DataTexture(
+    lawnMask(city),
+    LAWN_MASK_SIZE,
+    LAWN_MASK_SIZE,
+    RedFormat,
+    UnsignedByteType,
+  );
+  lawns.magFilter = LinearFilter;
+  lawns.minFilter = LinearFilter;
+  lawns.needsUpdate = true;
+  const lit = streetLight(lightTexture, city.size, carLight, wet, lawns);
   lightBuildings(materials, lit);
   const root = new Group();
   root.name = 'city';
   root.rotation.x = -Math.PI / 2;
-  const owned: { dispose(): void }[] = [];
+  const owned: { dispose(): void }[] = [lawns];
   let triangles = 0;
   let drawables = 0;
   const add = (object: Mesh, tris: number): void => {

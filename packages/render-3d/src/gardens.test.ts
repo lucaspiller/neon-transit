@@ -1,0 +1,57 @@
+import { beforeAll, describe, expect, test } from 'vitest';
+import { atDetail, polygon } from '@neon-transit/assets';
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
+import type { City } from '@neon-transit/core';
+import { cityFits, lotFloor } from './floors.ts';
+import { lotRing } from './fit.ts';
+import { fitGarden } from './gardens.ts';
+import { LAWN_MASK_SIZE, lawnMask } from './lawn-mask.ts';
+
+let city: City;
+beforeAll(() => {
+  city = testCity(1);
+});
+
+describe('gardens', () => {
+  test('stay inside their lots, and only houses have them', () => {
+    let gardens = 0;
+    for (const fit of cityFits(city)) {
+      if (fit === undefined) {
+        continue;
+      }
+      const plot = fitGarden(city, fit, lotFloor(city, fit), () => lotFloor(city, fit));
+      expect(plot !== undefined).toBe(fit.archetype === 'house');
+      if (plot === undefined) {
+        continue;
+      }
+      gardens++;
+      const ring = polygon.inset(polygon.ccw(lotRing(city, fit.lot)), -0.5);
+      for (const mesh of plot.parts.values()) {
+        for (let i = 0; i < mesh.positions.length; i += 3) {
+          const x = (mesh.positions[i] ?? 0) + fit.x;
+          const y = (mesh.positions[i + 1] ?? 0) + fit.y;
+          expect(polygon.contains(ring, x, y)).toBe(true);
+        }
+      }
+    }
+    expect(gardens).toBeGreaterThan(0);
+  });
+
+  test('have a hedge, shrubs or lamps at the full level', () => {
+    const fit = cityFits(city).find((f) => f?.archetype === 'house');
+    expect(fit).toBeDefined();
+    if (fit === undefined) {
+      return;
+    }
+    const size = (detail: string) =>
+      atDetail(detail, () => fitGarden(city, fit, 0, () => 0))?.parts.size ?? 0;
+    expect(size('full')).toBeGreaterThan(0);
+  });
+
+  test('the lawn mask marks some of the city and not all of it', () => {
+    const mask = lawnMask(city);
+    const lawn = mask.reduce((n, v) => n + (v > 0 ? 1 : 0), 0);
+    expect(lawn).toBeGreaterThan(0);
+    expect(lawn).toBeLessThan((LAWN_MASK_SIZE * LAWN_MASK_SIZE) / 2);
+  });
+});

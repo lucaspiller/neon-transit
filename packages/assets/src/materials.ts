@@ -14,6 +14,7 @@ import {
   float,
   floor,
   fract,
+  fwidth,
   hash,
   length,
   max,
@@ -38,6 +39,7 @@ import {
 import { LAND_USES } from '@neon-transit/core';
 import type { AssetBuild, MaterialName } from './kit/build.ts';
 import { blade } from './blade-sign.ts';
+import { dressedWall, FRAME, footLight, silhouette, splitPair } from './facade-dress.ts';
 import { hash3 } from './material-nodes.ts';
 import { light, srgb, USE_HEX } from './palette.ts';
 
@@ -142,7 +144,8 @@ function facade(): AssetMaterial {
   const h3 = hash3(cx.add(113), cy, seed);
   const darkFloor = step(hash3(float(7), cy, seed), 0.08);
   const lit = step(h1, w.z.mul(1.15)).mul(float(1).sub(darkFloor)).mul(inWindow);
-  const pair = w.w;
+  const { pair, style } = splitPair(w.w);
+  const dressed = step(0.5, style);
   const first = pair.sub(floor(pair.div(8)).mul(8));
   const second = floor(pair.div(8));
   const useIdx = select(h2.lessThan(0.82), first, second);
@@ -153,22 +156,50 @@ function facade(): AssetMaterial {
   const level = select(h2.fract().mul(7).fract().lessThan(0.5), float(1), float(WINDOW_DIM));
   const brightness = level.mul(curtain).mul(area);
   // Warm windows stay amber: a deeper pale tone and less light, so none blow to white.
-  const warmTone = select(h2.lessThan(0.55), vec3(...srgb(0xffb45a)), vec3(...srgb(0xffbc6e)));
+  const amber = select(h2.lessThan(0.55), vec3(...srgb(0xffb45a)), vec3(...srgb(0xffbc6e)));
+  // Curtains in a dressed wall's windows: a few rose, a few pale.
+  const hue = fract(h3.mul(13));
+  const curtainTone = select(
+    hue.lessThan(0.2),
+    vec3(...srgb(0xffa078)),
+    select(hue.greaterThan(0.85), vec3(...srgb(0xffd890)), amber),
+  );
+  const warmTone = mix(amber, curtainTone, dressed);
   const accent = h3.greaterThan(0.9);
+  // Near enough to read, someone stands in some lit panes.
+  const seen = smoothstep(0.05, 0.025, fwidth(p.y)).mul(dressed).mul(step(h2, 0.2));
+  const figure = silhouette(
+    fract(gx),
+    fract(gy).sub(float(0.55).sub(halfH)).div(halfH.mul(2)),
+    seen,
+    hash3(cx, cy, seed.add(31)),
+    w.x.mul(bay),
+    w.y.mul(floorHeight),
+  );
   const emissive = select(
     accent,
     useColor(useIdx).mul(WINDOW_LIGHT),
     warmTone.mul(WARM_WINDOW_LIGHT),
-  ).mul(lit.mul(brightness));
+  )
+    .mul(lit.mul(brightness).mul(float(1).sub(figure.mul(0.9))))
+    .add(footLight(p, style, ground, seed));
 
   const base = vertexColor().mul(WALL_ALBEDO);
   const groundDarken = mix(float(0.55), float(1), smoothstep(0, 3, p.y));
-  const wall = base
+  const wall = dressedWall(base, p, style, floorHeight, ground)
     .mul(stains(0.15))
     .mul(groundDarken)
     .mul(float(1).sub(belowSill.mul(streak).mul(0.35)));
   const glass = vec3(0.012, 0.014, 0.02);
-  const color = mix(mix(wall, wall.mul(0.45), inFrame), glass, inWindow);
+  // A dressed wall's windows have a painted frame and a stone sill under them.
+  const sillTop = float(0.55).sub(halfH);
+  const sill = step(sillTop.sub(float(0.12).div(floorHeight)), fy)
+    .mul(step(fy, sillTop))
+    .mul(step(dx, halfW.add(float(0.1).div(bay))))
+    .mul(hasWindows);
+  const frame = mix(wall.mul(0.45), FRAME.mul(stains(0.5)), dressed);
+  const trimmed = mix(mix(wall, FRAME.mul(0.85), sill.mul(dressed)), frame, inFrame);
+  const color = mix(trimmed, glass, inWindow);
   const wet = smoothstep(0.6, 0, p.y);
   const roughness = mix(mix(float(0.85), float(0.35), wet), float(0.2), inWindow);
   const metalness = inWindow.mul(0.4);

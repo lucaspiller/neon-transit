@@ -50,6 +50,8 @@ export interface StreetLight {
   readonly day: UniformNode<'float', number>;
   /** Wetness, and the reflections on wet roads (see wet.ts). */
   readonly wet: WetRoads;
+  /** 1 on the lawns of gardens, 0 elsewhere, from the lawn mask (see lawn-mask.ts). */
+  readonly lawn: Float;
 }
 
 /**
@@ -61,6 +63,7 @@ export function streetLight(
   citySize: number,
   cars: Vec3Node = vec3(0, 0, 0),
   wet: WetRoads = new WetRoads(),
+  lawns?: Texture,
 ): StreetLight {
   const p = vec2(positionWorld.x, positionWorld.z.negate()).div(citySize);
   const sample = texture(map, p);
@@ -76,6 +79,7 @@ export function streetLight(
     aboveGround: positionWorld.y.sub(sample.a),
     day,
     wet,
+    lawn: lawns === undefined ? float(0) : texture(lawns, p).r.mul(inside),
   };
 }
 
@@ -105,8 +109,14 @@ export function groundMaterial(
   const material = new MeshStandardNodeMaterial();
   const patch = groundNoise(0.02, 1.7).mul(0.5).add(0.5);
   const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
-  const base: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
-  const color = mix(base, vec3(...srgb(0x6f7a5c)), lit.day).mul(grit);
+  const earth: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
+  // Lawns: mown in patches, green by night under the lamps and fresher by day.
+  const mown = groundNoise(0.05, 6.1).mul(0.5).add(0.5);
+  const grass = mix(vec3(...srgb(0x1e3a1a)), vec3(...srgb(0x2a4a1e)), mown);
+  const base: Vec3Node = mix(earth, grass, lit.lawn);
+  const dayGrass = mix(vec3(...srgb(0x547a40)), vec3(...srgb(0x628646)), mown);
+  const dayColor = mix(vec3(...srgb(0x6f7a5c)), dayGrass, lit.lawn);
+  const color = mix(base, dayColor, lit.day).mul(grit);
   const emissive = base.mul(grit).mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light);
   if (tint === undefined) {
     material.colorNode = color;

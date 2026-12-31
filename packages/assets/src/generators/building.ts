@@ -75,14 +75,23 @@ export function sampleLot(random: Random, frontage: number, depth: number): Poly
 /** The facade paint: wall colour and the window grid. */
 export function facadePaint(
   color: Vec3,
-  grid: { bay: number; floor: number; ground: number; winW: number; winH: number; lit: number },
+  grid: {
+    bay: number;
+    floor: number;
+    ground: number;
+    winW: number;
+    winH: number;
+    lit: number;
+    /** The wall's dressing: brick courses, render (see facade-dress.ts). Plain when absent. */
+    style?: number;
+  },
   input: Pick<BuildingInput, 'use' | 'secondUse'>,
   seed: number,
 ): Paint {
   return {
     color,
     facade: [grid.bay, grid.floor, grid.ground, seed],
-    windows: [grid.winW, grid.winH, grid.lit, usePair(input.use, input.secondUse)],
+    windows: [grid.winW, grid.winH, grid.lit, usePair(input.use, input.secondUse, grid.style)],
   };
 }
 

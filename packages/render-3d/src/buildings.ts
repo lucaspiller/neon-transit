@@ -24,6 +24,7 @@ import { PAVING_PALE } from './paving-pale.ts';
 import { buildLot } from './fit.ts';
 import { cityFits, cornerRange, footprintRing, lotFloor } from './floors.ts';
 import { fitFrontage } from './frontage.ts';
+import { fitGarden } from './gardens.ts';
 import { flushFloor } from './front-station.ts';
 import type { PackedMesh, TileMesh } from './pack.ts';
 import { BuildBatch } from './pack.ts';
@@ -145,6 +146,12 @@ export function tileJobs(city: City): TileJobs {
         }
         if (steps !== undefined && FRONTAGE_DETAILS.has(detail)) {
           batch?.add(turned(steps.build, steps.rotation), steps.x, steps.y, floor, fit.lot, true);
+        }
+        const plot = FRONTAGE_DETAILS.has(detail)
+          ? atDetail(detail, () => fitGarden(city, fit, floor, ground))
+          : undefined;
+        if (plot !== undefined) {
+          batch?.add(plot, fit.x, fit.y, floor, fit.lot, true);
         }
         if (front !== undefined) {
           // Far off, only a forecourt's paving: a yard is a pale slab beside the street at any distance.

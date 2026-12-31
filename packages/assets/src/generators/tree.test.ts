@@ -141,4 +141,33 @@ describe('pickTree', () => {
     expect(share('wild', ['pine', 'spruce', 'birch'])).toBeGreaterThan(0.75);
     expect(share('street', ['pine', 'spruce'])).toBe(0);
   });
+
+  test('winter: a bare crown is branches and twigs, a thin one fewer lobes, same height', () => {
+    for (const species of ['birch', 'linden', 'maple', 'oak'] as const) {
+      for (let i = 0; i < 6; i++) {
+        const summer: TreeSpec = { species, height: 6 + i, seed: 77 + i * 131 };
+        const full = tree(summer);
+        const thin = tree({ ...summer, foliage: 0.45 });
+        const bare = tree({ ...summer, foliage: 0 });
+        const label = `${species} ${String(i)}`;
+        expect(bare.parts.get('roof'), label).toBeUndefined();
+        expect(triangleCount(bare), label).toBeLessThanOrEqual(BUDGET.full);
+        expect(triangleCount(bare), label).toBeGreaterThan(triangleCount(full) * 0.4);
+        const leaves = (b: AssetBuild): number => b.parts.get('roof')?.triangleCount ?? 0;
+        expect(leaves(thin), label).toBeLessThan(leaves(full));
+        expect(leaves(thin), label).toBeGreaterThan(0);
+        for (const b of [thin, bare]) {
+          expect(boundsOf(b).max[2], label).toBeLessThanOrEqual(summer.height + 0.01);
+          expect(reachOf(b), label).toBeLessThanOrEqual(treeSize(summer).crownRadius * TREE_REACH);
+        }
+      }
+    }
+  });
+
+  test('conifers keep their needles in winter', () => {
+    for (const species of ['pine', 'spruce'] as const) {
+      const spec: TreeSpec = { species, height: 10, seed: 5 };
+      expect(hashBuild(tree({ ...spec, foliage: 0 }))).toBe(hashBuild(tree(spec)));
+    }
+  });
 });

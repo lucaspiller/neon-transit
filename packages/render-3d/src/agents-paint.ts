@@ -7,7 +7,6 @@ import type { AssetMaterial } from '@neon-transit/assets';
 import { carPaint as finishPaint, CarLamp, nightPaint } from '@neon-transit/assets';
 import type { Node } from 'three/webgpu';
 import { Color, MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
-import type { MeshPhysicalNodeMaterial } from 'three/webgpu';
 import { attribute, float, fract, mix, sin, step, time, vec3 } from 'three/tsl';
 import { carLit } from './surfaces.ts';
 
@@ -93,12 +92,12 @@ export function carFinishPaint(
   base: AssetMaterial,
   cars: Node<'vec3'> | undefined,
   tint: Node<'float'>,
-): MeshPhysicalNodeMaterial {
+): MeshStandardNodeMaterial {
   const paint = attribute('carPaint', 'vec4');
   const marked = paint.w;
   const color = mix(base.nodes.color.mul(paint.xyz), vec3(0.05, 0.4, 0.5), marked);
   const { material, nodes } = finishPaint(color, true);
   const emissive = cars === undefined ? nodes.emissive : carLit(nodes.emissive, nodes.color, cars);
   material.emissiveNode = mix(emissive, paint.xyz.mul(0.6), tint).add(markGlow().mul(marked));
-  return material as MeshPhysicalNodeMaterial;
+  return material;
 }

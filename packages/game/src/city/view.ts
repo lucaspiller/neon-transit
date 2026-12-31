@@ -41,6 +41,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import {
   ACESFilmicToneMapping,
   DirectionalLight,
+  GPUTimer,
   HemisphereLight,
   InstancedMesh,
   Mesh,
@@ -136,6 +137,11 @@ export class CityView {
   private readonly bloomed: Node<'vec4'>;
   private width = 1;
   private height = 1;
+  /** Times each frame on the GPU (the debug panel turns it on while shown). */
+  timeGpu = false;
+  private gpuTimers: { light: GPUTimer; scene: GPUTimer } | undefined;
+  private gpuSum = 0;
+  private gpuFrames = 0;
   private lastDrawn: FrameDrawn = {
     drawCalls: 0,
     triangles: 0,
@@ -679,16 +685,42 @@ export class CityView {
     const { info } = this.renderer;
     info.autoReset = false;
     info.reset();
+    // Timed apart, as cityPage.measure does: one timer over both would count the gap between.
+    const timers = this.timeGpu ? (this.gpuTimers ??= this.makeGpuTimers()) : undefined;
+    timers?.light.begin();
     this.renderCarLights();
+    const light = timers?.light.end();
     const lightTriangles = info.render.triangles;
     const lightCalls = info.render.drawCalls;
+    timers?.scene.begin();
     this.pipeline.render();
+    const scene = timers?.scene.end();
+    if (light !== undefined && scene !== undefined) {
+      void Promise.all([light, scene]).then(([l, s]) => {
+        if (s !== null && s.delta > 0) {
+          this.gpuSum += s.delta + (l?.delta ?? 0);
+          this.gpuFrames++;
+        }
+      });
+    }
     this.lastDrawn = {
       drawCalls: info.render.drawCalls - lightCalls,
       triangles: info.render.triangles - lightTriangles,
       lightDrawCalls: lightCalls,
       lightTriangles,
     };
+  }
+
+  private makeGpuTimers(): { light: GPUTimer; scene: GPUTimer } {
+    return { light: new GPUTimer(this.renderer), scene: new GPUTimer(this.renderer) };
+  }
+
+  /** Mean GPU milliseconds a frame since the last call; undefined when none came back yet. */
+  takeGpuMs(): number | undefined {
+    const ms = this.gpuFrames === 0 ? undefined : this.gpuSum / this.gpuFrames;
+    this.gpuSum = 0;
+    this.gpuFrames = 0;
+    return ms;
   }
 
   /** Redraws the car light map round the camera; render() does it first. */

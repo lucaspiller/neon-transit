@@ -39,6 +39,10 @@ const DAY_HAZE = 0.25;
 const FILL_SKY = new Color(0x7480a0);
 const FILL_GROUND = new Color(0x2a2e3a);
 const FILL_INTENSITY = 6;
+/** By day the same light is the sky's: pale blue from above, warm grey off the ground. */
+const DAY_FILL_SKY = new Color(0xdde8ff);
+const DAY_FILL_GROUND = new Color(0x807060);
+const DAY_FILL_INTENSITY = 1.2;
 /**
  * Haze per metre at strength 1: a thin layer everywhere plus a thick one at
  * the ground that halves every FOG_SCALE_HEIGHT * ln 2 metres up. Looking
@@ -59,11 +63,15 @@ const LOW_WARM_TOP = 45;
 export const GROUND_HAZE = HORIZON.clone().lerp(LOW_WARM, LOW_WARM_SHARE);
 
 export interface SkyGlow {
+  /**
+   * The one hemisphere light, day and night: the night's fill blending into the day's sky light.
+   * Never hidden, so the scene's set of lights (and with it every shader) stays the same.
+   */
   readonly fill: HemisphereLight;
   /** 0 is a black sky and no fill; 1 the tuned look. */
   setStrength(strength: number): void;
-  /** A daytime sky and haze instead of the night's glow. */
-  setDay(on: boolean): void;
+  /** 0 night's glow, 1 a daytime sky and haze; in between, dusk or dawn. */
+  setDaylight(amount: number): void;
 }
 
 function vec3Of(color: Color): Node<'vec3'> {
@@ -106,13 +114,25 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const haze2 = mix(skyAt(toFragment.normalize().y), vec3Of(LOW_WARM).mul(glow), low);
   scene.fogNode = fog(haze2, amount);
 
-  const fill = new HemisphereLight(FILL_SKY, FILL_GROUND, FILL_INTENSITY * strength);
+  // Two hemisphere lights add up to one with the sum of their colours, so the colours carry the
+  // intensity and blending them gives exactly the night's fill at 0 and the day's sky at 1.
+  const fill = new HemisphereLight();
+  fill.intensity = 1;
   let shown = strength;
-  let daytime = false;
+  let daylight = 0;
   const update = (): void => {
-    // By day the view's sun and sky light take over the fill.
-    fill.intensity = daytime ? 0 : FILL_INTENSITY * shown;
+    const night = FILL_INTENSITY * shown * (1 - daylight);
+    const sunlit = DAY_FILL_INTENSITY * daylight;
+    fill.color
+      .copy(FILL_SKY)
+      .multiplyScalar(night)
+      .add(DAY_FILL_SKY.clone().multiplyScalar(sunlit));
+    fill.groundColor
+      .copy(FILL_GROUND)
+      .multiplyScalar(night)
+      .add(DAY_FILL_GROUND.clone().multiplyScalar(sunlit));
   };
+  update();
   return {
     fill,
     setStrength(next) {
@@ -120,9 +140,9 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
       glow.value = next;
       update();
     },
-    setDay(on) {
-      daytime = on;
-      day.value = on ? 1 : 0;
+    setDaylight(amount) {
+      daylight = Math.min(1, Math.max(0, amount));
+      day.value = daylight;
       update();
     },
   };

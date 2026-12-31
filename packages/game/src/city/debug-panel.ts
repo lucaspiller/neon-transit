@@ -82,6 +82,9 @@ export class DebugPanel {
   private readonly boxes: HTMLInputElement[] = [];
   private readonly stats: HTMLElement;
   private readonly scaleButtons: HTMLButtonElement[] = [];
+  /** 0 night to 1 day, dusk and dawn between: for judging the transition, not tied to the clock. */
+  private readonly daylight: HTMLInputElement;
+  private readonly daylightValue: HTMLElement;
   private view: CityView | undefined;
   /** Draw at most 60 frames a second (the game loop reads this); on unless switched off here. */
   limitFps = true;
@@ -141,6 +144,25 @@ export class DebugPanel {
       this.extraBox = box;
       root.append(label);
     }
+    const daylight = document.createElement('label');
+    daylight.className = 'row';
+    const daylightText = document.createElement('span');
+    daylightText.textContent = 'Night – day';
+    this.daylight = document.createElement('input');
+    this.daylight.type = 'range';
+    this.daylight.min = '0';
+    this.daylight.max = '1';
+    this.daylight.step = '0.01';
+    this.daylightValue = document.createElement('span');
+    this.daylight.addEventListener('input', () => {
+      this.view?.setDaylight(Number(this.daylight.value));
+      this.daylightValue.textContent = Number(this.daylight.value).toFixed(2);
+    });
+    this.daylight.addEventListener('change', () => {
+      this.daylight.blur();
+    });
+    daylight.append(daylightText, this.daylight, this.daylightValue);
+    root.append(daylight);
     const limit = document.createElement('label');
     limit.className = 'row';
     const limitBox = document.createElement('input');
@@ -212,6 +234,10 @@ export class DebugPanel {
         box.checked = toggle.get(view);
       }
     });
+    if (document.activeElement !== this.daylight) {
+      this.daylight.value = String(view.daylightAmount);
+      this.daylightValue.textContent = view.daylightAmount.toFixed(2);
+    }
     if (this.extraBox !== undefined && this.extra !== undefined) {
       this.extraBox.checked = this.extra.get();
     }

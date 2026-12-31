@@ -63,8 +63,11 @@ export interface CitySceneStats {
 export interface CityScene {
   readonly root: Group;
   readonly stats: CitySceneStats;
-  /** Day: no lamp or car light on the ground and roads, daytime colours. */
-  setDay(on: boolean): void;
+  /**
+   * 1 day: no lamp or car light on the ground and roads, daytime colours. 0 night; in between
+   * the two blend (dusk and dawn).
+   */
+  setDaylight(amount: number): void;
   /**
    * How wet the roads are, 0 dry to 1 soaked; undefined goes back to wet by
    * night and dry by day.
@@ -322,15 +325,15 @@ export async function createCityScene(
   );
   let wetness: number | undefined;
   const applyWet = (): void => {
-    const day = lit.day.value > 0;
-    wet.wetness.value = wetness ?? (day ? 0 : 1);
-    wet.night.value = day ? 0 : 1;
+    const night = 1 - lit.day.value;
+    wet.wetness.value = wetness ?? night;
+    wet.night.value = night;
   };
   return {
     root,
     stats,
-    setDay(on) {
-      lit.day.value = on ? 1 : 0;
+    setDaylight(amount) {
+      lit.day.value = Math.min(1, Math.max(0, amount));
       applyWet();
     },
     setWetness(w) {

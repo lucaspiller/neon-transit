@@ -111,8 +111,8 @@ export interface ElevatedLine {
   update(seconds: number): void;
   /** Where each train is at `seconds`, for tests. */
   trains(seconds: number): readonly TrainState[];
-  /** Day: no warm pools on the street, dimmer platform light. */
-  setDay(on: boolean): void;
+  /** 1 day: no warm pools on the street, dimmer platform light; 0 night. */
+  setDaylight(amount: number): void;
   dispose(): void;
 }
 
@@ -529,9 +529,9 @@ export function createElevatedLine(city: City, options: ElevatedOptions): Elevat
     stats: { triangles: Math.round(triangles), draws, piers: piers.length, length },
     update,
     trains: (seconds) => timetables.map((tt) => trainAt(seconds, tt)),
-    setDay(on) {
-      poolMesh.visible = !on;
-      warmth.value = on ? 0.25 : 1;
+    setDaylight(amount) {
+      poolMesh.visible = amount < 0.5;
+      warmth.value = 1 - 0.75 * amount;
     },
     dispose() {
       for (const item of owned) {

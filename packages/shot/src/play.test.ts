@@ -59,6 +59,15 @@ describe('parsePlayScript', () => {
     expect(() => parsePlayScript('profile go', 'x.play')).toThrow('profile must be start or stop');
   });
 
+  it('reads sleep and throttle', () => {
+    expect(parsePlayScript('sleep 600\nthrottle 4', 'x.play')).toEqual([
+      { kind: 'sleep', ms: 600 },
+      { kind: 'throttle', rate: 4 },
+    ]);
+    expect(() => parsePlayScript('throttle 0.5', 'x.play')).toThrow('throttle needs a number');
+    expect(() => parsePlayScript('sleep', 'x.play')).toThrow('sleep needs a number');
+  });
+
   it('names the line of a bad step', () => {
     expect(() => parsePlayScript('tool line\nfly 3', 'x.play')).toThrow(
       'x.play:2: "fly" isn\'t a step',

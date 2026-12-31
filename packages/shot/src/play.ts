@@ -31,6 +31,8 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
  *   drag .card>header 300 -200     drags it by its middle, CSS pixels
  *   wait 2h | 30m | 90s       runs the sim on by game time
  *   until 17:30               runs on to the next time of day
+ *   sleep 500                 waits that many real milliseconds, sim and page left as they are
+ *   throttle 4                runs the page's CPU that many times slower (1: full speed)
  *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
  *   mode map | city
  *   look 1590,1370,20 1630,1396,8   (city mode) camera eye and target, city metres, z up
@@ -57,6 +59,8 @@ export type PlayStep =
     }
   | { readonly kind: 'wait'; readonly ticks: number }
   | { readonly kind: 'until'; readonly time: string }
+  | { readonly kind: 'sleep'; readonly ms: number }
+  | { readonly kind: 'throttle'; readonly rate: number }
   | {
       readonly kind: 'view';
       readonly focus: { x: number; y: number; span: number } | undefined;
@@ -156,6 +160,17 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         steps.push({ kind: 'wait', ticks: Math.round((seconds / 3600) * TICKS_PER_HOUR) });
         return;
       }
+      case 'sleep':
+      case 'throttle': {
+        const n = Number(args[0]);
+        if (!(n >= (word === 'sleep' ? 0 : 1))) {
+          return fail(
+            `${word} needs a number${word === 'sleep' ? ' of milliseconds' : ', 1 or more'}`,
+          );
+        }
+        steps.push(word === 'sleep' ? { kind: 'sleep', ms: n } : { kind: 'throttle', rate: n });
+        return;
+      }
       case 'until':
         if (parseTimeOfDay(args[0] ?? '') === undefined) {
           fail('until needs a time of day, HH:MM');
@@ -215,7 +230,7 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         return;
       default:
         fail(
-          `"${word}" isn't a step (known: tool, click, tap, key, press, hover, drag, wait, until, view, mode, look, shot, profile)`,
+          `"${word}" isn't a step (known: tool, click, tap, key, press, hover, drag, wait, until, sleep, throttle, view, mode, look, shot, profile)`,
         );
     }
   });
@@ -344,6 +359,14 @@ export async function play(args: string[]): Promise<void> {
           case 'wait':
             await page.evaluate(`neonTransit.advance(${String(step.ticks)})`);
             break;
+          case 'sleep':
+            await page.waitForTimeout(step.ms);
+            break;
+          case 'throttle': {
+            const session = await page.context().newCDPSession(page);
+            await session.send('Emulation.setCPUThrottlingRate', { rate: step.rate });
+            break;
+          }
           case 'until': {
             const { tick } = await state();
             const time = parseTimeOfDay(step.time) ?? 0;

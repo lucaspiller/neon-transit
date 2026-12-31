@@ -203,6 +203,25 @@ describe('saves', () => {
     loaded.runUntil(end);
   });
 
+  test('give each car on the road its own look in saves from before version 11', () => {
+    const sim = new Simulation(city, undefined, { population });
+    sim.runUntil(7.5 * TICKS_PER_HOUR);
+    const text = encodeSave({ city, sim: sim.snapshot() }).replace(
+      `"version":${String(SAVE_VERSION)}`,
+      '"version":10',
+    );
+    const output = new Simulation(city, decodeSave(text).sim).output();
+    const looks: number[] = [];
+    for (let i = 0; i < output.agentCount; i++) {
+      if (output.agentKind[i] === AgentKind.car) {
+        looks.push(output.agentLook[i] ?? 0);
+      }
+    }
+    expect(looks.length).toBeGreaterThan(20);
+    // Every one 0 before: the same model in the same colour.
+    expect(new Set(looks).size).toBe(looks.length);
+  });
+
   test('say who can drive, and give saves from before version 14 the same as a new city', () => {
     const corridor = TEST_MAPS.corridor();
     const sim = new Simulation(corridor, undefined, { population: 3000 });

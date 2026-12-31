@@ -22,6 +22,7 @@ import { MinHeap } from './heap.ts';
 import { Parking } from './parking.ts';
 import { RoadNetwork } from './network.ts';
 import { Planner } from './planner.ts';
+import { placeCitizens } from './sim-start.ts';
 import { CarPlans, type CarPlansSnapshot } from './car-plans.ts';
 import { RouteRefresh } from './route-refresh.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
@@ -130,6 +131,13 @@ export interface SimOptions {
    * simulation; each citizen's flag is saved.
    */
   readonly driveShare?: number | undefined;
+  /**
+   * A fresh simulation starts at this tick instead of 0, with everyone where
+   * their day's plan has them (see placeCitizens), so a time of day opens in
+   * a moment rather than after the hours before it. Traffic builds up over
+   * the next few minutes; run a little first. Ignored when resuming a snapshot.
+   */
+  readonly startTick?: number | undefined;
 }
 
 const DEMAND_DECAY_EVERY = 25;
@@ -221,7 +229,7 @@ export class Simulation {
     this.traffic = new Traffic(this.network, this.crossings);
     let nextRouteTick: number;
     if (snapshot === undefined) {
-      this.tickNow = 0;
+      this.tickNow = Math.max(0, Math.round(options.startTick ?? 0));
       this.rng = createRng(city.seed);
       this.citizens = populate(
         city,
@@ -249,7 +257,8 @@ export class Simulation {
       };
       this.pending = [];
       this.routeInputs = this.captureRouteInputs();
-      nextRouteTick = Math.round(ROUTE_REFRESH_HOURS * TICKS_PER_HOUR);
+      const refreshEvery = Math.round(ROUTE_REFRESH_HOURS * TICKS_PER_HOUR);
+      nextRouteTick = (Math.floor(this.tickNow / refreshEvery) + 1) * refreshEvery;
     } else {
       this.tickNow = snapshot.tick;
       this.rng = Uint32Array.from(snapshot.rng);
@@ -327,6 +336,9 @@ export class Simulation {
       for (let c = 0; c < ctz.count; c++) {
         this.planner.plan(c, 0);
         ctz.wake[c] = Math.max(ctz.wake[c] ?? 0, 1);
+      }
+      if (this.tickNow > 0) {
+        placeCitizens(this, this.tickNow);
       }
     }
     if (snapshot?.load !== undefined) {

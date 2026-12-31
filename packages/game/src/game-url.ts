@@ -1,6 +1,7 @@
 import './style.css';
-import { loadStage } from './loading-screen.ts';
-import { nextTickAtTimeOfDay, parseTimeOfDay } from '@neon-transit/core';
+import { loadProgress, loadStage } from './loading-screen.ts';
+import { formatTimeOfDay, nextTickAtTimeOfDay, parseTimeOfDay } from '@neon-transit/core';
+import { START_WARM_UP_TICKS } from '@neon-transit/sim';
 import type { CityOverlayName } from '@neon-transit/render-3d';
 import { CITY_OVERLAYS, startSceneWorkers } from '@neon-transit/render-3d';
 import type { MapOverlay } from '@neon-transit/render-map';
@@ -24,6 +25,12 @@ export interface UrlOptions {
   /** A save name, or a seed to generate when there's no save. */
   source: { save: string } | { seed: number; map?: string; population?: number };
   target: (saveTick: number) => number;
+  /**
+   * With `time=` and no `tick=`, the time of day to open a fresh city at: it starts a
+   * little before it with everyone where their day's plan has them, rather than
+   * simulating the hours from midnight (a saved game, which has them, always plays on).
+   */
+  startAt: number | undefined;
   speed: number;
   overlay: MapOverlay | undefined;
   /** Centre and span in metres; undefined shows the whole city. */
@@ -52,6 +59,7 @@ export function urlOptions(): UrlOptions {
     throw new Error(`speed=${speedParam} must be one of ${[...SLOW_SPEEDS, ...SPEEDS].join(', ')}`);
   }
   let target = (saveTick: number): number => saveTick;
+  let startAt: number | undefined;
   if (tickParam !== null) {
     const absolute = Number(tickParam);
     if (!Number.isInteger(absolute) || absolute < 0) {
@@ -64,6 +72,7 @@ export function urlOptions(): UrlOptions {
       throw new Error(`time=${timeParam} must be HH:MM`);
     }
     target = (saveTick) => nextTickAtTimeOfDay(saveTick, timeOfDay);
+    startAt = nextTickAtTimeOfDay(0, timeOfDay);
   }
   const overlayParam = params.get('overlay') ?? undefined;
   if (overlayParam !== undefined && !isOverlay(overlayParam)) {
@@ -113,6 +122,7 @@ export function urlOptions(): UrlOptions {
   return {
     source,
     target,
+    startAt,
     speed: speedValue,
     overlay: overlayParam,
     focus,
@@ -134,7 +144,11 @@ export async function start(): Promise<void> {
   let saveTick: number;
   if ('seed' in options.source) {
     const { seed, map, population } = options.source;
-    saveTick = await generate(seed, map, population, options.mode === 'city');
+    const startTick =
+      options.startAt === undefined
+        ? undefined
+        : Math.max(0, options.startAt - START_WARM_UP_TICKS);
+    saveTick = await generate(seed, map, population, options.mode === 'city', startTick);
   } else {
     const { save } = options.source;
     const response = await fetch(`/saves/${encodeURIComponent(save)}`);
@@ -148,7 +162,11 @@ export async function start(): Promise<void> {
     throw new Error(`tick=${String(target)} is before the save's tick ${String(saveTick)}`);
   }
   loadStage('advance');
-  await call('advanceTo', { tick: target });
+  const clock = formatTimeOfDay(target);
+  await call('advanceTo', { tick: target }, (from, to, tick) => {
+    const done = (tick - from) / Math.max(1, to - from);
+    loadProgress(`Simulating to ${clock}… ${String(Math.floor(done * 100))}%`, done);
+  });
   // The output for `target` arrived before the reply; draw it, then let it reach the screen.
   state.view?.render();
   state.dirty = false;

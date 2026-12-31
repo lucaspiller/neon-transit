@@ -198,9 +198,10 @@ export async function generate(
   map: string | undefined,
   population: number | undefined,
   in3d: boolean,
+  startTick?: number,
 ): Promise<number> {
   const generating = call('generate', { seed, map });
-  const populating = call('populate', { population });
+  const populating = call('populate', { population, startTick });
   const { city, generateMs } = await generating;
   const built = in3d ? buildCity3d(city) : undefined;
   show(city, generateMs);

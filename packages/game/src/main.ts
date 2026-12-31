@@ -252,6 +252,9 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
       );
       state.dirty = true;
       return;
+    case 'progress':
+      waiting.get(message.id)?.progress?.(message.from, message.to, message.tick);
+      return;
     case 'result':
       waiting.get(message.id)?.resolve(message.value);
       waiting.delete(message.id);

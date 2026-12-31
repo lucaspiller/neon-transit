@@ -179,7 +179,21 @@ export function showMark(): void {
   }
 }
 
+/** Milliseconds between frames with the debug panel's 60 fps limit on. */
+const LIMITED_MS = 1000 / 60;
+/** When the next frame is due under the limit (on the 60 fps grid, so 144 Hz screens still average 60). */
+let nextDue = 0;
+
 export function frame(now: number): void {
+  if (debugPanel.limitFps) {
+    // A millisecond early is on time: the screen's timestamps jitter.
+    if (now < nextDue - 1) {
+      requestAnimationFrame(frame);
+      return;
+    }
+    // After a stall, start the grid again instead of drawing frames back to back to catch up.
+    nextDue = now - nextDue > LIMITED_MS ? now + LIMITED_MS : nextDue + LIMITED_MS;
+  }
   const dt = Math.min(0.1, (now - state.lastFrame) / 1000);
   state.lastFrame = now;
   follow(dt);

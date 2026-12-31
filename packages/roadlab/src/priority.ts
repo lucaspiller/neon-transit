@@ -288,6 +288,11 @@ const shortestGreen = 7;
 // Pedestrians cross an arm while a phase that doesn't serve it runs, at this pace in m/s.
 const walkingSpeed = 1.2;
 
+/** Seconds a walker takes to cross a road of `type`, kerb to kerb. */
+export function crossingSeconds(type: RoadType): number {
+  return (2 * carriageHalf(type)) / walkingSpeed;
+}
+
 /**
  * Webster's fixed-time plan. A phase's load is its busiest lane's demand over the saturation
  * flow; the cycle is (1.5 L + 5) / (1 - Y) for lost time L and total load Y, clamped, and the
@@ -315,7 +320,7 @@ export function timing(
     Math.max(shortestGreen, total > 0 ? (share * load) / total : share / count),
   );
   for (const { road, phase } of arms) {
-    const walk = (2 * carriageHalf(required(graph.roads[road]).type)) / walkingSpeed;
+    const walk = crossingSeconds(required(graph.roads[road]).type);
     const others = greens.map((g, p) => (p === phase ? -1 : g));
     const longest = others.indexOf(Math.max(...others));
     if (longest >= 0 && required(greens[longest]) < walk) greens[longest] = walk;

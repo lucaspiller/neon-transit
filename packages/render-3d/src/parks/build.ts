@@ -142,7 +142,8 @@ function build(plan: ParkPlan): AssetBuild {
     }
     for (const p of plan.people) {
       parts.include(
-        figure(new Random(p.seed), p.umbrella),
+        // People are drawn at the park's own level (full or medium here).
+        figure(new Random(p.seed), p.umbrella, level),
         place(p.x, p.y, p.z + pathLift * 0.5, p.turn),
       );
     }

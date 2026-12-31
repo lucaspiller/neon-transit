@@ -52,6 +52,7 @@ exports[`generator output is pinned, so an accidental change shows up 1`] = `
   "lamp": "0c1a255a",
   "lamp-full": "1ce8afa8",
   "lamp-low": "29a1651d",
+  "level-crossing": "4ab1a4db",
   "midrise": "986a3b12",
   "midrise-full": "1b0df344",
   "midrise-low": "26e6b7fd",

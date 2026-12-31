@@ -1,5 +1,6 @@
 import './style.css';
 import type { TransitDraft } from '@neon-transit/render-3d';
+import { SECONDS_PER_TICK } from '@neon-transit/core';
 import type { OutputMessage } from './protocol.ts';
 import type { Command, DepotView } from '@neon-transit/sim';
 import { DEPOT_HINT, state, tools } from './game-state.ts';
@@ -121,6 +122,7 @@ export function showAgents(output: OutputMessage): void {
   if (agents === undefined || state.city3dFor !== state.currentCity) {
     return;
   }
+  state.city3d?.built?.setSignalTime(output.tick * SECONDS_PER_TICK);
   agents.setFrame(
     {
       count: output.agentCount,

@@ -1,0 +1,171 @@
+import type { AssetBuild, Paint } from '@neon-transit/assets';
+import { AssetBuilder, light, place, shapes, srgb } from '@neon-transit/assets';
+import { BufferAttribute, BufferGeometry } from 'three/webgpu';
+import { HOUSING } from './placement.ts';
+
+/**
+ * The traffic lights' parts, each standing at its own origin: a head (its
+ * housing centred there, lenses toward +y), a pole one metre tall (scaled to
+ * its height), a beam one metre long along x (scaled to its length). Graphite
+ * like the street lamps; the backboard's off-white rim is the one detail
+ * that reads at night.
+ */
+
+const graphite: Paint = { color: srgb(0x22262b) };
+const black: Paint = { color: srgb(0x0b0c0e) };
+const rim: Paint = { color: srgb(0xd8d6cf) };
+
+/** Lens centres above the housing's centre, top (red) to bottom (green). */
+export const LENS_Z = [0.3, 0, -0.3] as const;
+const LENS_RADIUS = 0.105;
+/** The housing's front face. */
+const FRONT = HOUSING.depth / 2;
+
+/** A head near to: housing, three hoods, backboard and rim, a bracket. About 100 triangles. */
+export function headModel(): AssetBuild {
+  const b = new AssetBuilder();
+  const { width, height, depth } = HOUSING;
+  b.add('metal', shapes.box(width, depth, height, black, 0.015), place(0, 0, -height / 2));
+  for (const z of LENS_Z) {
+    // A hood over each lens, tipped down a little.
+    b.add('metal', shapes.box(0.26, 0.15, 0.012, black), place(0, FRONT + 0.075, z + 0.13));
+  }
+  b.add('metal', shapes.box(0.5, 0.02, 1.12, black), place(0, -FRONT - 0.01, -0.56));
+  b.add('paint', shapes.box(0.58, 0.012, 1.2, rim), place(0, -FRONT - 0.026, -0.6));
+  // The bracket back to the pole.
+  b.add('metal', shapes.box(0.08, 0.2, 0.08, graphite), place(0, -FRONT - 0.13, -0.04));
+  return b.build();
+}
+
+/** A head further off: the housing and its rimmed board as boxes. */
+export function headModelMid(): AssetBuild {
+  const b = new AssetBuilder();
+  const { width, height, depth } = HOUSING;
+  b.add('metal', shapes.box(width, depth, height, black), place(0, 0, -height / 2));
+  b.add('paint', shapes.box(0.58, 0.02, 1.2, rim), place(0, -FRONT - 0.02, -0.6));
+  return b.build();
+}
+
+/** A pole one metre tall, scaled up to its height. */
+export function poleModel(near: boolean): AssetBuild {
+  const b = new AssetBuilder();
+  b.add(
+    'metal',
+    near ? shapes.cylinder(0.06, 1, graphite, 8) : shapes.box(0.12, 0.12, 1, graphite),
+  );
+  return b.build();
+}
+
+/** A beam one metre long along x, its top at z 0.16, with a cool LED line underneath. */
+export function beamModel(near: boolean): AssetBuild {
+  const b = new AssetBuilder();
+  b.add('metal', shapes.box(1, 0.14, 0.18, graphite, near ? 0.02 : 0), place(0, 0, -0.02));
+  if (near) {
+    b.add('glow', shapes.box(1, 0.03, 0.006, { color: light(0x9fdcff, 1.6) }), place(0, 0, -0.026));
+  }
+  return b.build();
+}
+
+/** The countdown's box, beside an overhead head; its face is a lens-like quad (`countdownFace`). */
+export function countdownModel(): AssetBuild {
+  const b = new AssetBuilder();
+  b.add('metal', shapes.box(0.32, 0.12, 0.2, black), place(0, 0, -0.1));
+  return b.build();
+}
+
+/**
+ * The three lenses as their own geometry, for the lens material: per vertex
+ * `lens` (0 red, 1 amber, 2 green) and uv from -1 to 1 across the lens. Near,
+ * octagons; further off, one quad each.
+ */
+export function lensGeometry(near: boolean): BufferGeometry {
+  const sides = near ? 8 : 4;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const lenses: number[] = [];
+  const y = FRONT + 0.004;
+  LENS_Z.forEach((z, lens) => {
+    const ring = Array.from({ length: sides }, (_, k) => {
+      const a = ((k + 0.5) / sides) * Math.PI * 2;
+      // A quad's corners reach the circle's square, so the disc it draws is whole.
+      const r = near ? 1 : Math.SQRT2;
+      return [Math.cos(a) * r, Math.sin(a) * r] as const;
+    });
+    for (let k = 0; k < sides; k++) {
+      const p = ring[k] ?? [0, 0];
+      const q = ring[(k + 1) % sides] ?? [0, 0];
+      // Wound to face +y.
+      for (const [u, v] of [[0, 0], q, p] as const) {
+        positions.push(u * LENS_RADIUS, y, z + v * LENS_RADIUS);
+        // u to the viewer's right (they look along -y).
+        uvs.push(-u, v);
+        lenses.push(lens);
+      }
+    }
+  });
+  return lensBuffers(positions, uvs, lenses);
+}
+
+/** The countdown's face: one quad, uv across it (-1 to 1, wider than tall). */
+export function countdownFace(): BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const lenses: number[] = [];
+  const [w, h, y] = [0.13, 0.08, 0.064];
+  const corners = [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, -1],
+    [1, 1],
+    [-1, 1],
+  ] as const;
+  for (const [u, v] of corners) {
+    positions.push(-u * w, y, v * h);
+    uvs.push(u, v);
+    lenses.push(3);
+  }
+  return lensBuffers(positions, uvs, lenses);
+}
+
+function lensBuffers(positions: number[], uvs: number[], lenses: number[]): BufferGeometry {
+  const geometry = new BufferGeometry();
+  const count = positions.length / 3;
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));
+  geometry.setAttribute(
+    'normal',
+    new BufferAttribute(new Float32Array(Array.from({ length: count }, () => [0, 1, 0]).flat()), 3),
+  );
+  geometry.setAttribute('uv', new BufferAttribute(new Float32Array(uvs), 2));
+  geometry.setAttribute('lens', new BufferAttribute(new Float32Array(lenses), 1));
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/** The far level: one small box per head, showing only the lit colour. */
+export function pointGeometry(): BufferGeometry {
+  const geometry = new BufferGeometry();
+  // An octahedron: 8 triangles, reads as a point from every side.
+  const v = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+  ] as const;
+  const faces = [
+    [0, 2, 4],
+    [2, 1, 4],
+    [1, 3, 4],
+    [3, 0, 4],
+    [2, 0, 5],
+    [1, 2, 5],
+    [3, 1, 5],
+    [0, 3, 5],
+  ] as const;
+  const positions = faces.flatMap((f) => f.flatMap((i) => [...v[i]]));
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));
+  geometry.computeBoundingSphere();
+  return geometry;
+}

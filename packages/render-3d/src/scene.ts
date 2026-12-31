@@ -32,6 +32,9 @@ import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
 import type { MovingHighlights } from './wet.ts';
 import { WetRoads } from './wet.ts';
 import { lampSources, signReflections } from './reflect-sources.ts';
+import { TrafficLightLayer } from './traffic-lights/layer.ts';
+import { placeTrafficLights } from './traffic-lights/placement.ts';
+import { signalColors, signalSources } from './traffic-lights/reflect.ts';
 
 /**
  * The whole city as a Three.js group: terrain, water, Road Lab's roads
@@ -45,6 +48,8 @@ export interface CitySceneStats {
   readonly buildings: BuildingStats;
   readonly tiles: number;
   readonly lamps: number;
+  /** Traffic light heads (lanes on overhead frames each have their own). */
+  readonly trafficLights: number;
   readonly pools: number;
   readonly lightMapMs: number;
   /** Static lights the wet roads reflect (lamp heads and signs). */
@@ -66,6 +71,8 @@ export interface CityScene {
   setWetness(wetness: number | undefined): void;
   /** Reflected highlights of signs, lamps and cars on wet roads. */
   setReflections(on: boolean): void;
+  /** Sets the traffic lights to `seconds` into the simulation (its tick times SECONDS_PER_TICK). */
+  setSignalTime(seconds: number): void;
   /** Just the cars' reflected lights. */
   setMovingHighlights(on: boolean): void;
   /** See-through buildings, to look at the roads behind them. */
@@ -231,6 +238,16 @@ export async function createCityScene(
   triangles += lampLayer.triangles;
   drawables += lampLayer.draws;
 
+  // Traffic lights, at the junctions Road Lab signals; their lenses follow the sim's clock.
+  const signals = new TrafficLightLayer(placeTrafficLights(city), lit, (build, name) => {
+    const packed = packMesh(build, name);
+    return packed === undefined ? undefined : geometryOf(packed);
+  });
+  root.add(signals.root);
+  owned.push(signals);
+  triangles += signals.triangles;
+  drawables += signals.draws;
+
   // Light pools, baked into the light map.
   pools.push(...lampPools(lamps));
   const lightStarted = performance.now();
@@ -240,19 +257,36 @@ export async function createCityScene(
   owned.push(lightTexture);
   const lightMapMs = Math.round(performance.now() - lightStarted);
   // What the wet roads reflect: lamp heads and signs, binned by cell.
+  const fixedSources = [
+    ...lampSources(lamps),
+    ...signReflections(signSources(tileLights), (x, y) => heightAt(city, x, y)),
+  ];
+  // The lenses go last, so their colours are one run the wet roads rewrite on a change of lights.
+  // shortcut: wet.recolor is coming in the night rendering branch; until it lands, no lens streaks.
+  const recolor = (wet as Partial<{ recolor(first: number, rgb: Float32Array): void }>).recolor;
+  const lensColors = new Float32Array(recolor === undefined ? 0 : signals.lights.heads.length * 3);
   wet.setSources(
-    [
-      ...lampSources(lamps),
-      ...signReflections(signSources(tileLights), (x, y) => heightAt(city, x, y)),
-    ],
+    recolor === undefined ? fixedSources : [...fixedSources, ...signalSources(signals.lights)],
     city.size,
   );
+  const setSignalTime = (seconds: number): void => {
+    const shown = signals.setTime(seconds);
+    if (
+      shown !== undefined &&
+      recolor !== undefined &&
+      signalColors(signals.lights, shown, lensColors)
+    ) {
+      recolor.call(wet, fixedSources.length, lensColors);
+    }
+  };
+  setSignalTime(0);
   owned.push(wet);
 
   const stats: CitySceneStats = {
     buildings,
     tiles: parts.tiles.length,
     lamps: lamps.length,
+    trafficLights: signals.lights.heads.length,
     pools: pools.length,
     lightMapMs,
     reflectSources: wet.sources,
@@ -286,6 +320,7 @@ export async function createCityScene(
     setReflections(on) {
       wet.reflect.value = on ? 1 : 0;
     },
+    setSignalTime,
     setMovingHighlights(on) {
       wet.moving.on.value = on ? 1 : 0;
     },
@@ -294,6 +329,7 @@ export async function createCityScene(
       buildingLayer.update(eye);
       roads.update(eye);
       lampLayer.update(eye);
+      signals.update(eye);
       workers.dispatch();
     },
     get settled() {

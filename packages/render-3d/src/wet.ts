@@ -46,7 +46,6 @@ import {
   uint,
   vec2,
   vec3,
-  vec4,
   cameraPosition,
   interleavedGradientNoise,
   screenCoordinate,
@@ -605,7 +604,7 @@ export class WetRoads {
           S: Vec3Node,
           hw: Float,
           hh: Float,
-          color: Vec3Node,
+          color: Vec3Node | (() => Vec3Node),
           reach: Float,
           focus: Float,
           // Lobe length along the view and width across it.
@@ -663,7 +662,7 @@ export class WetRoads {
               const LoH = max(dot(L, H), 0.1);
               const vis = float(0.25).div(LoH.mul(LoH));
               shone.assign(
-                color
+                (typeof color === 'function' ? color() : color)
                   .mul(lobe.mul(norm).mul(F).mul(vis).mul(NoL).mul(emit).mul(fade))
                   .div(dist.mul(dist)),
               );
@@ -695,19 +694,19 @@ export class WetRoads {
           .mul(SECTORS)
           .add(sector)
           .mul(VIEW_SLOTS / 4);
-        const slots = vec4(0, 0, 0, 0).toVar();
+        // The whole list read up front, three texels at once rather than one by one in the loop.
+        const s0 = textureLoad(cellTexture, ivec2(first, cy)).toVar();
+        const s1 = textureLoad(cellTexture, ivec2(first.add(1), cy)).toVar();
+        const s2 = textureLoad(cellTexture, ivec2(first.add(2), cy)).toVar();
         // One copy of the lobe in a loop, not inlined per slot. Slots are best first, so the
         // first empty one ends the list.
         Loop(VIEW_SLOTS, ({ i }) => {
-          // A texel holds four slots: read it once per four.
           const j = i.mod(4);
-          If(j.equal(0), () => {
-            slots.assign(textureLoad(cellTexture, ivec2(first.add(i.div(4)), cy)));
-          });
+          const word = select(i.lessThan(4), s0, select(i.lessThan(8), s1, s2));
           const index = select(
             j.equal(0),
-            slots.x,
-            select(j.equal(1), slots.y, select(j.equal(2), slots.z, slots.w)),
+            word.x,
+            select(j.equal(1), word.y, select(j.equal(2), word.z, word.w)),
           );
           If(index.lessThan(0.5), () => {
             Break();
@@ -726,8 +725,10 @@ export class WetRoads {
             const S = vec3(nxy.x, nxy.y, nzw.x);
             const color = vec3(rg.x, rg.y, bh.x);
             // Lamp heads shine straight down; everything else (signs, signals) faces sideways.
-            const shown = select(S.y.lessThan(-0.9), lampOn(day, a.x, a.z), night);
-            total.addAssign(shine(a.xyz, S, nzw.y, bh.y, color, a.w, float(1), at, ab).mul(shown));
+            // Worked out only for the few sources that pass shine's first look.
+            const shown = (): Vec3Node =>
+              color.mul(select(S.y.lessThan(-0.9), lampOn(day, a.x, a.z), night));
+            total.addAssign(shine(a.xyz, S, nzw.y, bh.y, shown, a.w, float(1), at, ab));
           });
         });
 

@@ -36,13 +36,14 @@ function withLine(options = testMapOptions(undefined, 'corridor')): TripLog {
 /**
  * Commands for a line calling at the middle of the streets nearest each
  * point, in order, on the kerb going that way, and back on the other kerb,
- * from its own depot by the first stop. `stop` is the first stop's id.
+ * from its own depot by stop `depotBy`, the first unless said. `stop` is the first stop's id.
  */
 function lineThrough(
   sim: Simulation,
   points: readonly (readonly [number, number])[],
   stop: number,
   line: number,
+  depotBy = 0,
 ): Command[] {
   const net = sim.network;
   const spots = points.map(([x, y], i) => {
@@ -69,9 +70,9 @@ function lineThrough(
   for (const { x, y, side } of [...spots].reverse()) {
     commands.push({ type: 'placeStop', x, y, side: side === 1 ? -1 : 1 });
   }
-  const first = spots[0] ?? { x: 0, y: 0 };
+  const at = spots[depotBy] ?? { x: 0, y: 0 };
   commands.push(
-    { type: 'placeDepot', x: first.x, y: first.y },
+    { type: 'placeDepot', x: at.x, y: at.y },
     { type: 'buyBuses', depot: line, count: 25 },
     {
       type: 'createLine',
@@ -202,7 +203,8 @@ describe('two lines that cross on the corridor', () => {
     ];
     const commands = [
       ...lineThrough(sim, west, 0, 0),
-      ...lineThrough(sim, east, 2 * west.length, 1),
+      // Its depot at the far end: one by the change would take the lots there, and the people on them.
+      ...lineThrough(sim, east, 2 * west.length, 1, east.length - 1),
     ];
     commands.forEach((command, i) => {
       sim.enqueue({ tick: sim.tick + 1 + i, command });
@@ -211,8 +213,6 @@ describe('two lines that cross on the corridor', () => {
     expect(sim.output().notices).toEqual([]);
     expect(sim.output().transit.lines).toHaveLength(2);
     const changed = log.trips.filter((t) => t.rides >= 2);
-    // Line 1's depot, by the change (the corridor's only other spot with room for one), takes the
-    // lots there and moves the people on them away: few are left to change.
-    expect(changed.length).toBeGreaterThan(5);
+    expect(changed.length).toBeGreaterThan(8);
   });
 });

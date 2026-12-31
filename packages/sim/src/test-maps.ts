@@ -143,17 +143,21 @@ export const TEST_MAPS = {
         }
       }
     }
-    // Two lots each side of every street, set back from it; none in the middle of a block twice.
+    // Lots each side of every street, set back 20 m from it. On the streets east to west, two
+    // per block, 35 m along and 40 m deep, touching: room for a depot of about 30 buses across
+    // them. On the cross streets, two per block, 15 m along and 20 m deep, in the gap between.
     const lots: TinyLot[] = [];
     const taken = new Set<string>();
     for (const f of fronts) {
       const len = Math.hypot(f.x1 - f.x0, f.y1 - f.y0);
       const ux = (f.x1 - f.x0) / len;
       const uy = (f.y1 - f.y0) / len;
-      for (const t of [0.38, 0.62]) {
+      const along = Math.abs(ux) > 0.5;
+      for (const t of along ? [0.5 - 17.5 / 150, 0.5 + 17.5 / 150] : [0.45, 0.55]) {
         for (const side of [-1, 1]) {
-          const x = f.x0 + (f.x1 - f.x0) * t - uy * side * 32;
-          const y = f.y0 + (f.y1 - f.y0) * t + ux * side * 32;
+          const back = along ? 40 : 30;
+          const x = f.x0 + (f.x1 - f.x0) * t - uy * side * back;
+          const y = f.y0 + (f.y1 - f.y0) * t + ux * side * back;
           const key = `${String(Math.round(x))},${String(Math.round(y))}`;
           if (taken.has(key)) {
             continue;
@@ -171,23 +175,18 @@ export const TEST_MAPS = {
                 : { office: 15, retail: 5 };
           // Suburbs in the west, denser to the offices in the east (who can drive, paid parking).
           const density = x < 900 ? 0.3 : x < 1700 ? 0.55 : 0.8;
-          lots.push({ x, y, front: f.edge, uses, side: 24, density });
+          lots.push({
+            x,
+            y,
+            front: f.edge,
+            uses,
+            side: along ? 35 : 20,
+            sideY: along ? 40 : 15,
+            density,
+          });
         }
       }
     }
-    // Depot yards where the ridership tests put theirs: by the avenue's west end, and on the street
-    // at x = 1300 north of the avenue. The lots either side of each street, grown to touch each
-    // other and 40 m deep, so the depot goes on whichever is nearer.
-    lots.forEach((lot, i) => {
-      const [x, y] = [Math.round(lot.x), Math.round(lot.y)];
-      const avenue = [157, 193].includes(x) && (y === 218 || y === 282);
-      const cross = [1268, 1332].includes(x) && [157, 193].includes(y);
-      if (avenue) {
-        lots[i] = { ...lot, side: 36, sideY: 40, y: y < 250 ? 212 : 288 };
-      } else if (cross) {
-        lots[i] = { ...lot, side: 40, sideY: 36, x: x < 1300 ? 1260 : 1340 };
-      }
-    });
     return tinyCity(nodes, edges, lots, 2700);
   },
   /**

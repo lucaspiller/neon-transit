@@ -2,7 +2,9 @@ import './style.css';
 import type { TransitDraft } from '@neon-transit/render-3d';
 import { SECONDS_PER_TICK } from '@neon-transit/core';
 import type { OutputMessage } from './protocol.ts';
+import type { City } from '@neon-transit/core';
 import type { Command, DepotView } from '@neon-transit/sim';
+import { depotOpenSpots } from '@neon-transit/sim';
 import { DEPOT_HINT, state, tools } from './game-state.ts';
 import {
   debugPanel,
@@ -108,7 +110,27 @@ export function showToolState(): void {
   for (const button of vehicleButtons) {
     button.classList.toggle('active', button.dataset['vehicle'] === tools.vehicle);
   }
+  showDepotOpen();
   state.dirty = true;
+}
+
+/** The lots a depot could go on, for the city, vehicle and taken lots they were worked out for. */
+let openLots: { city: City; taken: string; lots: number[] } | undefined;
+
+/** With the Depot tool out: lights the lots a depot could go on, faintly, in both views; otherwise hides them. */
+export function showDepotOpen(): void {
+  const city = state.currentCity;
+  let lots: number[] | undefined;
+  if (tools.tool === 'depot' && city !== undefined) {
+    const taken = tools.depotLots();
+    const key = `${tools.vehicle}:${[...taken].sort((a, b) => a - b).join(',')}`;
+    if (openLots?.city !== city || openLots.taken !== key) {
+      openLots = { city, taken: key, lots: depotOpenSpots(city, taken, tools.vehicle) };
+    }
+    lots = openLots.lots;
+  }
+  state.view?.setDepotOpen(lots);
+  state.city3d?.setDepotOpen(lots);
 }
 
 /** A depot's name: its number and the district it's in. */
@@ -127,10 +149,13 @@ const trackShown: { built: unknown; version: number } = { built: undefined, vers
 /** Hands the sim's moving things to the 3D view. */
 export function showAgents(output: OutputMessage): void {
   const agents = state.city3d?.agents;
-  if (agents === undefined || state.city3dFor !== state.currentCity) {
+  // While the 3D city is rebuilt for an edit, the old one stays up: the same place, so the
+  // crowd keeps moving on it. Track and signals go by street and wait for the new one.
+  const rebuilding = state.city3dFor !== state.currentCity && state.keepPose;
+  if (agents === undefined || (state.city3dFor !== state.currentCity && !rebuilding)) {
     return;
   }
-  const built = state.city3d?.built;
+  const built = rebuilding ? undefined : state.city3d?.built;
   if (
     built !== undefined &&
     (built !== trackShown.built || output.transit.version !== trackShown.version)

@@ -2,13 +2,13 @@ import './style.css';
 import { STREET_KIND_NAMES, stopSide } from '@neon-transit/core';
 import type { StopGhost } from '@neon-transit/render-3d';
 import type { TrackPick } from '@neon-transit/sim';
-import { depotSpot, trackPickAt } from '@neon-transit/sim';
+import { DEPOT_NO_ROOM, depotSpot, trackPickAt } from '@neon-transit/sim';
 import type { CursorHit } from './game-state.ts';
 import { SNAP_RADIUS, state, tools } from './game-state.ts';
 import { cursorTag, cursorText, hintText } from './game-dom.ts';
 import { TOOL_HINTS } from './game-hints.ts';
 import { pickRadius, useTool } from './game-desk.ts';
-import { depotLabel, money, plannedDraft } from './game-show.ts';
+import { depotLabel, money, plannedDraft, showDepotOpen } from './game-show.ts';
 
 export function pick(px: number, py: number): CursorHit | undefined {
   let point: { x: number; y: number; z: number | null } | undefined;
@@ -144,6 +144,7 @@ export function hover(target: HTMLCanvasElement, event: MouseEvent): void {
 
 /** With the Depot tool: outlines the lots a click would take with the road it would get, and says what they hold and cost, or why not. */
 export function showDepotGhost(hit: CursorHit | undefined): void {
+  showDepotOpen();
   if (tools.tool !== 'depot' || hit === undefined || state.currentCity === undefined) {
     state.view?.setDepotGhost(undefined);
     state.city3d?.setDepotGhost(undefined);
@@ -168,8 +169,8 @@ export function showDepotGhost(hit: CursorHit | undefined): void {
   if (onDepot !== undefined) {
     hintText.textContent = `${depotLabel(onDepot)} · click to look, shift-click to close it`;
   } else if (found === undefined) {
-    // Refused here: the reason is the hint (the sim's last check, once the road is laid out, may still refuse).
-    hintText.textContent = spot !== undefined && 'reason' in spot ? spot.reason : '';
+    // Refused here, for whatever reason: the lit lots show where one can go.
+    hintText.textContent = DEPOT_NO_ROOM;
   } else {
     const afford = (state.lastOutput?.economy.money ?? 0) >= found.cost;
     const holds = `${String(found.capacity)} ${tools.vehicle === 'tram' ? 'trams' : 'buses'}`;

@@ -2,8 +2,15 @@ import { DepotPieces } from './transit-depots.ts';
 import { StopPieces } from './transit-stops.ts';
 import { RoutePieces } from './transit-routes.ts';
 import { Fleets } from './transit-fleets.ts';
-import type { AssetBuild, AssetMaterial, LightSpec, MaterialName } from '@neon-transit/assets';
-import { boundsOf, busStop, createMaterials, srgb } from '@neon-transit/assets';
+import type {
+  AssetBuild,
+  AssetMaterial,
+  LightSpec,
+  MaterialName,
+  ShedClock,
+  Vec3,
+} from '@neon-transit/assets';
+import { boundsOf, busStop, createMaterials, DOOR_IDLE, srgb } from '@neon-transit/assets';
 import type { Footprint } from './marker.ts';
 import type { City } from '@neon-transit/core';
 import { routeLine, streetLanes } from '@neon-transit/sim';
@@ -38,7 +45,6 @@ import {
   DEPOT_GLOW,
   DOORWAY,
   DOOR_BUSY,
-  DOOR_IDLE,
   DOOR_SECONDS,
   DRAFT_DASH,
   DRAFT_GLOW,
@@ -139,6 +145,8 @@ export interface TransitFrame {
     /** Tram track laid, drawn as rails. */
     readonly track?: RailTrack | undefined;
   };
+  /** The sim's tick, for the depots' clocks; they stand still without it. */
+  readonly tick?: number | undefined;
   /** Per stop in transit.stops order: people waiting. */
   readonly stopWaiting: Uint16Array;
   readonly busCount: number;
@@ -238,6 +246,9 @@ export class TransitLayer {
   depotGhost: Mesh | undefined;
   /** What the ghost shows now (its lot and road), so an unchanged one isn't rebuilt. */
   ghostKey: string | undefined;
+  /** The lots a depot could go on, lit faintly while the Depot tool is out, and which they are. */
+  depotOpen: Mesh | undefined;
+  openKey: string | undefined;
   readonly depotMaterial: MeshBasicNodeMaterial;
   readonly hazardMaterial = hazardMaterial();
   /** The depots' own set of the city's materials: the view lights it as it does the buildings. */
@@ -254,6 +265,8 @@ export class TransitLayer {
     level: { value: number };
     material: MeshBasicNodeMaterial;
   }[] = [];
+  /** Each shed's clock hands, turned to the sim's time, about the shed's origin. */
+  clocks: { clock: ShedClock; origin: Vec3; hour: Mesh; minute: Mesh }[] = [];
   /** Where the buses are drawn this frame, x y pairs, for the door lights. */
   readonly drawn: number[] = [];
   readonly fleets = new Map<number, Fleet>();
@@ -347,6 +360,9 @@ export class TransitLayer {
     }
     this.stopsOf.paintRings(frame);
     this.fleetsOf.setBuses(frame, now);
+    if (frame.tick !== undefined) {
+      this.depotsOf.setClocks(frame.tick);
+    }
   }
 
   setDraft(draft: TransitDraft | undefined): void {
@@ -715,6 +731,7 @@ export class TransitLayer {
     this.fleetsOf.clearFleets();
     this.depotsOf.clearDepots();
     this.depotsOf.setDepotGhost(undefined);
+    this.depotsOf.setDepotOpen(undefined);
     for (const thing of [this.depotMaterial, this.hazardMaterial]) {
       thing.dispose();
     }
@@ -799,6 +816,11 @@ export class TransitLayer {
 
   setDepotGhost(ghost: DepotGhost | undefined): void {
     this.depotsOf.setDepotGhost(ghost);
+  }
+
+  /** Lights the lots a depot could go on, faintly; undefined hides them. */
+  setDepotOpen(lots: readonly number[] | undefined): void {
+    this.depotsOf.setDepotOpen(lots);
   }
 
   setGhost(ghost: StopGhost | undefined): void {

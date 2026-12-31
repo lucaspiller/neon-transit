@@ -249,19 +249,9 @@ export class CityView {
    * are left as they are, so a city edited in place (a depot's road) shows from where it was.
    */
   async setCity(city: City): Promise<CityScene> {
-    this.current?.agents.dispose();
-    this.current?.overlay.dispose();
-    this.current?.transit.dispose();
-    this.current?.marks.dispose();
-    this.current?.built.dispose();
-    for (const set of this.current?.sets ?? []) {
-      for (const name of MATERIALS) {
-        set[name].material.dispose();
-      }
-    }
-    this.elevated?.dispose();
+    // The old city stays on screen while the new one builds (a depot's edit swaps cities mid-game).
+    const old = { current: this.current, elevated: this.elevated, skyline: this.skyline };
     this.elevated = undefined;
-    this.skyline?.dispose();
     this.skyline = undefined;
     const materials = createMaterials();
     // The Asset Bureau's chrome and mirrored glass, for buildings at full detail.
@@ -315,6 +305,18 @@ export class CityView {
       this.skyline = createSkyline(city.size);
       built.root.add(this.skyline.root);
     }
+    old.current?.agents.dispose();
+    old.current?.overlay.dispose();
+    old.current?.transit.dispose();
+    old.current?.marks.dispose();
+    old.current?.built.dispose();
+    for (const set of old.current?.sets ?? []) {
+      for (const name of MATERIALS) {
+        set[name].material.dispose();
+      }
+    }
+    old.elevated?.dispose();
+    old.skyline?.dispose();
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
     this.depotLightsVersion = 0;
@@ -415,6 +417,11 @@ export class CityView {
   /** The lot the Depot tool would take under the cursor, if any. */
   setDepotGhost(ghost: DepotGhost | undefined): void {
     this.current?.transit.setDepotGhost(ghost);
+  }
+
+  /** The lots a depot could go on, lit faintly while the Depot tool is out; undefined hides them. */
+  setDepotOpen(lots: readonly number[] | undefined): void {
+    this.current?.transit.setDepotOpen(lots);
   }
 
   /** The front person panel's marks: them (or their bus or tram) in neon under a beam, a beam over where they're going and a place picked. */

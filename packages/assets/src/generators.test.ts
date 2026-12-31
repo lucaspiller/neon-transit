@@ -18,6 +18,11 @@ const BUDGET: Record<string, number> = {
   house: 1000,
   shed: 2000,
   terminal: 2500,
+  // The depot's levels are held to these in the city (see depot-shed.test.ts).
+  depot: 1000,
+  'depot-medium': 600,
+  'depot-low': 300,
+  'depot-lowest': 400,
   // In front of every building near the camera, and only there.
   frontage: 1200,
   'frontage-full': 2500,
@@ -184,6 +189,7 @@ const HEIGHT: Record<string, [number, number]> = {
   house: [4, 15],
   shed: [7, 40],
   terminal: [30, 55],
+  depot: [6, 25],
   bus: [3, 3.6],
   // Low and lowest drop the roof gear.
   tram: [3.2, 4],

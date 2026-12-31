@@ -9,7 +9,7 @@ import {
   MeshBasicNodeMaterial,
 } from 'three/webgpu';
 import { abs, attribute, float, fract, mix, oneMinus, smoothstep, step, time } from 'three/tsl';
-import type { Triangles } from './depot-shed.ts';
+import type { ShedTriangles as Triangles } from '@neon-transit/assets';
 import { markGlow } from './agents-paint.ts';
 import type { Fleet } from './transit-parts.ts';
 import { ARROW_SPACING, ARROW_SPEED, HAZARD_HZ, HAZARD_ON } from './transit-parts.ts';

@@ -29,6 +29,7 @@ import { buildPartsInWorkers } from './parts.ts';
 import { BuildingLayer } from './building-layer.ts';
 import { LodWorkers } from './lod.ts';
 import { TILE_SIZE } from './buildings.ts';
+import { changedArea } from './city-change.ts';
 import { LampLayer } from './lamp-layer.ts';
 import { CafeCrowd } from './street-life/sitters.ts';
 import { TerrainLayer } from './terrain-lod.ts';
@@ -105,6 +106,13 @@ export interface CityScene {
   setAddedLights(lights: readonly LightSpec[]): void;
   /** Lights a set of materials as the buildings are, by the light map: for what stands among them. */
   lightMaterials(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
+  /**
+   * Shows the city edited (its streets and lots: a depot's road, see sameLand): builds again
+   * only the terrain chunks, road blocks and building tiles the edit reaches, and the lamps and
+   * light map, with the same materials, and swaps them in together once they are built. The
+   * scene shows the old city till then. Edits wait for the one before.
+   */
+  editCity(city: City): Promise<void>;
   dispose(): void;
 }
 
@@ -156,9 +164,13 @@ export async function createCityScene(
   // The ground, buildings and roads take longest: other threads build them.
   const building = buildPartsInWorkers(city);
   // Meanwhile, what needs only the city: the lamps, and the light map's ground.
-  const lamps = placeLamps(city);
+  let lamps = placeLamps(city);
   const lightMap = groundLightMap(city);
   const half = halfFloats(lightMap);
+  // The ground's own light, before any pool: an edit bakes the pools again over it.
+  const unlit = { data: lightMap.data.slice(), half: half.slice() };
+  // The city now: an edit replaces it.
+  let current = city;
   const { parts, workers: built } = await building;
   // Filled in once the lamps and buildings are placed; materials read it from the start.
   const lightTexture = new DataTexture(null, 1, 1, RGBAFormat, HalfFloatType);
@@ -257,7 +269,12 @@ export async function createCityScene(
   owned.push(buildingLayer);
   triangles += buildingLayer.triangles;
   drawables += buildingLayer.drawables;
-  const tileLights = parts.tiles.flatMap((tile) => tile.lights);
+  const tileCols = Math.ceil(city.size / TILE_SIZE);
+  // Each tile's lights, by tile number: an edit replaces those of the tiles it built again.
+  const lightsByTile = new Map(
+    parts.tiles.map((tile) => [tile.iy * tileCols + tile.ix, tile.lights]),
+  );
+  let tileLights = parts.tiles.flatMap((tile) => tile.lights);
   pools.push(...lightPools(tileLights, { signs: options.signSpill ?? true }));
 
   // Street lamps: each drawn at the level of detail for its distance.
@@ -272,8 +289,11 @@ export async function createCityScene(
 
   // Traffic lights, at the junctions Road Lab signals; their lenses follow the sim's clock.
   // Laid tram track signals more junctions and adds tram heads: setTrack builds them again.
-  const signalsWith = (track?: RailTrack): TrafficLightLayer =>
-    new TrafficLightLayer(placeTrafficLights(city, track), lit, (build, name) => {
+  const signalsWith = (
+    track?: RailTrack,
+    lights = placeTrafficLights(current, track),
+  ): TrafficLightLayer =>
+    new TrafficLightLayer(lights, lit, (build, name) => {
       const packed = packMesh(build, name);
       return packed === undefined ? undefined : packedGeometry(packed);
     });
@@ -303,12 +323,13 @@ export async function createCityScene(
   owned.push(lightTexture);
   const lightMapMs = Math.round(performance.now() - lightStarted);
   // Lights built during play (depots' yards) go on top of the bake.
-  const added = new AddedLight(city, lightMap, half);
+  let added = new AddedLight(city, lightMap, half);
   // What the wet roads reflect: lamp heads and signs, binned by cell.
-  const fixedSources = [
+  const reflected = (): ReturnType<typeof lampSources> => [
     ...lampSources(lamps),
-    ...signReflections(signSources(tileLights), (x, y) => heightAt(city, x, y)),
+    ...signReflections(signSources(tileLights), (x, y) => heightAt(current, x, y)),
   ];
+  let fixedSources = reflected();
   // The lenses go last, so their colours are one run the wet roads rewrite on a change of lights.
   let lensColors = new Float32Array(0);
   const setSources = (): void => {
@@ -319,6 +340,71 @@ export async function createCityScene(
   let signalSeconds = 0;
   let signalEye: readonly [number, number, number] | undefined;
   let trackKey = '';
+  let laidTrack: RailTrack | undefined;
+  const putSignals = (next: TrafficLightLayer): void => {
+    signals.root.removeFromParent();
+    signals.dispose();
+    signals = next;
+    root.add(signals.root);
+    setSources();
+    Object.assign(stats, { trafficLights: signals.lights.heads.length });
+    setSignalTime(signalSeconds);
+    if (signalEye !== undefined) {
+      signals.update(signalEye);
+    }
+  };
+  const edit = async (next: City): Promise<void> => {
+    const area = changedArea(current, next);
+    current = next;
+    buildOuts.setCity(next);
+    if (area === undefined) {
+      return;
+    }
+    workers.setCity(next);
+    const rebuilt = Promise.all([
+      terrain.rebuild(area, workers),
+      roads.rebuild(area, next.size, workers),
+      buildingLayer.rebuild(area, workers),
+    ]);
+    // Meanwhile, here: the lamps, the lawns and the traffic lights.
+    const nextLamps = placeLamps(next);
+    const nextLawns = lawnMask(next);
+    const lights = placeTrafficLights(next, laidTrack);
+    const signalsChanged = JSON.stringify(lights) !== JSON.stringify(signals.lights);
+    const [terrainSwap, roadSwap, tiles] = await rebuilt;
+    for (const [number, own] of tiles.lights) {
+      lightsByTile.set(number, own);
+    }
+    tileLights = [...lightsByTile.values()].flat();
+    lamps = nextLamps;
+    lightMap.data.set(unlit.data);
+    half.set(unlit.half);
+    addPools(
+      next,
+      lightMap,
+      [...lightPools(tileLights, { signs: options.signSpill ?? true }), ...lampPools(lamps)],
+      half,
+    );
+    lightTexture.needsUpdate = true;
+    // The game sets the depots' lights again (CityView.editCity).
+    added = new AddedLight(next, lightMap, half);
+    (lawns.image.data as Uint8Array).set(nextLawns);
+    lawns.needsUpdate = true;
+    terrainSwap();
+    roadSwap();
+    tiles.swap();
+    lampLayer.setLamps(lamps);
+    fixedSources = reflected();
+    if (signalsChanged) {
+      putSignals(signalsWith(laidTrack, lights));
+    } else {
+      setSources();
+    }
+    if (signalEye !== undefined) {
+      lampLayer.update(signalEye);
+    }
+  };
+  let editing = Promise.resolve();
   const setSignalTime = (seconds: number): void => {
     signalSeconds = seconds;
     const shown = signals.setTime(seconds);
@@ -381,16 +467,12 @@ export async function createCityScene(
         return;
       }
       trackKey = key;
-      signals.root.removeFromParent();
-      signals.dispose();
-      signals = signalsWith(laid);
-      root.add(signals.root);
-      setSources();
-      Object.assign(stats, { trafficLights: signals.lights.heads.length });
-      setSignalTime(signalSeconds);
-      if (signalEye !== undefined) {
-        signals.update(signalEye);
-      }
+      laidTrack = laid;
+      putSignals(signalsWith(laid));
+    },
+    async editCity(next) {
+      editing = editing.then(async () => edit(next));
+      return editing;
     },
     setMovingHighlights(on) {
       wet.moving.on.value = on ? 1 : 0;

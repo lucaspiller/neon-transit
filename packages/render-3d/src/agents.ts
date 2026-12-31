@@ -154,8 +154,8 @@ export class AgentLayer {
   readonly root = new Group();
   /** Every car's light splats, city space, drawn into the car light map (see carlight.ts). */
   readonly lights = new Group();
-  private readonly city: City;
-  private readonly streets: StreetIndex;
+  /** The city and its streets by place: an edit swaps them. */
+  private on: { readonly city: City; readonly streets: StreetIndex };
   /** Per car model, per detail level. */
   private readonly carBatches: CarBatch[][] = [];
   private readonly carPalettes: (readonly Vec3[])[] = [];
@@ -241,8 +241,7 @@ export class AgentLayer {
      */
     finishes?: { materials: Readonly<Record<MaterialName, AssetMaterial>>; levels: number },
   ) {
-    this.city = city;
-    this.streets = new StreetIndex(city);
+    this.on = { city, streets: new StreetIndex(city) };
     this.root.name = 'agents';
     // Ids spread evenly over the variants; leave room for an uneven spread.
     this.perVariant = Math.ceil((capacity / CAR_MODELS.length) * 1.5) + 64;
@@ -660,6 +659,11 @@ export class AgentLayer {
     signals[n * 3 + 2] = fract1(hash * 31.7);
   }
 
+  /** The city was edited (a depot's road): streets are looked up on it from now. */
+  setCity(city: City): void {
+    this.on = { city, streets: new StreetIndex(city) };
+  }
+
   dispose(): void {
     for (const geometry of this.owned) {
       geometry.dispose();
@@ -805,10 +809,10 @@ export class AgentLayer {
 
   /** The street surface (or ground) at a point, without the lift. */
   private surfaceAt(x: number, y: number): number {
-    const hit = this.streets.nearest(x, y, ON_STREET);
+    const hit = this.on.streets.nearest(x, y, ON_STREET);
     return hit === undefined
-      ? Math.max(heightAt(this.city, x, y), WATER_SURFACE)
-      : surfaceAt(this.city, hit.edge, hit.t, x, y);
+      ? Math.max(heightAt(this.on.city, x, y), WATER_SURFACE)
+      : surfaceAt(this.on.city, hit.edge, hit.t, x, y);
   }
 
   /** The street surface (or ground) under an agent, looked up again only when it has moved. */
@@ -818,11 +822,11 @@ export class AgentLayer {
     if (this.seenAt[id] !== 0 && Math.hypot(x - sx, y - sy) < SURFACE_REFRESH) {
       return this.surfaceZ[id] ?? 0;
     }
-    const hit = this.streets.nearest(x, y, ON_STREET);
+    const hit = this.on.streets.nearest(x, y, ON_STREET);
     const z =
       hit === undefined
-        ? Math.max(heightAt(this.city, x, y), WATER_SURFACE)
-        : surfaceAt(this.city, hit.edge, hit.t, x, y) + STREET_LIFT;
+        ? Math.max(heightAt(this.on.city, x, y), WATER_SURFACE)
+        : surfaceAt(this.on.city, hit.edge, hit.t, x, y) + STREET_LIFT;
     this.surfaceX[id] = x;
     this.surfaceY[id] = y;
     this.surfaceZ[id] = z;
@@ -834,11 +838,11 @@ export class AgentLayer {
    * way traffic on that side of it drives (on the right).
    */
   private streetHeading(x: number, y: number): number {
-    const hit = this.streets.nearest(x, y, ON_STREET);
+    const hit = this.on.streets.nearest(x, y, ON_STREET);
     if (hit === undefined) {
       return 0;
     }
-    const { nodes, edges } = this.city;
+    const { nodes, edges } = this.on.city;
     const a = edges.from[hit.edge] ?? 0;
     const b = edges.to[hit.edge] ?? 0;
     const dx = (nodes.x[b] ?? 0) - (nodes.x[a] ?? 0);

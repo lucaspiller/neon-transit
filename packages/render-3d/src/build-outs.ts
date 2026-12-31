@@ -281,7 +281,7 @@ export function buildOutMeshes(
 /** The stops' build-outs, drawn in the road coats' own materials. */
 export class BuildOutLayer {
   readonly root = new Group();
-  private readonly city: City;
+  private city: City;
   private readonly materials: Record<'pavement' | 'kerbs', MeshStandardNodeMaterial>;
   private key = '';
 
@@ -316,6 +316,13 @@ export class BuildOutLayer {
       mesh.name = `build-out-${coat}`;
       this.root.add(mesh);
     }
+  }
+
+  /** The city was edited: the build-outs go till the next `set`, which draws them on it. */
+  setCity(city: City): void {
+    this.city = city;
+    this.key = '';
+    this.clear();
   }
 
   private clear(): void {

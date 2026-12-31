@@ -106,7 +106,7 @@ export class CityOverlay {
   readonly nodes: OverlayNodes;
   /** The traffic ribbons, city space; hidden unless traffic shows. */
   readonly ribbons: Mesh;
-  private readonly city: City;
+  private city: City;
   private readonly useTexture: DataTexture;
   private zoneTexture: DataTexture;
   private readonly zoneTextureNode;
@@ -114,8 +114,8 @@ export class CityOverlay {
   private readonly zoneAmount = uniform(0);
   private readonly dimAmount = uniform(0);
   private readonly zoneMetres = uniform(1);
-  private readonly ribbonEdges: number[] = [];
-  private readonly ribbonColors: BufferAttribute;
+  private ribbonEdges: number[] = [];
+  private ribbonColors: BufferAttribute;
   /** Per zone cell: any lot's centre in it, so empty land and water stay untinted. */
   private built = new Uint8Array(0);
   private builtCols = 0;
@@ -188,6 +188,27 @@ export class CityOverlay {
       this.paintTraffic(state.edgeLoad);
     } else if (this.current === 'demand' || this.current === 'coverage') {
       this.paintZones(state, this.current);
+    }
+  }
+
+  /**
+   * The city was edited (its streets and lots; the same lots, see sameLand): the lots' uses and
+   * the ribbons are made again, the materials kept.
+   */
+  setCity(city: City): void {
+    this.city = city;
+    const table = lotUseTable(city);
+    (this.useTexture.image.data as Uint8Array).set(table.image.data as Uint8Array);
+    this.useTexture.needsUpdate = true;
+    table.dispose();
+    this.builtCols = 0;
+    this.ribbonEdges = [];
+    const ribbons = buildRibbons(city, this.ribbonEdges);
+    this.ribbons.geometry.dispose();
+    this.ribbons.geometry = ribbons;
+    this.ribbonColors = ribbons.getAttribute('color') as BufferAttribute;
+    if (this.last !== undefined) {
+      this.setSim(this.last);
     }
   }
 

@@ -1,6 +1,8 @@
 import { GRID_LINES, Simulation, TEST_MAPS, testMapOptions } from '@neon-transit/sim';
 import { describe, expect, test } from 'vitest';
+import { binSources } from '../wet.ts';
 import { Shape, placeTrafficLights } from './placement.ts';
+import { signalSources } from './reflect.ts';
 
 describe('traffic light placement', () => {
   const city = TEST_MAPS.grid();
@@ -21,6 +23,13 @@ describe('traffic light placement', () => {
         expect(Math.hypot(h.x - x, h.y - y)).toBeLessThan(40);
       }
     });
+  });
+
+  test('every head reflects on the wet roads: the shortlists leave out dark sources', () => {
+    const sources = signalSources(lights);
+    const { slots } = binSources(sources, city.size);
+    const listed = new Set(Array.from(slots, (k) => k - 1).filter((k) => k >= 0));
+    expect(listed.size).toBe(sources.length);
   });
 
   test('gives walkers a head at each kerb of every signalled crossing, facing the other', () => {

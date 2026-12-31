@@ -155,6 +155,14 @@ export const DRIVE_MEMORY_HOURS = 0.25;
 /** A detour is taken only if the way on from it is at most this many times as long as the way it wanted, plus DETOUR_EXTRA seconds. */
 export const DETOUR_STRETCH = 1.3;
 export const DETOUR_EXTRA = 20 / MOVEMENT_SPEED;
+/** Streets a detour's way on is followed for: one that comes back through the junction it avoids within them isn't taken. */
+export const DETOUR_LOOK = 8;
+/**
+ * Seconds routes count for turning round at a dead end, on top of driving
+ * there and back: a driver goes round the block rather than into a dead end
+ * to turn, unless round the block is that much longer.
+ */
+export const DEAD_END_TURN = 30 / MOVEMENT_SPEED;
 /**
  * A driver waiting this many seconds at the kerb to pull out gets let in:
  * drivers coming along leave a gap at the start of the street for it.
@@ -393,17 +401,24 @@ export const DEFAULT_PROFILE = [1, 1.5, 2, 3] as const;
  * trip, and holding at stops spreads the buses out.
  */
 export const MIN_DISPATCH_SHARE = 0.25;
-/** Seconds a bus takes to drive between the depot shed and the street, each way. */
-export const YARD_SECONDS = 8;
-/** Seconds a bus or tram crossing its yard waits for cars on its way before going anyway. */
-export const YARD_WAIT_MAX = 180;
-/** Seconds ahead a bus or tram about to cross its yard looks for cars coming. */
-export const YARD_LOOK = 3;
-/** Metres beyond a bus or tram's length, either side of its yard's mouth, that cars keep clear while it crosses. */
-export const YARD_MOUTH = 2;
-/** Buses a new depot holds. */
-export const DEPOT_SPACES = 20;
-/** A depot site's price: this plus DEPOT_ACCESS_COST × the lot's accessibility (0 to 1). */
+/** Speed, m/s, a bus or tram creeps into its shed over the end of the access road, and out of it from rest. */
+export const SHED_SPEED = 3;
+/**
+ * Combined street frontage, metres, a depot takes: whole lots along one street, nearest the cursor
+ * first, until they add up to at least this. A depot is never part of a lot.
+ */
+export const DEPOT_TARGET_WIDTH = 40;
+/** Width, metres, of a bus lane in a depot's shed: how many buses stand side by side. */
+export const DEPOT_BUS_LANE_WIDTH = 4;
+/** Width, metres, of a tram track in a depot's shed. */
+export const DEPOT_TRAM_TRACK_WIDTH = 5;
+/** Fewest buses a bus depot's shed must hold, or the lots are too small for one. */
+export const DEPOT_MIN_BUSES = 4;
+/** Fewest trams a tram depot's shed must hold. */
+export const DEPOT_MIN_TRAMS = 2;
+/** Metres kept between a depot's shed and the edge of its lots. */
+export const DEPOT_SHED_MARGIN = 1.5;
+/** A depot lot's price: this plus DEPOT_ACCESS_COST × the lot's accessibility (0 to 1). A depot pays for each lot it takes. */
 export const DEPOT_BASE_COST = 8_000;
 export const DEPOT_ACCESS_COST = 16_000;
 /** Smallest lot a depot fits on, m². */

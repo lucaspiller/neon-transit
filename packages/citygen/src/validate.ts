@@ -220,7 +220,7 @@ function checkReferences(city: City, report: Report): void {
       bad(`node ${String(n)} at (${fmt(x)}, ${fmt(y)}) is outside the city`, x, y);
     }
   }
-  const knownFlags = StreetFlag.bridge | StreetFlag.path | StreetFlag.narrow;
+  const knownFlags = StreetFlag.bridge | StreetFlag.path | StreetFlag.narrow | StreetFlag.depot;
   for (let e = 0; e < edges.from.length; e++) {
     const a = edges.from[e] ?? -1;
     const b = edges.to[e] ?? -1;
@@ -272,8 +272,11 @@ function checkReferences(city: City, report: Report): void {
     }
   }
   for (let i = 0; i < lots.frontEdge.length; i++) {
-    if (!inRange(lots.frontEdge[i] ?? -1, edges.from.length)) {
-      bad(`lot ${String(i)} fronts edge ${String(lots.frontEdge[i])}`);
+    const front = lots.frontEdge[i] ?? -1;
+    if (!inRange(front, edges.from.length)) {
+      bad(`lot ${String(i)} fronts edge ${String(front)}`);
+    } else if (((edges.flags[front] ?? 0) & StreetFlag.depot) !== 0) {
+      bad(`lot ${String(i)} fronts edge ${String(front)}, a depot's road`);
     }
   }
   for (let i = 0; i < lots.district.length; i++) {

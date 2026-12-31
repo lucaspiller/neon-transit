@@ -6,8 +6,10 @@ import type {
   TransitView,
 } from './bus-network.ts';
 import type { DrawPath } from './sim-shared.ts';
+import { seconds } from './sim-shared.ts';
+import { alongLeg, legLength } from './legs.ts';
 import { heightAt, SEA_LEVEL, TICKS_PER_SECOND } from '@neon-transit/core';
-import { TRAM_BODY } from './tuning.ts';
+import { TRAM_BODY, WALK_SPEED } from './tuning.ts';
 import type { City, StreetKind } from '@neon-transit/core';
 import { PAVEMENT_CENTRE, surfaceAt, SECONDS_PER_TICK, PortableMath } from '@neon-transit/core';
 import type { VehiclePlace } from './bus-network.ts';
@@ -138,30 +140,6 @@ export interface SimOutput extends BusOutput, FleetOutput {
   readonly economy: Economy;
   /** Messages for the player since the last output, such as why a command was refused. */
   readonly notices: readonly string[];
-}
-
-/** The point a share `t` of the way along polyline `leg` (x, y pairs), and the heading there. */
-function alongLeg(leg: readonly number[], t: number): { x: number; y: number; heading: number } {
-  let total = 0;
-  for (let k = 2; k < leg.length; k += 2) {
-    total += Math.hypot((leg[k] ?? 0) - (leg[k - 2] ?? 0), (leg[k + 1] ?? 0) - (leg[k - 1] ?? 0));
-  }
-  let left = t * total;
-  for (let k = 2; k < leg.length; k += 2) {
-    const dx = (leg[k] ?? 0) - (leg[k - 2] ?? 0);
-    const dy = (leg[k + 1] ?? 0) - (leg[k - 1] ?? 0);
-    const span = Math.hypot(dx, dy);
-    if (left <= span || k + 2 >= leg.length) {
-      const f = span > 0 ? Math.min(left / span, 1) : 0;
-      return {
-        x: (leg[k - 2] ?? 0) + dx * f,
-        y: (leg[k - 1] ?? 0) + dy * f,
-        heading: PortableMath.atan2(dy, dx),
-      };
-    }
-    left -= span;
-  }
-  return { x: leg[0] ?? 0, y: leg[1] ?? 0, heading: 0 };
 }
 
 /** A lane rank within a street's `count` lanes; the kerb lane for one not picked yet. */
@@ -445,13 +423,20 @@ export class OutputBuilder {
           x = 0;
           y = 0;
         } else {
-          ({ x, y } = spots.place(c, stopKey(ctz.stop[c] ?? 0), place, false, now));
+          const drawn = spots.place(c, stopKey(ctz.stop[c] ?? 0), place, false, now);
+          ({ x, y } = drawn);
+          heading = Number.isNaN(drawn.heading) ? heading : drawn.heading;
         }
         z = groundAt(this.host.city, x, y);
       } else if (phase === Phase.doorOut || phase === Phase.doorIn) {
         const leg = this.host.doorLeg(c);
         const start = ctz.legStart[c] ?? 0;
-        const span = Math.max((ctz.wake[c] ?? 0) - start, 1);
+        let span = Math.max((ctz.wake[c] ?? 0) - start, 1);
+        if (phase === Phase.doorOut && ((ctz.flags[c] ?? 0) & CitizenFlag.driveway) !== 0) {
+          // Out to their car at a walk, then by it while another comes out of the driveway (their
+          // wake put back each time), rather than slowing to fill the wait and sliding back.
+          span = Math.min(span, Math.max(seconds(legLength(leg) / WALK_SPEED), 1));
+        }
         const t = Math.min(Math.max((this.host.tickNow - start) / span, 0), 1);
         // Out: from the door along the leg. In: along it to the door.
         const placed = alongLeg(leg, phase === Phase.doorOut ? t : 1 - t);
@@ -465,7 +450,9 @@ export class OutputBuilder {
                 -PortableMath.cos(placed.heading),
               );
         // Blended, so someone off a bus right by where they're going walks there from its door.
-        ({ x, y } = spots.walking(c, x, y, now, true));
+        const drawn = spots.walking(c, x, y, now, true);
+        ({ x, y } = drawn);
+        heading = Number.isNaN(drawn.heading) ? heading : drawn.heading;
         z = groundAt(this.host.city, x, y);
       } else {
         const e = ctz.edge[c] ?? -1;
@@ -473,7 +460,9 @@ export class OutputBuilder {
           // A tick at the street before the first segment or the last door leg.
           const corner = this.host.cornerToward(ctz.node[c] ?? 0, ctz.dest[c] ?? 0);
           // Blended, so someone just off a bus walks there from its door.
-          ({ x, y } = spots.walking(c, corner.x, corner.y, now, true));
+          const drawn = spots.walking(c, corner.x, corner.y, now, true);
+          ({ x, y } = drawn);
+          heading = Number.isNaN(drawn.heading) ? heading : drawn.heading;
           z = groundAt(this.host.city, x, y);
         } else {
           if (phase === Phase.drive) {
@@ -615,7 +604,9 @@ export class OutputBuilder {
               ? z1
               : z0
           : z0 + (z1 - z0) * f;
-      if (span > 0) {
+      if (!Number.isNaN(drawn.heading)) {
+        agentHeading[i] = drawn.heading;
+      } else if (span > 0) {
         agentHeading[i] = path.heading[k] ?? 0;
       }
     }

@@ -615,7 +615,7 @@ export class StreetLanes {
       dy,
       heading: PortableMath.atan2(dy, dx),
       edge: e,
-      t: length > 0 ? Math.min(Math.max(s / length, 0), 1) : 0,
+      t: length > 0 ? s / length : 0,
     };
   }
 
@@ -843,9 +843,12 @@ export class StreetLanes {
         const dx = front.x - back.x;
         const dy = front.y - back.y;
         const n = Math.hypot(dx, dy) || 1;
-        const mid = along < 0 ? back : front;
+        // The street and share along it from the car's middle, for its height there: an axle's
+        // would put it up or down a ramp, and jump from one to the other.
+        const { edge, t } = this.place(from, leave, d, enter, exit, along, 0, connector);
         return {
-          ...mid,
+          edge,
+          t,
           x: (front.x + back.x) / 2,
           y: (front.y + back.y) / 2,
           dx: dx / n,

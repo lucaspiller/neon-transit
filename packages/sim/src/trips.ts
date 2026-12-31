@@ -5,7 +5,29 @@ import { Activity, CitizenFlag, Mode, Phase } from './citizens.ts';
 import { Space } from './parking.ts';
 import type { StopState } from './transit.ts';
 import { CAR_WALK, FACING_AWAY, PULL_OUT_LENGTH } from './tuning.ts';
+import type { RoadNetwork } from './network.ts';
 import type { Simulation } from './simulation.ts';
+import type { Zones } from './zones.ts';
+
+/** Per directed edge, metres into its lane each lot in front of it wants its driveway at (level with it). */
+export function lotDriveways(zones: Zones, net: RoadNetwork): number[][] {
+  const lanes = net.lanes;
+  const want: number[][] = Array.from({ length: 2 * net.edgeCount }, () => []);
+  for (let lot = 0; lot < zones.lotX.length; lot++) {
+    const front = zones.frontState[lot] ?? -1;
+    if (front < 0) {
+      continue;
+    }
+    const d0 = front >> 1;
+    const along = zones.frontAlong[lot] ?? 0;
+    for (const d of [d0, d0 ^ 1]) {
+      if (lanes.lanes(d) > 0) {
+        want[d]?.push((d === d0 ? along : net.lengthOf(d0) - along) - (lanes.laneFromNode[d] ?? 0));
+      }
+    }
+  }
+  return want;
+}
 
 /** A citizen's day: when they wake, where they set off to, and how they reach the street, the car, the door and the zone. */
 export class Trips {
@@ -100,7 +122,7 @@ export class Trips {
       ctz.edge[c] = out;
       ctz.flags[c] = CitizenFlag.byCar | CitizenFlag.driveway;
       // A car of their own out of the lot: a look nobody parked has yet, as like as not.
-      ctz.car[c] = (Math.imul(c + 1, 0x9e3779b1) ^ this.w.tickNow) & 0x7fffffff;
+      ctz.car[c] = this.newLook(c);
       this.schedule(c, this.w.tickNow + seconds(this.w.walkPaths.doorLegSeconds(c)));
       return;
     }
@@ -166,7 +188,7 @@ export class Trips {
     ctz.edge[c] = -1;
     ctz.along[c] = 0;
     if (ctz.mode[c] === Mode.drive && ((ctz.flags[c] ?? 0) & CitizenFlag.toCar) === 0) {
-      this.takeCar(oz);
+      this.takeCar(c, oz);
       ctz.phase[c] = Phase.drive;
       return;
     }
@@ -204,7 +226,7 @@ export class Trips {
     const dest = ctz.dest[c] ?? 0;
     if (ctz.phase[c] === Phase.drive) {
       this.letGoOfSpace(c);
-      this.parkCar(this.w.zones.lotZone[dest] ?? 0);
+      this.parkCar(c, this.w.zones.lotZone[dest] ?? 0);
       if ((this.w.zones.frontState[dest] ?? -1) >= 0) {
         // Parked: on foot along the pavements to the one in front of the door.
         ctz.phase[c] = Phase.walk;
@@ -241,33 +263,43 @@ export class Trips {
   }
 
   /** Off-street (no space by the door to walk to): a parked car in the zone if there is one goes; otherwise one appears. */
-  takeCar(zone: number): void {
+  takeCar(c: number, zone: number): void {
     const p = this.w.parking;
+    const ctz = this.w.citizens;
     for (const e of this.w.zones.kerbEdges[zone] ?? []) {
       for (let i = p.start[2 * e] ?? 0; i < (p.start[2 * e + 2] ?? 0); i++) {
         if (p.state[i] === Space.parked) {
           p.set(i, Space.empty);
+          // Drives off in that car, so it looks the same moving.
+          ctz.car[c] = p.look[i] ?? 0;
           return;
         }
       }
     }
     this.w.stats.carsSpawned++;
+    ctz.car[c] = this.newLook(c);
+  }
+
+  /** A look for a car that wasn't parked anywhere: as like as not one nobody has yet. */
+  private newLook(c: number): number {
+    return (Math.imul(c + 1, 0x9e3779b1) ^ this.w.tickNow) & 0x7fffffff;
   }
 
   /** A free space in the zone if there is one; otherwise the car goes off-street and is gone. */
-  parkCar(zone: number): void {
-    if (!this.tryPark(zone, -1)) {
+  parkCar(c: number, zone: number): void {
+    if (!this.tryPark(c, zone, -1)) {
       this.w.stats.carsDespawned++;
     }
   }
 
   /** Takes a free kerb space on the given street, else anywhere in the zone. */
-  tryPark(zone: number, street: number): boolean {
+  tryPark(c: number, zone: number, street: number): boolean {
     const p = this.w.parking;
     const free = (e: number): boolean => {
       for (let i = p.start[2 * e] ?? 0; i < (p.start[2 * e + 2] ?? 0); i++) {
         if (p.state[i] === Space.empty) {
           p.set(i, Space.parked);
+          p.look[i] = this.w.citizens.car[c] ?? 0;
           return true;
         }
       }
@@ -299,8 +331,8 @@ export class Trips {
     const lx = zones.lotX[lot] ?? 0;
     const ly = zones.lotY[lot] ?? 0;
     const dz = zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
-    const from = this.w.routes.driveFrom;
-    const base = dz * net.nodeCount;
+    const after = this.w.routes.driveAfter;
+    const base = dz * 2 * net.edgeCount;
     let car = -1;
     let carCost = CAR_WALK;
     let free = -1;
@@ -321,7 +353,8 @@ export class Trips {
         return;
       }
       const d = p.edge[i] ?? 0;
-      const away = (from[base + (net.head[d] ?? 0)] ?? 0) > (from[base + (net.tail[d] ?? 0)] ?? 0);
+      // Facing away: on from the end it points at is longer than on from the other.
+      const away = (after[base + d] ?? 0) > (after[base + (d ^ 1)] ?? 0);
       const cost = walk + (away ? FACING_AWAY : 0);
       if (cost < carCost) {
         car = i;
@@ -339,26 +372,7 @@ export class Trips {
 
   /** Per directed edge, metres into its lane each lot in front of it wants its driveway at (level with it). */
   lotDriveways(): number[][] {
-    const zones = this.w.zones;
-    const net = this.w.network;
-    const lanes = net.lanes;
-    const want: number[][] = Array.from({ length: 2 * net.edgeCount }, () => []);
-    for (let lot = 0; lot < zones.lotX.length; lot++) {
-      const front = zones.frontState[lot] ?? -1;
-      if (front < 0) {
-        continue;
-      }
-      const d0 = front >> 1;
-      const along = zones.frontAlong[lot] ?? 0;
-      for (const d of [d0, d0 ^ 1]) {
-        if (lanes.lanes(d) > 0) {
-          want[d]?.push(
-            (d === d0 ? along : net.lengthOf(d0) - along) - (lanes.laneFromNode[d] ?? 0),
-          );
-        }
-      }
-    }
-    return want;
+    return lotDriveways(this.w.zones, this.w.network);
   }
 
   /**
@@ -377,15 +391,15 @@ export class Trips {
     }
     const d0 = front >> 1;
     const along0 = zones.frontAlong[lot] ?? 0;
-    const base = (zones.lotZone[ctz.dest[c] ?? 0] ?? 0) * net.nodeCount;
-    const from = this.w.routes.driveFrom;
+    const base = (zones.lotZone[ctz.dest[c] ?? 0] ?? 0) * 2 * net.edgeCount;
+    const after = this.w.routes.driveAfter;
     let best = -1;
     let bestCost = Infinity;
     for (const d of [d0, d0 ^ 1]) {
       const near =
         (d === d0 ? along0 : net.lengthOf(d0) - along0) - (net.lanes.laneFromNode[d] ?? 0);
       const i = this.w.parking.drivewayNear(d, near);
-      const cost = from[base + (net.head[d] ?? 0)] ?? Infinity;
+      const cost = after[base + d] ?? Infinity;
       if (i >= 0 && (best < 0 || cost < bestCost)) {
         best = d;
         bestCost = cost;

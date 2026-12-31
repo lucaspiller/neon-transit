@@ -1,6 +1,7 @@
 import { gameMinutes, StreetKind } from '@neon-transit/core';
 import { Mode, Phase } from './citizens.ts';
 import type { Command } from './commands.ts';
+import { firstDrive } from './router.ts';
 import type { Simulation } from './simulation.ts';
 
 /** How a trip went in the end. */
@@ -145,14 +146,15 @@ export function corridorLine(
   const spacing = options.spacing ?? 350;
   const net = sim.network;
   const table = sim.routeTable;
-  const N = table.nodes;
   const target = sim.zones.node[to] ?? 0;
   let node = sim.zones.node[from] ?? 0;
   const spots: { x: number; y: number; d: number }[] = [];
   let length = 0;
   let next = 0;
+  const D = 2 * net.edgeCount;
+  let d = -1;
   for (let i = 0; i < 1000 && node !== target; i++) {
-    const d = table.nextDrive[to * N + node] ?? -1;
+    d = d < 0 ? firstDrive(table, net, to, node) : (table.nextAfter[to * D + d] ?? -1);
     if (d < 0) {
       break;
     }

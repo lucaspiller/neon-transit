@@ -133,7 +133,7 @@ describe('bus detail levels', () => {
   test('a bus on the line between two levels keeps its level until past the slack', () => {
     const layer = new TransitLayer(city, createMaterials());
     layer.set(frame(false), 0);
-    const walk = [10, 21, 23, 19, 17, 79, 83, 86, 77, 74].map((d, i) =>
+    const walk = [10, 51, 53, 49, 47, 103, 105, 108, 96, 93].map((d, i) =>
       levelAt(layer, d, 16 * (i + 1)),
     );
     expect(walk.flat()).toEqual([

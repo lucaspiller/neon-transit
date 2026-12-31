@@ -17,6 +17,7 @@ import {
   WALK_WEIGHT,
 } from './tuning.ts';
 import type { VehicleMode } from './commands.ts';
+import type { ShedRect } from './depots.ts';
 import type { TrackState } from './tram-track.ts';
 import type { WalkTrees } from './walk-routes.ts';
 import type { Zones } from './zones.ts';
@@ -55,12 +56,21 @@ export interface LineState {
   readonly mode?: VehicleMode;
 }
 
-/** A bus depot: a lot taken over as a garage, fronting `edge`, where buses come and go at its middle. */
+/**
+ * A bus depot: a lot taken over as a garage. Its vehicles come and go along `road`, the access
+ * road from the street to the shed's door (see depot-junction.ts).
+ */
 export interface DepotState {
   readonly id: number;
+  /** The lot it was placed at: the one nearest the cursor. */
   readonly lot: number;
-  readonly edge: number;
-  /** Buses it can hold, out or in. */
+  /** Every lot it takes, `lot` first. */
+  readonly lots: readonly number[];
+  /** Its shed, worked out when it was placed. */
+  readonly shed: ShedRect;
+  /** The access road's street edge: directed 2 * road runs into the depot, 2 * road + 1 out of it. */
+  readonly road: number;
+  /** Vehicles it can hold, out or in: what fits in its shed. */
   readonly spaces: number;
   /** 'tram' for a tram depot, whose vehicles are trams; a bus depot otherwise. */
   readonly mode?: VehicleMode;
@@ -135,12 +145,6 @@ export const BUS_FIELDS = {
   hold: Int32Array,
   /** Ticks waited to get onto a full segment. */
   wait: Int32Array,
-  /**
-   * Ticks left driving across the depot yard, between the shed at the lot's
-   * centre and the kerb by the gate: above 0 pulling out, below 0 pulling in
-   * (parked when it reaches 0), 0 on the road.
-   */
-  yard: Int32Array,
   /** BusFlag bits. */
   flags: Uint8Array,
   /** Passengers on board. */
@@ -696,6 +700,24 @@ export interface TransitInputs {
   readonly stopX: Float64Array;
   readonly stopY: Float64Array;
   readonly lines: readonly TransitLineInput[];
+}
+
+/**
+ * TransitInputs as a save keeps them, with each line's round trip, so a loaded game routes and
+ * runs its lines exactly as before: the live buses have moved on since they were taken. Per-line
+ * numbers are typed arrays, so a line with no service keeps its Infinity headway.
+ */
+export interface SavedTransitInputs {
+  readonly stopIds: Int32Array;
+  readonly stopNode: Int32Array;
+  readonly stopX: Float64Array;
+  readonly stopY: Float64Array;
+  readonly lineIds: Int32Array;
+  readonly visits: readonly Int32Array[];
+  readonly legs: readonly Float64Array[];
+  readonly headways: Float64Array;
+  readonly roundTrips: Float64Array;
+  readonly fares: Float64Array;
 }
 
 export const NO_TRANSIT: TransitInputs = {

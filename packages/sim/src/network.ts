@@ -33,6 +33,8 @@ export class RoadNetwork {
   readonly walkTime: Float64Array;
   /** Per directed edge: free-flow car speed in m/s; 0 where cars can't go (paths). */
   readonly carSpeed: Float64Array;
+  /** Per edge: 1 for a depot's access road, which only buses and trams drive. */
+  readonly depotRoad: Uint8Array;
   /** Per directed edge: rise over run, positive uphill. */
   readonly slope: Float64Array;
   /** Per directed edge: cars that fit before the segment is full. */
@@ -66,6 +68,7 @@ export class RoadNetwork {
     this.head = new Int32Array(2 * m);
     this.walkTime = new Float64Array(2 * m);
     this.carSpeed = new Float64Array(2 * m);
+    this.depotRoad = new Uint8Array(m);
     this.slope = new Float64Array(2 * m);
     this.capacity = new Int32Array(2 * m);
     this.signal = new Uint8Array(n);
@@ -81,6 +84,8 @@ export class RoadNetwork {
       const f = flags[e] ?? 0;
       const path = (f & StreetFlag.path) !== 0;
       const bridge = (f & StreetFlag.bridge) !== 0;
+      const depot = (f & StreetFlag.depot) !== 0;
+      this.depotRoad[e] = depot ? 1 : 0;
       const horizontal =
         this.lanes.roadLength[e] ??
         Math.hypot((x[b] ?? 0) - (x[a] ?? 0), (y[b] ?? 0) - (y[a] ?? 0));
@@ -103,7 +108,7 @@ export class RoadNetwork {
         const lanes = this.lanes.lanes(d);
         this.capacity[d] = path ? 0 : Math.max(1, Math.floor((length * lanes) / JAM_SPACING));
       }
-      if (!path && !bridge) {
+      if (!path && !bridge && !depot) {
         const kerb = Math.max(0, length - 2 * KERB_JUNCTION_CLEAR) * 2;
         const share = KERB_SHARE[k] * (1 - KERB_DENSITY_CUT * (frontDensity[e] ?? 0));
         this.kerbSpaces[e] = Math.floor((kerb * share) / KERB_PER_CAR);
@@ -162,7 +167,7 @@ export class RoadNetwork {
     return this.length[directed >> 1] ?? 1;
   }
 
-  /** The biggest set of nodes joined by streets cars can use. */
+  /** The biggest set of nodes joined by streets cars can use, but for the ends of depot roads. */
   private markDrivable(): void {
     const n = this.nodeCount;
     const component = new Int32Array(n).fill(-1);
@@ -196,9 +201,23 @@ export class RoadNetwork {
         main = id;
       }
     });
-    for (let v = 0; v < n; v++) {
-      this.drivable[v] = component[v] === main ? 1 : 0;
+    // A depot's road ends in a node nothing else touches: cars don't head for it.
+    const { from, to, flags } = this.city.edges;
+    const onStreet = new Uint8Array(n);
+    for (let e = 0; e < from.length; e++) {
+      if (((flags[e] ?? 0) & StreetFlag.depot) === 0) {
+        onStreet[from[e] ?? 0] = 1;
+        onStreet[to[e] ?? 0] = 1;
+      }
     }
+    for (let v = 0; v < n; v++) {
+      this.drivable[v] = component[v] === main && onStreet[v] === 1 ? 1 : 0;
+    }
+  }
+
+  /** Whether cars (not buses) may drive directed edge `d`: it has a car speed and isn't a depot's road. */
+  carsMayTake(d: number): boolean {
+    return (this.carSpeed[d] ?? 0) > 0 && this.depotRoad[d >> 1] === 0;
   }
 
   private hasCarEdge(node: number): boolean {

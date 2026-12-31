@@ -13,6 +13,26 @@ export { house } from './generators/house.ts';
 export { garden } from './generators/garden.ts';
 export type { GardenInput } from './generators/garden.ts';
 export { shed } from './generators/shed.ts';
+export type {
+  Rgb as DepotRgb,
+  Triangles as ShedTriangles,
+  ShedClock,
+  ShedFit,
+  ShedLook,
+  ShedMesh,
+  ShedParts,
+  ShedPlace,
+} from './generators/depot-shed.ts';
+export {
+  buildShed,
+  clockMatrix,
+  clockTurns,
+  DOOR_IDLE,
+  SHED_LEVEL_FROM,
+  SHED_LEVELS,
+} from './generators/depot-shed.ts';
+export type { YardInput } from './generators/depot-yard.ts';
+export { buildYard } from './generators/depot-yard.ts';
 export { airliner, AIRLINER_LENGTH, AIRLINER_SPAN } from './generators/airliner.ts';
 export { terminal } from './generators/terminal.ts';
 export type { FrontageFlight, FrontageInput, FrontageStyle } from './generators/frontage.ts';
@@ -65,13 +85,28 @@ export {
   treeSize,
 } from './generators/tree.ts';
 export { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
-export type { AssetGenerator, GenerateOptions } from './registry.ts';
-export { carModel, carModelPaints, detailsOf, findGenerator, GENERATORS } from './registry.ts';
+export type { AssetGenerator, GenerateOptions, VehicleDetail } from './registry.ts';
+export {
+  carModel,
+  carModelPaints,
+  detailsOf,
+  findGenerator,
+  GENERATORS,
+  VEHICLE_DETAILS,
+} from './registry.ts';
 export type { AssetMaterial, MaterialNodes } from './materials.ts';
-export { carReflectionLevel, createMaterials, nightPaint, setCarBody } from './materials.ts';
+export {
+  carPaint,
+  carReflectionLevel,
+  createMaterials,
+  nightPaint,
+  setCarBody,
+  setFlatBody,
+} from './materials.ts';
 export { faceLight, SIGN_INTENSITY, SIGN_LIT_SHARE } from './components.ts';
 export { toGeometry, toObject3D } from './object.ts';
 export { Random } from './random.ts';
+export { GLYPHS, glyphRects } from './brand-livery.ts';
 export { boundsOf, hashBuild, sizeOf, summariseBuild } from './summary.ts';
 export { HEX, light, scale, srgb, USE_HEX } from './palette.ts';
 export type { Detail } from './kit/detail.ts';

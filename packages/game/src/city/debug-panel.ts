@@ -1,4 +1,4 @@
-import { CAR_DETAILS } from '@neon-transit/assets';
+import { VEHICLE_DETAILS } from '@neon-transit/assets';
 import type { CityView } from './view.ts';
 
 /** How often the numbers change, milliseconds: often enough to follow, slow enough to read. */
@@ -24,6 +24,15 @@ const TOGGLES: readonly Toggle[] = [
     get: (view) => view.seeThrough,
     set: (view, on) => {
       view.setSeeThrough(on);
+    },
+  },
+  {
+    // The Asset Bureau's finishes (clearcoat, chrome, mirrored glass) on ultra, high and standard
+    // cars, and on metal and glass of building tiles at full detail; off, the plain city look.
+    label: 'Showroom materials',
+    get: (view) => view.showroom,
+    set: (view, on) => {
+      view.setShowroom(on);
     },
   },
   {
@@ -61,8 +70,8 @@ const TOGGLES: readonly Toggle[] = [
 /** Render scales offered: the screen's full resolution, then smaller and scaled up. */
 const SCALES = [1, 0.75, 0.5];
 
-/** Debug: green high, cyan standard, yellow low, magenta lowest (as DETAIL_TINT in agents.ts). */
-const DETAIL_COLORS = ['#1aff1a', '#1accff', '#ffe61a', '#ff1ae6'];
+/** Debug: red ultra, green high, cyan standard, yellow low, magenta lowest (as DETAIL_TINT in agents.ts). */
+const DETAIL_COLORS = ['#ff331a', '#1aff1a', '#1accff', '#ffe61a', '#ff1ae6'];
 
 /**
  * The 3D city's debug panel: switches for how it's drawn, and what each
@@ -81,8 +90,16 @@ export class DebugPanel {
   private frameMs = 0;
   private lastFrame = 0;
 
-  constructor(root: HTMLElement) {
+  /** The page's own switch (city.html's traffic pause), shown under the view's. */
+  private readonly extra: { label: string; get(): boolean; set(on: boolean): void } | undefined;
+  private readonly extraBox: HTMLInputElement | undefined;
+
+  constructor(
+    root: HTMLElement,
+    extra?: { label: string; get(): boolean; set(on: boolean): void },
+  ) {
     this.root = root;
+    this.extra = extra;
     root.replaceChildren();
     const title = document.createElement('div');
     title.className = 'title';
@@ -107,6 +124,21 @@ export class DebugPanel {
       text.textContent = toggle.label;
       label.append(box, text);
       this.boxes.push(box);
+      root.append(label);
+    }
+    if (extra !== undefined) {
+      const label = document.createElement('label');
+      label.className = 'row';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.addEventListener('change', () => {
+        extra.set(box.checked);
+        box.blur();
+      });
+      const text = document.createElement('span');
+      text.textContent = extra.label;
+      label.append(box, text);
+      this.extraBox = box;
       root.append(label);
     }
     const limit = document.createElement('label');
@@ -154,8 +186,16 @@ export class DebugPanel {
   }
 
   /** Call after each frame the view draws; refreshes the panel a few times a second. */
-  update(view: CityView | undefined, now: number): void {
+  update(
+    view: CityView | undefined,
+    now: number,
+    /** The page's own rows (time per frame in its loop), read only when the panel refreshes. */
+    more?: () => readonly [string, string][],
+  ): void {
     this.view = view;
+    if (view !== undefined) {
+      view.timeGpu = this.shown;
+    }
     // A gap over a second is time away in map mode, not a slow frame.
     if (this.lastFrame > 0 && now - this.lastFrame < 1000) {
       this.frameMs += now - this.lastFrame;
@@ -172,17 +212,23 @@ export class DebugPanel {
         box.checked = toggle.get(view);
       }
     });
+    if (this.extraBox !== undefined && this.extra !== undefined) {
+      this.extraBox.checked = this.extra.get();
+    }
     SCALES.forEach((scale, i) => {
       this.scaleButtons[i]?.classList.toggle('active', view.renderScale === scale);
     });
     const ms = this.frames === 0 ? 0 : this.frameMs / this.frames;
     this.frames = 0;
     this.frameMs = 0;
+    const gpu = view.takeGpuMs();
     const drawn = view.drawn;
     const agents = view.agents?.stats;
     const n = (x: number): string => Math.round(x).toLocaleString('en');
     const rows: [string, string][] = [
       ['frame', ms === 0 ? '--' : `${ms.toFixed(1)} ms · ${n(1000 / ms)} fps`],
+      ['gpu', gpu === undefined ? '--' : `${gpu.toFixed(1)} ms`],
+      ...(more?.() ?? []),
       ['pixels', `${String(view.drawingSize.width)} × ${String(view.drawingSize.height)}`],
       ['in scene', `${n(view.sceneTriangles())} tris`],
       ['drawn', `${n(drawn.triangles)} tris · ${n(drawn.drawCalls)} draws`],
@@ -192,7 +238,7 @@ export class DebugPanel {
     ];
     this.stats.replaceChildren(
       ...rows.map(([label, value]) => line(label, value)),
-      ...CAR_DETAILS.map((detail, i) =>
+      ...VEHICLE_DETAILS.map((detail, i) =>
         line(`  ${detail}`, n(agents?.carsByDetail[i] ?? 0), DETAIL_COLORS[i]),
       ),
     );

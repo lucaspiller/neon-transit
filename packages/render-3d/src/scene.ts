@@ -1,14 +1,12 @@
 import type { BuildOut } from './build-outs.ts';
 import { LAWN_MASK_SIZE, MEADOW_MAP_SIZE, lawnMask, meadowMap } from './lawn-mask.ts';
 import { BuildOutLayer } from './build-outs.ts';
-import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
+import type { AssetBuild, AssetMaterial, LightSpec, MaterialName } from '@neon-transit/assets';
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import type { Node } from 'three/webgpu';
 import { heightAt, WATER_SURFACE } from '@neon-transit/core';
 import {
-  BufferAttribute,
-  BufferGeometry,
   DataTexture,
   DataUtils,
   Group,
@@ -24,7 +22,8 @@ import type { BuildingStats } from './buildings.ts';
 import type { Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps, signSources } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
-import { addPools, groundLightMap, halfFloats } from './lightmap.ts';
+import { packedGeometry } from './packed-geometry.ts';
+import { addPools, AddedLight, groundLightMap, halfFloats } from './lightmap.ts';
 import { RoadLayer } from './road-lod.ts';
 import { buildPartsInWorkers } from './parts.ts';
 import { BuildingLayer } from './building-layer.ts';
@@ -33,7 +32,6 @@ import { TILE_SIZE } from './buildings.ts';
 import { LampLayer } from './lamp-layer.ts';
 import { CafeCrowd } from './street-life/sitters.ts';
 import { TerrainLayer } from './terrain-lod.ts';
-import type { SkyGlow } from './atmosphere.ts';
 import { createSurroundings } from './surroundings.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
 import type { MovingHighlights } from './wet.ts';
@@ -97,10 +95,16 @@ export interface CityScene {
   /** Wires the detail tint into the building materials: call after anything else that changes them. */
   paintDetail(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
   setDetailTint(on: boolean): void;
+  /** The showroom finish on buildings at full detail; false without CitySceneOptions.showroom. */
+  showroomBuildings: boolean;
   /** The stops' build-outs: the pavement out over the parking strip, in the road coats' materials. */
   setBuildOuts(outs: readonly BuildOut[]): void;
   /** Lots a depot has cleared: their cafés' sitters go with the terrace. */
   setClearedLots(lots: readonly number[]): void;
+  /** Lights of things built during play (depots' floodlit yards), baked over the lamps; each set replaces the last. */
+  setAddedLights(lights: readonly LightSpec[]): void;
+  /** Lights a set of materials as the buildings are, by the light map: for what stands among them. */
+  lightMaterials(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
   dispose(): void;
 }
 
@@ -109,8 +113,11 @@ export interface CitySceneOptions {
   readonly signSpill?: boolean;
   /** The car list for moving reflections (CarLights' highlights), filled by the agent layer. */
   readonly highlights?: MovingHighlights;
-  /** The sky's glow: the land round the city takes its haze from it. */
-  readonly sky?: SkyGlow;
+  /**
+   * createMaterials({ automotive: true }): the car finishes' chrome and glass on buildings at
+   * full detail (CityScene.showroomBuildings). Not lit by the lamps: the reflection is its light.
+   */
+  readonly showroom?: Readonly<Record<MaterialName, AssetMaterial>>;
 }
 
 /** How much of a see-through building shows. */
@@ -118,23 +125,6 @@ const SEE_THROUGH = 0.18;
 
 /** Extra water beyond the city edge, so the overview doesn't end in a cliff. */
 const WATER_MARGIN = 12_000;
-
-function geometryOf(packed: PackedMesh): BufferGeometry {
-  const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new BufferAttribute(packed.positions, 3));
-  geometry.setAttribute('normal', new BufferAttribute(packed.normals, 3));
-  geometry.setAttribute('uv', new BufferAttribute(packed.uvs, 2));
-  geometry.setAttribute('color', new BufferAttribute(packed.colors, 3));
-  // Every mesh in the city's materials has one, since the overlay reads it.
-  const vertices = packed.positions.length / 3;
-  geometry.setAttribute('lot', new BufferAttribute(packed.lots ?? new Float32Array(vertices), 1));
-  if (packed.facade !== undefined && packed.windows !== undefined) {
-    geometry.setAttribute('facade', new BufferAttribute(packed.facade, 4));
-    geometry.setAttribute('windows', new BufferAttribute(packed.windows, 4));
-  }
-  geometry.computeBoundingSphere();
-  return geometry;
-}
 
 function packMesh(build: AssetBuild, material: MaterialName): PackedMesh | undefined {
   const mesh = build.parts.get(material);
@@ -259,8 +249,9 @@ export async function createCityScene(
     Math.ceil(city.size / TILE_SIZE),
     materials,
     frontMaterials,
-    geometryOf,
+    packedGeometry,
     workers,
+    options.showroom,
   );
   root.add(buildingLayer.root);
   owned.push(buildingLayer);
@@ -272,7 +263,7 @@ export async function createCityScene(
   // Street lamps: each drawn at the level of detail for its distance.
   const lampLayer = new LampLayer(lamps, lit, (build, name) => {
     const packed = packMesh(build, name);
-    return packed === undefined ? undefined : geometryOf(packed);
+    return packed === undefined ? undefined : packedGeometry(packed);
   });
   root.add(lampLayer.root);
   owned.push(lampLayer);
@@ -284,7 +275,7 @@ export async function createCityScene(
   const signalsWith = (track?: RailTrack): TrafficLightLayer =>
     new TrafficLightLayer(placeTrafficLights(city, track), lit, (build, name) => {
       const packed = packMesh(build, name);
-      return packed === undefined ? undefined : geometryOf(packed);
+      return packed === undefined ? undefined : packedGeometry(packed);
     });
   let signals = signalsWith();
   root.add(signals.root);
@@ -311,6 +302,8 @@ export async function createCityScene(
   lightTexture.needsUpdate = true;
   owned.push(lightTexture);
   const lightMapMs = Math.round(performance.now() - lightStarted);
+  // Lights built during play (depots' yards) go on top of the bake.
+  const added = new AddedLight(city, lightMap, half);
   // What the wet roads reflect: lamp heads and signs, binned by cell.
   const fixedSources = [
     ...lampSources(lamps),
@@ -348,11 +341,16 @@ export async function createCityScene(
     drawables,
     buildMs: Math.round(performance.now() - started),
   };
+  const seeThroughSets =
+    options.showroom === undefined ? [materials] : [materials, options.showroom];
   const solid = new Map(
-    MATERIALS.map((name) => {
-      const { transparent, opacity, depthWrite } = materials[name].material;
-      return [name, { transparent, opacity, depthWrite }];
-    }),
+    seeThroughSets.flatMap((set) =>
+      MATERIALS.map((name) => {
+        const { material } = set[name];
+        const { transparent, opacity, depthWrite } = material;
+        return [material, { transparent, opacity, depthWrite }] as const;
+      }),
+    ),
   );
   let wetness: number | undefined;
   const applyWet = (): void => {
@@ -416,6 +414,15 @@ export async function createCityScene(
       buildingLayer.paintDetail(materials);
       // Frontages draw in their own set, so they stay solid when buildings don't.
       buildingLayer.paintDetail(frontMaterials);
+      if (options.showroom !== undefined) {
+        buildingLayer.paintDetail(options.showroom);
+      }
+    },
+    get showroomBuildings() {
+      return buildingLayer.showroomBuildings;
+    },
+    set showroomBuildings(on) {
+      buildingLayer.showroomBuildings = on;
     },
     setDetailTint(on) {
       terrain.detailTint = on;
@@ -429,13 +436,16 @@ export async function createCityScene(
     setClearedLots(lots) {
       sitters.setCleared(lots);
     },
+    setAddedLights(lights) {
+      if (added.set(lightPools(lights, { signs: options.signSpill ?? true }))) {
+        lightTexture.needsUpdate = true;
+      }
+    },
+    lightMaterials(set) {
+      lightBuildings(set, lit);
+    },
     setSeeThrough(on) {
-      for (const name of MATERIALS) {
-        const { material } = materials[name];
-        const own = solid.get(name);
-        if (own === undefined) {
-          continue;
-        }
+      for (const [material, own] of solid) {
         material.transparent = on || own.transparent;
         material.opacity = on ? Math.min(own.opacity, SEE_THROUGH) : own.opacity;
         material.depthWrite = on ? false : own.depthWrite;

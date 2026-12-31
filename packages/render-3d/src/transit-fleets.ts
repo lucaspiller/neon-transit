@@ -12,6 +12,7 @@ import {
 import type { BufferGeometry } from 'three/webgpu';
 import { InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
 import { carLightGeometry } from './carlight.ts';
+import { measuredPitch } from './grade.ts';
 import { STREET_LIFT } from './streets.ts';
 import { DoorSet } from './vehicle-doors.ts';
 import type { Fleet } from './transit-parts.ts';
@@ -306,6 +307,7 @@ export class Fleets {
       const h = frame.busHeading[i] ?? 0;
       const line = frame.busLine[i] ?? -1;
       const hazard = frame.busDwelling?.[i] === 1;
+      const inShed = frame.tramInShed?.[i] ?? 0;
       const cars = tram(i)
         ? frame.tramCars?.slice(4 * TRAM_CARS * i, 4 * TRAM_CARS * (i + 1))
         : undefined;
@@ -338,9 +340,23 @@ export class Fleets {
         g.fy = lerp(g.fy, g.ty, alpha);
         g.fz = lerp(g.fz, g.tz, alpha);
         g.fh += angleTo(g.fh, g.th) * alpha;
+        g.fp = lerp(g.fp, g.tp, alpha);
         // A bus standing at a stop keeps facing the way it was.
         const moved = Math.hypot(x - g.tx, y - g.ty) > 0.05;
-        Object.assign(g, { tx: x, ty: y, tz: z, th: moved ? h : g.th, seen: stamp, hazard });
+        Object.assign(g, {
+          tx: x,
+          ty: y,
+          tz: z,
+          th: moved ? h : g.th,
+          seen: stamp,
+          hazard,
+          inShed,
+        });
+        const pitch = measuredPitch(x - g.gx, y - g.gy, z - g.gz, g.th);
+        if (pitch !== undefined) {
+          g.tp = Number.isNaN(pitch) ? g.tp : pitch;
+          Object.assign(g, { gx: x, gy: y, gz: z });
+        }
       } else {
         this.w.glides.set(id, {
           fx: x,
@@ -351,9 +367,15 @@ export class Fleets {
           ty: y,
           tz: z,
           th: h,
+          fp: 0,
+          tp: 0,
+          gx: x,
+          gy: y,
+          gz: z,
           line,
           seen: stamp,
           hazard,
+          inShed,
           ...(cars !== undefined && { cf: cars, ct: cars }),
           open: hazard ? 1 : 0,
         });

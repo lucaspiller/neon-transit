@@ -1,12 +1,10 @@
 import {
   AIM_CACHE_BYTES,
   AIM_REACH,
-  CARS_NEAR_SLACK,
   MIN_BACK_IN,
   PASSED_GOAL,
   PULL_IN_BRAKE,
   seconds,
-  segmentDistance,
 } from './sim-shared.ts';
 import type { AimSearch } from './sim-shared.ts';
 import {
@@ -36,8 +34,8 @@ import {
   REVERSE_SECONDS,
   SIT_SECONDS,
   STOPPED_SPEED,
-  YARD_LOOK,
 } from './tuning.ts';
+import { firstDrive } from './router.ts';
 import { walkState } from './walk-routes.ts';
 import { DRIVEWAY_TURN, clampLane, smooth } from './sim-output.ts';
 import type { Simulation } from './simulation.ts';
@@ -146,9 +144,10 @@ export class Driving {
   }
 
   /**
-   * The directed edge citizen c drives on after e. Routes are kept per
-   * node, so they can say to go back the way the car came (after a detour,
-   * or when routes are rebuilt): then the best other way on, unless there's none.
+   * The directed edge citizen c drives on after e. Routes go by the turns
+   * cars can make, so they say to go back the way the car came only at a dead
+   * end; aiming at a street in its zone (see routeOn) they can, and then it's
+   * the best other way on, unless there's none.
    */
   wayOn(c: number, e: number): number {
     const net = this.w.network;
@@ -161,25 +160,25 @@ export class Driving {
         return best;
       }
     }
-    const way = this.routeOn(c, node);
+    const way = this.routeOn(c, node, e);
     if (way !== (e ^ 1)) {
       return way;
     }
     const dz = this.driveZone(c);
     const driveTime = this.w.routeInputs.driveTime;
-    const driveFrom = this.w.routes.driveFrom;
-    const nodes = net.nodeCount;
+    const after = this.w.routes.driveAfter;
+    const D = 2 * net.edgeCount;
     let best = way;
     let bestCost = Infinity;
     for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
       const n = net.outEdges[i] ?? 0;
-      if (n === way || (net.carSpeed[n] ?? 0) <= 0 || net.lanes.links(e, n).length === 0) {
+      if (n === way || !net.carsMayTake(n) || net.lanes.links(e, n).length === 0) {
         continue;
       }
       const head = net.head[n] ?? 0;
       const cost =
         (driveTime[n] ?? Infinity) +
-        (this.w.zones.nodeZone[head] === dz ? 0 : (driveFrom[dz * nodes + head] ?? Infinity));
+        (this.w.zones.nodeZone[head] === dz ? 0 : (after[dz * D + n] ?? Infinity));
       if (cost < bestCost) {
         bestCost = cost;
         best = n;
@@ -267,7 +266,7 @@ export class Driving {
         if (
           via < (dist[p] ?? Infinity) &&
           via <= AIM_REACH &&
-          (net.carSpeed[p] ?? 0) > 0 &&
+          net.carsMayTake(p) &&
           net.lanes.links(p, m).length > 0
         ) {
           dist[p] = via;
@@ -287,11 +286,12 @@ export class Driving {
   }
 
   /**
-   * The directed edge citizen c drives on from node `at`, or -1 there (their
-   * destination's zone) or with no way on. Aiming for a street to park on
-   * (`aim`): onto it from its tail; in its zone, the way on nearest its tail.
+   * The directed edge citizen c drives on from node `at`, having come along
+   * directed edge `via` (-1: starting there, so any way out), or -1 there
+   * (their destination's zone) or with no way on. Aiming for a street to park
+   * on (`aim`): onto it from its tail; in its zone, the way on nearest its tail.
    */
-  routeOn(c: number, at: number): number {
+  routeOn(c: number, at: number, via = -1): number {
     const net = this.w.network;
     const aim = (this.w.citizens.aim[c] ?? 0) - 1;
     const dz = this.driveZone(c);
@@ -307,7 +307,7 @@ export class Driving {
           const n = net.outEdges[i] ?? 0;
           const head = net.head[n] ?? 0;
           const dist = Math.hypot(net.x(head) - net.x(target), net.y(head) - net.y(target));
-          if ((net.carSpeed[n] ?? 0) > 0 && dist < bestDist) {
+          if (net.carsMayTake(n) && dist < bestDist) {
             best = n;
             bestDist = dist;
           }
@@ -317,7 +317,10 @@ export class Driving {
     } else if (this.w.zones.nodeZone[at] === dz) {
       return -1;
     }
-    return this.w.routes.nextDrive[dz * net.nodeCount + at] ?? -1;
+    if (via >= 0) {
+      return this.w.routes.nextAfter[dz * 2 * net.edgeCount + via] ?? -1;
+    }
+    return firstDrive(this.w.routes, net, dz, at);
   }
 
   driveStep(c: number): void {
@@ -423,7 +426,7 @@ export class Driving {
     if ((ctz.along[c] ?? 0) >= this.w.crossings.gate(e, CAR_BODY)) {
       // The end of the street with nowhere on: there, or no way on from here.
       const at = net.head[e] ?? 0;
-      if (this.routeOn(c, at) < 0) {
+      if (this.routeOn(c, at, e) < 0) {
         const dz = this.w.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
         if (this.w.zones.nodeZone[at] === dz) {
           // By the destination with nowhere to park yet: on to the nearest free space.
@@ -553,11 +556,7 @@ export class Driving {
       const at = net.head[e] ?? 0;
       for (let i = net.outStart[at] ?? 0; i < (net.outStart[at + 1] ?? 0); i++) {
         const n = net.outEdges[i] ?? 0;
-        if (
-          (net.carSpeed[n] ?? 0) > 0 &&
-          net.lanes.links(e, n).length > 0 &&
-          (best < 0 || n !== (e ^ 1))
-        ) {
+        if (net.carsMayTake(n) && net.lanes.links(e, n).length > 0 && (best < 0 || n !== (e ^ 1))) {
           best = n;
         }
       }
@@ -800,7 +799,7 @@ export class Driving {
       return true;
     }
     this.w.trips.letGoOfSpace(c);
-    if (!this.w.trips.tryPark(this.w.zones.nodeZone[at] ?? 0, e >= 0 ? e >> 1 : -1)) {
+    if (!this.w.trips.tryPark(c, this.w.zones.nodeZone[at] ?? 0, e >= 0 ? e >> 1 : -1)) {
       if (!force) {
         ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.ditching;
         return false;
@@ -815,44 +814,5 @@ export class Driving {
     ctz.flags[c] = (ctz.flags[c] ?? 0) | CitizenFlag.gaveUp;
     this.w.trips.arrive(c);
     return true;
-  }
-
-  /** Whether a driving car's centre is, or within YARD_LOOK seconds will be, within r metres (plus its half length) of the stretch from (ax, ay) to (bx, by). */
-  carsNear(ax: number, ay: number, bx: number, by: number, r: number): boolean {
-    const ctz = this.w.citizens;
-    const reach = r + CAR_BODY.front;
-    const net = this.w.network;
-    const lanes = net.lanes;
-    for (let c = 0; c < ctz.count; c++) {
-      if (ctz.phase[c] !== Phase.drive || (this.w.carSlot[c] ?? -1) < 0) {
-        continue;
-      }
-      // A car at `along` on lane e, or on its way in through the junction at e's tail, is no
-      // further than that along the lane from e's tail, nor than the rest of it from e's head,
-      // give or take a junction and its lane: placing it is dear, so skip the ones too far off.
-      const e = ctz.edge[c] ?? 0;
-      const along = ctz.along[c] ?? 0;
-      const slack = CARS_NEAR_SLACK + reach + (ctz.speed[c] ?? 0) * YARD_LOOK;
-      const tail = net.tail[e] ?? 0;
-      const head = net.head[e] ?? 0;
-      if (
-        segmentDistance(net.x(tail), net.y(tail), ax, ay, bx, by) > Math.abs(along) + slack ||
-        segmentDistance(net.x(head), net.y(head), ax, ay, bx, by) >
-          Math.abs(lanes.laneLength(e) - along) + slack
-      ) {
-        continue;
-      }
-      const place = this.w.view.placeCar(c);
-      // Where it is, and where it will be over the next few seconds at its speed.
-      const ahead = (ctz.speed[c] ?? 0) * YARD_LOOK;
-      for (let k = 0; k <= 4; k++) {
-        const x = place.x + (PortableMath.cos(place.heading) * ahead * k) / 4;
-        const y = place.y + (PortableMath.sin(place.heading) * ahead * k) / 4;
-        if (segmentDistance(x, y, ax, ay, bx, by) < reach) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 }

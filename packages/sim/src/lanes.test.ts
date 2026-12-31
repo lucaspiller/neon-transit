@@ -1,7 +1,9 @@
-import { StreetKind } from '@neon-transit/core';
+import { StreetKind, cityRoads, surfaceAt, toRoadLab } from '@neon-transit/core';
+import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import { describe, expect, test } from 'vitest';
 import { streetLanes } from './lanes.ts';
 import { tinyCity } from './test-city.ts';
+import { TEST_MAPS } from './test-maps.ts';
 
 /** A cross: a centre node with arms east, north, west and south, 120 m each. */
 function cross(kind: StreetKind) {
@@ -82,5 +84,43 @@ describe('street lanes', () => {
     const centre = lanes.centre(0, 0.5);
     expect(centre.x).toBeCloseTo(360, 3);
     expect(centre.y).toBeCloseTo(300, 3);
+  });
+});
+
+describe('heights on a hill', () => {
+  test('a car through a junction keeps to the road under it, without steps', () => {
+    const city = TEST_MAPS.stops();
+    const lanes = streetLanes(city);
+    const { network, layout } = cityRoads(city);
+    const m = city.edges.from.length;
+    let worst = 0;
+    let worstStep = 0;
+    let spots = 0;
+    for (let d = 0; d < 2 * m; d++) {
+      for (let n = 0; n < 2 * m; n++) {
+        if (n === d || lanes.links(d, n).length === 0) {
+          continue;
+        }
+        const connector = lanes.turnConnector(d, n, 0);
+        // Placed by its middle, and by its axles 1.3 m either side, as a car is.
+        for (const axles of [0, 1.3]) {
+          let last = Number.NaN;
+          for (let u = -2; u < connector.length + 2; u += 0.25) {
+            const place = lanes.place(d, 0, n, 0, 0, u - connector.length, axles, connector);
+            const drawn = roadField(network, layout, place.edge).at(toRoadLab(place.x, place.y));
+            const off = surfaceAt(city, place.edge, place.t, place.x, place.y) - drawn;
+            worst = Math.max(worst, Math.abs(off));
+            if (!Number.isNaN(last)) {
+              worstStep = Math.max(worstStep, Math.abs(off - last));
+            }
+            last = off;
+            spots++;
+          }
+        }
+      }
+    }
+    expect(spots).toBeGreaterThan(100);
+    expect(worst).toBeLessThan(0.01);
+    expect(worstStep).toBeLessThan(0.01);
   });
 });

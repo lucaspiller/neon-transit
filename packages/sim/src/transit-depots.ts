@@ -1,7 +1,5 @@
-import type { Traffic } from './traffic.ts';
 import type { Meet } from './transit-shared.ts';
-import { seconds } from './transit-shared.ts';
-import { PortableMath, SEA_LEVEL, heightAt } from '@neon-transit/core';
+import { SEA_LEVEL, heightAt } from '@neon-transit/core';
 import type { VehicleMode } from './commands.ts';
 import { laneRight, reservedTrack, roadTypes, tramTime } from './tram-track.ts';
 import type { BusTrip, DepotState, LineState } from './transit.ts';
@@ -10,17 +8,13 @@ import { depotDistances } from './depots.ts';
 import {
   BUS_CAPACITY,
   BUS_CAR_EQUIVALENT,
-  CAR_DRIVE,
   DUE_CONDITION,
-  TRAM_BODY,
   TRAM_CAPACITY,
   TRAM_CAR_EQUIVALENT,
-  YARD_MOUTH,
-  YARD_SECONDS,
 } from './tuning.ts';
 import type { BusNetwork } from './bus-network.ts';
 
-/** Depots and their yards, and the trams that meet at their mouths. */
+/** Depots: their vehicles, their access roads, and where lines meet them. */
 export class TransitDepots {
   private readonly w: BusNetwork;
 
@@ -60,223 +54,67 @@ export class TransitDepots {
     return out.sort((a, z) => (b.condition[z] ?? 0) - (b.condition[a] ?? 0) || a - z);
   }
 
-  /** The middle of a depot's front street, on the centre line. */
-  gate(depot: DepotState): [number, number] {
+  /** Where a depot's access road meets its street, and where it ends at the shed's door. */
+  ends(depot: DepotState): { junction: [number, number]; door: [number, number] } {
     const net = this.w.host.network;
-    const a = net.tail[2 * depot.edge] ?? 0;
-    const b = net.head[2 * depot.edge] ?? 0;
-    return [(net.x(a) + net.x(b)) / 2, (net.y(a) + net.y(b)) / 2];
+    const a = net.tail[2 * depot.road] ?? 0;
+    const b = net.head[2 * depot.road] ?? 0;
+    return { junction: [net.x(a), net.y(a)], door: [net.x(b), net.y(b)] };
+  }
+
+  /** The directed edge a depot's vehicles leave by: the access road, from the shed's door out to the street. */
+  outOf(depot: DepotState): number {
+    return 2 * depot.road + 1;
+  }
+
+  /** The directed edge a depot's vehicles come back by: the access road, from the street in to the shed's door. */
+  into(depot: DepotState): number {
+    return 2 * depot.road;
   }
 
   /**
-   * Cars in every lane of the street i's yard opens onto, and trams on their
-   * own track, stop short of the yard's mouth while it crosses (see
-   * Traffic.keepAt). While it only waits to set off, a car already in the
-   * mouth drives on out of it: else they would wait on each other.
+   * Whether vehicle i is still inside its depot's shed, set to go out: its trip starts on the
+   * access road and it hasn't come out onto it yet (see TransitRunning.leaveShed).
    */
-  keepYardClear(i: number, traffic: Traffic): void {
-    const d = this.w.fleet.edgeOf(i);
-    if (d < 0) {
-      return;
-    }
-    const lanes = this.w.host.network.lanes;
-    const along = this.w.buses.along[i] ?? 0;
-    const body = this.w.running.body(i);
-    const reach = Math.max(body.front, body.back) + YARD_MOUTH;
-    const mouth = { front: reach, back: reach };
-    const firm = Math.abs(this.w.buses.yard[i] ?? 0) < seconds(YARD_SECONDS);
-    for (const [arm, at] of [
-      [d, along],
-      [d ^ 1, lanes.laneLength(d) - along],
-    ] as const) {
-      for (let rank = 0; rank < lanes.lanes(arm); rank++) {
-        traffic.keepAt(arm, rank, at, mouth, firm);
-      }
-      // One waiting at the kerb to turn in already stands on the street: trams either way stop short of
-      // where it will sweep across, else one could stop at the kerb on the other track in its way.
-      if (firm || (this.w.buses.yard[i] ?? 0) < 0) {
-        traffic.keepTrack(arm, at, mouth);
-      }
-    }
-  }
-
-  /**
-   * Whether a car stands or drives on what is left of vehicle i's way across
-   * its yard, or another of its depot's vehicles is still crossing it: one at
-   * a time, so two trams setting off together don't sweep their back cars
-   * through each other as they turn opposite ways.
-   */
-  yardBlocked(i: number): boolean {
+  waitingToGo(i: number): boolean {
     const b = this.w.buses;
-    const depot = this.w.depots.find((d) => d.id === b.depot[i]);
-    if (depot === undefined) {
+    if (b.mode[i] !== BusMode.out || (b.seg[i] ?? 0) !== 0 || (b.along[i] ?? 0) !== 0) {
       return false;
     }
-    if (this.yardTaken(i, true) || this.readyInMouth(i)) {
-      return true;
+    const depot = this.depotById(b.depot[i] ?? -1);
+    const first = this.w.trips.get(b.id[i] ?? -1)?.edges[0];
+    return depot !== undefined && first === this.outOf(depot) && b.laneOn[i] !== first + 1;
+  }
+
+  /**
+   * Whether vehicle i has driven to the end of its depot's access road and is creeping into
+   * the shed, till all of it is in (see TransitRunning.enterShed).
+   */
+  docking(i: number): boolean {
+    const b = this.w.buses;
+    if (b.mode[i] !== BusMode.back) {
+      return false;
     }
-    const shed = this.shed(depot);
-    const place = this.w.outputs.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
-    // The whole stretch from the shed to its place on the street, whichever way it's going,
-    // and on the street the length of its body behind that place.
-    const back = this.w.running.body(i).back;
+    const trip = this.w.trips.get(b.id[i] ?? -1);
+    const seg = b.seg[i] ?? 0;
+    const depot = this.depotById(b.depot[i] ?? -1);
     return (
-      this.w.host.carsNear(shed.x, shed.y, place.x, place.y, 2.5) ||
-      this.w.host.carsNear(
-        place.x,
-        place.y,
-        place.x - PortableMath.cos(place.heading) * back,
-        place.y - PortableMath.sin(place.heading) * back,
-        2.5,
-      )
+      trip !== undefined &&
+      depot !== undefined &&
+      seg === trip.edges.length - 1 &&
+      trip.edges[seg] === this.into(depot) &&
+      (b.along[i] ?? 0) >= this.dockAlong(i, depot)
     );
   }
 
-  /**
-   * Whether vehicle i's way across its yard is taken, however long it has
-   * waited: by another of its depot's vehicles part way across, or, on its
-   * way `out`, by a tram on the street in the yard's mouth (one coming in
-   * already stands on the street, and trams behind it wait on it).
-   */
-  yardTaken(i: number, out: boolean): boolean {
-    const b = this.w.buses;
-    for (let j = 0; j < b.count; j++) {
-      if (j !== i && b.depot[j] === b.depot[i] && this.inYard(j)) {
-        return true;
-      }
-    }
-    return out && this.tramAtMouth(i);
+  /** Metres along the access road at which vehicle i's nose is at its end, the shed's door. */
+  dockAlong(i: number, depot: DepotState): number {
+    return this.w.host.crossings.gate(this.into(depot), this.w.running.body(i));
   }
 
-  /**
-   * Whether a tram out on the street is passing the mouth of vehicle i's
-   * yard, either way along it, its body within reach of where i comes out
-   * or close enough that it couldn't stop short: on its own track it can't
-   * stop for one once it's part way past. One waiting at the kerb to turn
-   * in stands on the street too.
-   */
-  tramAtMouth(i: number): boolean {
-    const b = this.w.buses;
-    const d = this.w.fleet.edgeOf(i);
-    if (d < 0) {
-      return false;
-    }
-    const length = this.w.host.network.lanes.laneLength(d);
-    const at = b.along[i] ?? 0;
-    const reach = Math.max(this.w.running.body(i).front, this.w.running.body(i).back) + YARD_MOUTH;
-    const waitingIn = (b.yard[i] ?? 0) < 0;
-    const depot = this.w.depots.find((x) => x.id === b.depot[i]);
-    const shed = depot === undefined ? undefined : this.shed(depot);
-    for (let j = 0; j < b.count; j++) {
-      const yard = b.yard[j] ?? 0;
-      // In the yard on the way out isn't on the street; nor is one part way in.
-      if (j === i || !this.isTram(j) || yard > 0 || (yard < 0 && yard !== -seconds(YARD_SECONDS))) {
-        continue;
-      }
-      // Of two waiting at the kerb to turn in, the one nearer the shed goes first: it doesn't cross the
-      // other's track, which the far one would sweep across its nose.
-      if (
-        waitingIn &&
-        yard < 0 &&
-        shed !== undefined &&
-        this.toShed(j, shed) > this.toShed(i, shed)
-      ) {
-        continue;
-      }
-      const e = this.w.fleet.edgeOf(j);
-      if (e !== d && e !== (d ^ 1)) {
-        continue;
-      }
-      // Along its own way: from as far back as the stretch kept clear once i sets off (see keepYardClear),
-      // which it would be inside of already and so drive on through.
-      const mouth = e === d ? at : length - at;
-      const nose = b.along[j] ?? 0;
-      if (nose > mouth - 2 * reach - CAR_DRIVE.gap && nose - TRAM_BODY.back < mouth + reach) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * Whether another bus or tram stands in the mouth of vehicle i's yard, done
-   * at its stop and free to go: once i set off it would have to stop dead
-   * there (see Traffic.keptInside), and with a line's buses coming out one
-   * after another it could stand there for minutes. It drives out first.
-   */
-  readyInMouth(i: number): boolean {
-    const b = this.w.buses;
-    const d = this.w.fleet.edgeOf(i);
-    if (d < 0) {
-      return false;
-    }
-    const length = this.w.host.network.lanes.laneLength(d);
-    const at = b.along[i] ?? 0;
-    const reach = Math.max(this.w.running.body(i).front, this.w.running.body(i).back) + YARD_MOUTH;
-    for (let j = 0; j < b.count; j++) {
-      if (
-        j === i ||
-        (b.yard[j] ?? 0) !== 0 ||
-        (b.dwell[j] ?? 0) > 0 ||
-        (b.hold[j] ?? 0) > 0 ||
-        b.mode[j] === BusMode.depot
-      ) {
-        continue;
-      }
-      const e = this.w.fleet.edgeOf(j);
-      if (e !== d && e !== (d ^ 1)) {
-        continue;
-      }
-      const mouth = e === d ? at : length - at;
-      const nose = (b.along[j] ?? 0) + this.w.running.body(j).front;
-      if (nose > mouth - reach - CAR_DRIVE.gap && nose <= mouth + reach) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /** Straight-line metres from vehicle i's place on the street to a shed. */
-  toShed(i: number, shed: { x: number; y: number }): number {
-    const b = this.w.buses;
-    const p = this.w.outputs.placeOn(i, b.seg[i] ?? 0, b.along[i] ?? 0);
-    return Math.hypot(p.x - shed.x, p.y - shed.y);
-  }
-
-  /**
-   * Whether vehicle j is part way across its yard, or out of it with its back
-   * still trailing across (as placeCars draws it). Not one waiting in the shed
-   * or at the kerb to set off.
-   */
-  inYard(j: number): boolean {
-    const b = this.w.buses;
-    const yard = b.yard[j] ?? 0;
-    if (yard !== 0) {
-      return Math.abs(yard) < seconds(YARD_SECONDS);
-    }
-    const trip = b.mode[j] === BusMode.out ? this.w.trips.get(b.id[j] ?? -1) : undefined;
-    if (trip === undefined) {
-      return false;
-    }
-    const join = this.w.host.network.lanes.alongOf(trip.edges[0] ?? 0, 0.5);
-    const { seg, along } = this.w.outputs.backFrom(j, this.w.running.body(j).back);
-    return seg === 0 && along < join;
-  }
-
-  /** Where buses park: the depot lot's centre, on the ground there. */
+  /** Where buses park: the middle of the depot's shed, on the ground there. */
   shed(depot: DepotState): { x: number; y: number; z: number } {
-    const lots = this.w.host.city.lots.polygons;
-    let x = 0;
-    let y = 0;
-    const a = lots.start[depot.lot] ?? 0;
-    const e = lots.start[depot.lot + 1] ?? 0;
-    for (let k = a; k < e; k++) {
-      x += lots.x[k] ?? 0;
-      y += lots.y[k] ?? 0;
-    }
-    const corners = Math.max(e - a, 1);
-    x /= corners;
-    y /= corners;
+    const { x, y } = depot.shed;
     return { x, y, z: Math.max(heightAt(this.w.host.city, x, y), SEA_LEVEL) };
   }
 
@@ -323,9 +161,14 @@ export class TransitDepots {
     return trip === undefined ? -1 : this.trackLane(trip.edges, trip.track, seg);
   }
 
-  /** Track lanes in front of a tram depot, either way, with how far along each its gate is. */
-  gateLanes(depot: DepotState): number[] {
-    return [...this.w.tram.on(2 * depot.edge), ...this.w.tram.on(2 * depot.edge + 1)];
+  /** The track lanes a tram leaves its depot on: the access road's, out to the street. */
+  outLanes(depot: DepotState): number[] {
+    return [...this.w.tram.on(this.outOf(depot))];
+  }
+
+  /** The track lanes a tram comes back to its depot on: the access road's, in from the street. */
+  inLanes(depot: DepotState): number[] {
+    return [...this.w.tram.on(this.into(depot))];
   }
 
   /** Metres right of travel a trip drives segment `seg` at: its track lane, or the kerb. */
@@ -373,8 +216,8 @@ export class TransitDepots {
 
   /**
    * Where a line meets a depot: the visit whose segment is quickest to reach
-   * from the gate (buses join there) and the one quickest to drive in from
-   * (buses leave from it), with those times.
+   * from the end of the access road (buses join there) and the one quickest
+   * to drive in from (buses leave from it), with those times.
    */
   meet(line: LineState, depotId: number): Meet | undefined {
     const key = `${String(line.id)}:${String(depotId)}`;
@@ -396,8 +239,8 @@ export class TransitDepots {
     if (reach === undefined) {
       const time = this.freeTime();
       reach = {
-        from: depotDistances(net, depot.edge, time, false),
-        to: depotDistances(net, depot.edge, time, true),
+        from: depotDistances(net, depot.road, time, false),
+        to: depotDistances(net, depot.road, time, true),
       };
       this.w.reach.set(depotId, reach);
     }
@@ -426,22 +269,18 @@ export class TransitDepots {
     if (line.mode !== 'tram' || depot.mode !== 'tram') {
       return meet;
     }
-    const net = this.w.host.network;
     const { path } = line;
-    const gates = this.gateLanes(depot);
-    const fromGates = gates.map((lane) => ({
-      lane,
-      along: net.lanes.alongOf(this.w.tram.directed[lane] ?? 0, 0.5),
-    }));
+    const outLanes = this.outLanes(depot).map((lane) => ({ lane, along: 0 }));
+    const inLanes = this.inLanes(depot);
     for (let k = 0; k < path.visitStop.length; k++) {
       const seg = path.visitSeg[k] ?? 0;
       const lane = this.trackLane(path.edges, path.track, seg);
       if (lane < 0) {
         continue;
       }
-      const out = this.tramWay(fromGates, [lane])?.seconds ?? Infinity;
+      const out = this.tramWay(outLanes, [lane])?.seconds ?? Infinity;
       const back =
-        this.tramWay([{ lane, along: path.visitAlong[k] ?? 0 }], gates)?.seconds ?? Infinity;
+        this.tramWay([{ lane, along: path.visitAlong[k] ?? 0 }], inLanes)?.seconds ?? Infinity;
       if (out < meet.outSeconds) {
         meet.joinVisit = k;
         meet.outSeconds = out;

@@ -215,7 +215,7 @@ export class Connectors {
     return out;
   }
 
-  /** A spot `u` metres into a connector onto directed edge d (at its tail node, for the height). */
+  /** A spot `u` metres into a connector onto directed edge d. */
   onConnector(connector: Connector, u: number, d: number): LanePlace {
     const { x, y, s } = connector;
     const last = s.length - 1;
@@ -252,8 +252,10 @@ export class Connectors {
       dx: hx / norm,
       dy: hy / norm,
       heading: PortableMath.atan2(hy, hx),
+      // Off any street's line (a long one reaches out of the junction onto them): its height is
+      // looked up where it is (see surfaceAt), on d's layer.
       edge: d >> 1,
-      t: (d & 1) === 0 ? 0 : 1,
+      t: -1,
     };
   }
 }

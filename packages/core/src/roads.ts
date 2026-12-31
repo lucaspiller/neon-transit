@@ -253,9 +253,16 @@ export function cityRoadProblems(city: City): readonly Problem[] {
  * node), as Road Lab raises it over the terrain and across rivers: what the
  * road meshes are built from. The road is level across, but a junction on a
  * hill tilts, so inside one the point (`x`, `y`) gives its height there.
+ * A `t` before 0 or past 1 with a point (a queue run back past the node, or a
+ * turn through a junction) is off the edge's line: the surface at the point,
+ * on the edge's layer.
  */
 export function surfaceAt(city: City, edge: number, t: number, x?: number, y?: number): number {
   const { network, layout: roadLayout } = cityRoads(city);
   const at = x === undefined || y === undefined ? undefined : toRoadLab(x, y);
-  return roadField(network, roadLayout, edge).road(edge, Math.min(1, Math.max(0, t)), at);
+  const field = roadField(network, roadLayout, edge);
+  if (at !== undefined && (t < 0 || t > 1)) {
+    return field.at(at);
+  }
+  return field.road(edge, Math.min(1, Math.max(0, t)), at);
 }

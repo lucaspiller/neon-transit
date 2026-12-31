@@ -4,7 +4,7 @@
  * paint is crowd-material.ts's.
  */
 import type { AssetMaterial } from '@neon-transit/assets';
-import { CarLamp, nightPaint } from '@neon-transit/assets';
+import { carPaint as finishPaint, CarLamp, nightPaint } from '@neon-transit/assets';
 import type { Node } from 'three/webgpu';
 import { Color, MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { attribute, float, fract, mix, sin, step, time, vec3 } from 'three/tsl';
@@ -80,6 +80,24 @@ export function carPaint(
   const own = base.nodes.emissive.add(night.emissive);
   const emissive = cars === undefined ? own : carLit(own, night.color, cars);
   // The debug tint glows, so the levels read at night too.
+  material.emissiveNode = mix(emissive, paint.xyz.mul(0.6), tint).add(markGlow().mul(marked));
+  return material;
+}
+
+/**
+ * carPaint with the car finish (clearcoat and the mirrored street, as the asset viewer draws it),
+ * for the nearest detail levels; coloured per car the same way.
+ */
+export function carFinishPaint(
+  base: AssetMaterial,
+  cars: Node<'vec3'> | undefined,
+  tint: Node<'float'>,
+): MeshStandardNodeMaterial {
+  const paint = attribute('carPaint', 'vec4');
+  const marked = paint.w;
+  const color = mix(base.nodes.color.mul(paint.xyz), vec3(0.05, 0.4, 0.5), marked);
+  const { material, nodes } = finishPaint(color, true);
+  const emissive = cars === undefined ? nodes.emissive : carLit(nodes.emissive, nodes.color, cars);
   material.emissiveNode = mix(emissive, paint.xyz.mul(0.6), tint).add(markGlow().mul(marked));
   return material;
 }

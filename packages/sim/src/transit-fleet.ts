@@ -11,14 +11,7 @@ import {
   pathStarts,
 } from './transit.ts';
 import { servicePeriod, targetHeadway } from './depots.ts';
-import {
-  BUS_COST,
-  BUS_RESALE,
-  DUE_CONDITION,
-  MIN_DISPATCH_SHARE,
-  TRAM_COST,
-  YARD_SECONDS,
-} from './tuning.ts';
+import { BUS_COST, BUS_RESALE, DUE_CONDITION, MIN_DISPATCH_SHARE, TRAM_COST } from './tuning.ts';
 import type { BusNetwork } from './bus-network.ts';
 
 /** Which buses serve which line: sending them there, taking them off the road, and dispatching. */
@@ -69,10 +62,10 @@ export class TransitFleet {
     }
     const load = this.w.host.load;
     if (from >= 0) {
-      load[from] = (load[from] ?? 0) - this.w.yards.roadShare(i, from);
+      load[from] = (load[from] ?? 0) - this.w.garages.roadShare(i, from);
     }
     if (to >= 0) {
-      load[to] = (load[to] ?? 0) + this.w.yards.roadShare(i, to);
+      load[to] = (load[to] ?? 0) + this.w.garages.roadShare(i, to);
     }
   }
 
@@ -143,7 +136,7 @@ export class TransitFleet {
     to: number,
   ): { edges: Int32Array; seconds: number } | undefined {
     const net = this.w.host.network;
-    const time = this.w.yards.freeTime();
+    const time = this.w.garages.freeTime();
     if (from === to && along <= net.lanes.laneLength(from) / 2) {
       return { edges: Int32Array.of(from), seconds: 0 };
     }
@@ -159,53 +152,44 @@ export class TransitFleet {
   }
 
   /**
-   * Sends a bus to join its line where it meets the bus's depot: from the
-   * depot's gate when parked, else from where it is. With no way there it
-   * appears on the line.
+   * Sends a bus to join its line where it meets the bus's depot: out of the
+   * shed along the depot's road when parked, else from where it is. With no
+   * way there it appears on the line.
    */
   sendTowardsLine(i: number, line: LineState): void {
     const b = this.w.buses;
-    const net = this.w.host.network;
     const before = this.edgeOf(i);
-    const depot = this.w.yards.depotById(b.depot[i] ?? -1);
-    const meet = depot === undefined ? undefined : this.w.yards.meet(line, depot.id);
+    const depot = this.w.garages.depotById(b.depot[i] ?? -1);
+    const meet = depot === undefined ? undefined : this.w.garages.meet(line, depot.id);
     const joinSeg = line.path.visitSeg[meet?.joinVisit ?? 0] ?? 0;
     const target = line.path.edges[joinSeg] ?? 0;
     let best: { edges: Int32Array; seconds: number; along: number; track?: Int16Array } | undefined;
     if (line.mode === 'tram') {
-      const target = this.w.yards.trackLane(line.path.edges, line.path.track, joinSeg);
+      const target = this.w.garages.trackLane(line.path.edges, line.path.track, joinSeg);
       const from =
         b.mode[i] === BusMode.depot && depot !== undefined
-          ? this.w.yards.gateLanes(depot).map((lane) => ({
-              lane,
-              along: net.lanes.alongOf(this.w.tram.directed[lane] ?? 0, 0.5),
-            }))
-          : [{ lane: this.w.yards.laneNow(i), along: b.along[i] ?? 0 }];
-      best = target < 0 ? undefined : this.w.yards.tramWay(from, [target]);
+          ? this.w.garages.outLanes(depot).map((lane) => ({ lane, along: 0 }))
+          : [{ lane: this.w.garages.laneNow(i), along: b.along[i] ?? 0 }];
+      best = target < 0 ? undefined : this.w.garages.tramWay(from, [target]);
     } else if (b.mode[i] === BusMode.depot && depot !== undefined) {
-      for (const g of [2 * depot.edge, 2 * depot.edge + 1]) {
-        const along = net.lanes.alongOf(g, 0.5);
-        const way = this.wayTo(g, along, target);
-        if (way !== undefined && (best === undefined || way.seconds < best.seconds)) {
-          best = { ...way, along };
-        }
-      }
+      const way = this.wayTo(this.w.garages.outOf(depot), 0, target);
+      best = way === undefined ? undefined : { ...way, along: 0 };
     } else if (before >= 0) {
       const along = b.along[i] ?? 0;
       const way = this.wayTo(before, along, target);
       best = way === undefined ? undefined : { ...way, along };
     }
-    const wasParked = b.mode[i] === BusMode.depot;
-    const yard = b.yard[i] ?? 0;
+    if (b.mode[i] === BusMode.depot) {
+      // Still in the shed: it comes out onto the road once there's room (see TransitRunning.leaveShed).
+      b.laneOn[i] = 0;
+      b.speed[i] = 0;
+    }
     b.line[i] = line.id;
     b.dwell[i] = 0;
     b.hold[i] = 0;
     b.wait[i] = 0;
     b.flags[i] = 0;
-    // Out of the shed from the start, or turned round partway in.
-    b.yard[i] = wasParked ? seconds(YARD_SECONDS) : yard < 0 ? seconds(YARD_SECONDS) + yard : yard;
     if (best === undefined) {
-      b.yard[i] = 0;
       this.w.trips.delete(b.id[i] ?? -1);
       b.mode[i] = BusMode.line;
       b.seg[i] = joinSeg;
@@ -267,54 +251,28 @@ export class TransitFleet {
   /** Sends a bus back to its depot from where it is; riders still on walk on. */
   goBack(i: number): void {
     const b = this.w.buses;
-    const depot = this.w.yards.depotById(b.depot[i] ?? -1);
+    const depot = this.w.garages.depotById(b.depot[i] ?? -1);
     const before = this.edgeOf(i);
     this.dropRiders(i);
     if (depot === undefined || before < 0) {
       this.park(i);
       return;
     }
-    const net = this.w.host.network;
-    const along = b.along[i] ?? 0;
-    const yard = b.yard[i] ?? 0;
-    if (yard >= seconds(YARD_SECONDS)) {
-      // Not yet set off from the shed: it stays there. Turned round, it would be put out on the street to come back in.
+    if (this.w.garages.waitingToGo(i)) {
+      // Not out of the shed yet: it stays there.
       this.park(i);
       return;
     }
-    if (yard > 0) {
-      // Still in the yard on the way out: turn round and drive back in.
-      const id = b.id[i] ?? -1;
-      const old = this.w.trips.get(id);
-      const seg = b.seg[i] ?? 0;
-      this.w.trips.set(id, {
-        bus: id,
-        edges: Int32Array.of(before),
-        endAlong: along,
-        seg: -1,
-        ...(old?.track !== undefined && { track: old.track.slice(seg, seg + 1) }),
-      });
-      b.mode[i] = BusMode.back;
-      b.seg[i] = 0;
-      b.yard[i] = yard - seconds(YARD_SECONDS);
-      b.flags[i] = 0;
-      this.w.commands.changed();
-      return;
-    }
-    let best: { edges: Int32Array; seconds: number; g: number; track?: Int16Array } | undefined;
+    const along = b.along[i] ?? 0;
+    const into = this.w.garages.into(depot);
+    let best: { edges: Int32Array; seconds: number; track?: Int16Array } | undefined;
     if (depot.mode === 'tram') {
-      const way = this.w.yards.tramWay(
-        [{ lane: this.w.yards.laneNow(i), along }],
-        this.w.yards.gateLanes(depot),
+      best = this.w.garages.tramWay(
+        [{ lane: this.w.garages.laneNow(i), along }],
+        this.w.garages.inLanes(depot),
       );
-      best = way === undefined ? undefined : { ...way, g: this.w.tram.directed[way.to] ?? 0 };
     } else {
-      for (const g of [2 * depot.edge, 2 * depot.edge + 1]) {
-        const way = this.wayTo(before, along, g);
-        if (way !== undefined && (best === undefined || way.seconds < best.seconds)) {
-          best = { ...way, g };
-        }
-      }
+      best = this.wayTo(before, along, into);
     }
     if (best === undefined) {
       this.park(i);
@@ -324,7 +282,7 @@ export class TransitFleet {
     this.w.trips.set(id, {
       bus: id,
       edges: best.edges,
-      endAlong: net.lanes.alongOf(best.g, 0.5),
+      endAlong: this.w.garages.dockAlong(i, depot),
       seg: -1,
       ...(best.track !== undefined && { track: best.track }),
     });
@@ -334,13 +292,6 @@ export class TransitFleet {
     b.wait[i] = 0;
     b.flags[i] = 0;
     this.w.commands.changed();
-  }
-
-  /** At the gate on the way back: off the street and across the yard into the shed. */
-  pullIn(i: number): void {
-    // It keeps its place on the street until parked, like one pulling out; time queued on the street isn't time waited at the yard.
-    this.w.buses.yard[i] = -seconds(YARD_SECONDS);
-    this.w.buses.wait[i] = 0;
   }
 
   /** Into the depot: off the road, on no line, servicing from now. */
@@ -357,7 +308,8 @@ export class TransitFleet {
     b.dwell[i] = 0;
     b.hold[i] = 0;
     b.wait[i] = 0;
-    b.yard[i] = 0;
+    b.laneOn[i] = 0;
+    b.speed[i] = 0;
     b.load[i] = 0;
     b.flags[i] =
       ((b.condition[i] ?? 1) < DUE_CONDITION ? BusFlag.servicing : 0) |
@@ -375,7 +327,7 @@ export class TransitFleet {
       this.moveLoad(this.edgeOf(i), -1, i);
       this.w.trips.delete(this.w.buses.id[i] ?? -1);
       if (sell) {
-        const price = (this.w.yards.isTram(i) ? TRAM_COST : BUS_COST) * BUS_RESALE;
+        const price = (this.w.garages.isTram(i) ? TRAM_COST : BUS_COST) * BUS_RESALE;
         this.w.moneyNow += price;
         this.w.statsNow.capitalSpent -= price;
       }
@@ -414,7 +366,7 @@ export class TransitFleet {
     for (const leg of legSeconds(
       this.w.host.network,
       line.path,
-      this.w.yards.freeTime(line.mode),
+      this.w.garages.freeTime(line.mode),
     )) {
       total += leg + PLANNED_DWELL;
     }
@@ -482,7 +434,7 @@ export class TransitFleet {
         b.flags[i] = (b.flags[i] ?? 0) & ~BusFlag.release;
         this.w.commands.changed();
       } else if (has < needs && tick >= line.nextDispatch) {
-        const spare = this.w.yards.sparesAt(line.depot)[0];
+        const spare = this.w.garages.sparesAt(line.depot)[0];
         if (spare !== undefined) {
           b.line[spare] = line.id;
           this.sendTowardsLine(spare, line);

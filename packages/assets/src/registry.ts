@@ -29,6 +29,7 @@ import { BRAND_BOARD_DETAILS, brandBoard } from './generators/brandBoard.ts';
 import { sfera, sferaPaints } from './generators/sfera.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
+import { depot, DEPOT_MODES } from './generators/depot.ts';
 import { sampleTerminal, terminal } from './generators/terminal.ts';
 import { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
 import { midrise, sampleMidrise } from './generators/midrise.ts';
@@ -100,7 +101,7 @@ const CAR_BRANDS: Partial<
   Record<
     CarType,
     {
-      readonly build: (detail: CarDetail, seed: number, paint?: Vec3) => AssetBuild;
+      readonly build: (detail: VehicleDetail, seed: number, paint?: Vec3) => AssetBuild;
       readonly paints: () => readonly Vec3[];
     }
   >
@@ -113,10 +114,17 @@ const CAR_BRANDS: Partial<
   taxi: { build: kronerTaxi, paints: kronerTaxiPaints },
 };
 
-export function carModel(type: CarType, detail: CarDetail, seed: number, paint?: Vec3): AssetBuild {
+export function carModel(
+  type: CarType,
+  detail: VehicleDetail,
+  seed: number,
+  paint?: Vec3,
+): AssetBuild {
   const brand = CAR_BRANDS[type];
   if (brand === undefined) {
-    return car(seed, { type, detail, ...(paint === undefined ? {} : { paint }) });
+    // The plain car has no ultra: high is its nearest.
+    const plain = detail === 'ultra' ? 'high' : detail;
+    return car(seed, { type, detail: plain, ...(paint === undefined ? {} : { paint }) });
   }
   return brand.build(detail, seed, paint);
 }
@@ -134,7 +142,7 @@ export function carModelPaints(type: CarType): readonly Vec3[] {
 function carBuild(seed: number, options?: GenerateOptions): AssetBuild {
   const type =
     CAR_TYPES.find((t) => t === options?.variant) ?? CAR_TYPES[seed % CAR_TYPES.length] ?? 'hatch';
-  return carModel(type, CAR_DETAILS.find((d) => d === options?.detail) ?? 'standard', seed);
+  return carModel(type, vehicleDetail(options), seed);
 }
 
 /**
@@ -162,9 +170,9 @@ function doorOptions(options?: GenerateOptions): {
 }
 
 /** Every vehicle's levels, as the trucks have them, and where each takes over. */
-const VEHICLE_DETAILS = ['ultra', 'high', 'standard', 'low', 'lowest'] as const;
-const VEHICLE_DETAIL_FROM = [0, 20, 80, 200, 300];
-type VehicleDetail = (typeof VEHICLE_DETAILS)[number];
+export const VEHICLE_DETAILS = ['ultra', 'high', 'standard', 'low', 'lowest'] as const;
+const VEHICLE_DETAIL_FROM = [0, 50, 100, 200, 300];
+export type VehicleDetail = (typeof VEHICLE_DETAILS)[number];
 
 /** One of VEHICLE_DETAILS, else standard. */
 function vehicleDetail(options?: GenerateOptions): VehicleDetail {
@@ -216,6 +224,16 @@ export const GENERATORS: readonly AssetGenerator[] = [
     front: 25,
     ...CITY_BUILDING,
     generate: fittedGenerator(sampleShed, shed),
+  },
+  {
+    name: 'depot',
+    kind: 'kit',
+    summary: 'Bus or tram depot: brick shed, saw-tooth roof, lettered gable, floodlit yard',
+    front: 20,
+    variants: DEPOT_MODES,
+    ...CITY_BUILDING,
+    detail: 'full',
+    generate: (seed, options) => depot(seed, options?.variant, options?.detail),
   },
   {
     name: 'terminal',
@@ -345,10 +363,10 @@ export const GENERATORS: readonly AssetGenerator[] = [
     summary: 'City car: hatch, saloon, estate, van, taxi or pod',
     front: 50,
     variants: CAR_TYPES,
-    details: CAR_DETAILS,
+    // Every level, as the buses and trucks have them: ultra under 20 m.
+    details: VEHICLE_DETAILS,
     detail: 'standard',
-    // Picked by eye in the city, well past where each level first holds up side by side.
-    detailFrom: [0, 80, 200, 300],
+    detailFrom: VEHICLE_DETAIL_FROM,
     generate: carBuild,
   },
   ...(

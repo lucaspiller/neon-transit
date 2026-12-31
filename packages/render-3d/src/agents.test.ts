@@ -81,16 +81,26 @@ describe('AgentLayer', () => {
       layer.update(0, [distance, 0, 0]);
       return layer.stats.carsByDetail.indexOf(1);
     };
-    expect(levelAt(5)).toBe(0);
-    expect(levelAt(150)).toBe(1);
-    expect(levelAt(250)).toBe(2);
-    expect(levelAt(800)).toBe(3);
+    // ultra, high, standard, low, lowest.
+    expect([10, 75, 150, 250, 400].map(levelAt)).toEqual([0, 1, 2, 3, 4]);
     // Just back inside a band's edge it holds, so a car on the line doesn't flicker.
-    expect(levelAt(296)).toBe(3);
-    expect(levelAt(240)).toBe(2);
+    expect(levelAt(296)).toBe(4);
+    expect(levelAt(240)).toBe(3);
     // Without a camera, the standard level.
     layer.update(0);
-    expect(layer.stats.carsByDetail).toEqual([0, 1, 0, 0]);
+    expect(layer.stats.carsByDetail).toEqual([0, 0, 1, 0, 0]);
+    layer.dispose();
+  });
+
+  test('a car on the 50 m line keeps its level until 2 m past it', () => {
+    const layer = new AgentLayer(city, createMaterials(), 64);
+    layer.setFrame(frame(0, 0, 0), 0);
+    const levelAt = (distance: number): number => {
+      layer.update(0, [distance, 0, 0]);
+      return layer.stats.carsByDetail.indexOf(1);
+    };
+    const walk = [40, 51, 53, 49, 47, 51, 40];
+    expect(walk.map(levelAt)).toEqual([0, 0, 1, 1, 0, 0, 0]);
     layer.dispose();
   });
 
@@ -181,7 +191,7 @@ describe('AgentLayer', () => {
     layer.dispose();
   });
 
-  test('the marked citizen is drawn in neon, as their own figure', () => {
+  test('the marked citizen keeps their own look: the selection marker never recolours them', () => {
     const layer = new AgentLayer(city, createMaterials(), 64);
     const type = walkerType(0);
     layer.setFrame(frame(0, 0, 0, AgentKind.walker), 0);
@@ -189,7 +199,7 @@ describe('AgentLayer', () => {
     expect(person(layer, type, 'crowdShade', 0)[3]).toBe(0);
     layer.marked = 0;
     layer.update(0, [0, 10, 2]);
-    expect(person(layer, type, 'crowdShade', 0)[3]).toBe(1);
+    expect(person(layer, type, 'crowdShade', 0)[3]).toBe(0);
     layer.dispose();
   });
 

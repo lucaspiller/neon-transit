@@ -29,6 +29,8 @@ let speed = 0;
 let owed = 0;
 let last = performance.now();
 let scratch: SimOutput | undefined;
+/** The city the page has: the one a load or populate replied with, or the last one posted. */
+let posted: City | undefined;
 
 function post(message: FromWorker, transfer: Transferable[] = []): void {
   self.postMessage(message, { transfer });
@@ -42,7 +44,12 @@ function current(): Simulation {
 }
 
 function postOutput(): void {
-  const output = current().output(scratch);
+  const simulation = current();
+  if (simulation.city !== posted) {
+    posted = simulation.city;
+    post({ type: 'city', city: posted });
+  }
+  const output = simulation.output(scratch);
   scratch = output;
   // Copies, so the page owns them and they can be transferred.
   const n = output.agentCount;
@@ -94,6 +101,7 @@ function postOutput(): void {
     message.busDepot.buffer,
     message.busTram.buffer,
     message.tramCars.buffer,
+    message.tramInShed.buffer,
     message.stopGaveUp.buffer,
     ...FLEET_KEYS.map((key) => message[key].buffer),
   ]);
@@ -105,6 +113,7 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
     case 'load': {
       const save = decodeSave(message.text);
       sim = new Simulation(save.city, save.sim);
+      posted = save.city;
       scratch = undefined;
       speed = 0;
       owed = 0;
@@ -136,6 +145,7 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       if (map !== undefined) {
         setUpTestMap(sim, map);
       }
+      posted = city;
       scratch = undefined;
       speed = 0;
       owed = 0;

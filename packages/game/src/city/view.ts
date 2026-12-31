@@ -1,4 +1,5 @@
-import { carReflectionLevel, createMaterials } from '@neon-transit/assets';
+import { MATERIALS, carReflectionLevel, createMaterials } from '@neon-transit/assets';
+import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import {
   NIGHT_AVENUE_APPROACHES,
   NIGHT_AVENUE_PLAZAS,
@@ -40,6 +41,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import {
   ACESFilmicToneMapping,
   DirectionalLight,
+  GPUTimer,
   HemisphereLight,
   InstancedMesh,
   Mesh,
@@ -67,7 +69,7 @@ export interface CityViewOptions {
   readonly carLights?: boolean;
   /** Daylight instead of night, for looking at the roads. On unless the address says ?night=1. */
   readonly day?: boolean;
-  /** See-through buildings, so the roads behind them show. On unless the address says ?solid=1. */
+  /** See-through buildings, so the roads behind them show. Off unless the address says ?solid=0. */
   readonly seeThrough?: boolean;
 }
 
@@ -93,9 +95,11 @@ export class CityView {
         agents: AgentLayer;
         overlay: CityOverlay;
         transit: TransitLayer;
-        cleared: HiddenLots;
+        cleared: readonly HiddenLots[];
         marks: PersonMarks;
         top: number;
+        /** The two material sets it was built with, disposed when it is replaced. */
+        sets: readonly Record<MaterialName, AssetMaterial>[];
       }
     | undefined;
   /** The elevated line staged over nightAvenue (?map=nightAvenue; ?elevated=0 leaves it out). */
@@ -107,6 +111,7 @@ export class CityView {
   private overlayName: CityOverlayName = 'none';
   private draft: TransitDraft | undefined;
   private selection: TransitSelection = {};
+  private markState: PersonMarkState = {};
   private readonly raycaster = new Raycaster();
   private readonly pointer = new Vector2();
   /** Daylight: a high sun and a bright sky, off by night. */
@@ -116,12 +121,21 @@ export class CityView {
   private dayOn: boolean;
   private seeThroughOn: boolean;
   private detailTintOn: boolean;
+  /**
+   * The Asset Bureau's finishes on near cars (?carfinish= levels, 3 by default) and on metal and
+   * glass of buildings at full detail; on unless ?showroom=0.
+   */
+  private showroomOn: boolean;
+  /** Car levels the showroom finish covers when on: ?carfinish=, 3 by default. */
+  private finishLevels = 3;
   private bloomOn: boolean;
   private fogOn: boolean;
   /** Road wetness 0 to 1, or undefined for wet by night and dry by day. */
   private wetness: number | undefined;
   private reflectionsOn: boolean;
   private movingHighlightsOn: boolean;
+  /** The depots' lights last baked into the light map. */
+  private depotLightsVersion = 0;
   /** Signs light the pavement: read once, at setCity. */
   private readonly signSpill: boolean;
   /** Canvas pixels per device pixel, up to 1: below 1 renders smaller and scales up. */
@@ -132,6 +146,11 @@ export class CityView {
   private readonly bloomed: Node<'vec4'>;
   private width = 1;
   private height = 1;
+  /** Times each frame on the GPU (the debug panel turns it on while shown). */
+  timeGpu = false;
+  private gpuTimers: { light: GPUTimer; scene: GPUTimer } | undefined;
+  private gpuSum = 0;
+  private gpuFrames = 0;
   private lastDrawn: FrameDrawn = {
     drawCalls: 0,
     triangles: 0,
@@ -142,6 +161,15 @@ export class CityView {
   constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
     const renderer = new WebGPURenderer({ canvas, antialias: true });
     this.numbers = new NumberLabels(canvas);
+    for (const kind of ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const) {
+      window.addEventListener(
+        kind,
+        () => {
+          this.pokeMarks();
+        },
+        { passive: true },
+      );
+    }
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1;
     this.renderer = renderer;
@@ -158,11 +186,12 @@ export class CityView {
     // Three space, y up: high and a little south-west.
     this.sun.position.set(-0.4, 3, -1);
     this.scene.add(this.sun, this.sky);
-    // The page's address can turn either off: ?night=1, ?solid=1; ?lod=1 colours cars by detail level.
+    // The page's address can change either: ?night=1, ?solid=0 (see-through); ?lod=1 colours cars by detail level.
     const params = new URLSearchParams(window.location.search);
     this.detailTintOn = params.get('lod') === '1';
+    this.showroomOn = params.get('showroom') !== '0';
     this.dayOn = options.day ?? params.get('night') !== '1';
-    this.seeThroughOn = options.seeThrough ?? params.get('solid') !== '1';
+    this.seeThroughOn = options.seeThrough ?? params.get('solid') === '0';
     // Debug: ?bloom=0, ?fog=0, ?scale=0.75 (render smaller and scale up).
     this.bloomOn = params.get('bloom') !== '0';
     this.fogOn = params.get('fog') !== '0';
@@ -215,23 +244,23 @@ export class CityView {
     return this.current?.agents;
   }
 
-  /** Builds the city's scene, replacing any earlier one. */
+  /**
+   * Builds the city's scene, replacing any earlier one and disposing it. The camera and controls
+   * are left as they are, so a city edited in place (a depot's road) shows from where it was.
+   */
   async setCity(city: City): Promise<CityScene> {
-    this.current?.agents.dispose();
-    this.current?.overlay.dispose();
-    this.current?.transit.dispose();
-    this.current?.marks.dispose();
-    this.current?.built.dispose();
-    this.elevated?.dispose();
+    // The old city stays on screen while the new one builds (a depot's edit swaps cities mid-game).
+    const old = { current: this.current, elevated: this.elevated, skyline: this.skyline };
     this.elevated = undefined;
-    this.skyline?.dispose();
     this.skyline = undefined;
     const materials = createMaterials();
+    // The Asset Bureau's chrome and mirrored glass, for buildings at full detail.
+    const showroom = createMaterials({ automotive: true });
     // Off means not built at all, so it costs exactly what it did before car lights.
     const carLights = this.carLights.enabled ? this.carLights : undefined;
     const built = await createCityScene(city, materials, carLights?.light, {
       signSpill: this.signSpill,
-      sky: this.glow,
+      showroom,
       ...(carLights === undefined ? {} : { highlights: carLights.highlights }),
     });
     // The overlays tint buildings, so moving things and stops get their own set.
@@ -239,15 +268,25 @@ export class CityView {
     if (carLights !== undefined) {
       lightVehicles(moving, carLights.light);
     }
-    const agents = new AgentLayer(city, moving, undefined, carLights);
+    // The asset viewer's car finish on the nearest levels: ultra, high and standard by default,
+    // ?carfinish=2 ultra and high, 1 ultra only, 0 none (cityPage.setCarFinish switches it live).
+    const finish = Number(new URLSearchParams(window.location.search).get('carfinish') ?? '3');
+    this.finishLevels = Number.isFinite(finish) ? finish : 3;
+    const agents = new AgentLayer(city, moving, undefined, carLights, {
+      materials: createMaterials({ automotive: true, instanced: true }),
+      levels: this.showroomOn ? this.finishLevels : 0,
+    });
     const overlay = new CityOverlay(city);
     tintBuildings(materials, overlay.nodes);
+    tintBuildings(showroom, overlay.nodes);
     built.paintDetail(materials);
     // Depots stand where a building was.
-    const cleared = new HiddenLots(materials);
+    const cleared = [new HiddenLots(materials), new HiddenLots(showroom)];
     const marks = new PersonMarks(city, materials);
     overlay.set(this.overlayName);
     const transit = new TransitLayer(city, moving, carLights);
+    // Depots stand among the buildings and are lit as they are.
+    built.lightMaterials(transit.depotMaterials);
     transit.setDraft(this.draft);
     transit.setSelection(this.selection);
     built.root.add(agents.root, overlay.ribbons, transit.root, marks.root);
@@ -266,14 +305,38 @@ export class CityView {
       this.skyline = createSkyline(city.size);
       built.root.add(this.skyline.root);
     }
+    old.current?.agents.dispose();
+    old.current?.overlay.dispose();
+    old.current?.transit.dispose();
+    old.current?.marks.dispose();
+    old.current?.built.dispose();
+    for (const set of old.current?.sets ?? []) {
+      for (const name of MATERIALS) {
+        set[name].material.dispose();
+      }
+    }
+    old.elevated?.dispose();
+    old.skyline?.dispose();
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
     this.controls.setCity(city.size);
-    this.current = { city, built, agents, overlay, transit, cleared, marks, top: groundTop(city) };
+    this.depotLightsVersion = 0;
+    this.current = {
+      city,
+      built,
+      agents,
+      overlay,
+      transit,
+      cleared,
+      marks,
+      top: groundTop(city),
+      sets: [materials, moving, showroom],
+    };
     this.numbers.setCity(city);
     this.setDay(this.dayOn);
     this.setSeeThrough(this.seeThroughOn);
     this.setDetailTint(this.detailTintOn);
+    this.setShowroom(this.showroomOn);
     built.setWetness(this.wetness);
     built.setReflections(this.reflectionsOn);
     built.setMovingHighlights(this.movingHighlightsOn);
@@ -321,7 +384,12 @@ export class CityView {
   /** Sim output for the overlays and the bus network. */
   setSim(state: OverlayState & TransitFrame): void {
     this.current?.overlay.setSim(state);
-    this.current?.transit.set(state, performance.now());
+    const transit = this.current?.transit;
+    transit?.set(state, performance.now());
+    if (transit !== undefined && transit.depotLightsVersion !== this.depotLightsVersion) {
+      this.depotLightsVersion = transit.depotLightsVersion;
+      this.current?.built.setAddedLights(transit.depotLights);
+    }
     this.current?.built.setBuildOuts(
       state.transit.stops.flatMap((stop) =>
         stop.buildOut === null || stop.buildOut === undefined
@@ -329,8 +397,10 @@ export class CityView {
           : [{ edge: stop.edge, side: stop.side, ...stop.buildOut }],
       ),
     );
-    const cleared = (state.transit.depots ?? []).map((d) => d.lot);
-    this.current?.cleared.set(cleared);
+    const cleared = (state.transit.depots ?? []).flatMap((d) => d.lots);
+    for (const lots of this.current?.cleared ?? []) {
+      lots.set(cleared);
+    }
     this.current?.built.setClearedLots(cleared);
   }
 
@@ -350,13 +420,42 @@ export class CityView {
     this.current?.transit.setDepotGhost(ghost);
   }
 
+  /** The lots a depot could go on, lit faintly while the Depot tool is out; undefined hides them. */
+  setDepotOpen(lots: readonly number[] | undefined): void {
+    this.current?.transit.setDepotOpen(lots);
+  }
+
   /** The front person panel's marks: them (or their bus or tram) in neon under a beam, a beam over where they're going and a place picked. */
   setPersonMarks(state: PersonMarkState): void {
     if (this.current !== undefined) {
-      this.current.agents.marked = state.citizen;
-      this.current.transit.marked = state.vehicle;
-      this.current.marks.set(state, this.eye());
+      this.markState = state;
     }
+  }
+
+  /** The selection marker: what's selected (a person, their car or ride, a bus, a stop) gets the teal one. */
+  private showMarks(now: number): void {
+    const current = this.current;
+    if (current === undefined) {
+      return;
+    }
+    const state = this.markState;
+    const { bus, stop } = this.selection;
+    const subject =
+      state.vehicle !== undefined
+        ? current.transit.footprintOf(state.vehicle, now)
+        : state.citizen !== undefined && state.here === undefined
+          ? current.agents.footprintOf(state.citizen, now)
+          : state.citizen === undefined && bus !== undefined
+            ? current.transit.footprintOf(bus, now)
+            : state.citizen === undefined && stop !== undefined && state.here === undefined
+              ? current.transit.stopFootprint(stop)
+              : undefined;
+    current.marks.set({ ...state, subject }, this.eye());
+  }
+
+  /** The player did something: the marker comes back. */
+  pokeMarks(): void {
+    this.current?.marks.poke();
   }
 
   setSelection(selection: TransitSelection): void {
@@ -518,6 +617,7 @@ export class CityView {
     this.controls.update(dt);
     this.current?.agents.update(now, this.eye());
     this.current?.transit.update(now, this.eye());
+    this.showMarks(now);
     this.render();
     this.numbers.update(this.camera, this.width, this.height);
   }
@@ -529,6 +629,19 @@ export class CityView {
   /** Debug: junction and street numbers over the view, to say which is which in a screenshot. */
   setJunctionNumbers(on: boolean): void {
     this.numbers.shown = on;
+  }
+
+  get showroom(): boolean {
+    return this.showroomOn;
+  }
+
+  /** The car finishes on near cars, and their chrome and mirrored glass on buildings at full detail. */
+  setShowroom(on: boolean): void {
+    this.showroomOn = on;
+    if (this.current !== undefined) {
+      this.current.agents.carFinish = on ? this.finishLevels : 0;
+      this.current.built.showroomBuildings = on;
+    }
   }
 
   get detailTint(): boolean {
@@ -619,16 +732,42 @@ export class CityView {
     const { info } = this.renderer;
     info.autoReset = false;
     info.reset();
+    // Timed apart, as cityPage.measure does: one timer over both would count the gap between.
+    const timers = this.timeGpu ? (this.gpuTimers ??= this.makeGpuTimers()) : undefined;
+    timers?.light.begin();
     this.renderCarLights();
+    const light = timers?.light.end();
     const lightTriangles = info.render.triangles;
     const lightCalls = info.render.drawCalls;
+    timers?.scene.begin();
     this.pipeline.render();
+    const scene = timers?.scene.end();
+    if (light !== undefined && scene !== undefined) {
+      void Promise.all([light, scene]).then(([l, s]) => {
+        if (s !== null && s.delta > 0) {
+          this.gpuSum += s.delta + (l?.delta ?? 0);
+          this.gpuFrames++;
+        }
+      });
+    }
     this.lastDrawn = {
       drawCalls: info.render.drawCalls - lightCalls,
       triangles: info.render.triangles - lightTriangles,
       lightDrawCalls: lightCalls,
       lightTriangles,
     };
+  }
+
+  private makeGpuTimers(): { light: GPUTimer; scene: GPUTimer } {
+    return { light: new GPUTimer(this.renderer), scene: new GPUTimer(this.renderer) };
+  }
+
+  /** Mean GPU milliseconds a frame since the last call; undefined when none came back yet. */
+  takeGpuMs(): number | undefined {
+    const ms = this.gpuFrames === 0 ? undefined : this.gpuSum / this.gpuFrames;
+    this.gpuSum = 0;
+    this.gpuFrames = 0;
+    return ms;
   }
 
   /** Redraws the car light map round the camera; render() does it first. */

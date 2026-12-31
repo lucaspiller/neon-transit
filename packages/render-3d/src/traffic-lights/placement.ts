@@ -17,7 +17,7 @@ import {
 import { priorities } from '@neon-transit/roadlab/priority.ts';
 import { end, zebraDepth, zebras } from '@neon-transit/roadlab/zebras.ts';
 import type { SignalPlan } from '@neon-transit/sim';
-import { makePlan } from '@neon-transit/sim';
+import { makePlan, walkClear } from '@neon-transit/sim';
 
 /**
  * Where the traffic lights stand, from Road Lab's signalled junctions: per
@@ -45,6 +45,8 @@ export interface Head {
   readonly shape: number;
   /** Hung from an overhead frame rather than on a pole. */
   readonly overhead: boolean;
+  /** A walkers' head: its clearance, seconds (walkOf). */
+  readonly clear?: number;
 }
 
 /** A pole or a frame's post, standing on (x, y, z). */
@@ -71,7 +73,7 @@ export interface TrafficLights {
   readonly beams: readonly Beam[];
   /** Overhead frames' countdowns: beside the kerb lane's head, its plan and phase. */
   readonly countdowns: readonly Head[];
-  /** The walkers' heads: the plan and phase of the traffic over their crossing (see walkLight). */
+  /** The walkers' heads: the plan and phase of the traffic over their crossing, and their clearance (see walkOf). */
   readonly walkers: readonly Head[];
 }
 
@@ -105,8 +107,24 @@ const REPEAT_WIDTH = 20;
 /** Roads that get an overhead frame, and any approach with this many lanes. */
 const FRAMED: readonly RoadType[] = ['boulevard', 'sixLane'];
 const FRAME_LANES = 3;
+/** How far off straight, radians, the road across a junction may bend and still carry a repeater. */
+const THROUGH = (40 * Math.PI) / 180;
 /** Metres short of the junction's mouth a light stands when there's no stop line. */
 const MOUTH_GAP = 1;
+
+/** The arm straight across the junction from `arm`, if one runs on within THROUGH of straight. */
+function straightOn<A extends { heading: Point }>(arms: readonly A[], arm: A): A | undefined {
+  let best: A | undefined;
+  let most = -Math.cos(THROUGH);
+  for (const other of arms) {
+    const dot = other.heading.x * arm.heading.x + other.heading.y * arm.heading.y;
+    if (other !== arm && dot < most) {
+      most = dot;
+      best = other;
+    }
+  }
+  return best;
+}
 
 /** Turns a head to face against `travel` (city space). */
 const facing = (travel: { x: number; y: number }): number => Math.atan2(travel.x, -travel.y);
@@ -205,11 +223,18 @@ export function placeOn(network: Network, layout: Parameters<typeof giveWays>[1]
           overhead,
         };
       };
-      // A pole on the pavement at `lateral`, its head (and the tram's, to its left) facing the drivers.
-      const pole = (at: Point, height: number): void => {
-        const ground = field.at(at) + KERB_TOP;
+      // A pole on the pavement at `at`, its head (and the tram's, to its left) facing the drivers;
+      // with `shared`, the head goes on a pole that stands there already.
+      const pole = (
+        at: Point,
+        height: number,
+        ground = field.at(at) + KERB_TOP,
+        shared = false,
+      ): void => {
         const p = fromRoadLab(at);
-        masts.push({ x: p.x, y: p.y, z: ground, height });
+        if (!shared) {
+          masts.push({ x: p.x, y: p.y, z: ground, height });
+        }
         heads.push(head(at, ground + POLE_HEAD, Shape.disc, false));
         if (tramLanes.length > 0) {
           const tram = head(at, ground + POLE_HEAD, Shape.tram, false);
@@ -248,12 +273,33 @@ export function placeOn(network: Network, layout: Parameters<typeof giveWays>[1]
           phase: arm.phase,
           shape: Shape.walk,
           overhead: false,
+          clear: walkClear(road.type),
         });
       }
       const reach = Math.hypot(station.p.x - centre.x, station.p.y - centre.y);
-      if (!framed && (carLanes.length >= REPEAT_LANES || 2 * reach > REPEAT_WIDTH)) {
-        // Diagonally across the junction, on the drivers' left: the kerb pole turned about the node.
-        pole({ x: 2 * centre.x - kerb.x, y: 2 * centre.y - kerb.y }, POLE_HEIGHT);
+      const ahead = straightOn(junction.arms, arm);
+      if (
+        !framed &&
+        ahead !== undefined &&
+        (carLanes.length >= REPEAT_LANES || 2 * reach > REPEAT_WIDTH)
+      ) {
+        // Across the junction, on the drivers' left: at the far road's own kerb, by its mouth.
+        const far = required(network.roads[ahead.road]);
+        const farRows = required(layout.streets[ahead.road]).rows;
+        const fs = ahead.start
+          ? required(farRows[0]).s + MOUTH_GAP
+          : required(farRows.at(-1)).s - MOUTH_GAP;
+        const at = atDistance(far.curve, required(layout.samples[ahead.road]), fs);
+        const away = ahead.start ? 1 : -1;
+        const left = -(types[far.type].half + KERB_SETBACK);
+        const spot = {
+          x: at.p.x - at.dir.y * away * left,
+          y: at.p.y + at.dir.x * away * left,
+        };
+        // The far road's own approach pole stands there already when it has no stop line further back.
+        const theirs = stops.get(`${String(junction.node)}:${String(ahead.road)}`) ?? fs;
+        const shared = !(types[far.type].oneWay && !ahead.start) && Math.abs(theirs - fs) < 1;
+        pole(spot, POLE_HEIGHT, roadField(network, layout, ahead.road).at(spot) + KERB_TOP, shared);
       }
       if (!framed) {
         continue;

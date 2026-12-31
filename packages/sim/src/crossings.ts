@@ -66,13 +66,13 @@ export class Crossings {
   }
 
   /**
-   * The walkers' lights `seconds` into the simulation: green over an arm while
-   * the traffic coming in along it (arm ^ 1) has red, red while it has any other.
+   * The walkers' lights `seconds` into the simulation (Signals.walk): green over an arm while
+   * the traffic coming in along it (arm ^ 1) has red, till its clearance before that red ends.
    */
   setLights(signals: Signals, seconds: number): void {
     for (let arm = 0; arm < this.dontWalk.length; arm++) {
-      const shown = signals.light(arm ^ 1, seconds);
-      this.dontWalk[arm] = shown === Light.none || shown === Light.red ? 0 : 1;
+      const shown = signals.walk(arm, seconds);
+      this.dontWalk[arm] = shown === Light.none || shown === Light.green ? 0 : 1;
     }
   }
 

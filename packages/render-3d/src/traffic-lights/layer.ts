@@ -1,6 +1,6 @@
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
-import { lightOf } from '@neon-transit/sim';
+import { lightOf, walkOf } from '@neon-transit/sim';
 import type { BufferGeometry, Material } from 'three/webgpu';
 import {
   DynamicDrawUsage,
@@ -27,7 +27,7 @@ import {
 } from './models.ts';
 import { lensMaterial, pointMaterial } from './paint.ts';
 import type { TrafficLights } from './placement.ts';
-import { secondsLeft, walkLight } from './timing.ts';
+import { secondsLeft } from './timing.ts';
 
 /**
  * The traffic lights drawn: per part (heads, lenses, poles, beams,
@@ -378,7 +378,7 @@ export class TrafficLightLayer {
     walkers.forEach((w, i) => {
       const plan = plans[w.plan];
       this.walkState[i * 2] =
-        plan === undefined ? -1 : walkLight(lightOf(plan, w.phase, second + 0.5));
+        plan === undefined ? -1 : walkOf(plan, w.phase, w.clear ?? 0, second + 0.5);
     });
     heads.forEach((h, i) => {
       const plan = plans[h.plan];

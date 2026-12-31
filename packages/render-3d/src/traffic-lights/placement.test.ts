@@ -1,3 +1,6 @@
+import { cityRoads, fromRoadLab } from '@neon-transit/core';
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
+import { carriageHalf } from '@neon-transit/roadlab/network.ts';
 import { GRID_LINES, Simulation, TEST_MAPS, testMapOptions } from '@neon-transit/sim';
 import { describe, expect, test } from 'vitest';
 import { binSources } from '../wet.ts';
@@ -54,6 +57,43 @@ describe('traffic light placement', () => {
       }
       expect(a.shape).toBe(Shape.walk);
     }
+  });
+
+  test('on a generated city, no light pole stands in a carriageway', () => {
+    const generated = testCity(42);
+    const { network, layout } = cityRoads(generated);
+    // Each road's carriageway (between its mouths) as points, bucketed by 16 m cell.
+    const cells = new Map<string, { x: number; y: number; half: number }[]>();
+    const key = (x: number, y: number): string =>
+      `${String(Math.floor(x / 16))}:${String(Math.floor(y / 16))}`;
+    network.roads.forEach((road, r) => {
+      const rows = layout.streets[r]?.rows ?? [];
+      const [lo, hi] = [rows[0]?.s ?? 0, rows.at(-1)?.s ?? 0];
+      for (const st of layout.samples[r] ?? []) {
+        if (st.s >= lo && st.s <= hi) {
+          const p = fromRoadLab(st.p);
+          const list = cells.get(key(p.x, p.y)) ?? [];
+          list.push({ ...p, half: carriageHalf(road.type) });
+          cells.set(key(p.x, p.y), list);
+        }
+      }
+    });
+    const inRoad = (x: number, y: number): boolean => {
+      for (let i = -1; i <= 1; i++) {
+        for (let j = -1; j <= 1; j++) {
+          for (const p of cells.get(key(x + 16 * i, y + 16 * j)) ?? []) {
+            if (Math.hypot(p.x - x, p.y - y) < p.half - 1) return true;
+          }
+        }
+      }
+      return false;
+    };
+    // Frame posts are taller: a boulevard's stands in its middle on purpose.
+    const poles = placeTrafficLights(generated).masts.filter((m) => m.height < 4);
+    expect(poles.length).toBeGreaterThan(100);
+    expect(
+      poles.filter((m) => inRoad(m.x, m.y)).map((m) => [Math.round(m.x), Math.round(m.y)]),
+    ).toEqual([]);
   });
 
   test('is the same every time', () => {

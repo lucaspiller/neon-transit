@@ -248,7 +248,13 @@ export class CityView {
     if (carLights !== undefined) {
       lightVehicles(moving, carLights.light);
     }
-    const agents = new AgentLayer(city, moving, undefined, carLights);
+    // The asset viewer's car finish on the nearest levels: ultra, high and standard by default,
+    // ?carfinish=2 ultra and high, 1 ultra only, 0 none (cityPage.setCarFinish switches it live).
+    const finish = Number(new URLSearchParams(window.location.search).get('carfinish') ?? '3');
+    const agents = new AgentLayer(city, moving, undefined, carLights, {
+      materials: createMaterials({ automotive: true, instanced: true }),
+      levels: Number.isFinite(finish) ? finish : 3,
+    });
     const overlay = new CityOverlay(city);
     tintBuildings(materials, overlay.nodes);
     built.paintDetail(materials);

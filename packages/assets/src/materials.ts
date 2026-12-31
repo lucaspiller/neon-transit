@@ -20,6 +20,7 @@ import {
   min,
   mix,
   mx_noise_float,
+  positionGeometry,
   positionLocal,
   modelWorldMatrix,
   normalWorld,
@@ -547,8 +548,14 @@ export function setCarBody(asset: Object3D, build: AssetBuild): void {
  * turns. `crown` is how far: about 0.4 for paint, less for glass. The body
  * is the mesh's own, set by setCarBody.
  */
-function carReflection(crown: number, f0: number): { reflected: Vec3Node; fresnel: Float } {
-  const out = positionLocal.sub(bodyCentre).div(bodyHalf);
+function carReflection(
+  crown: number,
+  f0: number,
+  instanced = false,
+): { reflected: Vec3Node; fresnel: Float } {
+  // Instanced, positionLocal is already moved by the instance matrix; the bend then ignores the
+  // car's own heading (shortcut: right cost, slightly wrong highlights, for measuring).
+  const out = (instanced ? positionGeometry : positionLocal).sub(bodyCentre).div(bodyHalf);
   const bend = modelWorldMatrix.mul(vec4(out, 0)).xyz;
   const n = normalWorld.add(bend.mul(crown)).normalize();
   const toEye = cameraPosition.sub(positionWorld).normalize();
@@ -629,9 +636,10 @@ function paintAtNight(paint: Vec3Node) {
   return { night, burgundy, skyward, dark, albedo, glow };
 }
 
-function carPaint(): AssetMaterial {
-  const { reflected, fresnel } = carReflection(0.45, 0.04);
-  const { night, burgundy, skyward, dark, albedo, glow } = paintAtNight(vertexColor());
+/** The car finish's paint; `paint` and `instanced` for the city's per-car colours. */
+export function carPaint(paint: Vec3Node = vertexColor(), instanced = false): AssetMaterial {
+  const { reflected, fresnel } = carReflection(0.45, 0.04, instanced);
+  const { night, burgundy, skyward, dark, albedo, glow } = paintAtNight(paint);
   const env = streetReflection(reflected);
   const material = new MeshPhysicalNodeMaterial();
   const nodes: MaterialNodes = {
@@ -666,27 +674,27 @@ function carPaint(): AssetMaterial {
   return { material, nodes };
 }
 
-function glassReflection(): Vec3Node {
-  const { reflected, fresnel } = carReflection(0.2, 0.1);
+function glassReflection(instanced: boolean): Vec3Node {
+  const { reflected, fresnel } = carReflection(0.2, 0.1, instanced);
   return streetReflection(reflected, true)
     .mul(fresnel)
     .mul(vec3(1.1, 1.3, 1.65));
 }
 
-function carGlass(): AssetMaterial {
+function carGlass(instanced: boolean): AssetMaterial {
   return standard({
     color: vec3(0.004, 0.006, 0.012),
-    emissive: glassReflection(),
+    emissive: glassReflection(instanced),
     roughness: float(0.3),
     metalness: float(0),
   });
 }
 
-function chrome(): AssetMaterial {
+function chrome(instanced: boolean): AssetMaterial {
   return standard({
     color: vertexColor().mul(0.6),
     // Brighter at night than the dimmed reflection alone, so trim and wheels still catch light.
-    emissive: streetReflection(carReflection(0.3, 1).reflected)
+    emissive: streetReflection(carReflection(0.3, 1, instanced).reflected)
       .mul(vertexColor())
       .mul(mix(float(1.3), float(3.2), nightAmount())),
     roughness: float(0.12),
@@ -710,17 +718,20 @@ function tyre(): AssetMaterial {
  */
 export function createMaterials(options?: {
   automotive?: boolean;
+  /** For instanced cars (the city's): see carReflection. */
+  instanced?: boolean;
 }): Record<MaterialName, AssetMaterial> {
   const car = options?.automotive === true;
+  const instanced = options?.instanced === true;
   return {
     facade: facade(),
     roof: roof(),
     paving: paving(),
     stone: surface(0.85, 0, 1, WALL_ALBEDO),
-    metal: car ? chrome() : surface(0.45, 0.7),
+    metal: car ? chrome(instanced) : surface(0.45, 0.7),
     paint: car ? carPaint() : surface(0.35, 0.25, 1),
     rubber: car ? tyre() : surface(0.9, 0),
-    glass: car ? carGlass() : surface(0.05, 0.5),
+    glass: car ? carGlass(instanced) : surface(0.05, 0.5),
     clear: clear(),
     glow: glow(),
     sign: sign(),

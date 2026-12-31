@@ -10,12 +10,13 @@ import {
   carModel,
   carModelPaints,
   findGenerator,
+  setCarBody,
   toGeometry,
   VEHICLE_DETAILS,
 } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, WATER_SURFACE, StreetIndex } from '@neon-transit/core';
-import type { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
+import type { Material, MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { Group, InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import type { CarLights } from './carlight.ts';
@@ -28,7 +29,7 @@ import { vehicleLevel } from './vehicle-level.ts';
 import { Walkers } from './walkers.ts';
 import type { Footprint } from './marker.ts';
 import { measuredPitch, pitchOf } from './grade.ts';
-import { carGlow, carPaint } from './agents-paint.ts';
+import { carFinishPaint, carGlow, carPaint } from './agents-paint.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
 export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4, parkedCar: 5 } as const;
@@ -176,6 +177,14 @@ export class AgentLayer {
   private dayOn = false;
   private readonly perVariant: number;
   private readonly owned: { dispose(): void }[] = [];
+  /** Meshes of the nearest levels, with their plain material and the car finish's. */
+  private readonly finishSwaps: {
+    mesh: InstancedMesh;
+    level: number;
+    plain: Material;
+    finished: Material;
+  }[] = [];
+  private finishLevels = 0;
 
   // Per agent id: where it was drawn from and is going to.
   private fromX = new Float32Array(0);
@@ -226,6 +235,11 @@ export class AgentLayer {
     materials: Readonly<Record<MaterialName, AssetMaterial>>,
     capacity = 30_000,
     carLights?: CarLights,
+    /**
+     * The car finishes (createMaterials({ automotive, instanced })) and how many of the nearest
+     * levels get them: 1 ultra, 2 ultra and high, 3 down to standard. None without.
+     */
+    finishes?: { materials: Readonly<Record<MaterialName, AssetMaterial>>; levels: number },
   ) {
     this.city = city;
     this.streets = new StreetIndex(city);
@@ -234,13 +248,23 @@ export class AgentLayer {
     this.perVariant = Math.ceil((capacity / CAR_MODELS.length) * 1.5) + 64;
     const glow = carGlow(this.clock);
     const paint = carPaint(materials.paint, carLights?.light, this.tint);
+    const finish =
+      finishes === undefined
+        ? undefined
+        : {
+            materials: finishes.materials,
+            paint: carFinishPaint(materials.paint, carLights?.light, this.tint),
+          };
 
     const shadowCar = carModel(SHADOW_CAR, 'standard', 1);
     const shadowLength = boundsOf(shadowCar).max[0] - boundsOf(shadowCar).min[0];
     CAR_MODELS.forEach((type, v) => {
       // Every level built up front, ultra included, so a car coming close doesn't hitch.
-      const batches = VEHICLE_DETAILS.flatMap((detail) => {
-        const batch = this.carBatch(v, type, detail, materials, glow, paint, carLights);
+      const batches = VEHICLE_DETAILS.flatMap((detail, level) => {
+        const batch = this.carBatch(v, type, detail, materials, glow, paint, carLights, {
+          finish: level < 3 ? finish : undefined,
+          level,
+        });
         return batch === undefined ? [] : [batch];
       });
       if (batches.length === VEHICLE_DETAILS.length) {
@@ -251,7 +275,8 @@ export class AgentLayer {
         this.carSize.push([max[0] - min[0], max[1] - min[1], max[2] - min[2]]);
       }
     });
-    this.owned.push(glow, paint);
+    this.owned.push(glow, paint, ...(finish === undefined ? [] : [finish.paint]));
+    this.carFinish = finishes?.levels ?? 0;
 
     this.walkers = new Walkers(materials.paint, carLights?.light, this.tint, capacity);
     this.owned.push(this.walkers);
@@ -283,6 +308,18 @@ export class AgentLayer {
     this.walkerShadows.visible = on && this.walkerShadows.count > 0;
   }
 
+  /** How many of the nearest levels draw the car finish: 0 none, 1 ultra, 2 + high, 3 + standard. */
+  get carFinish(): number {
+    return this.finishLevels;
+  }
+
+  set carFinish(levels: number) {
+    this.finishLevels = levels;
+    for (const swap of this.finishSwaps) {
+      swap.mesh.material = swap.level < levels ? swap.finished : swap.plain;
+    }
+  }
+
   /** Debug: paint every car its detail level's colour, to see where levels switch. */
   get detailTint(): boolean {
     return this.tint.value > 0;
@@ -301,6 +338,15 @@ export class AgentLayer {
     glow: MeshBasicNodeMaterial,
     paint: MeshStandardNodeMaterial,
     carLights: CarLights | undefined,
+    finishing?: {
+      finish:
+        | {
+            materials: Readonly<Record<MaterialName, AssetMaterial>>;
+            paint: MeshStandardNodeMaterial;
+          }
+        | undefined;
+      level: number;
+    },
   ): CarBatch | undefined {
     // White paint: each car's colour comes from its instance colour.
     const build = carModel(type, detail, v + 1, [1, 1, 1]);
@@ -335,6 +381,17 @@ export class AgentLayer {
       instanced.count = 0;
       instanced.frustumCulled = false;
       instanced.name = `car-${String(v)}-${detail}-${name}`;
+      const finish = finishing?.finish;
+      if (finish !== undefined && name !== 'glow') {
+        // The finish bends its reflections about this model's body.
+        setCarBody(instanced, build);
+        this.finishSwaps.push({
+          mesh: instanced,
+          level: finishing?.level ?? 0,
+          plain: material,
+          finished: name === 'paint' ? finish.paint : finish.materials[name].material,
+        });
+      }
       instanced.visible = false;
       (name === 'glow' ? lamps : meshes).push(instanced);
       this.root.add(instanced);

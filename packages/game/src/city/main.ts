@@ -96,6 +96,8 @@ interface CityPageApi {
   setSignalTime(seconds: number): void;
   /** Shows or hides the traffic lights, to measure what they cost. */
   setTrafficLights(on: boolean): void;
+  /** Car finish on the nearest levels: 0 none, 1 ultra, 2 ultra and high (needs ?carfinish=). */
+  setCarFinish(levels: number): void;
   /** Tram track for the traffic lights (no rails drawn): the sim's TrackState. */
   setTrack(track: Parameters<CityScene['setTrack']>[0]): void;
   /** Visible meshes (draws before culling) and their triangles, instances counted. */
@@ -610,6 +612,11 @@ async function start(): Promise<void> {
         }
       });
       return { drawCalls, triangles: view3d.sceneTriangles() };
+    },
+    setCarFinish: (levels) => {
+      if (view3d.agents !== undefined) {
+        view3d.agents.carFinish = levels;
+      }
     },
     setTrafficLights: (on) => {
       const lights = view3d.scene.getObjectByName('traffic-lights');

@@ -200,6 +200,7 @@ export async function city(args: string[]): Promise<void> {
       poses: { type: 'string' },
       compare: { type: 'string' },
       out: { type: 'string' },
+      'car-finish': { type: 'string' },
     },
   });
   const [saveArg] = positionals;
@@ -234,6 +235,7 @@ export async function city(args: string[]): Promise<void> {
     ['train', 'train'],
     ['exposure', 'exposure'],
     ['bloom', 'bloom'],
+    ['car-finish', 'carfinish'],
   ] as const) {
     const value = values[flag];
     if (value !== undefined) {

@@ -41,6 +41,12 @@ describe('placing panels', () => {
     expect(clampInto({ x: 100, y: 300 }, { w: 320, h: 1200 }, view)).toEqual({ x: 100, y: EDGE });
   });
 
+  it('keeps clear of the bars at the top and bottom of the window', () => {
+    const bars = { ...view, top: 68, bottom: 100 };
+    expect(clampInto({ x: 100, y: 10 }, panel, bars).y).toBe(68);
+    expect(clampInto({ x: 100, y: 900 }, panel, bars).y).toBe(1000 - 100 - 400);
+  });
+
   it('opens on the side that covers less of the panels already open', () => {
     const open = { x: 640, y: 200, w: 320, h: 600 };
     expect(placeNear({ x: 600, y: 500 }, panel, view, [open])).toEqual({

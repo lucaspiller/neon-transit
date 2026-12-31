@@ -32,7 +32,24 @@ export type IconName =
   | 'sell'
   | 'follow'
   | 'home'
-  | 'close';
+  | 'close'
+  // Glyphs for the header and the stat tiles (panel.ts draws them all).
+  | 'line'
+  | 'bus'
+  | 'tram'
+  | 'person'
+  | 'building'
+  | 'money'
+  | 'people'
+  | 'clock'
+  | 'route'
+  | 'stop'
+  | 'wear'
+  | 'boarding'
+  | 'work'
+  | 'school'
+  | 'car'
+  | 'walk';
 
 export interface ListRow {
   /** Clicking the row. */
@@ -96,6 +113,30 @@ export type Block =
   | { readonly kind: 'list'; readonly rows: readonly ListRow[]; readonly empty: string }
   | { readonly kind: 'note'; readonly text: string; readonly tone?: Tone | undefined };
 
+/**
+ * What the panel shows at a glance under its header, whichever tab is open:
+ * stat tiles (an icon, a number, what it is) and meters (a bar against a limit).
+ */
+export type SummaryItem =
+  | {
+      readonly kind: 'tile';
+      readonly icon: IconName;
+      readonly label: string;
+      readonly value: string;
+      readonly tone?: Tone | undefined;
+      readonly tip?: string | undefined;
+    }
+  | {
+      readonly kind: 'meter';
+      readonly label: string;
+      /** The figure at the right of the bar, e.g. "12 / 40". */
+      readonly text: string;
+      /** How full the bar is, 0 to 1. */
+      readonly fraction: number;
+      readonly tone?: Tone | undefined;
+      readonly tip?: string | undefined;
+    };
+
 export interface PanelModel {
   /** Which thing it shows, e.g. "line:2": a new key resets the panel (tab, popover). */
   readonly key: string;
@@ -103,6 +144,8 @@ export interface PanelModel {
   readonly kind: 'line' | 'depot' | 'bus' | 'person' | 'building';
   readonly title: string;
   readonly swatch?: string | undefined;
+  /** A short label by the title: "Tram", "School". */
+  readonly badge?: string | undefined;
   readonly status: string;
   readonly dot: Dot;
   /** Why the dot is the colour it is. */
@@ -110,6 +153,8 @@ export interface PanelModel {
   readonly actions: readonly Action[];
   readonly tabs: readonly { readonly id: string; readonly label: string; readonly tip: string }[];
   readonly tab: string;
+  /** Stat tiles and meters between the actions and the tabs. */
+  readonly summary?: readonly SummaryItem[] | undefined;
   readonly body: readonly Block[];
   /** A menu under the actions (the line's depot picker), when open. */
   readonly popover?: readonly Block[] | undefined;

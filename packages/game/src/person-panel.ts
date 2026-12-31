@@ -2,7 +2,16 @@ import type { City } from '@neon-transit/core';
 import { formatTimeOfDay, TICKS_PER_DAY, TICKS_PER_HOUR } from '@neon-transit/core';
 import type { CitizenDetail, CostParts, JourneyBreakdown } from '@neon-transit/sim';
 import { Activity, CitizenFlag, Job, Mode, Phase } from '@neon-transit/sim';
-import type { Act, Action, Block, ListRow, PanelContext, PanelModel, Tone } from './panels.ts';
+import type {
+  Act,
+  Action,
+  Block,
+  ListRow,
+  PanelContext,
+  PanelModel,
+  SummaryItem,
+  Tone,
+} from './panels.ts';
 import { colourHex, lineName, percent, stopName } from './panels.ts';
 
 /**
@@ -151,7 +160,8 @@ export function personPanel(
     title: `Person ${String(citizen + 1)}`,
     actions,
     tabs: PERSON_TABS,
-    tab,
+    // The panel opens on 'info'; for a person that's the first tab.
+    tab: tab === 'journey' ? tab : 'person',
   };
   if (detail === undefined) {
     return {
@@ -167,6 +177,8 @@ export function personPanel(
   return {
     ...base,
     swatch: onLine && line !== undefined ? colourHex(line.colour) : undefined,
+    badge: gaveUp ? 'Gave up' : undefined,
+    summary: personSummary(detail),
     status: personStatus(detail),
     dot: gaveUp ? 'warn' : 'ok',
     dotTip: gaveUp
@@ -174,6 +186,43 @@ export function personPanel(
       : 'On their way, or where they mean to be',
     body: tab === 'journey' ? journeyBlocks(ctx, detail, place) : personBlocks(ctx, detail, place),
   };
+}
+
+/** The person at a glance: their job, whether they drive, and how they're getting about now. */
+function personSummary(d: CitizenDetail): SummaryItem[] {
+  const school = d.job === Job.school;
+  const onTrip = d.phase !== Phase.at;
+  const way = [
+    { icon: 'walk', text: 'On foot' },
+    { icon: 'car', text: 'By car' },
+    { icon: 'bus', text: 'Transit' },
+  ] as const;
+  const now = way[d.mode];
+  return [
+    {
+      kind: 'tile',
+      icon: school ? 'school' : 'work',
+      label: school ? 'School' : 'Work',
+      value: d.work < 0 ? 'None' : school ? 'Pupil' : 'Job',
+      tone: d.work < 0 ? 'dim' : undefined,
+      tip: school ? 'Where they go to school' : 'Whether they have a job',
+    },
+    {
+      kind: 'tile',
+      icon: 'car',
+      label: 'Drives',
+      value: d.drives ? 'Yes' : 'No',
+      tone: d.drives ? undefined : 'dim',
+      tip: 'Whether they drive at all: people who don’t walk or take transit',
+    },
+    {
+      kind: 'tile',
+      icon: onTrip && now !== undefined ? now.icon : 'home',
+      label: 'Now',
+      value: onTrip && now !== undefined ? now.text : 'Stopped',
+      tip: 'How they’re getting about',
+    },
+  ];
 }
 
 function personBlocks(

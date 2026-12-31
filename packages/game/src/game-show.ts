@@ -10,6 +10,7 @@ import {
   moneyText,
   noticeBox,
   toolButtons,
+  tipFor,
   trackModeButtons,
   trackModeRow,
   vehicleButtons,
@@ -45,7 +46,11 @@ export function showTransit(output: OutputMessage): void {
   openPicked(state.selectedBefore, undefined);
   sendCommands(tools.drain());
   const { economy } = output;
-  moneyText.textContent = `${money(economy.money)}${economy.locked ? ' · credit used up' : ''} · ${String(output.counts.waiting)} waiting · ${String(output.counts.riding)} on buses`;
+  moneyText.textContent = money(economy.money);
+  tipFor(
+    moneyText,
+    `Money${economy.locked ? ' (credit used up)' : ''} · ${String(output.counts.waiting)} waiting · ${String(output.counts.riding)} on buses`,
+  );
   moneyText.classList.toggle('debt', economy.money < 0);
   // The hint to place a depot is stale once every line has one.
   if (output.transit.lines.every((l) => l.depot >= 0)) {

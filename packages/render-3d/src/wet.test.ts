@@ -1,14 +1,18 @@
 import { describe, expect, test } from 'vitest';
-import type { Vector4 } from 'three/webgpu';
+import { DataUtils, type Vector4 } from 'three/webgpu';
 import { lampSources, signReflections } from './reflect-sources.ts';
 import type { ReflectSource } from './wet.ts';
 import {
   binSources,
   CELL_SIZE,
   CELL_SLOTS,
+  halfPair,
   MOVING_CARS,
   MovingHighlights,
   reachFade,
+  SECTORS,
+  sectorsOf,
+  VIEW_SLOTS,
   WetRoads,
 } from './wet.ts';
 
@@ -23,10 +27,18 @@ const source = (x: number, y: number, strength: number, reach = 20): ReflectSour
   reach,
 });
 
-/** The sources (by index) a cell lists. */
-function cellList(cells: ReturnType<typeof binSources>, i: number, j: number): number[] {
+/** The sources (by index) a cell lists in one slice of the compass, or in any. */
+function cellList(
+  cells: ReturnType<typeof binSources>,
+  i: number,
+  j: number,
+  sector?: number,
+): number[] {
   const at = (j * cells.side + i) * CELL_SLOTS;
-  return [...cells.slots.slice(at, at + CELL_SLOTS)].filter((k) => k > 0).map((k) => k - 1);
+  const from = sector === undefined ? at : at + sector * VIEW_SLOTS;
+  const to = sector === undefined ? at + CELL_SLOTS : from + VIEW_SLOTS;
+  const listed = [...cells.slots.slice(from, to)].filter((k) => k > 0).map((k) => k - 1);
+  return [...new Set(listed)].sort((a, b) => a - b);
 }
 
 describe('reach fade', () => {
@@ -50,9 +62,9 @@ describe('binning static sources', () => {
   });
 
   test('a crowded cell keeps its strongest sources', () => {
-    const many = Array.from({ length: CELL_SLOTS + 4 }, (_, k) => source(24, 24, k + 1));
+    const many = Array.from({ length: VIEW_SLOTS + 4 }, (_, k) => source(24, 24, k + 1));
     const kept = cellList(binSources(many, 64), 1, 1);
-    expect(kept).toHaveLength(CELL_SLOTS);
+    expect(kept).toHaveLength(VIEW_SLOTS);
     expect(Math.min(...kept)).toBe(4);
   });
 
@@ -60,9 +72,19 @@ describe('binning static sources', () => {
     // Twice the slots' worth of bright sources to the east of cell (1, 1), one dim one to the west.
     const east = Array.from({ length: CELL_SLOTS * 2 }, (_, k) => source(40, 24, 100 + k));
     const west = source(8, 24, 1);
-    const kept = cellList(binSources([...east, west], 64), 1, 1);
-    expect(kept).toHaveLength(CELL_SLOTS);
-    expect(kept).toContain(east.length);
+    const cells = binSources([...east, west], 64);
+    // Looking west (slice 4 of 8, from π) a pixel tries the dim one; looking east, only the crowd.
+    expect(cellList(cells, 1, 1, SECTORS / 2)).toEqual([east.length]);
+    expect(cellList(cells, 1, 1, 0)).toHaveLength(VIEW_SLOTS);
+    expect(cellList(cells, 1, 1, 0)).not.toContain(east.length);
+  });
+
+  test('a source is listed in the slices it lies in, and in all when near', () => {
+    // From cell (0, 0), a lamp 100 m due north: slices round π/2, not those facing south.
+    const north = sectorsOf({ ...source(8, 108, 1), normal: [0, 0, -1] }, 0, 0, 92);
+    expect(north).toContain(SECTORS / 4);
+    expect(north).not.toContain((SECTORS * 3) / 4);
+    expect(sectorsOf(source(8, 9, 1), 0, 0, 1)).toHaveLength(SECTORS);
   });
 
   test('a face is left out of the cells wholly behind it', () => {
@@ -177,12 +199,28 @@ describe('moving highlights', () => {
   });
 });
 
+describe('half pairs', () => {
+  test('pack low then high, as unpack2x16float reads them', () => {
+    const word = halfPair(1, -2);
+    expect(DataUtils.fromHalfFloat(word & 0xffff)).toBe(1);
+    expect(DataUtils.fromHalfFloat(word >>> 16)).toBe(-2);
+  });
+});
+
 describe('recolor', () => {
-  /** The colour texels (r, g, b, half height) of a wet roads' sources. */
-  const texels = (wet: WetRoads): Float32Array =>
-    (wet as unknown as { sourceC: { image: { data: Float32Array } } }).sourceC.image.data;
-  const version = (wet: WetRoads): number =>
-    (wet as unknown as { sourceC: { version: number } }).sourceC.version;
+  interface Packed {
+    image: { data: Uint32Array };
+    version: number;
+  }
+  const packed = (wet: WetRoads): Packed => (wet as unknown as { sourceB: Packed }).sourceB;
+  /** Each source's colour and half height (r, g, b, half height), unpacked from its half floats. */
+  const texels = (wet: WetRoads): number[] =>
+    [...packed(wet).image.data].flatMap((word, k) =>
+      k % 4 < 2
+        ? []
+        : [DataUtils.fromHalfFloat(word & 0xffff), DataUtils.fromHalfFloat(word >>> 16)],
+    );
+  const version = (wet: WetRoads): number => packed(wet).version;
 
   const made = (): WetRoads => {
     const wet = new WetRoads();
@@ -195,14 +233,14 @@ describe('recolor', () => {
 
   test('rewrites the colours asked for, keeping half heights and the other sources', () => {
     const wet = made();
-    const before = Array.from(texels(wet));
+    const before = texels(wet);
     const v = version(wet);
     wet.recolor(1, new Float32Array([9, 8, 7, 6, 5, 4]));
-    const after = Array.from(texels(wet));
+    const after = texels(wet);
     expect(after.slice(4, 8)).toEqual([9, 8, 7, before[7]]);
     expect(after.slice(8, 12)).toEqual([6, 5, 4, before[11]]);
-    expect(after[7]).toBeCloseTo(0.2);
-    expect(after[11]).toBeCloseTo(0.3);
+    expect(after[7]).toBeCloseTo(0.2, 3);
+    expect(after[11]).toBeCloseTo(0.3, 3);
     expect(after.slice(0, 4)).toEqual(before.slice(0, 4));
     expect(after.slice(12)).toEqual(before.slice(12));
     expect(version(wet)).toBe(v + 1);
@@ -210,7 +248,7 @@ describe('recolor', () => {
 
   test('throws, writing nothing, when the range is outside the sources or not whole triples', () => {
     const wet = made();
-    const before = Array.from(texels(wet));
+    const before = texels(wet);
     expect(() => {
       wet.recolor(3, new Float32Array(6));
     }).toThrow(RangeError);
@@ -220,6 +258,6 @@ describe('recolor', () => {
     expect(() => {
       wet.recolor(0, new Float32Array(4));
     }).toThrow(RangeError);
-    expect(Array.from(texels(wet))).toEqual(before);
+    expect(texels(wet)).toEqual(before);
   });
 });

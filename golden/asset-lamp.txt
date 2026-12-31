@@ -1,5 +1,5 @@
-hash       1ce8afa8
-triangles  288
+hash       0c1a255a
+triangles  152
 size       0.6 x 0.6 x 5.5
 lights     1
 parts      glow metal

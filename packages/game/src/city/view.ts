@@ -267,6 +267,7 @@ export class CityView {
     }
     this.scene.add(built.root);
     this.controls.floor = (x, z) => ground(city, x, -z);
+    this.controls.setCity(city.size);
     this.current = { city, built, agents, overlay, transit, cleared, marks, top: groundTop(city) };
     this.numbers.setCity(city);
     this.setDay(this.dayOn);

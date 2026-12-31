@@ -116,7 +116,8 @@ The street is where the city feels lived in. It is placed from the city alone, t
 - **Café terraces and pavement furniture:** tables, chairs and umbrellas outside cafés, with people at about two in five tables. Benches, bins and planters along the pavement, always kept clear of doorways.
 - **Shop forecourts:** one level surface of paving at the shop floor's height, darker further off.
 - **Squares and parks:** paved squares with trees, planters and lamps that still look planted from 140 m up, and parks with paths, lawns and the winter tree mix.
-- **Bus stops:** a shelter on the kerb, with queues of people at busy stops. Anything that marks a stop, such as how many are waiting, belongs on the kerb or the shelter, never on the road. The waiting rings in the road are being replaced.
+- **Bus stops:** a shelter on the kerb, with queues of people at busy stops. Nothing that marks a stop is drawn on the road. How many are waiting shows as a thin lit strip along the shelter's roof edge, filling up with the queue: teal, amber from 20 waiting, pink from 60 (more than a bus seats). From about 220 m a small badge with the count floats over the stop.
+- **Selection:** one marker for anything you pick. Close up, corner brackets on the ground round it; from 60 m a beam that widens with distance so it reads zoomed out. The model itself is never tinted, and the marker fades out after 5 s with no input.
 
 ## Vehicles
 

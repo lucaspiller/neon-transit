@@ -1,0 +1,46 @@
+import { describe, expect, test } from 'vitest';
+import { TEST_MAPS } from '@neon-transit/sim';
+import type { Area } from './city-change.ts';
+import type { Pool } from './lamps.ts';
+import { addPools, groundLightMap, halfFloats, rebakePools } from './lightmap.ts';
+
+const city = TEST_MAPS.grid();
+const SIZE = 256;
+
+/** Lamps every 37 m along a diagonal, and a lit face, as a city's would be. */
+function poolsOf(extra: readonly Pool[]): Pool[] {
+  const pools: Pool[] = [];
+  for (let d = 10; d < city.size; d += 37) {
+    pools.push({ x: d, y: d * 0.8, radius: 14, color: [0.6, 0.5, 0.3] });
+  }
+  pools.push({
+    x: city.size / 2,
+    y: city.size / 3,
+    radius: 20,
+    color: [3, 1, 2],
+    face: { z: 8, nx: 0, ny: 1, nz: 0 },
+  });
+  return [...pools, ...extra];
+}
+
+describe('rebakePools', () => {
+  test('lights the map as a whole bake does when only pools in the area changed', () => {
+    const area: Area = [city.size * 0.4, city.size * 0.3, city.size * 0.55, city.size * 0.5];
+    const inside = (x: number, y: number): Pool => ({ x, y, radius: 12, color: [2, 2, 1] });
+    const before = poolsOf([inside(city.size * 0.45, city.size * 0.4)]);
+    const after = poolsOf([inside(city.size * 0.5, city.size * 0.35)]);
+
+    const whole = groundLightMap(city, SIZE);
+    const wholeHalf = halfFloats(whole);
+    addPools(city, whole, after, wholeHalf);
+
+    const map = groundLightMap(city, SIZE);
+    const half = halfFloats(map);
+    const unlit = { data: map.data.slice(), half: half.slice() };
+    addPools(city, map, before, half);
+    rebakePools(city, map, half, unlit, after, area);
+
+    expect(map.data).toEqual(whole.data);
+    expect(half).toEqual(wholeHalf);
+  });
+});

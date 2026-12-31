@@ -1,5 +1,12 @@
 import type { BuildOut } from './build-outs.ts';
-import { LAWN_MASK_SIZE, MEADOW_MAP_SIZE, lawnMask, meadowMap } from './lawn-mask.ts';
+import {
+  LAWN_MASK_SIZE,
+  MEADOW_MAP_SIZE,
+  lawnMask,
+  meadowMap,
+  putWindow,
+  texelWindow,
+} from './lawn-mask.ts';
 import { BuildOutLayer } from './build-outs.ts';
 import type { AssetBuild, AssetMaterial, LightSpec, MaterialName } from '@neon-transit/assets';
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
@@ -23,7 +30,7 @@ import type { Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps, signSources } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
 import { packedGeometry } from './packed-geometry.ts';
-import { addPools, AddedLight, groundLightMap, halfFloats } from './lightmap.ts';
+import { addPools, AddedLight, groundLightMap, halfFloats, rebakePools } from './lightmap.ts';
 import { RoadLayer } from './road-lod.ts';
 import { buildPartsInWorkers } from './parts.ts';
 import { BuildingLayer } from './building-layer.ts';
@@ -366,36 +373,42 @@ export async function createCityScene(
     workers.setCity(next);
     // The buildings first: a tile's jobs are the longest.
     const tilesRebuilt = buildingLayer.rebuild(area, workers);
+    // The lawns in the edit's reach, by a worker: it has the new city's parks worked out.
+    const lawnTexels = texelWindow(area, next.size);
+    const lawnsDone = workers.run({ kind: 'lawns', at: lawnTexels });
+    // And the lamps and traffic lights, along the streets the worker has laid out.
+    const streetDone = workers.run({ kind: 'street', track: laidTrack });
     const rebuilt = Promise.all([
       terrain.rebuild(area, workers),
       roads.rebuild(area, next.size, workers),
       tilesRebuilt,
+      lawnsDone,
+      streetDone,
     ]);
-    // Meanwhile, here: the lamps, the lawns and the traffic lights, once the caller (the map
-    // view) is done with the thread, so the jobs go out first.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const nextLamps = placeLamps(next);
-    const nextLawns = lawnMask(next);
-    const lights = placeTrafficLights(next, laidTrack);
-    const signalsChanged = JSON.stringify(lights) !== JSON.stringify(signals.lights);
-    const [terrainSwap, roadSwap, tiles] = await rebuilt;
+    const [terrainSwap, roadSwap, tiles, lawnsBuilt, street] = await rebuilt;
+    if (street.kind !== 'street' || lawnsBuilt.kind !== 'lawns') {
+      throw new Error('An edit got the wrong jobs back');
+    }
     for (const [number, own] of tiles.lights) {
       lightsByTile.set(number, own);
     }
     tileLights = [...lightsByTile.values()].flat();
-    lamps = nextLamps;
-    lightMap.data.set(unlit.data);
-    half.set(unlit.half);
-    addPools(
+    lamps = street.lamps;
+    const signalsChanged = JSON.stringify(street.lights) !== JSON.stringify(signals.lights);
+    // Only the edit's reach is lit again, the depots' lights off first.
+    added.set([]);
+    rebakePools(
       next,
       lightMap,
-      [...lightPools(tileLights, { signs: options.signSpill ?? true }), ...lampPools(lamps)],
       half,
+      unlit,
+      [...lightPools(tileLights, { signs: options.signSpill ?? true }), ...lampPools(lamps)],
+      area,
     );
     lightTexture.needsUpdate = true;
     // The game sets the depots' lights again (CityView.editCity).
     added = new AddedLight(next, lightMap, half);
-    (lawns.image.data as Uint8Array).set(nextLawns);
+    putWindow(lawns.image.data as Uint8Array, LAWN_MASK_SIZE, lawnTexels, lawnsBuilt.texels);
     lawns.needsUpdate = true;
     terrainSwap();
     roadSwap();
@@ -403,7 +416,7 @@ export async function createCityScene(
     lampLayer.setLamps(lamps);
     fixedSources = reflected();
     if (signalsChanged) {
-      putSignals(signalsWith(laidTrack, lights));
+      putSignals(signalsWith(laidTrack, street.lights));
     } else {
       setSources();
     }

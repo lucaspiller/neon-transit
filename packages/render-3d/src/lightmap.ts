@@ -1,6 +1,7 @@
 import type { City } from '@neon-transit/core';
 import { heightAt, WATER_SURFACE } from '@neon-transit/core';
 import { DataUtils } from 'three/webgpu';
+import type { Area } from './city-change.ts';
 import type { Pool, PoolFace } from './lamps.ts';
 
 /**
@@ -71,6 +72,45 @@ export function addPools(
       for (let at = (j * size + i0) * 4; at <= (j * size + i1) * 4; at += 4) {
         toHalf(data, half, at);
       }
+    }
+  }
+}
+
+/**
+ * Bakes the pools again over `area` (an edit's, city metres) grown by the widest pool, from
+ * `unlit`, the map and its half floats before any pool. Exact where the pools that changed lie
+ * inside `area`: one it didn't change lights the texels outside as it did. The map must hold no
+ * AddedLight there.
+ */
+export function rebakePools(
+  city: City,
+  map: LightMap,
+  half: Uint16Array,
+  unlit: { readonly data: Float32Array; readonly half: Uint16Array },
+  pools: readonly Pool[],
+  area: Area,
+): void {
+  const { size, data } = map;
+  const texel = city.size / size;
+  const reach = pools.reduce((most, pool) => Math.max(most, pool.radius), 0);
+  const clip: Clip = [
+    Math.max(0, Math.floor((area[0] - reach) / texel)),
+    Math.min(size - 1, Math.ceil((area[2] + reach) / texel)),
+    Math.max(0, Math.floor((area[1] - reach) / texel)),
+    Math.min(size - 1, Math.ceil((area[3] + reach) / texel)),
+  ];
+  const [i0, i1, j0, j1] = clip;
+  for (let j = j0; j <= j1; j++) {
+    const from = (j * size + i0) * 4;
+    const to = (j * size + i1 + 1) * 4;
+    data.set(unlit.data.subarray(from, to), from);
+    half.set(unlit.half.subarray(from, to), from);
+  }
+  sumPools(data, size, texel, pools, clip);
+  for (let j = j0; j <= j1; j++) {
+    for (let at = (j * size + i0) * 4; at <= (j * size + i1) * 4; at += 4) {
+      cap(data, at);
+      toHalf(data, half, at);
     }
   }
 }
@@ -151,16 +191,32 @@ function squares(
   });
 }
 
-/** Adds pools' light to the texels, before any ceiling. */
-function sumPools(data: Float32Array, size: number, texel: number, pools: readonly Pool[]): void {
+/** Texels i0 to i1 and j0 to j1, inclusive. */
+type Clip = readonly [number, number, number, number];
+
+/** Adds pools' light to the texels (those of `clip` only, given it), before any ceiling. */
+function sumPools(
+  data: Float32Array,
+  size: number,
+  texel: number,
+  pools: readonly Pool[],
+  clip: Clip = [0, size - 1, 0, size - 1],
+): void {
   for (const pool of pools) {
+    const [[a0, a1, b0, b1] = [0, -1, 0, -1]] = squares([pool], size, texel);
+    const i0 = Math.max(a0, clip[0]);
+    const i1 = Math.min(a1, clip[1]);
+    const j0 = Math.max(b0, clip[2]);
+    const j1 = Math.min(b1, clip[3]);
+    if (i0 > i1 || j0 > j1) {
+      continue;
+    }
     if (pool.face !== undefined) {
-      bakeFacePool(data, size, texel, pool, pool.face);
+      bakeFacePool(data, size, texel, pool, pool.face, [i0, i1, j0, j1]);
       continue;
     }
     const r = pool.radius;
     const [cr, cg, cb] = pool.color;
-    const [[i0, i1, j0, j1] = [0, -1, 0, -1]] = squares([pool], size, texel);
     for (let j = j0; j <= j1; j++) {
       const dy = (j + 0.5) * texel - pool.y;
       for (let i = i0; i <= i1; i++) {
@@ -247,6 +303,7 @@ function bakeFacePool(
   texel: number,
   pool: Pool,
   face: PoolFace,
+  [i0, i1, j0, j1]: Clip,
 ): void {
   const r = pool.radius;
   // Ground under the face: the bake already holds it in alpha.
@@ -254,10 +311,6 @@ function bakeFacePool(
   const cj = Math.min(size - 1, Math.max(0, Math.floor(pool.y / texel)));
   const ground = data[(cj * size + ci) * 4 + 3] ?? 0;
   const h = Math.max(LOWEST_FACE, face.z - ground);
-  const i0 = Math.max(0, Math.floor((pool.x - r) / texel));
-  const i1 = Math.min(size - 1, Math.ceil((pool.x + r) / texel));
-  const j0 = Math.max(0, Math.floor((pool.y - r) / texel));
-  const j1 = Math.min(size - 1, Math.ceil((pool.y + r) / texel));
   const [cr, cg, cb] = pool.color;
   for (let j = j0; j <= j1; j++) {
     const dy = (j + 0.5) * texel - pool.y;

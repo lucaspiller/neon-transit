@@ -1,6 +1,7 @@
 import { polygon } from '@neon-transit/assets';
 import type { Vec2 } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
+import type { Area } from './city-change.ts';
 import { cityFits, footprintRing } from './floors.ts';
 import type { FittedLot } from './fit.ts';
 import { lotRing } from './fit.ts';
@@ -34,10 +35,65 @@ function hasLawn(fit: FittedLot): boolean {
   );
 }
 
-/** One byte a texel, 255 on a lawn, rows from the south edge. */
-export function lawnMask(city: City, size = LAWN_MASK_SIZE): Uint8Array {
-  const data = new Uint8Array(size * size);
+/** A rectangle of a mask's texels: its first column and row, and how many of each. */
+export interface TexelWindow {
+  readonly i: number;
+  readonly j: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+/** The texels of a `size` mask over a city `citySize` metres across that `area` reaches. */
+export function texelWindow(area: Area, citySize: number, size = LAWN_MASK_SIZE): TexelWindow {
+  const texel = citySize / size;
+  const i = Math.max(0, Math.floor(area[0] / texel));
+  const j = Math.max(0, Math.floor(area[1] / texel));
+  return {
+    i,
+    j,
+    w: Math.max(0, Math.min(size, Math.ceil(area[2] / texel)) - i),
+    h: Math.max(0, Math.min(size, Math.ceil(area[3] / texel)) - j),
+  };
+}
+
+/** Copies a window's texels, as lawnMask gives them, into a whole `size` mask. */
+export function putWindow(
+  mask: Uint8Array,
+  size: number,
+  at: TexelWindow,
+  texels: Uint8Array,
+): void {
+  for (let row = 0; row < at.h; row++) {
+    mask.set(texels.subarray(row * at.w, (row + 1) * at.w), (at.j + row) * size + at.i);
+  }
+}
+
+/**
+ * One byte a texel, 255 on a lawn, rows from the south edge: the whole mask, or only the texels
+ * of `at` (an edit's), `at.w` a row.
+ */
+export function lawnMask(
+  city: City,
+  size = LAWN_MASK_SIZE,
+  at: TexelWindow = { i: 0, j: 0, w: size, h: size },
+): Uint8Array {
+  const data = new Uint8Array(at.w * at.h);
   const texel = city.size / size;
+  const fill = (ring: readonly Vec2[], lawn: (x: number, y: number) => boolean): void => {
+    const box = polygon.bounds(ring);
+    const i0 = Math.max(at.i, Math.floor(box.minX / texel));
+    const i1 = Math.min(at.i + at.w - 1, Math.ceil(box.maxX / texel));
+    const j0 = Math.max(at.j, Math.floor(box.minY / texel));
+    const j1 = Math.min(at.j + at.h - 1, Math.ceil(box.maxY / texel));
+    for (let j = j0; j <= j1; j++) {
+      const y = (j + 0.5) * texel;
+      for (let i = i0; i <= i1; i++) {
+        if (lawn((i + 0.5) * texel, y)) {
+          data[(j - at.j) * at.w + (i - at.i)] = 255;
+        }
+      }
+    }
+  };
   for (const fit of cityFits(city)) {
     if (fit === undefined || !hasLawn(fit)) {
       continue;
@@ -47,44 +103,15 @@ export function lawnMask(city: City, size = LAWN_MASK_SIZE): Uint8Array {
       continue;
     }
     const walls = polygon.inset(footprintRing(fit), -WALLS);
-    const box = polygon.bounds(lot);
-    const i0 = Math.max(0, Math.floor(box.minX / texel));
-    const i1 = Math.min(size - 1, Math.ceil(box.maxX / texel));
-    const j0 = Math.max(0, Math.floor(box.minY / texel));
-    const j1 = Math.min(size - 1, Math.ceil(box.maxY / texel));
-    for (let j = j0; j <= j1; j++) {
-      const y = (j + 0.5) * texel;
-      for (let i = i0; i <= i1; i++) {
-        const x = (i + 0.5) * texel;
-        if (polygon.contains(lot, x, y) && !polygon.contains(walls, x, y)) {
-          data[j * size + i] = 255;
-        }
-      }
-    }
+    fill(lot, (x, y) => polygon.contains(lot, x, y) && !polygon.contains(walls, x, y));
   }
   // Parks: their whole ground, under the paths, trees and benches they lay on it.
   for (const site of parkSites(city)) {
     if (site.kind === 'park') {
-      fill(data, size, texel, site.ring);
+      fill(site.ring, (x, y) => polygon.contains(site.ring, x, y));
     }
   }
   return data;
-}
-
-/** Sets the texels of `data` whose centres are inside `ring` to a lawn. */
-function fill(data: Uint8Array, size: number, texel: number, ring: readonly Vec2[]): void {
-  const box = polygon.bounds(ring);
-  const i0 = Math.max(0, Math.floor(box.minX / texel));
-  const i1 = Math.min(size - 1, Math.ceil(box.maxX / texel));
-  const j0 = Math.max(0, Math.floor(box.minY / texel));
-  const j1 = Math.min(size - 1, Math.ceil(box.maxY / texel));
-  for (let j = j0; j <= j1; j++) {
-    for (let i = i0; i <= i1; i++) {
-      if (polygon.contains(ring, (i + 0.5) * texel, (j + 0.5) * texel)) {
-        data[j * size + i] = 255;
-      }
-    }
-  }
 }
 
 /** Texels per side of the meadow map: its patches are hundreds of metres wide. */

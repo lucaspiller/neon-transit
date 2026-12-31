@@ -74,6 +74,12 @@ function lodBuffers(done: LodDone): ArrayBuffer[] {
   if (done.kind === 'road') {
     return roadBuffers(done.block);
   }
+  if (done.kind === 'lawns') {
+    return viewBuffers([done.texels]);
+  }
+  if (done.kind === 'street') {
+    return [];
+  }
   const { positions, normals, uvs, index } = done.chunk;
   return viewBuffers([positions, normals, uvs, index]);
 }

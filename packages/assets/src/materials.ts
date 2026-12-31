@@ -248,8 +248,10 @@ function roof(): AssetMaterial {
     cover.color,
     cover.covered,
   ).mul(mix(float(1), float(0.6), puddle));
+  // The night fill is blue and a roof faces the sky: warm the albedo to cancel it, so grey stays grey.
+  const warm = mix(vec3(1, 1, 1), vec3(1, 0.72, 0.4), nightAmount());
   return standard({
-    color,
+    color: color.mul(warm),
     emissive: vec3(0, 0, 0),
     roughness: mix(mix(float(0.8), float(0.4), puddle), cover.roughness, cover.covered),
     metalness: float(0),

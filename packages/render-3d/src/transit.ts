@@ -225,7 +225,7 @@ export class TransitLayer {
   readonly root = new Group();
   /** The buses' light splats, city space, drawn into the car light map (see carlight.ts). */
   readonly lights = new Group();
-  readonly city: City;
+  city: City;
   readonly carLights: CarLights | undefined;
   readonly materials: Readonly<Record<MaterialName, AssetMaterial>>;
   readonly routeMaterial: MeshBasicNodeMaterial;
@@ -346,6 +346,17 @@ export class TransitLayer {
     this.depotMaterial = glowMaterial(DEPOT_GLOW);
     this.sheds.name = 'depot-sheds';
     this.root.add(this.sheds);
+  }
+
+  /** The city was edited (a depot's road): routes, stops and depots are drawn on it again. */
+  setCity(city: City): void {
+    this.city = city;
+    this.version = -1;
+    this.ghostKey = undefined;
+    this.openKey = undefined;
+    if (this.last !== undefined) {
+      this.set(this.last, performance.now());
+    }
   }
 
   /** Takes a sim output, `now` in milliseconds (performance.now()). */

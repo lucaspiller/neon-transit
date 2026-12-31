@@ -69,23 +69,32 @@ export async function buildCity3d(city: City): Promise<void> {
     // before whatever the caller does next (the map view) takes the thread.
     const made = state.city3d;
     // One build at a time: a city edited while one is building waits its turn.
-    const before = state.building?.done.catch(() => undefined);
-    state.building = {
+    const before = state.building?.over === false ? state.building.done : undefined;
+    const building = {
       city,
       done:
         before !== undefined
-          ? before.then(async () => buildOn(await cityView(), city))
+          ? before.catch(() => undefined).then(async () => buildOn(await cityView(), city))
           : made === undefined
             ? cityView().then(async (view3d) => buildOn(view3d, city))
             : buildOn(made, city),
+      over: false,
     };
+    state.building = building;
+    void building.done.finally(() => {
+      building.over = true;
+    });
   }
   return state.building.done;
 }
 
 export async function buildOn(view3d: CityView, city: City): Promise<void> {
   view3d.setOverlay(cityOverlay(state.overlay));
-  await view3d.setCity(city);
+  // A city the simulation edited (a depot's road) patches the scene shown, materials and all.
+  const edited = state.keepPose && (await view3d.editCity(city));
+  if (!edited) {
+    await view3d.setCity(city);
+  }
   state.city3dFor = city;
   if (state.lastOutput !== undefined) {
     view3d.setSim(state.lastOutput);
@@ -98,7 +107,9 @@ export async function buildOn(view3d: CityView, city: City): Promise<void> {
     const pose = poseFromMap(city);
     view3d.look(pose.eye, pose.target);
   }
-  await view3d.renderer.compileAsync(view3d.scene, view3d.camera);
+  if (!edited) {
+    await view3d.renderer.compileAsync(view3d.scene, view3d.camera);
+  }
   if (state.lastOutput !== undefined) {
     showAgents(state.lastOutput);
   }
@@ -200,6 +211,10 @@ export function replaceCity(city: City): void {
   // Its arrays are per street of the old city; the output that goes with this one is next.
   state.lastOutput = undefined;
   tools.cityChanged();
+  if (state.mode === 'city') {
+    // Before the map view takes the thread: the 3D scene's workers start on the new city.
+    void buildCity3d(city).catch(reportError);
+  }
   show(city, state.citySummary?.generateMs ?? null);
 }
 

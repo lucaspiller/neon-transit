@@ -6,6 +6,8 @@ import { groundMaterial } from './surfaces.ts';
 import type { TerrainChunk } from './terrain.ts';
 import { TERRAIN_STEPS } from './terrain.ts';
 import type { LodWorkers } from './lod.ts';
+import type { Area } from './city-change.ts';
+import { areasMeet } from './city-change.ts';
 import { DETAIL_TINT, LodUnits } from './lod.ts';
 
 /**
@@ -68,6 +70,46 @@ export class TerrainLayer {
     const mesh = new Mesh(geometry, this.materials[level]);
     mesh.name = `terrain-${String(c)}-${String(level)}`;
     return mesh;
+  }
+
+  /**
+   * Builds the chunks that meet `area` again from the city `workers` now have (an edit), and
+   * returns the swap, to make together with the rest of the edit.
+   */
+  async rebuild(area: Area, workers: LodWorkers): Promise<() => void> {
+    const swaps: (() => void)[] = [];
+    const builds: Promise<void>[] = [];
+    for (let c = 0; c < this.units.count; c++) {
+      const box = this.units.boxOf(c) ?? [];
+      if (!areasMeet([box[0] ?? 0, box[1] ?? 0, box[3] ?? 0, box[4] ?? 0], area)) {
+        continue;
+      }
+      const levels = this.units.editLevels(c);
+      builds.push(
+        Promise.all(
+          levels.map(async (level) => workers.run({ kind: 'terrain', chunk: c, level })),
+        ).then((done) => {
+          const built: (Mesh | undefined)[] = [];
+          let next = box;
+          done.forEach((d, i) => {
+            const level = levels[i] ?? 0;
+            if (d.kind === 'terrain') {
+              built[level] = this.mesh(c, level, d.chunk);
+              next = d.chunk.box;
+            }
+          });
+          swaps.push(() => {
+            this.units.replace(c, next, built);
+          });
+        }),
+      );
+    }
+    await Promise.all(builds);
+    return () => {
+      for (const swap of swaps) {
+        swap();
+      }
+    };
   }
 
   /** Debug: paint each chunk its level's colour, to see where levels switch. */

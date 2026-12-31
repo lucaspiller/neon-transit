@@ -1,5 +1,5 @@
 // yarn shot play <save> <script> [--size WxH] [--out <dir>]
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
@@ -10,6 +10,8 @@ import {
 } from '@neon-transit/core';
 import { displayPath, parseSize, REPO_ROOT, resolveFromCaller } from './args.ts';
 import { withGamePage } from './harness.ts';
+import type { ProfileResult } from './profile.ts';
+import { profileSummary, startProfile } from './profile.ts';
 
 export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [--out <dir>]';
 
@@ -33,6 +35,11 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
  *   mode map | city
  *   look 1590,1370,20 1630,1396,8   (city mode) camera eye and target, city metres, z up
  *   shot [name]               a screenshot, and a line of the state
+ *   profile start [trace]     starts a CPU profile of the page's main thread (not its workers);
+ *                             with trace, a Chrome trace too (all threads, native work as well)
+ *   profile stop [name]       ends it: <out>/<script>-<name>.cpuprofile (and .trace.json), for
+ *                             DevTools' Performance panel; the slowest functions and tasks go
+ *                             in the output
  */
 export type PlayStep =
   | { readonly kind: 'tool'; readonly tool: string }
@@ -60,7 +67,9 @@ export type PlayStep =
       readonly eye: readonly [number, number, number];
       readonly target: readonly [number, number, number];
     }
-  | { readonly kind: 'shot'; readonly name: string | undefined };
+  | { readonly kind: 'shot'; readonly name: string | undefined }
+  | { readonly kind: 'profile'; readonly start: true; readonly trace: boolean }
+  | { readonly kind: 'profile'; readonly start: false; readonly name: string | undefined };
 
 const TOOLS = ['select', 'stop', 'line', 'close', 'depot'];
 const DURATION = /^(\d+(?:\.\d+)?)(h|m|s)$/;
@@ -192,9 +201,21 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
       case 'shot':
         steps.push({ kind: 'shot', name: args[0] });
         return;
+      case 'profile':
+        if (args[0] === 'start') {
+          if (args[1] !== undefined && args[1] !== 'trace') {
+            fail(`expected "trace", not "${args[1]}"`);
+          }
+          steps.push({ kind: 'profile', start: true, trace: args[1] === 'trace' });
+        } else if (args[0] === 'stop') {
+          steps.push({ kind: 'profile', start: false, name: args[1] });
+        } else {
+          fail('profile must be start or stop');
+        }
+        return;
       default:
         fail(
-          `"${word}" isn't a step (known: tool, click, tap, key, press, hover, drag, wait, until, view, mode, look, shot)`,
+          `"${word}" isn't a step (known: tool, click, tap, key, press, hover, drag, wait, until, view, mode, look, shot, profile)`,
         );
     }
   });
@@ -253,6 +274,8 @@ export async function play(args: string[]): Promise<void> {
       const { page } = game;
       const lines: string[] = [];
       let shots = 0;
+      let profiles = 0;
+      let stopProfile: ((trace?: string) => Promise<ProfileResult>) | undefined;
       const state = async (): Promise<{ clock: string; tick: number; transit: TransitState }> =>
         page.evaluate(
           '({ clock: neonTransit.clock, tick: neonTransit.tick, transit: neonTransit.transit })',
@@ -340,6 +363,28 @@ export async function play(args: string[]): Promise<void> {
           case 'mode':
             await page.evaluate(`neonTransit.setMode(${JSON.stringify(step.mode)})`);
             break;
+          case 'profile': {
+            if (step.start) {
+              stopProfile ??= await startProfile(page, step.trace);
+              break;
+            }
+            if (stopProfile === undefined) {
+              throw new Error('profile stop without profile start');
+            }
+            profiles++;
+            const base = join(
+              outDir,
+              `${scriptName}-${step.name ?? String(profiles).padStart(2, '0')}`,
+            );
+            const { profile, trace } = await stopProfile(`${base}.trace.json`);
+            stopProfile = undefined;
+            await writeFile(`${base}.cpuprofile`, JSON.stringify(profile));
+            lines.push(`profile  ${displayPath(`${base}.cpuprofile`)}`, ...profileSummary(profile));
+            if (trace !== undefined) {
+              lines.push(`trace    ${displayPath(`${base}.trace.json`)}`, ...trace);
+            }
+            break;
+          }
           case 'shot': {
             shots++;
             const path = join(
@@ -360,6 +405,8 @@ export async function play(args: string[]): Promise<void> {
       const end = await state();
       return { lines, end, errors: game.errors, hash: await game.hash() };
     },
+    // The 3D city on the headless shell's software GL takes over a second a frame.
+    { webgpu: steps.some((step) => step.kind === 'mode' && step.mode === 'city') },
   );
 
   const out = [

@@ -3,10 +3,11 @@ import type { City } from '@neon-transit/core';
 import type { BufferGeometry, Object3D } from 'three/webgpu';
 import { Mesh } from 'three/webgpu';
 import type { PackedMesh, TileMesh } from './pack.ts';
+import type { TileDone } from './buildings.ts';
 import type { RoadBlock } from './roads.ts';
 import type { TerrainChunk } from './terrain.ts';
-import type { FromSceneWorker, ToSceneWorker } from './parts.ts';
-import { newSceneWorker } from './parts.ts';
+import type { FromSceneWorker, LayerJobs, ToSceneWorker } from './parts.ts';
+import { buildLod, layerJobs, newSceneWorker } from './parts.ts';
 
 /**
  * Levels of detail built on demand. A city loads with each layer's coarsest
@@ -59,14 +60,17 @@ export const DETAIL_TINT: readonly (readonly [number, number, number])[] = [
 export type LodJob =
   | { readonly kind: 'tile'; readonly tile: number; readonly detail: Detail }
   | { readonly kind: 'road'; readonly i: number; readonly j: number; readonly level: number }
-  | { readonly kind: 'terrain'; readonly chunk: number; readonly level: number };
+  | { readonly kind: 'terrain'; readonly chunk: number; readonly level: number }
+  /** A building tile as the city loads with it: its levels and its lights (an edit's rebuild). */
+  | { readonly kind: 'tilePart'; readonly tile: number };
 
 /** A built job, as it comes back. */
 export type LodDone =
   | { readonly kind: 'tile'; readonly meshes: ReadonlyMap<TileMesh, PackedMesh> }
   /** Undefined for a block with no roads at that level. */
   | { readonly kind: 'road'; readonly block: RoadBlock | undefined }
-  | { readonly kind: 'terrain'; readonly chunk: TerrainChunk };
+  | { readonly kind: 'terrain'; readonly chunk: TerrainChunk }
+  | { readonly kind: 'tilePart'; readonly done: TileDone };
 
 interface Offer {
   readonly distance: number;
@@ -87,7 +91,12 @@ export class LodWorkers {
   private readonly workers: Worker[] = [];
   private readonly idle: Worker[] = [];
   private offers: Offer[] = [];
+  /** Jobs `run` was asked for: handed out before any offer. */
+  private readonly urgent: Offer[] = [];
   private readonly inHand = new Map<Worker, Offer>();
+  /** Where there are no workers: the city, and its jobs once `run` needs them. */
+  private city: City;
+  private local: LayerJobs | undefined;
   /** Jobs a worker threw on, never retried. */
   failed = 0;
 
@@ -97,6 +106,7 @@ export class LodWorkers {
    * new ones if they are too few.
    */
   constructor(city: City, given: readonly Worker[] = [], threads = defaultThreads()) {
+    this.city = city;
     if (typeof Worker === 'undefined') {
       return;
     }
@@ -122,6 +132,9 @@ export class LodWorkers {
           this.failed++;
           offer.fail();
         }
+        if (this.urgent.length > 0) {
+          this.dispatch();
+        }
       };
       worker.onmessage = ({ data }: MessageEvent<FromSceneWorker>) => {
         if (!('lod' in data)) {
@@ -131,6 +144,9 @@ export class LodWorkers {
         this.inHand.delete(worker);
         this.idle.push(worker);
         offer?.arrive(data.lod);
+        if (this.urgent.length > 0) {
+          this.dispatch();
+        }
       };
       this.workers.push(worker);
       this.idle.push(worker);
@@ -139,7 +155,37 @@ export class LodWorkers {
 
   /** Nothing building and nothing waiting to be. */
   get settled(): boolean {
-    return this.inHand.size === 0 && this.offers.length === 0;
+    return this.inHand.size === 0 && this.offers.length === 0 && this.urgent.length === 0;
+  }
+
+  /**
+   * The city was edited: every job from here on is built from this one. A job a worker has in
+   * hand still comes back from the old city; the layers drop those of units the edit rebuilt.
+   */
+  setCity(city: City): void {
+    if (city === this.city) {
+      return;
+    }
+    this.city = city;
+    this.local = undefined;
+    for (const worker of this.workers) {
+      worker.postMessage({ city } satisfies ToSceneWorker);
+    }
+  }
+
+  /** Builds a job ahead of every offer; here, at once, where there are no workers. */
+  async run(job: LodJob): Promise<LodDone> {
+    if (this.workers.length === 0) {
+      this.local ??= layerJobs(this.city);
+      return buildLod(this.local, job);
+    }
+    return new Promise<LodDone>((resolve, reject) => {
+      const fail = (): void => {
+        reject(new Error(`Detail worker failed on ${JSON.stringify(job)}`));
+      };
+      this.urgent.push({ distance: 0, job, start: () => undefined, arrive: resolve, fail });
+      this.dispatch();
+    });
   }
 
   /** A unit some layer wants at a level, `distance` from the camera; till the next dispatch. */
@@ -157,6 +203,9 @@ export class LodWorkers {
 
   /** Hands the nearest offers to the idle workers; the others lapse. */
   dispatch(): void {
+    while (this.idle.length > 0 && this.urgent.length > 0) {
+      this.hand(this.urgent.shift());
+    }
     if (this.idle.length > 0 && this.offers.length > 0) {
       this.offers.sort((a, b) => a.distance - b.distance);
       for (const offer of this.offers) {
@@ -172,6 +221,15 @@ export class LodWorkers {
     this.offers = [];
   }
 
+  private hand(offer: Offer | undefined): void {
+    const worker = this.idle.pop();
+    if (offer === undefined || worker === undefined) {
+      return;
+    }
+    this.inHand.set(worker, offer);
+    worker.postMessage({ lod: offer.job } satisfies ToSceneWorker);
+  }
+
   dispose(): void {
     for (const worker of this.workers) {
       worker.terminate();
@@ -185,7 +243,9 @@ function defaultThreads(): number {
 }
 
 interface Unit {
-  readonly box: readonly number[];
+  box: readonly number[];
+  /** Bumped when an edit rebuilds it: a level built before then is dropped when it comes. */
+  epoch: number;
   /** Per level, nearest first, once built. */
   readonly objects: (Object3D | undefined)[];
   /** Per level, a worker is building it. */
@@ -219,6 +279,8 @@ export interface LodOptions {
  */
 export class LodUnits {
   private readonly units: Unit[] = [];
+  /** Each unit's number, by the key it was added with. */
+  private readonly byKey = new Map<number, number>();
   private readonly root: Object3D;
   private readonly workers: LodWorkers | undefined;
   private readonly options: LodOptions;
@@ -243,6 +305,7 @@ export class LodUnits {
     box: readonly number[],
     built: readonly (Object3D | undefined)[],
     job: (level: number) => LodJob,
+    key = this.units.length,
   ): number {
     const levels = this.options.from.length;
     const objects = Array.from({ length: levels }, (_, level) => built[level]);
@@ -263,8 +326,59 @@ export class LodUnits {
     const building = objects.map(() => false);
     const failed = objects.map(() => false);
     const wanted = objects.map(() => 0);
-    this.units.push({ box, objects, building, failed, wanted, job, level: shown, shown });
+    this.units.push({ box, epoch: 0, objects, building, failed, wanted, job, level: shown, shown });
+    this.byKey.set(key, this.units.length - 1);
     return this.units.length - 1;
+  }
+
+  /** The unit added with `key`, if any. */
+  find(key: number): number | undefined {
+    return this.byKey.get(key);
+  }
+
+  /** The unit's box: min x, y, z, then max x, y, z, city space. */
+  boxOf(u: number): readonly number[] | undefined {
+    return this.units[u]?.box;
+  }
+
+  /**
+   * The levels to build a unit again at after an edit: the coarsest, which stands in for the
+   * others, and the one its distance asked for at the last update, so it doesn't change look.
+   */
+  editLevels(u: number | undefined): number[] {
+    const coarsest = this.options.from.length - 1;
+    const wanted = u === undefined ? coarsest : (this.units[u]?.level ?? coarsest);
+    return wanted === coarsest ? [coarsest] : [coarsest, wanted];
+  }
+
+  /**
+   * Swaps a unit's levels for ones built from an edited city (undefined for those to build
+   * later), disposing the old ones; it shows the nearest of them to the level it wants.
+   */
+  replace(u: number, box: readonly number[], built: readonly (Object3D | undefined)[]): void {
+    const unit = this.units[u];
+    if (unit === undefined) {
+      return;
+    }
+    unit.objects.forEach((object, level) => {
+      if (object !== undefined) {
+        this.root.remove(object);
+        disposeGeometries(object);
+      }
+      const next = built[level];
+      unit.objects[level] = next;
+      if (next !== undefined) {
+        next.visible = false;
+        this.root.add(next);
+      }
+      unit.building[level] = false;
+      unit.failed[level] = false;
+    });
+    unit.box = box;
+    unit.epoch++;
+    // Nothing of it is shown now: show() puts up the nearest built level.
+    unit.shown = -1;
+    this.show(unit);
   }
 
   /** Shows each unit at the level for its distance from `eye`, city space (z up), and offers the missing ones to the workers. */
@@ -281,6 +395,7 @@ export class LodUnits {
         unit.building[level] !== true &&
         unit.failed[level] !== true
       ) {
+        const epoch = unit.epoch;
         this.workers?.offer(
           distance,
           unit.job(level),
@@ -288,12 +403,16 @@ export class LodUnits {
             unit.building[level] = true;
           },
           (done) => {
-            unit.building[level] = false;
-            this.arrive(u, level, done);
+            if (unit.epoch === epoch) {
+              unit.building[level] = false;
+              this.arrive(u, level, done);
+            }
           },
           () => {
-            unit.building[level] = false;
-            unit.failed[level] = true;
+            if (unit.epoch === epoch) {
+              unit.building[level] = false;
+              unit.failed[level] = true;
+            }
           },
         );
       }
@@ -308,7 +427,8 @@ export class LodUnits {
     }
     const object = this.options.make(u, level, done);
     if (object === undefined) {
-      // Nothing at this level: a coarser one stands in for good.
+      // Nothing at this level: a coarser one stands in for good, and it isn't asked for again.
+      unit.failed[level] = true;
       return;
     }
     object.visible = false;

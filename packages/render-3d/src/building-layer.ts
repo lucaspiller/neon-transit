@@ -3,8 +3,10 @@ import { DETAILS, findGenerator, MATERIALS, setFlatBody } from '@neon-transit/as
 import type { BufferGeometry, Node } from 'three/webgpu';
 import { Group, Mesh } from 'three/webgpu';
 import { float, mix, step, uniform, vec3 } from 'three/tsl';
+import type { LightSpec } from '@neon-transit/assets';
 import type { BuildingTile } from './buildings.ts';
-import { TILE_DETAILS } from './buildings.ts';
+import { TILE_DETAILS, TILE_SIZE } from './buildings.ts';
+import type { Area } from './city-change.ts';
 import type { PackedMesh, TileMesh } from './pack.ts';
 import type { LodWorkers } from './lod.ts';
 import { DETAIL_TINT, LodUnits } from './lod.ts';
@@ -49,6 +51,9 @@ export class BuildingLayer {
   private readonly frontMaterials: Readonly<Record<MaterialName, AssetMaterial>>;
   private readonly geometryOf: (packed: PackedMesh) => BufferGeometry;
   private readonly units: LodUnits;
+  private readonly names: string[] = [];
+  /** Tiles across the city. */
+  private readonly cols: number;
   private readonly showroom: Readonly<Record<MaterialName, AssetMaterial>> | undefined;
   private showroomOn = true;
 
@@ -68,42 +73,119 @@ export class BuildingLayer {
     this.frontMaterials = frontMaterials;
     this.geometryOf = geometryOf;
     this.root.name = 'buildings';
-    const names: string[] = [];
+    this.cols = cols;
     this.units = new LodUnits(
       this.root,
       {
         from: DETAIL_FROM,
         keep: KEEP,
         make: (t, level, done) =>
-          done.kind === 'tile' ? this.group(names[t] ?? '', level, done.meshes) : undefined,
+          done.kind === 'tile' ? this.group(this.names[t] ?? '', level, done.meshes) : undefined,
       },
       workers,
     );
     let triangles = 0;
     let drawables = 0;
     for (const tile of tiles) {
-      const name = `tile-${String(tile.ix)}-${String(tile.iy)}`;
-      const built: (Group | undefined)[] = [];
-      tile.levels.forEach((meshes, i) => {
-        const level = DETAILS.indexOf(TILE_DETAILS[i] ?? 'lowest');
-        built[level] = this.group(name, level, meshes);
-        if (i === 0) {
-          for (const packed of meshes.values()) {
-            triangles += packed.positions.length / 9;
-            drawables++;
-          }
-        }
-      });
-      names.push(name);
-      const number = tile.iy * cols + tile.ix;
-      this.units.add(tile.box, built, (level) => ({
-        kind: 'tile',
-        tile: number,
-        detail: DETAILS[level] ?? 'lowest',
-      }));
+      const built = this.tileLevels(tile);
+      for (const packed of tile.levels[0]?.values() ?? []) {
+        triangles += packed.positions.length / 9;
+        drawables++;
+      }
+      this.addTile(tile, built);
     }
     this.triangles = triangles;
     this.drawables = drawables;
+  }
+
+  private nameOf(tile: BuildingTile): string {
+    return `tile-${String(tile.ix)}-${String(tile.iy)}`;
+  }
+
+  /** A tile's levels built with the city, by level of DETAILS. */
+  private tileLevels(tile: BuildingTile): (Group | undefined)[] {
+    const built: (Group | undefined)[] = [];
+    tile.levels.forEach((meshes, i) => {
+      const level = DETAILS.indexOf(TILE_DETAILS[i] ?? 'lowest');
+      built[level] = this.group(this.nameOf(tile), level, meshes);
+    });
+    return built;
+  }
+
+  private addTile(tile: BuildingTile, built: readonly (Group | undefined)[]): void {
+    this.names.push(this.nameOf(tile));
+    const number = tile.iy * this.cols + tile.ix;
+    this.units.add(
+      tile.box,
+      built,
+      (level) => ({ kind: 'tile', tile: number, detail: DETAILS[level] ?? 'lowest' }),
+      number,
+    );
+  }
+
+  /**
+   * Builds the tiles whose square meets `area` again from the city `workers` now have (an
+   * edit). Returns the swap, to make together with the rest of the edit, and each such tile's
+   * lights now (none for a tile left without buildings), by tile number.
+   */
+  async rebuild(
+    area: Area,
+    workers: LodWorkers,
+  ): Promise<{ swap: () => void; lights: Map<number, readonly LightSpec[]> }> {
+    const clamp = (v: number): number => Math.min(this.cols - 1, Math.max(0, v));
+    const swaps: (() => void)[] = [];
+    const lights = new Map<number, readonly LightSpec[]>();
+    const builds: Promise<void>[] = [];
+    for (
+      let iy = clamp(Math.floor(area[1] / TILE_SIZE));
+      iy <= clamp(Math.floor(area[3] / TILE_SIZE));
+      iy++
+    ) {
+      for (
+        let ix = clamp(Math.floor(area[0] / TILE_SIZE));
+        ix <= clamp(Math.floor(area[2] / TILE_SIZE));
+        ix++
+      ) {
+        const number = iy * this.cols + ix;
+        const u = this.units.find(number);
+        const coarse = this.units.editLevels(u)[0];
+        const finer = this.units.editLevels(u).slice(1);
+        builds.push(
+          Promise.all([
+            workers.run({ kind: 'tilePart', tile: number }),
+            ...finer.map(async (level) =>
+              workers.run({ kind: 'tile', tile: number, detail: DETAILS[level] ?? 'lowest' }),
+            ),
+          ]).then(([part, ...more]) => {
+            const tile = part.kind === 'tilePart' ? part.done.tile : undefined;
+            lights.set(number, tile?.lights ?? []);
+            const built = tile === undefined ? [] : this.tileLevels(tile);
+            more.forEach((done, k) => {
+              const level = finer[k] ?? coarse ?? 0;
+              if (tile !== undefined && done.kind === 'tile') {
+                built[level] = this.group(this.nameOf(tile), level, done.meshes);
+              }
+            });
+            swaps.push(() => {
+              if (u !== undefined) {
+                this.units.replace(u, tile?.box ?? this.units.boxOf(u) ?? [], built);
+              } else if (tile !== undefined) {
+                this.addTile(tile, built);
+              }
+            });
+          }),
+        );
+      }
+    }
+    await Promise.all(builds);
+    return {
+      swap: () => {
+        for (const swap of swaps) {
+          swap();
+        }
+      },
+      lights,
+    };
   }
 
   /** One tile's meshes at one level. */

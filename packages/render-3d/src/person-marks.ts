@@ -46,7 +46,7 @@ export interface PersonMarkState {
  */
 export class PersonMarks {
   readonly root = new Group();
-  private readonly city: City;
+  private city: City;
   /** Where they're going, the place picked, and them. */
   private readonly markers = [DEST_COLOUR, PLACE_COLOUR, HERE_COLOUR].map((c) => new Marker(c));
   /** Lot + 1 lit in each colour; -1 is none. */
@@ -82,6 +82,12 @@ export class PersonMarks {
   /** The player did something (mouse, keys): the marker comes back at once. */
   poke(now = performance.now()): void {
     this.lastInput = now;
+  }
+
+  /** The city was edited: footprints are looked up on it from now. */
+  setCity(city: City): void {
+    this.city = city;
+    this.footprints.clear();
   }
 
   /** Shows the marks; `eye` is the camera, city space. */

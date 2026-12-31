@@ -34,6 +34,7 @@ import {
   lightVehicles,
   PersonMarks,
   rayToGround,
+  sameLand,
   tintBuildings,
   TransitLayer,
 } from '@neon-transit/render-3d';
@@ -341,6 +342,31 @@ export class CityView {
     built.setReflections(this.reflectionsOn);
     built.setMovingHighlights(this.movingHighlightsOn);
     return built;
+  }
+
+  /**
+   * Shows `city`, an edit of the one shown (a depot's road; see sameLand), without building
+   * the scene again: it rebuilds only what the edit reaches and keeps every material, so no
+   * shader compiles. False, having done nothing, when it isn't such an edit: call setCity.
+   */
+  async editCity(city: City): Promise<boolean> {
+    const current = this.current;
+    if (current === undefined || !sameLand(current.city, city)) {
+      return false;
+    }
+    await current.built.editCity(city);
+    if (this.current !== current) {
+      return true;
+    }
+    current.city = city;
+    current.agents.setCity(city);
+    current.overlay.setCity(city);
+    current.transit.setCity(city);
+    current.marks.setCity(city);
+    this.numbers.setCity(city);
+    // The scene baked its light map again: the depots' lights go back on at the next output.
+    this.depotLightsVersion = -1;
+    return true;
   }
 
   get day(): boolean {

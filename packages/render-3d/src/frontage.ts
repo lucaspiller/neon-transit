@@ -210,7 +210,8 @@ export function fitFrontage(city: City, fit: FittedLot, floor: number): FittedFr
   const grade = (field.at(ahead) - field.at(behindAt)) / 2;
   cross[cross.length - 1] = grade * (along.x * uy - along.y * ux);
   const input: FrontageInput = {
-    style: fit.archetype,
+    // The terminal's forecourt is a shed's yard.
+    style: fit.archetype === 'terminal' ? 'shed' : fit.archetype,
     seed: fit.input.seed,
     length,
     ground,

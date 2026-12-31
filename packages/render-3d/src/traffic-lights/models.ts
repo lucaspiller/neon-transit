@@ -79,7 +79,7 @@ export function beamModel(near: boolean): AssetBuild {
   const b = new AssetBuilder();
   b.add('metal', shapes.box(1, 0.14, 0.18, graphite, near ? 0.02 : 0), place(0, 0, -0.02));
   // The line wraps the bottom edge, so it reads from the road ahead as well as from under it.
-  const led: Paint = { color: light(0x9fdcff, 1.8) };
+  const led: Paint = { color: light(0x86c4ff, 0.9) };
   b.add('glow', shapes.box(1, 0.146, 0.012, led), place(0, 0, -0.026));
   return b.build();
 }

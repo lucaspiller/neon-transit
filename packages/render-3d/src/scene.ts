@@ -32,6 +32,8 @@ import { TILE_SIZE } from './buildings.ts';
 import { LampLayer } from './lamp-layer.ts';
 import { CafeCrowd } from './street-life/sitters.ts';
 import { TerrainLayer } from './terrain-lod.ts';
+import type { SkyGlow } from './atmosphere.ts';
+import { createSurroundings } from './surroundings.ts';
 import { lightBuildings, streetLight, waterMaterial } from './surfaces.ts';
 import type { MovingHighlights } from './wet.ts';
 import { WetRoads } from './wet.ts';
@@ -106,13 +108,15 @@ export interface CitySceneOptions {
   readonly signSpill?: boolean;
   /** The car list for moving reflections (CarLights' highlights), filled by the agent layer. */
   readonly highlights?: MovingHighlights;
+  /** The sky's glow: the land round the city takes its haze from it. */
+  readonly sky?: SkyGlow;
 }
 
 /** How much of a see-through building shows. */
 const SEE_THROUGH = 0.18;
 
 /** Extra water beyond the city edge, so the overview doesn't end in a cliff. */
-const WATER_MARGIN = 4000;
+const WATER_MARGIN = 12_000;
 
 function geometryOf(packed: PackedMesh): BufferGeometry {
   const geometry = new BufferGeometry();
@@ -213,6 +217,13 @@ export async function createCityScene(
   waterMesh.name = 'water';
   waterMesh.position.set(city.size / 2, city.size / 2, WATER_SURFACE);
   add(waterMesh, 2);
+
+  // The country round the city, to the horizon.
+  const surroundings = createSurroundings(city, parts.terrain, options.sky);
+  root.add(surroundings.root);
+  owned.push(surroundings);
+  triangles += surroundings.stats.triangles;
+  drawables += surroundings.stats.draws;
 
   // Roads, a level of detail per block of chunks.
   const roads = new RoadLayer(parts.roads, lit, workers);
@@ -343,6 +354,7 @@ export async function createCityScene(
     stats,
     setDay(on) {
       lit.day.value = on ? 1 : 0;
+      surroundings.setDay(on);
       applyWet();
     },
     setWetness(w) {

@@ -100,7 +100,7 @@ export class CityView {
     | undefined;
   /** The elevated line staged over nightAvenue (?map=nightAvenue; ?elevated=0 leaves it out). */
   private elevated: ElevatedLine | undefined;
-  /** The far ring of rooftops on the horizon (?skyline=0 leaves it out). */
+  /** The far ring of rooftops on the horizon (?skyline=1 puts it back: the landscape's hills replace it). */
   private skyline: Skyline | undefined;
   /** Seconds on the elevated line's clock to hold it at, or undefined to run with the page's clock. */
   private trainTime: number | undefined;
@@ -231,6 +231,7 @@ export class CityView {
     const carLights = this.carLights.enabled ? this.carLights : undefined;
     const built = await createCityScene(city, materials, carLights?.light, {
       signSpill: this.signSpill,
+      sky: this.glow,
       ...(carLights === undefined ? {} : { highlights: carLights.highlights }),
     });
     // The overlays tint buildings, so moving things and stops get their own set.
@@ -261,7 +262,7 @@ export class CityView {
       });
       built.root.add(this.elevated.root);
     }
-    if (params.get('skyline') !== '0') {
+    if (params.get('skyline') === '1') {
       this.skyline = createSkyline(city.size);
       built.root.add(this.skyline.root);
     }

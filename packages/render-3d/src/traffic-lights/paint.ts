@@ -44,6 +44,8 @@ const DAY_GAIN = 4;
 const POINT_NIGHT = 14;
 const POINT_DAY = 3;
 const COUNTDOWN_GAIN = 9;
+/** A walkers' figure's share of a lens's gain. */
+const WALK_DIM = 0.4;
 /** Metres over which a far point fades to a third: further than the fog takes buildings. */
 const POINT_FADE = 2500;
 
@@ -65,6 +67,64 @@ function arrow(u: Float, v: Float): Float {
   return max(shaft, head);
 }
 
+/** Distance from (u, v) to the segment a-b. */
+function segment(
+  u: Float,
+  v: Float,
+  a: readonly [number, number],
+  b: readonly [number, number],
+): Float {
+  const p = vec2(u.sub(a[0]), v.sub(a[1]));
+  const d = vec2(b[0] - a[0], b[1] - a[1]);
+  const h = p.dot(d).div(d.dot(d)).clamp(0, 1);
+  return length(p.sub(d.mul(h)));
+}
+
+/** Strokes of width w along each a-b, and a head: a figure in (u, v), -1 to 1. */
+function figure(
+  u: Float,
+  v: Float,
+  head: readonly [number, number],
+  strokes: readonly (readonly [readonly [number, number], readonly [number, number], number])[],
+): Float {
+  const parts = strokes.map(([a, b, w]) => step(segment(u, v, a, b), w));
+  return parts.reduce<Float>(
+    (sum, part) => max(sum, part),
+    step(length(vec2(u.sub(head[0]), v.sub(head[1]))), 0.17),
+  );
+}
+
+/** The walkers' red: standing, arms down. */
+const standing = (u: Float, v: Float): Float =>
+  figure(
+    u,
+    v,
+    [0, 0.64],
+    [
+      [[0, 0.38], [0, -0.12], 0.17],
+      [[-0.1, -0.12], [-0.1, -0.82], 0.08],
+      [[0.1, -0.12], [0.1, -0.82], 0.08],
+      [[-0.24, 0.36], [-0.26, -0.08], 0.065],
+      [[0.24, 0.36], [0.26, -0.08], 0.065],
+    ],
+  );
+
+/** The walkers' green: mid stride, toward the viewer's right. */
+const walking = (u: Float, v: Float): Float =>
+  figure(
+    u,
+    v,
+    [0.1, 0.66],
+    [
+      [[0.06, 0.4], [-0.02, -0.1], 0.14],
+      [[-0.02, -0.1], [0.36, -0.82], 0.08],
+      [[-0.02, -0.1], [-0.22, -0.46], 0.08],
+      [[-0.22, -0.46], [-0.44, -0.8], 0.08],
+      [[0.06, 0.34], [0.34, 0.02], 0.065],
+      [[0.04, 0.34], [-0.26, 0.04], 0.065],
+    ],
+  );
+
 /** Where on the lens the light shows, for `shape` and lens 0 top to 2 bottom. */
 function mask(shape: Float, lens: Float, u: Float, v: Float): Float {
   const r = length(vec2(u, v));
@@ -84,7 +144,14 @@ function mask(shape: Float, lens: Float, u: Float, v: Float): Float {
     .add(is(shape, Shape.left).mul(left))
     .add(is(shape, Shape.straight).mul(straight))
     .add(is(shape, Shape.right).mul(right))
-    .add(is(shape, Shape.tram).mul(tram));
+    .add(is(shape, Shape.tram).mul(tram))
+    .add(
+      is(shape, Shape.walk).mul(
+        is(lens, 0)
+          .mul(standing(u, v))
+          .add(is(lens, 2).mul(walking(u, v))),
+      ),
+    );
 }
 
 /** Seven-segment digit `d` (0-9) at (u, v) in its cell, -1 to 1; 1 where a lit segment is. */
@@ -125,7 +192,10 @@ export function lensMaterial(day: UniformNode<'float', number>): MeshStandardNod
     tram,
   );
   const on = is(lens, 0).mul(red).add(is(lens, 1).mul(amber)).add(is(lens, 2).mul(green));
-  const gain = mix(float(NIGHT_GAIN), float(DAY_GAIN), day);
+  // The walkers' figures dimmer, so the glow round them doesn't swallow their shape.
+  const gain = mix(float(NIGHT_GAIN), float(DAY_GAIN), day).mul(
+    mix(float(1), float(WALK_DIM), is(state.y, Shape.walk)),
+  );
   // The countdown: two digits, the seconds left, in amber.
   const seconds = min(state.x, 99);
   const tens = floor(seconds.div(10));

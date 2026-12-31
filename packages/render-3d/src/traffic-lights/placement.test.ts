@@ -23,6 +23,30 @@ describe('traffic light placement', () => {
     });
   });
 
+  test('gives walkers a head at each kerb of every signalled crossing, facing the other', () => {
+    const { walkers } = lights;
+    expect(walkers.length).toBeGreaterThan(0);
+    expect(walkers.length % 2).toBe(0);
+    for (let k = 0; k < walkers.length; k += 2) {
+      const [a, b] = [walkers[k], walkers[k + 1]];
+      if (a === undefined || b === undefined) throw new Error('unpaired');
+      const across = Math.hypot(b.x - a.x, b.y - a.y);
+      expect(across).toBeGreaterThan(4);
+      expect(across).toBeLessThan(40);
+      // Each lens faces local +y, turned by its rotation: toward the other head.
+      for (const [from, to] of [
+        [a, b],
+        [b, a],
+      ] as const) {
+        const look =
+          (-Math.sin(from.rotation) * (to.x - from.x) + Math.cos(from.rotation) * (to.y - from.y)) /
+          across;
+        expect(look).toBeGreaterThan(0.9);
+      }
+      expect(a.shape).toBe(Shape.walk);
+    }
+  });
+
   test('is the same every time', () => {
     expect(placeTrafficLights(TEST_MAPS.grid())).toEqual(lights);
   });

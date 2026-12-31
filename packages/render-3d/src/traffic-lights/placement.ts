@@ -15,6 +15,7 @@ import {
   types,
 } from '@neon-transit/roadlab/network.ts';
 import { priorities } from '@neon-transit/roadlab/priority.ts';
+import { end, zebraDepth, zebras } from '@neon-transit/roadlab/zebras.ts';
 import type { SignalPlan } from '@neon-transit/sim';
 import { makePlan } from '@neon-transit/sim';
 
@@ -23,11 +24,13 @@ import { makePlan } from '@neon-transit/sim';
  * approach, a pole at the right kerb by the stop line with a head facing the
  * drivers, a repeater diagonally across the junction where the approach is
  * wide, and on boulevards and six-lane roads an overhead frame with a head
- * over each lane. Trams get their own head beside the cars'. City space, z up.
+ * over each lane. Trams get their own head beside the cars'. Walkers get a
+ * small head on a post at each end of the arm's crossing, facing across the
+ * road. City space, z up.
  */
 
-/** What a head's lenses show: discs, one arrow, or a tram's bars. */
-export const Shape = { disc: 0, left: 1, straight: 2, right: 3, tram: 4 } as const;
+/** What a head's lenses show: discs, one arrow, a tram's bars, or the walkers' figures. */
+export const Shape = { disc: 0, left: 1, straight: 2, right: 3, tram: 4, walk: 5 } as const;
 
 export interface Head {
   /** The housing's centre. */
@@ -68,6 +71,8 @@ export interface TrafficLights {
   readonly beams: readonly Beam[];
   /** Overhead frames' countdowns: beside the kerb lane's head, its plan and phase. */
   readonly countdowns: readonly Head[];
+  /** The walkers' heads: the plan and phase of the traffic over their crossing (see walkLight). */
+  readonly walkers: readonly Head[];
 }
 
 /** Heights, metres: a pole, a pole head's centre, the clearance under an overhead head. */
@@ -76,6 +81,12 @@ const POLE_HEAD = 2.8;
 const CLEARANCE = 5.5;
 /** The housing's size. */
 export const HOUSING = { width: 0.3, height: 0.95, depth: 0.22 } as const;
+/** A walkers' head: its housing, its post and its centre's height. */
+export const WALK_HOUSING = { width: 0.3, height: 0.62, depth: 0.18 } as const;
+const WALK_POLE = 2.6;
+const WALK_HEAD = 2.05;
+/** Metres a walkers' post stands off the crossing's edge, on the junction's side. */
+const WALK_OFF = 0.6;
 /** An overhead head's centre, and the beam behind it. */
 export const OVERHEAD_HEAD = CLEARANCE + HOUSING.height / 2;
 const POST_HEIGHT = OVERHEAD_HEAD + 0.45;
@@ -120,12 +131,14 @@ export function placeOn(network: Network, layout: Parameters<typeof giveWays>[1]
   const masts: Mast[] = [];
   const beams: Beam[] = [];
   const countdowns: Head[] = [];
+  const walkers: Head[] = [];
   const junctions = priorities(network, layout).filter(
     (j) => j.signals !== undefined && j.timing !== undefined,
   );
   if (junctions.length === 0) {
-    return { plans, heads, masts, beams, countdowns };
+    return { plans, heads, masts, beams, countdowns, walkers };
   }
+  const crossings = zebras(network, layout).byEnd;
   const links = laneLinks(network, layout);
   const stops = new Map<string, number>();
   for (const line of giveWays(network, layout)) {
@@ -210,6 +223,33 @@ export function placeOn(network: Network, layout: Parameters<typeof giveWays>[1]
       const kerb = across(type.half + KERB_SETBACK);
       const framed = FRAMED.includes(road.type) || carLanes.length >= FRAME_LANES;
       pole(kerb, framed ? POST_HEIGHT : POLE_HEIGHT);
+      // The walkers' heads: a post at each kerb by the crossing, its head facing the other kerb.
+      const zebra = crossings.get(end(arm.road, arm.start));
+      const zs =
+        zebra === undefined ? mouth : zebra.s + (arm.start ? -1 : 1) * (zebraDepth / 2 + WALK_OFF);
+      const by = atDistance(road.curve, required(layout.samples[arm.road]), zs);
+      for (const side of [1, -1]) {
+        const lateral = side * ((zebra?.half ?? type.half) + KERB_SETBACK);
+        const at = {
+          x: by.p.x - by.dir.y * way * lateral,
+          y: by.p.y + by.dir.x * way * lateral,
+        };
+        const ground = field.at(at) + KERB_TOP;
+        const p = fromRoadLab(at);
+        masts.push({ x: p.x, y: p.y, z: ground, height: WALK_POLE });
+        // Lenses toward the other kerb: on the right kerb, to the drivers' left.
+        const toward = { x: -right.x * side, y: -right.y * side };
+        walkers.push({
+          x: p.x + toward.x * HEAD_FORWARD,
+          y: p.y + toward.y * HEAD_FORWARD,
+          z: ground + WALK_HEAD,
+          rotation: facing({ x: -toward.x, y: -toward.y }),
+          plan,
+          phase: arm.phase,
+          shape: Shape.walk,
+          overhead: false,
+        });
+      }
       const reach = Math.hypot(station.p.x - centre.x, station.p.y - centre.y);
       if (!framed && (carLanes.length >= REPEAT_LANES || 2 * reach > REPEAT_WIDTH)) {
         // Diagonally across the junction, on the drivers' left: the kerb pole turned about the node.
@@ -277,5 +317,5 @@ export function placeOn(network: Network, layout: Parameters<typeof giveWays>[1]
       }
     }
   }
-  return { plans, heads, masts, beams, countdowns };
+  return { plans, heads, masts, beams, countdowns, walkers };
 }

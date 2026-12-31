@@ -1,7 +1,7 @@
 import type { AssetBuild, Paint } from '@neon-transit/assets';
 import { AssetBuilder, light, place, shapes, srgb } from '@neon-transit/assets';
 import { BufferAttribute, BufferGeometry } from 'three/webgpu';
-import { HOUSING } from './placement.ts';
+import { HOUSING, WALK_HOUSING } from './placement.ts';
 
 /**
  * The traffic lights' parts, each standing at its own origin: a head (its
@@ -20,9 +20,16 @@ const rim: Paint = { color: srgb(0x4e4d49) };
 const BOARD = { width: 0.5, height: 1.12 } as const;
 const RIM = 0.03;
 
+/** A walkers' head's board, smaller. */
+const WALK_BOARD = { width: 0.42, height: 0.76 } as const;
+
 /** The black board behind the housing, its thin pale rim just proud of its edge. */
-function addBoard(b: AssetBuilder, y: number): void {
-  const { width, height } = BOARD;
+function addBoard(
+  b: AssetBuilder,
+  y: number,
+  board: { width: number; height: number } = BOARD,
+): void {
+  const { width, height } = board;
   b.add('metal', shapes.box(width, 0.02, height, black), place(0, y, -height / 2));
   const outer = width + RIM * 2;
   const front = y + 0.004;
@@ -64,6 +71,29 @@ export function headModelMid(): AssetBuild {
   return b.build();
 }
 
+/** A walkers' lens centres above their head's centre, and their size: a figure each. */
+const WALK_LENS_Z = [0.14, -0.14] as const;
+const WALK_LENS_RADIUS = 0.115;
+
+/** A walkers' head: a smaller housing with two lenses, a visor over each, board and rim. */
+export function walkHeadModel(near: boolean): AssetBuild {
+  const b = new AssetBuilder();
+  const { width, height, depth } = WALK_HOUSING;
+  b.add(
+    'metal',
+    shapes.box(width, depth, height, black, near ? 0.012 : 0),
+    place(0, 0, -height / 2),
+  );
+  if (near) {
+    for (const z of WALK_LENS_Z) {
+      b.add('metal', shapes.box(0.27, 0.1, 0.012, black), place(0, depth / 2 + 0.05, z + 0.135));
+    }
+    b.add('metal', shapes.box(0.07, 0.16, 0.07, graphite), place(0, -depth / 2 - 0.1, -0.035));
+  }
+  addBoard(b, -depth / 2 - 0.01, WALK_BOARD);
+  return b.build();
+}
+
 /** A pole one metre tall, scaled up to its height. */
 export function poleModel(near: boolean): AssetBuild {
   const b = new AssetBuilder();
@@ -97,12 +127,36 @@ export function countdownModel(): AssetBuild {
  * octagons; further off, one quad each.
  */
 export function lensGeometry(near: boolean): BufferGeometry {
+  return lensesAt(
+    near,
+    FRONT,
+    LENS_Z.map((z, lens) => ({ z, lens })),
+    LENS_RADIUS,
+  );
+}
+
+/** A walkers' head's two lenses: the standing figure (lens 0, red) over the walking one (lens 2, green). */
+export function walkLensGeometry(near: boolean): BufferGeometry {
+  return lensesAt(
+    near,
+    WALK_HOUSING.depth / 2,
+    WALK_LENS_Z.map((z, k) => ({ z, lens: k === 0 ? 0 : 2 })),
+    WALK_LENS_RADIUS,
+  );
+}
+
+function lensesAt(
+  near: boolean,
+  front: number,
+  at: readonly { z: number; lens: number }[],
+  radius: number,
+): BufferGeometry {
   const sides = near ? 8 : 4;
   const positions: number[] = [];
   const uvs: number[] = [];
   const lenses: number[] = [];
-  const y = FRONT + 0.004;
-  LENS_Z.forEach((z, lens) => {
+  const y = front + 0.004;
+  at.forEach(({ z, lens }) => {
     const ring = Array.from({ length: sides }, (_, k) => {
       const a = ((k + 0.5) / sides) * Math.PI * 2;
       // A quad's corners reach the circle's square, so the disc it draws is whole.
@@ -114,7 +168,7 @@ export function lensGeometry(near: boolean): BufferGeometry {
       const q = ring[(k + 1) % sides] ?? [0, 0];
       // Wound to face +y.
       for (const [u, v] of [[0, 0], q, p] as const) {
-        positions.push(u * LENS_RADIUS, y, z + v * LENS_RADIUS);
+        positions.push(u * radius, y, z + v * radius);
         // u to the viewer's right (they look along -y).
         uvs.push(-u, v);
         lenses.push(lens);

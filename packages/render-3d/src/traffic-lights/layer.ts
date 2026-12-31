@@ -22,10 +22,12 @@ import {
   lensGeometry,
   pointGeometry,
   poleModel,
+  walkHeadModel,
+  walkLensGeometry,
 } from './models.ts';
 import { lensMaterial, pointMaterial } from './paint.ts';
 import type { TrafficLights } from './placement.ts';
-import { secondsLeft } from './timing.ts';
+import { secondsLeft, walkLight } from './timing.ts';
 
 /**
  * The traffic lights drawn: per part (heads, lenses, poles, beams,
@@ -46,6 +48,8 @@ const MAST_FROM = [0, 70, 320];
 const POINT_FROM = [0, 150];
 /** A point stands this far in front of its head's centre, clear of the housing. */
 const POINT_AHEAD = 0.25;
+/** The walkers' heads: full, boxes, then gone (too small to see). */
+const WALK_FROM = [0, 60, 220];
 /** Countdowns: only near. */
 const COUNT_FROM = [0, 70];
 const SLACK = 0.06;
@@ -188,7 +192,9 @@ export class TrafficLightLayer {
   private readonly heads: Part;
   private readonly countdowns: Part;
   private readonly points: Part;
+  private readonly walkers: Part;
   private readonly headState: Float32Array;
+  private readonly walkState: Float32Array;
   private readonly countState: Float32Array;
   private readonly matrix = new Matrix4();
   private lastEye: readonly number[] | undefined;
@@ -297,7 +303,29 @@ export class TrafficLightLayer {
       ],
       true,
     );
+    const { walkers } = lights;
+    this.walkers = new Part(
+      walkers.map((w) => ({ ...w, sx: 1, sz: 1 })),
+      WALK_FROM,
+      [
+        meshesOf(
+          'walk',
+          walkers.length,
+          [...built(walkHeadModel(true)), { geometry: walkLensGeometry(true), material: lens }],
+          false,
+        ),
+        meshesOf(
+          'walk-mid',
+          walkers.length,
+          [...built(walkHeadModel(false)), { geometry: walkLensGeometry(false), material: lens }],
+          true,
+        ),
+        [],
+      ],
+      true,
+    );
     this.parts.push(
+      this.walkers,
       this.heads,
       this.points,
       new Part(
@@ -327,6 +355,10 @@ export class TrafficLightLayer {
       this.headState[i * 2 + 1] = h.shape;
     });
     this.countState = new Float32Array(countdowns.length * 2);
+    this.walkState = new Float32Array(walkers.length * 2);
+    walkers.forEach((w, i) => {
+      this.walkState[i * 2 + 1] = w.shape;
+    });
     this.triangles = Math.round(triangles);
     this.draws = draws;
   }
@@ -342,7 +374,12 @@ export class TrafficLightLayer {
       return undefined;
     }
     this.lastSecond = second;
-    const { plans, heads, countdowns } = this.lights;
+    const { plans, heads, countdowns, walkers } = this.lights;
+    walkers.forEach((w, i) => {
+      const plan = plans[w.plan];
+      this.walkState[i * 2] =
+        plan === undefined ? -1 : walkLight(lightOf(plan, w.phase, second + 0.5));
+    });
     heads.forEach((h, i) => {
       const plan = plans[h.plan];
       this.headState[i * 2] = plan === undefined ? -1 : lightOf(plan, h.phase, second + 0.5);
@@ -354,6 +391,7 @@ export class TrafficLightLayer {
     if (this.placed) {
       this.heads.paint(this.headState);
       this.points.paint(this.headState);
+      this.walkers.paint(this.walkState);
       this.countdowns.paint(this.countState);
     }
     return second + 0.5;
@@ -375,6 +413,7 @@ export class TrafficLightLayer {
     this.placed = true;
     this.heads.paint(this.headState);
     this.points.paint(this.headState);
+    this.walkers.paint(this.walkState);
     this.countdowns.paint(this.countState);
   }
 

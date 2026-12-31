@@ -33,7 +33,9 @@ scope.onmessage = ({ data }) => {
     throw new Error('Scene worker got a job before its city');
   }
   const done = buildLod(layers, data.lod);
-  scope.postMessage({ lod: done }, lodBuffers(done));
+  const buffers = lodBuffers(done);
+  const bytes = buffers.reduce((sum, buffer) => sum + buffer.byteLength, 0);
+  scope.postMessage({ lod: done, bytes }, buffers);
 };
 
 /** Builds the part the queue gives, and asks for another, till they run out. */

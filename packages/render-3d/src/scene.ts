@@ -4,7 +4,7 @@ import { BuildOutLayer } from './build-outs.ts';
 import type { AssetBuild, AssetMaterial, LightSpec, MaterialName } from '@neon-transit/assets';
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import type { Node } from 'three/webgpu';
+import type { Node, Object3D } from 'three/webgpu';
 import { heightAt, WATER_SURFACE } from '@neon-transit/core';
 import {
   DataTexture,
@@ -95,6 +95,13 @@ export interface CityScene {
   readonly settled: boolean;
   /** Finer levels a worker threw building: those units stay at a coarser level. */
   readonly detailFailures: number;
+  /**
+   * Builds every finer level of a building tile, a road block and a terrain chunk in the
+   * middle of the city now, for the loading screen to draw once (and keep), so their GPU
+   * pipelines are made before play rather than the first time the camera comes down.
+   * Returns them, hidden.
+   */
+  prepareDetail(): Promise<Object3D[]>;
   /** Debug: paint each terrain chunk, road block, building tile and lamp its detail level's colour. */
   /** Wires the detail tint into the building materials: call after anything else that changes them. */
   paintDetail(materials: Readonly<Record<MaterialName, AssetMaterial>>): void;
@@ -130,6 +137,12 @@ export interface CitySceneOptions {
    */
   readonly showroom?: Readonly<Record<MaterialName, AssetMaterial>>;
 }
+
+/**
+ * Building tiles prepareDetail builds at every level. One in the middle of seed 42 reaches every
+ * material its edges use too (checked at the four corners); each costs about 45 MB and 0.2 s.
+ */
+const PREPARE_TILES = 1;
 
 /** How much of a see-through building shows. */
 const SEE_THROUGH = 0.18;
@@ -503,6 +516,15 @@ export async function createCityScene(
     },
     get settled() {
       return workers.settled;
+    },
+    async prepareDetail() {
+      const middle = [city.size / 2, city.size / 2, 0] as const;
+      const made = await Promise.all([
+        buildingLayer.prepare(middle, PREPARE_TILES),
+        roads.prepare(middle, 1),
+        terrain.prepare(middle, 1),
+      ]);
+      return made.flat();
     },
     get detailFailures() {
       return workers.failed;

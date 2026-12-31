@@ -1,6 +1,6 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { DETAILS, findGenerator, MATERIALS, setFlatBody } from '@neon-transit/assets';
-import type { BufferGeometry, Node } from 'three/webgpu';
+import type { BufferGeometry, Node, Object3D } from 'three/webgpu';
 import { Group, Mesh } from 'three/webgpu';
 import { float, mix, step, uniform, vec3 } from 'three/tsl';
 import type { LightSpec } from '@neon-transit/assets';
@@ -264,6 +264,11 @@ export class BuildingLayer {
   /** Shows each tile at the level for its distance from `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void {
     this.units.update(eye);
+  }
+
+  /** Builds every finer level of the `count` tiles nearest `point` now (see LodUnits.prepare). */
+  async prepare(point: readonly [number, number, number], count: number): Promise<Object3D[]> {
+    return this.units.prepare(point, count);
   }
 
   dispose(): void {

@@ -19,6 +19,7 @@ import {
 import { MATERIALS, srgb } from '@neon-transit/assets';
 import { grassSurface } from './grass-look.ts';
 import { WetRoads } from './wet.ts';
+import { lampOn } from './lamp-switch.ts';
 
 /**
  * Materials for the parts of the city that aren't assets: the ground, the
@@ -84,7 +85,8 @@ export function streetLight(
   const night = float(1).sub(day);
   const edge = p.x.min(p.y).min(float(1).sub(p.x)).min(float(1).sub(p.y)).mul(citySize);
   const rim = float(1).sub(smoothstep(RIM_MEADOW, RIM_FADE, edge));
-  const lamps = sample.rgb.mul(inside).mul(night);
+  // Each neighbourhood's pools come on with its lamps (lamp-switch.ts).
+  const lamps = sample.rgb.mul(inside).mul(lampOn(day, positionWorld.x, positionWorld.z));
   const carLight = cars.mul(night);
   return {
     light: lamps.add(carLight),
@@ -302,7 +304,7 @@ export function roadMaterial(
 }
 
 /** How much of their own glow buildings keep by day. */
-const DAY_GLOW = 0.15;
+export const DAY_GLOW = 0.15;
 
 /** Materials whose surfaces stand in the street and catch lamp light near the ground. */
 const WALLS: readonly MaterialName[] = [

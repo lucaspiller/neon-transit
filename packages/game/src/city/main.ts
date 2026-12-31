@@ -80,6 +80,8 @@ interface CityPageApi {
   setGlow(strength: number): void;
   /** Daylight, or the night. Day is the default; ?night=1 starts at night. */
   setDay(on: boolean): void;
+  /** 0 night to 1 day, dusk and dawn between. */
+  setDaylight(amount: number): void;
   /** See-through buildings. Off by default; ?solid=0 starts them see-through. */
   setSeeThrough(on: boolean): void;
   /** Pauses the car light map's pass (the materials still read it), to time the pass alone. */
@@ -595,6 +597,9 @@ async function start(): Promise<void> {
     },
     setDay: (on) => {
       view3d.setDay(on);
+    },
+    setDaylight: (amount) => {
+      view3d.setDaylight(amount);
     },
     setSeeThrough: (on) => {
       view3d.setSeeThrough(on);

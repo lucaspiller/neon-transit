@@ -41,9 +41,9 @@ import {
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import {
   ACESFilmicToneMapping,
+  Color,
   DirectionalLight,
   GPUTimer,
-  HemisphereLight,
   InstancedMesh,
   Mesh,
   PerspectiveCamera,
@@ -72,6 +72,41 @@ export interface CityViewOptions {
   readonly day?: boolean;
   /** See-through buildings, so the roads behind them show. Off unless the address says ?solid=0. */
   readonly seeThrough?: boolean;
+}
+
+/** The sun, high and a little south-west (three space, y up), and as it sets at dusk. */
+const SUN_COLOR = new Color(0xffffff);
+const SUN_INTENSITY = 1.6;
+const SUN_FROM = new Vector3(-0.4, 3, -1);
+const DUSK_SUN_COLOR = new Color(0xff8a4a);
+const DUSK_SUN_FROM = new Vector3(-0.4, 0.35, -1);
+/** The moon: a cool rim on roof edges. */
+const MOON_COLOR = new Color(0x8090ff);
+const MOON_INTENSITY = 0.6;
+const MOON_FROM = new Vector3(-1, 2, -1.5);
+/** Street light bouncing back up off everything, by night. */
+const BOUNCE_COLOR = new Color(0xff9a3c);
+const BOUNCE_INTENSITY = 0.35;
+const BOUNCE_FROM = new Vector3(0.4, -0.6, 1);
+
+/**
+ * Daylight to light level: day is about this many times brighter than night, and through dusk the
+ * light falls by the same factor in each step, as it does outside. So the sky, haze, fill and
+ * the street's day colours (all driven by the light level) darken steadily instead of holding
+ * bright till the very end.
+ */
+const DAY_OVER_NIGHT = 12;
+/** Daylight where the sunset's warm band in the sky is strongest, and how far either side it lasts. */
+const TWILIGHT_AT = 0.52;
+const TWILIGHT_SPAN = 0.22;
+
+function lightLevel(daylight: number): number {
+  return (DAY_OVER_NIGHT ** daylight - 1) / (DAY_OVER_NIGHT - 1);
+}
+
+/** Eased 0 to 1: flat at both ends, so the lights settle into day and night. */
+function smooth(x: number): number {
+  return x * x * (3 - 2 * x);
 }
 
 /**
@@ -115,11 +150,17 @@ export class CityView {
   private markState: PersonMarkState = {};
   private readonly raycaster = new Raycaster();
   private readonly pointer = new Vector2();
-  /** Daylight: a high sun and a bright sky, off by night. */
-  private readonly sun = new DirectionalLight(0xffffff, 1.6);
-  private readonly sky = new HemisphereLight(0xdde8ff, 0x807060, 1.2);
-  private readonly nightLights: readonly DirectionalLight[];
-  private dayOn: boolean;
+  /**
+   * The sun by day, the moon by night: one light, so the scene's set of lights never changes and
+   * no shader rebuilds when the time of day does. See setDaylight.
+   */
+  private readonly key = new DirectionalLight();
+  /** A low warm wash standing in for street light bouncing off everything; out by day. */
+  private readonly bounce = new DirectionalLight(BOUNCE_COLOR, 0);
+  /** 0 night to 1 day. */
+  private daylight: number;
+  /** The moonlight's share of its tuned strength (?moon=). */
+  private readonly moon: number;
   private seeThroughOn: boolean;
   private detailTintOn: boolean;
   /**
@@ -176,22 +217,23 @@ export class CityView {
     this.renderer = renderer;
 
     this.glow = addSkyGlow(this.scene, options.glow ?? 1);
-    // Night: sky glow fills from above, a cool moon rim picks out roof edges,
-    // and a low warm wash stands in for street light bouncing off everything.
-    const moon = new DirectionalLight(0x8090ff, 0.6);
-    moon.position.set(-1, 2, -1.5);
-    const bounce = new DirectionalLight(0xff9a3c, 0.35);
-    bounce.position.set(0.4, -0.6, 1);
-    this.scene.add(this.glow.fill, moon, bounce);
-    this.nightLights = [moon, bounce];
-    // Three space, y up: high and a little south-west.
-    this.sun.position.set(-0.4, 3, -1);
-    this.scene.add(this.sun, this.sky);
+    // Night: sky glow fills from above, a cool moon rim picks out roof edges, and the bounce
+    // lights the undersides. Day: the same fill is the sky's light and the key light the sun.
+    // All three stay visible always: hiding one would rebuild every shader in the city.
+    this.bounce.position.copy(BOUNCE_FROM);
+    this.scene.add(this.glow.fill, this.key, this.bounce);
     // The page's address can change either: ?night=1, ?solid=0 (see-through); ?lod=1 colours cars by detail level.
     const params = new URLSearchParams(window.location.search);
     this.detailTintOn = params.get('lod') === '1';
     this.showroomOn = params.get('showroom') !== '0';
-    this.dayOn = options.day ?? params.get('night') !== '1';
+    this.daylight = (options.day ?? params.get('night') !== '1') ? 1 : 0;
+    // Debug: ?daylight=0..1 starts at dusk or dawn; ?moon=0..1 scales the moonlight.
+    const daylight = Number(params.get('daylight') ?? 'NaN');
+    if (Number.isFinite(daylight)) {
+      this.daylight = daylight;
+    }
+    const moon = Number(params.get('moon') ?? 'NaN');
+    this.moon = Number.isFinite(moon) ? moon : 1;
     this.seeThroughOn = options.seeThrough ?? params.get('solid') === '0';
     // Debug: ?bloom=0, ?fog=0, ?scale=0.75 (render smaller and scale up).
     this.bloomOn = params.get('bloom') !== '0';
@@ -206,7 +248,7 @@ export class CityView {
     this.movingHighlightsOn = params.get('movinglights') !== '0';
     renderer.setPixelRatio(this.pixelRatio());
     this.fogNode = this.scene.fogNode;
-    this.setDay(this.dayOn);
+    this.setDaylight(this.daylight);
 
     this.pipeline = new RenderPipeline(renderer);
     const scenePass = pass(this.scene, this.camera);
@@ -334,7 +376,7 @@ export class CityView {
       sets: [materials, moving, showroom],
     };
     this.numbers.setCity(city);
-    this.setDay(this.dayOn);
+    this.setDaylight(this.daylight);
     this.setSeeThrough(this.seeThroughOn);
     this.setDetailTint(this.detailTintOn);
     this.setShowroom(this.showroomOn);
@@ -369,25 +411,51 @@ export class CityView {
     return true;
   }
 
+  /** More day than night. */
   get day(): boolean {
-    return this.dayOn;
+    return this.daylight >= 0.5;
   }
 
   /** Daylight, or the night with its lamps, car lights and glow. */
   setDay(on: boolean): void {
-    this.dayOn = on;
-    this.sun.visible = on;
-    this.sky.visible = on;
-    for (const light of this.nightLights) {
-      light.visible = !on;
+    this.setDaylight(on ? 1 : 0);
+  }
+
+  /** 0 night to 1 day. */
+  get daylightAmount(): number {
+    return this.daylight;
+  }
+
+  /**
+   * 0 the night with its lamps, car lights and glow, 1 daylight; in between, dusk or dawn. Only
+   * uniforms and light colours change, so it costs no shader rebuild, however often it's set.
+   */
+  setDaylight(amount: number): void {
+    const t = Math.min(1, Math.max(0, amount));
+    this.daylight = t;
+    // The key light is the sun over the brighter half and the moon over the darker one, out at
+    // the middle where it swaps. The sun sinks low and warm as it goes, toward dusk.
+    if (t >= 0.5) {
+      const up = smooth((t - 0.5) * 2);
+      this.key.color.copy(DUSK_SUN_COLOR).lerp(SUN_COLOR, up);
+      this.key.intensity = SUN_INTENSITY * up;
+      this.key.position.copy(DUSK_SUN_FROM).lerp(SUN_FROM, up);
+    } else {
+      const up = smooth((0.5 - t) * 2);
+      this.key.color.copy(MOON_COLOR);
+      this.key.intensity = MOON_INTENSITY * this.moon * up;
+      this.key.position.copy(MOON_FROM);
     }
-    carReflectionLevel.value = on ? 1 : 0.3;
-    this.glow.setDay(on);
-    this.current?.built.setDay(on);
-    this.elevated?.setDay(on);
-    this.skyline?.setDay(on);
+    this.bounce.intensity = BOUNCE_INTENSITY * (1 - smooth(t));
+    const light = lightLevel(t);
+    carReflectionLevel.value = 0.3 + 0.7 * light;
+    this.glow.setDaylight(light);
+    this.glow.setTwilight(smooth(Math.max(0, 1 - Math.abs(t - TWILIGHT_AT) / TWILIGHT_SPAN)));
+    this.current?.built.setDaylight(light);
+    this.elevated?.setDaylight(light);
+    this.skyline?.setDay(this.day);
     if (this.current !== undefined) {
-      this.current.agents.day = on;
+      this.current.agents.day = this.day;
     }
   }
 

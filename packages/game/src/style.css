@@ -2,8 +2,9 @@
 :root {
   --font:
     Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
-  --glass: rgb(8 10 18 / 75%);
-  --glass-solid: rgb(8 10 18 / 94%);
+  /* One glass for the bars, panels and menus: a touch see-through, blurred behind. */
+  --glass: rgb(8 10 18 / 84%);
+  --glass-solid: rgb(8 10 18 / 84%);
   --teal: #2de0c8;
   --teal-soft: rgb(45 224 200 / 14%);
   --edge: rgb(45 224 200 / 28%);
@@ -394,8 +395,9 @@ body {
   pointer-events: none;
 }
 
-#hint[data-empty='true'],
-#cursor[data-empty='true'] {
+/* Not shown: the code still writes to them. */
+#hint,
+#cursor {
   display: none;
 }
 
@@ -635,7 +637,7 @@ body {
   max-width: 80vw;
   padding: 14px 18px;
   color: #ffe0f7;
-  background: rgb(36 6 30 / 94%);
+  background: rgb(36 6 30 / 86%);
   border: 1px solid var(--pink);
   border-radius: 12px;
   box-shadow: 0 0 28px rgb(255 43 214 / 30%);
@@ -643,59 +645,83 @@ body {
   white-space: pre-wrap;
 }
 
-/* The line, depot and bus panel (panel.ts): header, icon actions, tabs. */
+/*
+ * The info panels (panel.ts): line, depot, bus, person, building. A glass card with a
+ * header (glyph, title, status, badge, close), a row of actions, stat tiles and meters,
+ * tabs, and the open tab's blocks.
+ */
 .card {
-  --cyan: #2de0c8;
+  --cyan: var(--teal);
   --pink: #ff2bd6;
   --ok: #3dffa0;
   --warn: #ffb020;
-  --bad: #ff3350;
-  --dim: rgb(200 232 240 / 55%);
-  --line: rgb(45 224 200 / 18%);
+  --bad: #ff4560;
+  --line: rgb(45 224 200 / 16%);
 
   top: auto;
   bottom: 12px;
-  width: 320px;
-  max-height: calc(100vh - 24px);
+  width: 336px;
+  /* Clear of the top bars and the tool dock (TOP_BAR and DOCK in place.ts). */
+  max-height: calc(100vh - 168px);
   padding: 0;
   gap: 0;
   overflow: hidden;
   background: var(--glass-solid);
-  border-radius: 14px;
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+  border-radius: 16px;
+  box-shadow:
+    0 12px 40px rgb(0 0 0 / 55%),
+    0 0 24px rgb(45 224 200 / 8%);
 }
 
 .card header {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 14px 10px 10px 16px;
-}
-
-/* Dragged by its header. */
-.card header {
+  gap: 12px;
+  padding: 14px 12px 12px 14px;
+  background: linear-gradient(180deg, rgb(45 224 200 / 10%), transparent);
+  /* Dragged by its header. */
   cursor: grab;
   touch-action: none;
-}
-
-.card header button {
-  cursor: pointer;
 }
 
 .card.dragging,
 .card.dragging header {
   cursor: grabbing;
-  box-shadow:
-    0 8px 32px rgb(0 0 0 / 55%),
-    0 0 24px rgb(45 224 200 / 30%);
 }
 
-/* Things with a tooltip say so, quietly. */
-.card dt[data-tip],
-.card th[data-tip],
-.card .label[data-tip] {
-  cursor: help;
-  text-decoration: underline dotted rgb(200 232 240 / 25%);
-  text-underline-offset: 3px;
+.card.dragging {
+  box-shadow:
+    0 16px 48px rgb(0 0 0 / 60%),
+    0 0 28px rgb(45 224 200 / 30%);
+}
+
+/* The kind of thing, as a tile: in the line's colour when it has one. */
+.card .glyph {
+  --c: var(--teal);
+
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  color: var(--c);
+  background: color-mix(in srgb, var(--c) 16%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--c) 55%, transparent),
+    0 0 14px color-mix(in srgb, var(--c) 30%, transparent);
+}
+
+.card .glyph svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .card .heading {
@@ -705,16 +731,46 @@ body {
 
 .card h2 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: #f4f8ff;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card .status {
-  margin: 2px 0 0;
-  font-size: 11px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.3;
   color: var(--dim);
+}
+
+.card .badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--teal);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  background: var(--teal-soft);
+  box-shadow: inset 0 0 0 1px rgb(45 224 200 / 35%);
+  white-space: nowrap;
+}
+
+/* Things with a tooltip say so, quietly. */
+.card dt[data-tip],
+.card th[data-tip],
+.card .label[data-tip] {
+  cursor: help;
+  text-decoration: underline dotted rgb(200 232 240 / 25%);
+  text-underline-offset: 3px;
 }
 
 .card .dot {
@@ -746,8 +802,8 @@ body {
 
 .card .swatch {
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   border-radius: 4px;
   background: var(--c);
   box-shadow: 0 0 10px var(--c);
@@ -767,18 +823,26 @@ body {
   cursor: default;
 }
 
+.card button:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 1px;
+}
+
 .card .icon-button {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 30px;
-  border-radius: 7px;
-  color: var(--cyan);
+  width: 34px;
+  height: 32px;
+  border-radius: 9px;
+  color: var(--teal);
+  transition:
+    background 0.12s,
+    color 0.12s;
 }
 
 .card .icon-button svg {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   fill: none;
   stroke: currentcolor;
   stroke-width: 1.4;
@@ -792,80 +856,256 @@ body {
 
 .card .icon-button.active {
   color: #04120f;
-  background: var(--cyan);
-  box-shadow: 0 0 12px rgb(45 224 200 / 60%);
+  background: var(--teal);
+  box-shadow: 0 0 12px rgb(45 224 200 / 55%);
 }
 
-.card .icon-button.close {
-  width: 26px;
-  height: 26px;
-  color: var(--dim);
-}
-
+.card .icon-button.close,
 .card .icon-button.small {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   color: var(--dim);
 }
 
+.card .icon-button.close:hover {
+  color: #fff;
+  background: rgb(255 255 255 / 10%);
+}
+
+/* The row of things to do: a quiet strip of icon buttons. */
 .card .actions {
   display: flex;
-  gap: 4px;
-  padding: 0 10px 8px;
+  gap: 6px;
+  padding: 0 14px 12px;
+}
+
+.card .actions .icon-button {
+  flex: 1;
+  max-width: 84px;
+  height: 34px;
+  background: rgb(255 255 255 / 4%);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.card .actions .icon-button:not(:disabled, .active):hover {
+  box-shadow: inset 0 0 0 1px var(--edge-strong);
 }
 
 .card .popover {
-  margin: 0 10px 8px;
+  margin: 0 14px 12px;
   padding: 4px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 10px;
   background: rgb(45 224 200 / 6%);
+}
+
+/* At a glance: stat tiles and meters. */
+.card .summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 14px 14px;
+}
+
+.card .tiles {
+  display: grid;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  gap: 6px;
+}
+
+.card .tile {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-areas:
+    'icon label'
+    'value value';
+  align-items: center;
+  gap: 3px 5px;
+  padding: 8px 9px 8px;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 4%);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.card .tile svg {
+  grid-area: icon;
+  width: 14px;
+  height: 14px;
+  color: var(--teal);
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.card .tile b {
+  grid-area: value;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card .tile span {
+  grid-area: label;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.card .tile.tone-warn b,
+.card .tile.tone-warn svg {
+  color: var(--warn);
+}
+
+.card .tile.tone-bad b,
+.card .tile.tone-bad svg {
+  color: var(--bad);
+}
+
+.card .tile.tone-good b {
+  color: var(--ok);
+}
+
+.card .tile.tone-dim b {
+  color: var(--dim);
+}
+
+.card .meter {
+  --fill: var(--teal);
+}
+
+.card .meter.tone-warn {
+  --fill: var(--warn);
+}
+
+.card .meter.tone-bad {
+  --fill: var(--bad);
+}
+
+.card .meter-head {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  font-size: 11px;
+}
+
+.card .meter-head span {
+  color: var(--dim);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 10px;
+}
+
+.card .meter-head b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.card .bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 8%);
+}
+
+.card .bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--fill);
+  box-shadow: 0 0 8px var(--fill);
+  transition: width 0.3s ease-out;
 }
 
 .card .tabs {
   display: flex;
   gap: 2px;
-  padding: 0 10px;
+  padding: 0 14px;
   border-bottom: 1px solid var(--line);
 }
 
 .card .tabs button {
-  padding: 7px 10px 6px;
+  padding: 8px 12px 7px;
   font-size: 12px;
+  font-weight: 500;
   color: var(--dim);
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
 }
 
+.card .tabs button:hover {
+  color: var(--text);
+}
+
 .card .tabs button.active {
-  color: var(--pink);
-  border-bottom-color: var(--pink);
-  text-shadow: 0 0 8px rgb(255 43 214 / 60%);
+  color: var(--teal);
+  border-bottom-color: var(--teal);
+  text-shadow: 0 0 10px rgb(45 224 200 / 50%);
 }
 
 .card .tab-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 16px 16px;
+  min-height: 0;
+  padding: 12px 14px 16px;
   overflow-y: auto;
+  scrollbar-color: rgb(45 224 200 / 35%) transparent;
+  scrollbar-width: thin;
 }
 
 .card h3 {
-  margin: 4px 0 -2px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 -2px;
   font-size: 10px;
-  font-weight: 500;
+  font-weight: 650;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--pink);
+  color: var(--teal);
 }
 
+.card h3::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.card h3:first-child {
+  margin-top: 0;
+}
+
+/* Facts: a label, a value, a hairline between. */
 .card .facts {
   display: grid;
   grid-template-columns: 84px 1fr;
-  gap: 4px 8px;
   margin: 0;
   font-size: 12px;
+}
+
+.card .facts dt,
+.card .facts dd {
+  padding: 5px 0;
+  border-bottom: 1px solid rgb(255 255 255 / 5%);
+}
+
+.card .facts dt:last-of-type,
+.card .facts dd:last-of-type {
+  border-bottom: 0;
 }
 
 .card dt {
@@ -874,11 +1114,18 @@ body {
 
 .card dd {
   margin: 0;
+  padding-left: 8px;
+  font-variant-numeric: tabular-nums;
 }
 
 .card .link {
   text-align: left;
+  color: var(--teal);
   border-bottom: 1px dotted rgb(45 224 200 / 50%);
+}
+
+.card .link:hover {
+  color: #fff;
 }
 
 .card .tally {
@@ -890,13 +1137,16 @@ body {
 
 .card .tally th,
 .card .tally td {
-  padding: 2px 0;
+  padding: 3px 0;
   text-align: right;
   font-weight: 400;
 }
 
 .card .tally thead th {
+  padding-bottom: 5px;
   font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--dim);
 }
 
@@ -907,7 +1157,8 @@ body {
 
 .card .tally tr:nth-child(3) > * {
   border-top: 1px solid var(--line);
-  padding-top: 4px;
+  padding-top: 5px;
+  font-weight: 600;
 }
 
 .card .stepper,
@@ -915,6 +1166,7 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 2px 0;
   font-size: 12px;
 }
 
@@ -929,21 +1181,23 @@ body {
 }
 
 .card .stepper .value {
-  min-width: 48px;
+  min-width: 52px;
   text-align: center;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .card .step {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  border: 1px solid rgb(45 224 200 / 35%) !important;
-  color: var(--cyan);
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: var(--teal);
+  background: rgb(255 255 255 / 4%);
+  box-shadow: inset 0 0 0 1px rgb(45 224 200 / 35%);
 }
 
 .card .step:not(:disabled):hover {
-  background: rgb(45 224 200 / 14%);
+  background: rgb(45 224 200 / 16%);
 }
 
 .card .stepper .note {
@@ -954,25 +1208,28 @@ body {
 
 .card .segmented {
   display: flex;
-  border: 1px solid rgb(45 224 200 / 35%);
-  border-radius: 6px;
-  overflow: hidden;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 5%);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 
 .card .segmented button {
-  padding: 2px 10px;
+  padding: 3px 11px;
+  border-radius: 6px;
   color: var(--dim);
 }
 
 .card .segmented button.active {
   color: #04120f;
-  background: var(--cyan);
+  background: var(--teal);
+  font-weight: 600;
 }
 
 .card .list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -990,14 +1247,19 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 8px;
-  border-radius: 7px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgb(255 255 255 / 3%);
   text-align: left;
 }
 
 .card button.item:hover,
 .card button.item.active {
-  background: rgb(45 224 200 / 10%);
+  background: rgb(45 224 200 / 11%);
+}
+
+.card button.item.active {
+  box-shadow: inset 2px 0 0 var(--teal);
 }
 
 .card .row-text {
@@ -1008,8 +1270,9 @@ body {
 }
 
 .card .row-title {
-  font-size: 12px;
-  color: #f4f8ff;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: #fff;
 }
 
 .card .row-sub {
@@ -1031,6 +1294,7 @@ body {
 .card p.note {
   margin: 4px 0;
   font-size: 12px;
+  line-height: 1.45;
   color: var(--dim);
 }
 
@@ -1059,7 +1323,7 @@ body {
   font-size: 12px;
   line-height: 1.4;
   color: var(--text);
-  background: rgb(8 10 18 / 94%);
+  background: rgb(8 10 18 / 88%);
   border: 1px solid var(--edge-strong);
   border-radius: 8px;
   box-shadow:
@@ -1092,7 +1356,7 @@ body {
   font-size: 12px;
   line-height: 1.45;
   color: var(--text);
-  background: linear-gradient(180deg, rgb(32 8 22 / 95%), rgb(10 6 14 / 95%));
+  background: linear-gradient(180deg, rgb(32 8 22 / 86%), rgb(10 6 14 / 86%));
   border: 1px solid rgb(255 51 80 / 70%);
   border-radius: 12px;
   -webkit-backdrop-filter: blur(12px);

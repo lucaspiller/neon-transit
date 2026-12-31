@@ -31,9 +31,17 @@ export type {
   Block,
   PanelModel,
   PanelContext,
+  SummaryItem,
 } from './panels-types.ts';
 
-import type { Action, Block, ListRow, PanelContext, PanelModel } from './panels-types.ts';
+import type {
+  Action,
+  Block,
+  ListRow,
+  PanelContext,
+  PanelModel,
+  SummaryItem,
+} from './panels-types.ts';
 import {
   BUS_VALUE,
   LINE_TABS,
@@ -200,15 +208,56 @@ export function linePanel(
     kind: 'line',
     title: line.mode === 'tram' ? `${lineName(line.id)} · tram` : lineName(line.id),
     swatch: colourHex(line.colour),
+    badge: line.mode === 'tram' ? 'Tram' : 'Bus',
     status,
     dot: lineDot(line),
     dotTip: lineDotTip(line),
     actions,
     tabs: LINE_TABS,
     tab,
+    summary: lineSummary(line),
     body,
     popover: depotMenu ? depotPicker(ctx, line) : undefined,
   };
+}
+
+/** The line at a glance: today's takings, riders, buses out and their wear. */
+function lineSummary(line: PanelLine): SummaryItem[] {
+  const today = line.ledger?.today;
+  const net = today === undefined ? undefined : today.fares - today.costs;
+  return [
+    {
+      kind: 'tile',
+      icon: 'money',
+      label: 'Net today',
+      value: net === undefined ? '--' : money(net),
+      tone: net === undefined ? 'dim' : net >= 0 ? 'good' : 'bad',
+      tip: 'Fares taken today, less what its buses cost to run',
+    },
+    {
+      kind: 'tile',
+      icon: 'boarding',
+      label: 'Riders today',
+      value: today === undefined ? '--' : String(today.boardings),
+      tip: 'People who got on today',
+    },
+    {
+      kind: 'tile',
+      icon: line.mode === 'tram' ? 'tram' : 'bus',
+      label: 'Running',
+      value: `${String(line.buses)}/${String(line.needs)}`,
+      tone: line.buses < line.needs ? 'warn' : undefined,
+      tip: 'Vehicles running, of those the wait needs',
+    },
+    {
+      kind: 'meter',
+      label: 'Condition',
+      text: percent(line.condition),
+      fraction: line.condition,
+      tone: conditionTone(line.condition),
+      tip: 'Its vehicles’ average wear: 100% is new',
+    },
+  ];
 }
 
 function lineInfo(ctx: PanelContext, line: PanelLine, depot: DepotView | undefined): Block[] {

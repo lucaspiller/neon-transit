@@ -31,12 +31,25 @@ export const EDGE = 12;
 /** Between a panel and the point it opened from, px, so it doesn't cover the thing. */
 export const GAP = 28;
 
+/** The room a box can sit in: the window, less bars at its top and bottom (px; `EDGE` with none). */
+export interface View extends Size {
+  readonly top?: number;
+  readonly bottom?: number;
+}
+
+/** The top bars (clock, money) and the tool dock, which panels stay clear of, px from the window's edge. */
+export const TOP_BAR = 68;
+export const DOCK = 100;
+
 /** Moves a box of `size` at `at` the least it takes to sit inside `view`, `EDGE` in from it. */
-export function clampInto(at: Point, size: Size, view: Size): Point {
-  const fit = (v: number, length: number, room: number) =>
+export function clampInto(at: Point, size: Size, view: View): Point {
+  const fit = (v: number, length: number, from: number, to: number) =>
     // Too big to fit: keep the top (or left) edge in view, where the header is.
-    Math.max(EDGE, Math.min(v, room - EDGE - length));
-  return { x: fit(at.x, size.w, view.w), y: fit(at.y, size.h, view.h) };
+    Math.max(from, Math.min(v, to - length));
+  return {
+    x: fit(at.x, size.w, EDGE, view.w - EDGE),
+    y: fit(at.y, size.h, view.top ?? EDGE, view.h - (view.bottom ?? EDGE)),
+  };
 }
 
 /** How many square px two boxes share. */
@@ -54,7 +67,7 @@ export function overlap(a: Rect, b: Rect): number {
 export function placeNear(
   point: Point,
   size: Size,
-  view: Size,
+  view: View,
   avoid: readonly Rect[] = [],
 ): Point {
   const options = [point.x + GAP, point.x - GAP - size.w].map((x) => {
@@ -86,7 +99,7 @@ export const CASCADE = 28;
 export function placeBeside(
   from: Rect,
   size: Size,
-  view: Size,
+  view: View,
   taken: readonly Point[] = [],
 ): Point {
   const right = from.x + from.w + BESIDE;

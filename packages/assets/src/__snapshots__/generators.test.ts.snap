@@ -2,6 +2,10 @@
 
 exports[`generator output is pinned, so an accidental change shows up 1`] = `
 {
+  "airliner": "6770f203",
+  "airliner-full": "b780d0ef",
+  "airliner-lowest": "a1d00295",
+  "airliner-medium": "d9e5d4a5",
   "ambulance": "c4d87c3b",
   "ambulance-high": "109de8f4",
   "ambulance-low": "58538ded",
@@ -101,6 +105,10 @@ exports[`generator output is pinned, so an accidental change shows up 1`] = `
   "tenement-full": "31705266",
   "tenement-low": "ab4e4388",
   "tenement-lowest": "eee43d8b",
+  "terminal": "e1dbe681",
+  "terminal-full": "9a4768a3",
+  "terminal-low": "0779013f",
+  "terminal-lowest": "b20c044b",
   "tower": "445d33b2",
   "tower-full": "a7849d83",
   "tower-low": "0d0c4cbd",

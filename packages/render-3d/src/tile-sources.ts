@@ -1,5 +1,6 @@
 import type { Detail } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
+import { airportSource } from './airport/source.ts';
 import type { BuildBatch } from './pack.ts';
 import { parkSites } from './park-sites.ts';
 import type { ParkPlan } from './parks/index.ts';
@@ -33,6 +34,7 @@ export interface TileSource {
 export function tileSources(city: City, size: number, cols: number): TileSource[] {
   return [
     parkSource(city, size, cols),
+    airportSource(city, size, cols),
     treeSource(city, size, cols),
     ...streetLifeSources(city, size, cols),
   ];

@@ -88,6 +88,7 @@ const noneYet = (): Record<Archetype, number> => ({
   midrise: 0,
   tower: 0,
   shed: 0,
+  terminal: 0,
 });
 
 export function tileJobs(city: City): TileJobs {

@@ -14,6 +14,7 @@ import {
   BoxGeometry,
   Color,
   DoubleSide,
+  Euler,
   Group,
   Matrix4,
   Mesh,
@@ -29,6 +30,7 @@ import { buildShed } from './depot-shed.ts';
 import type { RailTrack } from './rails.ts';
 import { VEHICLE_SHADOW_LIFT, shadowMesh } from './shadows.ts';
 import { vehicleShadowShape } from './vehicle-shadow.ts';
+import { pitchOf } from './grade.ts';
 import { STREET_LIFT, halfWidth, surfaceAt } from './streets.ts';
 
 import type { Fleet, Glide } from './transit-parts.ts';
@@ -271,6 +273,7 @@ export class TransitLayer {
   eye: readonly [number, number, number] | undefined;
   readonly matrix = new Matrix4();
   readonly turn = new Quaternion();
+  readonly tilt = new Euler();
   /** placeTram's cars where they are drawn this frame, x, y, z, heading each. */
   readonly tramPose = new Float32Array(4 * TRAM_CARS);
   readonly at = new Vector3();
@@ -600,7 +603,7 @@ export class TransitLayer {
         continue;
       }
       const h = g.fh + angleTo(g.fh, g.th) * alpha;
-      this.turn.setFromAxisAngle(this.up, h);
+      this.face(h, lerp(g.fp, g.tp, alpha));
       this.at.set(lerp(g.fx, g.tx, alpha), lerp(g.fy, g.ty, alpha), lerp(g.fz, g.tz, alpha));
       this.drawn.push(this.at.x, this.at.y);
       this.matrix.compose(this.at, this.turn, this.one);
@@ -641,6 +644,11 @@ export class TransitLayer {
     }
   }
 
+  /** Sets `turn` to face `heading`, tilted nose up by `pitch` (radians). */
+  private face(heading: number, pitch: number): void {
+    this.turn.setFromEuler(this.tilt.set(0, -pitch, heading, 'ZYX'));
+  }
+
   /** Tram `slot`'s cars, each between its from and to place: the cab first, then the middles, then the rear cab. */
   placeTram(
     g: Glide,
@@ -664,7 +672,18 @@ export class TransitLayer {
       pose[o + 1] = lerp(from[o + 1] ?? 0, to[o + 1] ?? 0, alpha);
       pose[o + 2] = lerp(from[o + 2] ?? 0, to[o + 2] ?? 0, alpha);
       pose[o + 3] = fh + angleTo(fh, to[o + 3] ?? 0) * alpha;
-      this.turn.setFromAxisAngle(this.up, pose[o + 3] ?? 0);
+    }
+    for (let c = 0; c < TRAM_CARS; c++) {
+      const o = 4 * c;
+      // Each car tilts to the climb from the one behind it to the one in front (cab first).
+      const ahead = 4 * Math.max(c - 1, 0);
+      const behind = 4 * Math.min(c + 1, TRAM_CARS - 1);
+      const run = Math.hypot(
+        (pose[ahead] ?? 0) - (pose[behind] ?? 0),
+        (pose[ahead + 1] ?? 0) - (pose[behind + 1] ?? 0),
+      );
+      const rise = (pose[ahead + 2] ?? 0) - (pose[behind + 2] ?? 0);
+      this.face(pose[o + 3] ?? 0, run > 0.1 ? pitchOf(rise, run) : 0);
       this.at.set(pose[o] ?? 0, pose[o + 1] ?? 0, pose[o + 2] ?? 0);
       const hidden = (g.inShed & (1 << c)) !== 0;
       // A car still in the shed isn't drawn: its instance is scaled to nothing.
@@ -693,7 +712,12 @@ export class TransitLayer {
         ((pose[a + 1] ?? 0) - half * Math.sin(ha) + (pose[b + 1] ?? 0) + half * Math.sin(hb)) / 2,
         ((pose[a + 2] ?? 0) + (pose[b + 2] ?? 0)) / 2,
       );
-      this.turn.setFromAxisAngle(this.up, ha + angleTo(ha, hb) / 2);
+      const run = Math.hypot(
+        (pose[a] ?? 0) - (pose[b] ?? 0),
+        (pose[a + 1] ?? 0) - (pose[b + 1] ?? 0),
+      );
+      const rise = (pose[a + 2] ?? 0) - (pose[b + 2] ?? 0);
+      this.face(ha + angleTo(ha, hb) / 2, run > 0.1 ? pitchOf(rise, run) : 0);
       const hidden = (g.inShed & (3 << c)) !== 0;
       this.matrix.compose(this.at, this.turn, hidden ? this.none : this.one);
       cars[3]?.[0]?.setMatrixAt(slot * (TRAM_CARS - 1) + c, this.matrix);

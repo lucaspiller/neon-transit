@@ -30,6 +30,7 @@ exports[`generator output is pinned, so an accidental change shows up 1`] = `
   "car-high": "d9e800a7",
   "car-low": "daa6cd1a",
   "car-lowest": "a3f244e4",
+  "car-ultra": "0a616ff5",
   "cementMixer": "28a67076",
   "cementMixer-high": "d5177f6e",
   "cementMixer-low": "341f3cc7",

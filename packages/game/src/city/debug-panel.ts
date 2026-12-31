@@ -1,4 +1,4 @@
-import { CAR_DETAILS } from '@neon-transit/assets';
+import { VEHICLE_DETAILS } from '@neon-transit/assets';
 import type { CityView } from './view.ts';
 
 /** How often the numbers change, milliseconds: often enough to follow, slow enough to read. */
@@ -61,8 +61,8 @@ const TOGGLES: readonly Toggle[] = [
 /** Render scales offered: the screen's full resolution, then smaller and scaled up. */
 const SCALES = [1, 0.75, 0.5];
 
-/** Debug: green high, cyan standard, yellow low, magenta lowest (as DETAIL_TINT in agents.ts). */
-const DETAIL_COLORS = ['#1aff1a', '#1accff', '#ffe61a', '#ff1ae6'];
+/** Debug: red ultra, green high, cyan standard, yellow low, magenta lowest (as DETAIL_TINT in agents.ts). */
+const DETAIL_COLORS = ['#ff331a', '#1aff1a', '#1accff', '#ffe61a', '#ff1ae6'];
 
 /**
  * The 3D city's debug panel: switches for how it's drawn, and what each
@@ -192,7 +192,7 @@ export class DebugPanel {
     ];
     this.stats.replaceChildren(
       ...rows.map(([label, value]) => line(label, value)),
-      ...CAR_DETAILS.map((detail, i) =>
+      ...VEHICLE_DETAILS.map((detail, i) =>
         line(`  ${detail}`, n(agents?.carsByDetail[i] ?? 0), DETAIL_COLORS[i]),
       ),
     );

@@ -1,6 +1,7 @@
 import { findGenerator, HAZARD_OFF } from '@neon-transit/assets';
 import type { BufferGeometry, InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
 import type { DoorSet } from './vehicle-doors.ts';
+import { vehicleLevel } from './vehicle-level.ts';
 
 /** The picked bus's ring: radii and height over the street, metres, and colour (bright, so it blooms). */
 export const BUS_RING_INNER = 7;
@@ -75,30 +76,12 @@ export const TRANSIT_DEFAULT_DETAIL = Math.max(0, TRANSIT_DETAILS.indexOf('stand
 /** Interiors show through open doors at this level and nearer. */
 export const TRANSIT_INTERIOR_DETAIL = Math.max(0, TRANSIT_DETAILS.indexOf('high'));
 
-/** A vehicle switches into or out of ultra only this far past the line, metres, so one on it doesn't flicker. */
-export const BUS_ULTRA_SLACK = 2;
-
-/** The other lines' slack, as a share of the distance: the cars' DETAIL_SLACK. */
-const TRANSIT_SLACK = 0.06;
-
 /**
  * The level a vehicle `d` metres from the camera is drawn at: the one whose
  * band it's in, kept from `level` until it's past the slack.
  */
 export function transitDetail(d: number, level = TRANSIT_DEFAULT_DETAIL): number {
-  const slack = (n: number): number =>
-    n === 1 ? BUS_ULTRA_SLACK : (TRANSIT_DETAIL_FROM[n] ?? 0) * TRANSIT_SLACK;
-  let l = Math.min(level, TRANSIT_DETAIL_FROM.length - 1);
-  while (
-    l + 1 < TRANSIT_DETAIL_FROM.length &&
-    d > (TRANSIT_DETAIL_FROM[l + 1] ?? 0) + slack(l + 1)
-  ) {
-    l++;
-  }
-  while (l > 0 && d < (TRANSIT_DETAIL_FROM[l] ?? 0) - slack(l)) {
-    l--;
-  }
-  return l;
+  return vehicleLevel(d, level, TRANSIT_DETAIL_FROM);
 }
 
 /** The line a fleet key is for: a bus line's or a tram line's, at any level. */
@@ -166,6 +149,13 @@ export interface Glide {
   ty: number;
   tz: number;
   th: number;
+  /** Tilt nose up, radians (see grade.ts): drawn easing from `fp` to `tp`. */
+  fp: number;
+  tp: number;
+  /** Where its grade was last measured from. */
+  gx: number;
+  gy: number;
+  gz: number;
   line: number;
   seen: number;
   /** Standing at a stop: hazard lights on, doors open. */

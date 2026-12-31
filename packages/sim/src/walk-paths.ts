@@ -132,7 +132,7 @@ export class WalkPaths {
       path = {
         x,
         y,
-        z: Float64Array.from(walk.z),
+        z: bridgeHeights(Float64Array.from(walk.z), at),
         at,
         cross,
         firstCross,
@@ -454,4 +454,30 @@ export class WalkPaths {
     }
     return this.w.kerb;
   }
+}
+
+/**
+ * Points round a corner have no height of their own (NaN): between two that
+ * do, each gets its share of the climb by distance along the path, so a walker
+ * on a slope rounds a corner going up rather than level and then a step up.
+ * Points past the last known height are left for the caller.
+ */
+function bridgeHeights(z: Float64Array, at: Float64Array): Float64Array {
+  let known = -1;
+  for (let k = 0; k < z.length; k++) {
+    if (Number.isNaN(z[k] ?? Number.NaN)) {
+      continue;
+    }
+    if (known >= 0 && k > known + 1) {
+      const z0 = z[known] ?? 0;
+      const z1 = z[k] ?? 0;
+      const a0 = at[known] ?? 0;
+      const span = (at[k] ?? 0) - a0;
+      for (let j = known + 1; j < k; j++) {
+        z[j] = span > 0 ? z0 + ((z1 - z0) * ((at[j] ?? 0) - a0)) / span : z0;
+      }
+    }
+    known = k;
+  }
+  return z;
 }

@@ -1,11 +1,17 @@
-import type { AssetMaterial, CarDetail, CarType, MaterialName, Vec3 } from '@neon-transit/assets';
+import type {
+  AssetMaterial,
+  CarType,
+  MaterialName,
+  Vec3,
+  VehicleDetail,
+} from '@neon-transit/assets';
 import {
   boundsOf,
-  CAR_DETAILS,
   carModel,
   carModelPaints,
   findGenerator,
   toGeometry,
+  VEHICLE_DETAILS,
 } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, WATER_SURFACE, StreetIndex } from '@neon-transit/core';
@@ -18,8 +24,10 @@ import type { MovingHighlights } from './wet.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
 import { blob, shadowMesh, VEHICLE_SHADOW_LIFT } from './shadows.ts';
 import { vehicleShadowShape } from './vehicle-shadow.ts';
+import { vehicleLevel } from './vehicle-level.ts';
 import { Walkers } from './walkers.ts';
 import type { Footprint } from './marker.ts';
+import { measuredPitch, pitchOf } from './grade.ts';
 import { carGlow, carPaint } from './agents-paint.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
@@ -60,7 +68,7 @@ export interface AgentFrame {
 
 export interface AgentStats {
   readonly cars: number;
-  /** Cars drawn at each of CAR_DETAILS, most detailed first. */
+  /** Cars drawn at each of VEHICLE_DETAILS, most detailed first. */
   readonly carsByDetail: readonly number[];
   readonly walkers: number;
   /** Agents the layer had no room for. */
@@ -87,16 +95,15 @@ const CAR_MODELS: readonly CarType[] = [
   'saloon',
 ];
 /**
- * Metres from the camera at which each of CAR_DETAILS takes over (the car
- * generator's detailFrom, judged in the asset viewer's real-distance grid).
+ * Metres from the camera at which each of VEHICLE_DETAILS takes over (the car
+ * generator's detailFrom, as the buses and trams have it).
  */
 const DETAIL_FROM: readonly number[] = findGenerator('car')?.detailFrom ?? [0];
-/** A car switches level only this far past the line, so one on it doesn't flicker. */
-const DETAIL_SLACK = 0.06;
 /** The level drawn when there's no camera to measure from. */
-const DEFAULT_DETAIL = Math.max(0, CAR_DETAILS.indexOf('standard'));
-/** Debug paint per detail level: green high, cyan standard, yellow low, magenta lowest. */
+const DEFAULT_DETAIL = Math.max(0, VEHICLE_DETAILS.indexOf('standard'));
+/** Debug paint per detail level: red ultra, green high, cyan standard, yellow low, magenta lowest. */
 const DETAIL_TINT: readonly Vec3[] = [
+  [1, 0.2, 0.1],
   [0.1, 1, 0.1],
   [0.1, 0.8, 1],
   [1, 0.9, 0.1],
@@ -108,8 +115,11 @@ const BRAKE_SPEED = 1.5;
 const SNAP_DISTANCE = 40;
 /** Sine of the smallest heading change, about 6 degrees, that bends a glide. */
 const MIN_BEND = 0.1;
-/** Look the street surface up again after moving this far, metres. */
-const SURFACE_REFRESH = 8;
+/** Look the street surface up again after moving this far, metres: further and a car climbs a slope in steps. */
+const SURFACE_REFRESH = 1;
+/** Half a car's length, metres: where a car seen for the first time looks the street up ahead and behind. */
+const GRADE_REACH = 2;
+
 /** How far an agent can be from a street's centre line and still be on it. */
 const ON_STREET = 7;
 /** The car whose contact shadow (see vehicle-shadow.ts) every car's is scaled from. */
@@ -188,12 +198,19 @@ export class AgentLayer {
   private signalOf = new Uint8Array(0);
   /** Per id: the car's look (AgentFrame.look). */
   private lookOf = new Int32Array(0);
-  /** Index into CAR_DETAILS a car was last drawn at. */
+  /** Index into VEHICLE_DETAILS a car was last drawn at. */
   private detailOf = new Uint8Array(0);
   private seenAt = new Uint32Array(0);
   private surfaceX = new Float32Array(0);
   private surfaceY = new Float32Array(0);
   private surfaceZ = new Float32Array(0);
+  /** A car's tilt along its heading, radians nose up: drawn easing from `fromPitch` to `toPitch`. */
+  private fromPitch = new Float32Array(0);
+  private toPitch = new Float32Array(0);
+  /** Where a car's grade was last measured from (see measureGrade). */
+  private gradeX = new Float32Array(0);
+  private gradeY = new Float32Array(0);
+  private gradeZ = new Float32Array(0);
 
   private active = new Int32Array(0);
   private activeCount = 0;
@@ -221,11 +238,12 @@ export class AgentLayer {
     const shadowCar = carModel(SHADOW_CAR, 'standard', 1);
     const shadowLength = boundsOf(shadowCar).max[0] - boundsOf(shadowCar).min[0];
     CAR_MODELS.forEach((type, v) => {
-      const batches = CAR_DETAILS.flatMap((detail) => {
+      // Every level built up front, ultra included, so a car coming close doesn't hitch.
+      const batches = VEHICLE_DETAILS.flatMap((detail) => {
         const batch = this.carBatch(v, type, detail, materials, glow, paint, carLights);
         return batch === undefined ? [] : [batch];
       });
-      if (batches.length === CAR_DETAILS.length) {
+      if (batches.length === VEHICLE_DETAILS.length) {
         this.carBatches.push(batches);
         this.carPalettes.push(carModelPaints(type));
         const { min, max } = boundsOf(carModel(type, 'lowest', v + 1));
@@ -278,7 +296,7 @@ export class AgentLayer {
   private carBatch(
     v: number,
     type: CarType,
-    detail: CarDetail,
+    detail: VehicleDetail,
     materials: Readonly<Record<MaterialName, AssetMaterial>>,
     glow: MeshBasicNodeMaterial,
     paint: MeshStandardNodeMaterial,
@@ -403,6 +421,9 @@ export class AgentLayer {
       if (!continuing) {
         this.fromH[id] = heading;
       }
+      if (isCar(kind)) {
+        this.measureGrade(id, continuing, alpha, x, y, z, heading);
+      }
       this.toX[id] = x;
       this.toY[id] = y;
       this.toZ[id] = z;
@@ -442,7 +463,7 @@ export class AgentLayer {
   update(now: number, eye?: readonly [number, number, number]): void {
     const alpha = this.alpha(now);
     this.clock.value = now / 1000;
-    const levels = CAR_DETAILS.length;
+    const levels = VEHICLE_DETAILS.length;
     const carCounts = new Array<number>(this.carBatches.length * levels).fill(0);
     // Per batch, the cars before the first parked one: the ones with lamps lit.
     const litCounts = new Array<number>(this.carBatches.length * levels).fill(0);
@@ -471,11 +492,11 @@ export class AgentLayer {
           dropped++;
           continue;
         }
-        writeMatrix(batch.matrices.array, n, x, y, z, Math.cos(h), Math.sin(h));
+        const pitch = lerp(this.fromPitch[id] ?? 0, this.toPitch[id] ?? 0, alpha);
+        writeMatrix(batch.matrices.array, n, x, y, z, h, pitch);
         // Day and night: by night the dark patch keeps a car on the wet, mirror-bright road.
         if (shadows < shadowRoom) {
-          const k = this.carShadowScale[v] ?? 1;
-          writeMatrix(shadowArray, shadows++, x, y, z, k * Math.cos(h), k * Math.sin(h));
+          writeMatrix(shadowArray, shadows++, x, y, z, h, pitch, this.carShadowScale[v] ?? 1);
         }
         this.writeLooks(batch, v, level, n, id);
         carCounts[slot] = n + 1;
@@ -489,7 +510,7 @@ export class AgentLayer {
           continue;
         }
         if (this.dayOn && walkers < this.walkerShadows.instanceMatrix.count) {
-          writeMatrix(walkerShadowArray, walkers, x, y, z, Math.cos(h), Math.sin(h));
+          writeMatrix(walkerShadowArray, walkers, x, y, z, h, 0);
           walkers++;
         }
       }
@@ -536,7 +557,7 @@ export class AgentLayer {
 
   /**
    * The detail level a car or walker is drawn at: the one of `from`'s
-   * distance bands it's in, kept until it's DETAIL_SLACK past the band's edge.
+   * distance bands it's in, kept until it's past the slack (see vehicleLevel).
    */
   private detail(
     id: number,
@@ -547,13 +568,7 @@ export class AgentLayer {
     from: readonly number[],
   ): number {
     const d = Math.hypot(x - eye[0], y - eye[1], z - eye[2]);
-    let level = Math.min(this.detailOf[id] ?? 0, from.length - 1);
-    while (level + 1 < from.length && d > (from[level + 1] ?? 0) * (1 + DETAIL_SLACK)) {
-      level++;
-    }
-    while (level > 0 && d < (from[level] ?? 0) * (1 - DETAIL_SLACK)) {
-      level--;
-    }
+    const level = vehicleLevel(d, this.detailOf[id] ?? 0, from);
     this.detailOf[id] = level;
     return level;
   }
@@ -686,6 +701,59 @@ export class AgentLayer {
     return Math.min(Math.max((now - this.frameTime) / this.frameGap, 0), 1);
   }
 
+  /**
+   * Tilts car `id` to the grade of the road under it (see grade.ts). Seen for
+   * the first time (parked, or out of a garage) the street is looked up ahead
+   * of and behind it.
+   */
+  private measureGrade(
+    id: number,
+    continuing: boolean,
+    alpha: number,
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+  ): void {
+    if (!continuing) {
+      const ux = Math.cos(heading) * GRADE_REACH;
+      const uy = Math.sin(heading) * GRADE_REACH;
+      const ahead = this.surfaceAt(x + ux, y + uy);
+      const behind = this.surfaceAt(x - ux, y - uy);
+      const pitch = pitchOf(ahead - behind, 2 * GRADE_REACH);
+      this.fromPitch[id] = pitch;
+      this.toPitch[id] = pitch;
+      this.gradeX[id] = x;
+      this.gradeY[id] = y;
+      this.gradeZ[id] = z;
+      return;
+    }
+    this.fromPitch[id] = lerp(this.fromPitch[id] ?? 0, this.toPitch[id] ?? 0, alpha);
+    const pitch = measuredPitch(
+      x - (this.gradeX[id] ?? 0),
+      y - (this.gradeY[id] ?? 0),
+      z - (this.gradeZ[id] ?? 0),
+      heading,
+    );
+    if (pitch === undefined) {
+      return;
+    }
+    if (!Number.isNaN(pitch)) {
+      this.toPitch[id] = pitch;
+    }
+    this.gradeX[id] = x;
+    this.gradeY[id] = y;
+    this.gradeZ[id] = z;
+  }
+
+  /** The street surface (or ground) at a point, without the lift. */
+  private surfaceAt(x: number, y: number): number {
+    const hit = this.streets.nearest(x, y, ON_STREET);
+    return hit === undefined
+      ? Math.max(heightAt(this.city, x, y), WATER_SURFACE)
+      : surfaceAt(this.city, hit.edge, hit.t, x, y);
+  }
+
   /** The street surface (or ground) under an agent, looked up again only when it has moved. */
   private surface(id: number, x: number, y: number): number {
     const sx = this.surfaceX[id] ?? 0;
@@ -746,6 +814,11 @@ export class AgentLayer {
     this.surfaceX = f32(this.surfaceX);
     this.surfaceY = f32(this.surfaceY);
     this.surfaceZ = f32(this.surfaceZ);
+    this.fromPitch = f32(this.fromPitch);
+    this.toPitch = f32(this.toPitch);
+    this.gradeX = f32(this.gradeX);
+    this.gradeY = f32(this.gradeY);
+    this.gradeZ = f32(this.gradeZ);
     this.speedOf = f32(this.speedOf);
     this.walkers.reserve(size);
     const details = new Uint8Array(size);
@@ -820,29 +893,35 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + d * t;
 }
 
-/** A turn about z by (cos, sin), then a move: column-major, as Three stores it. */
+/** A turn about z by `heading`, a tilt nose up by `pitch`, then a move: column-major, as Three stores it. */
 function writeMatrix(
   out: Float32Array | ArrayLike<number>,
   index: number,
   x: number,
   y: number,
   z: number,
-  c: number,
-  s: number,
+  heading: number,
+  pitch: number,
+  scale = 1,
 ): void {
   const m = out as Float32Array;
   const o = index * 16;
-  m[o] = c;
-  m[o + 1] = s;
-  m[o + 2] = 0;
+  const c = Math.cos(heading);
+  const s = Math.sin(heading);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  // Columns: forward (tilted nose up by pitch), left (level), up; forward and left scaled.
+  m[o] = scale * c * cp;
+  m[o + 1] = scale * s * cp;
+  m[o + 2] = scale * sp;
   m[o + 3] = 0;
-  m[o + 4] = -s;
-  m[o + 5] = c;
+  m[o + 4] = -scale * s;
+  m[o + 5] = scale * c;
   m[o + 6] = 0;
   m[o + 7] = 0;
-  m[o + 8] = 0;
-  m[o + 9] = 0;
-  m[o + 10] = 1;
+  m[o + 8] = -c * sp;
+  m[o + 9] = -s * sp;
+  m[o + 10] = cp;
   m[o + 11] = 0;
   m[o + 12] = x;
   m[o + 13] = y;

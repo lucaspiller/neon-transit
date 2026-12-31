@@ -6,6 +6,7 @@
  * into the simulation, and none of it is saved (after a load, the crowd
  * sorts itself out again).
  */
+import { PortableMath } from '@neon-transit/core';
 import { WALK_SPEED } from './tuning.ts';
 
 /** Metres between neighbours along the pavement, and from the middle of it to each row. */
@@ -43,6 +44,15 @@ const OFF_SPEED = 1.3;
 const JUMP = 0.05;
 const JUMP_SPEED = WALK_SPEED;
 const STALE_SECONDS = 1.5;
+/** Metres a second someone drawn here must be going to face the way they go: slower is swaying on the spot. */
+const FACE_SPEED = 0.4;
+
+/** Where someone is drawn, and the way they face going there (radians; NaN: the way the caller has them). */
+export interface Drawn {
+  x: number;
+  y: number;
+  heading: number;
+}
 
 /** Spots round a place: along the pavement (+ away from the junction at a kerb) and toward the road. */
 interface Layout {
@@ -183,13 +193,7 @@ export class WaitSpots {
    * Where citizen c waiting at `place` (key `key`) is drawn at `now`
    * (seconds): kerb or stop spots by `kerb`.
    */
-  place(
-    c: number,
-    key: number,
-    place: WaitPlace,
-    kerb: boolean,
-    now: number,
-  ): { x: number; y: number } {
+  place(c: number, key: number, place: WaitPlace, kerb: boolean, now: number): Drawn {
     const spots = kerb ? KERB : STOP;
     const fits = (s: number): boolean => {
       const u = spots.u[s] ?? 0;
@@ -230,14 +234,15 @@ export class WaitSpots {
     const sway = (n: number, axis: number): number => (hash(c, 7 * n + axis) - 0.5) * 2 * SWAY;
     const dx = sway(fidget - 1, 5) + (sway(fidget, 5) - sway(fidget - 1, 5)) * ease;
     const dy = sway(fidget - 1, 6) + (sway(fidget, 6) - sway(fidget - 1, 6)) * ease;
-    return this.drawn(c, home.x + dx, home.y + dy, now, place.ux, place.uy);
+    return this.drawn(c, home.x + dx, home.y + dy, now, place.ux, place.uy, true);
   }
 
   /**
    * Citizen c, not waiting, drawn at (x, y): stepping off their spot onto
-   * there if they've just left it, by `blend`.
+   * there if they've just left it, by `blend`. Facing the way the caller
+   * has them, unless they're still making their way over from somewhere.
    */
-  walking(c: number, x: number, y: number, now: number, blend: boolean): { x: number; y: number } {
+  walking(c: number, x: number, y: number, now: number, blend: boolean): Drawn {
     if ((this.key[c] ?? -1) >= 0) {
       this.release(c);
       if (blend) {
@@ -247,9 +252,9 @@ export class WaitSpots {
     if (!blend) {
       this.offT[c] = -Infinity;
       this.lastT[c] = -Infinity;
-      return { x, y };
+      return { x, y, heading: Number.NaN };
     }
-    return this.drawn(c, x, y, now, this.offUX[c] ?? 0, this.offUY[c] ?? 0);
+    return this.drawn(c, x, y, now, this.offUX[c] ?? 0, this.offUY[c] ?? 0, false);
   }
 
   /** Where c was last drawn, unless it was too long ago to go on from. */
@@ -364,7 +369,10 @@ export class WaitSpots {
    * Where c is drawn, headed for (x, y): there, or on the way there from
    * where they set off. With a way along the pavement (ux, uy), they go
    * along it first and step across into their row last, so as not to walk
-   * through the crowd's front row.
+   * through the crowd's front row. They face the way they're drawn going
+   * (fast enough not to be swaying) when `waiting`, or while they make their
+   * way over: off a spot along the kerb, they cross the zebra slantwise,
+   * not sideways facing straight over.
    */
   private drawn(
     c: number,
@@ -373,7 +381,8 @@ export class WaitSpots {
     now: number,
     ux: number,
     uy: number,
-  ): { x: number; y: number } {
+    waiting: boolean,
+  ): Drawn {
     let t0 = this.offT[c] ?? -Infinity;
     const since = now - (this.lastT[c] ?? -Infinity);
     const fresh = since <= STALE_SECONDS && since > 0;
@@ -425,10 +434,18 @@ export class WaitSpots {
         this.offT[c] = -Infinity;
       }
     }
+    let heading = Number.NaN;
+    if (fresh && (waiting || px !== x || py !== y)) {
+      const vx = px - (this.lastX[c] ?? 0);
+      const vy = py - (this.lastY[c] ?? 0);
+      if (vx * vx + vy * vy > (FACE_SPEED * since) ** 2) {
+        heading = PortableMath.atan2(vy, vx);
+      }
+    }
     this.lastX[c] = px;
     this.lastY[c] = py;
     this.lastT[c] = now;
-    return { x: px, y: py };
+    return { x: px, y: py, heading };
   }
 }
 

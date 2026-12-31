@@ -2,6 +2,7 @@ import { SECONDS_PER_TICK, TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import type { StreetLanes } from './lanes.ts';
 import { Light, lightOf } from './signals.ts';
+import { CitizenFlag } from './citizens.ts';
 import { Simulation } from './simulation.ts';
 import { GRID_LINES, TEST_MAPS, testMapOptions } from './test-maps.ts';
 import { Held, VehicleKind } from './traffic-shared.ts';
@@ -137,6 +138,39 @@ describe('traffic lights', () => {
     sim.runUntil(Math.round(8.5 * TICKS_PER_HOUR));
     expect(trams).toBeGreaterThan(10);
     expect(held).toBeGreaterThan(0);
+    expect(onRed).toBe(0);
+  }, 60_000);
+
+  test('walkers at the lights cross only while the traffic along their street has red', () => {
+    const sim = new Simulation(TEST_MAPS.grid());
+    const signals = (sim as unknown as Inside).traffic.lanes.signals;
+    const ctz = sim.citizens;
+    let waiting = new Uint8Array(ctz.count);
+    let stepped = 0;
+    let onRed = 0;
+    while (sim.tick < Math.round(8.5 * TICKS_PER_HOUR)) {
+      const seconds = sim.tick * SECONDS_PER_TICK;
+      sim.step();
+      const now = new Uint8Array(ctz.count);
+      for (let c = 0; c < ctz.count; c++) {
+        const hold = ctz.crossing[c] ?? 0;
+        now[c] = hold !== 0 && ((ctz.flags[c] ?? 0) & CitizenFlag.atKerb) !== 0 ? 1 : 0;
+        const arm = hold >> 2;
+        if (
+          waiting[c] === 1 &&
+          now[c] === 0 &&
+          hold !== 0 &&
+          (signals.planOf[arm ^ 1] ?? -1) >= 0
+        ) {
+          stepped++;
+          if (signals.light(arm ^ 1, seconds) !== Light.red) {
+            onRed++;
+          }
+        }
+      }
+      waiting = now;
+    }
+    expect(stepped).toBeGreaterThan(20);
     expect(onRed).toBe(0);
   }, 60_000);
 });

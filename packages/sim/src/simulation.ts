@@ -796,6 +796,7 @@ export class Simulation {
   private move(): void {
     const ctz = this.citizens;
     const n = ctz.count;
+    this.crossings.setLights(this.transit.signals, this.tickNow * SECONDS_PER_TICK);
     const moving = this.pedestrians.countCrossings();
     // Every vehicle on a street into traffic, which moves them all; then each takes up where it got to.
     const traffic = this.traffic;

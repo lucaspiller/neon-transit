@@ -1,5 +1,5 @@
 import type { Vec2 } from '@neon-transit/assets';
-import { polygon, Random } from '@neon-transit/assets';
+import { forecourtTop, hasForecourt, polygon, Random } from '@neon-transit/assets';
 import {
   cityRoads,
   fromRoadLab,
@@ -15,7 +15,6 @@ import { fitLot } from '../fit.ts';
 import type { FittedFrontage } from '../frontage.ts';
 import { lotFloor } from '../floors.ts';
 import { fitFrontage } from '../frontage.ts';
-import { drawnGround } from '../terrain.ts';
 import { hash3, liveliness, mix, unit } from './noise.ts';
 import type { StreetThingKind } from './types.ts';
 import { KERB_TOP } from './types.ts';
@@ -87,8 +86,6 @@ const TABLE_PITCH = 2;
 /** Room each side of a door for a board beside its path, and what it takes. */
 const BOARD_BESIDE = 1.15;
 const BOARD_RADIUS = 0.4;
-/** Paving sits this far over the ground. */
-const LIFT = 0.04;
 /** A front wall's way to the street may be skewed this much (cos 35°) and still count as facing it. */
 const MOST_SKEW = Math.cos((35 * Math.PI) / 180);
 /** A street this far above the ground is on a deck. */
@@ -155,16 +152,15 @@ class Front {
   /** Metres from the wall's middle to the back of the pavement (a forecourt, or none when near 0). */
   readonly length: number;
   private readonly edge: number;
+  private framed: FittedFrontage | null | undefined;
   private readonly rows: readonly { p: { x: number; y: number }; s: number }[];
   private readonly half: number;
   private readonly field: ReturnType<typeof roadField> | undefined;
-  private readonly ground: (x: number, y: number) => number;
 
   constructor(world: World, fit: FittedLot, fields: Map<number, ReturnType<typeof roadField>>) {
     const { city } = world;
     this.world = world;
     this.fit = fit;
-    this.ground = drawnGround(city);
     const { footprint, front } = fit.input;
     this.footprint = footprint.map(([x, y]): Vec2 => [x + fit.x, y + fit.y]);
     const a = this.footprint[front] ?? [0, 0];
@@ -241,6 +237,33 @@ class Front {
     return near === undefined ? -1 : near.d - this.half;
   }
 
+  /**
+   * The top of this shop's forecourt paving under a city point, the surface
+   * from the floor to the pavement that its paving is built to; undefined
+   * off the forecourt, where the ground is the pavement's.
+   */
+  forecourtTop(x: number, y: number): number | undefined {
+    if (this.framed === undefined) {
+      const { city } = this.world;
+      this.framed = fitFrontage(city, this.fit, lotFloor(city, this.fit)) ?? null;
+    }
+    const f = this.framed;
+    if (f === null || !hasForecourt(f.input)) {
+      return undefined;
+    }
+    const dx = x - f.x;
+    const dy = y - f.y;
+    const cos = Math.cos(f.rotation);
+    const sin = Math.sin(f.rotation);
+    const fx = dx * cos + dy * sin;
+    const fy = dy * cos - dx * sin;
+    const [left, right] = f.input.room;
+    if (fx < -left || fx > right || fy < 0 || fy > f.input.length) {
+      return undefined;
+    }
+    return f.z + forecourtTop(f.input)(fx, fy);
+  }
+
   /** Whether a thing of radius `r` at (x, y) stands only on this shop's ground: off the building, on no other lot, clear of the rest. */
   fits(x: number, y: number, r: number, wall: number, doors = true): boolean {
     const { world } = this;
@@ -277,11 +300,6 @@ class Front {
       { kind, x, y, z, turn, seed: random.seed() * 1000 + random.seed(), size, lot: this.fit.lot },
       takes,
     );
-  }
-
-  /** The ground a forecourt thing stands on, drawn. */
-  paving(x: number, y: number): number {
-    return this.ground(x, y) + LIFT;
   }
 }
 
@@ -329,9 +347,10 @@ class Pavement {
             continue;
           }
           const turn = outward + random.range(-0.12, 0.12);
-          front.put('cafeTable', x, y, near.z, turn, random, 2, PAVEMENT_RADIUS);
+          const z = front.forecourtTop(x, y) ?? near.z;
+          front.put('cafeTable', x, y, z, turn, random, 2, PAVEMENT_RADIUS);
           if (parasols) {
-            front.put('parasol', x, y, near.z, turn, random, 2, 0);
+            front.put('parasol', x, y, z, turn, random, 2, 0);
           }
           placed++;
         }
@@ -351,7 +370,7 @@ class Pavement {
           'aBoard',
           x,
           y,
-          near.z,
+          front.forecourtTop(x, y) ?? near.z,
           outward + random.range(-0.3, 0.3),
           random,
           0,
@@ -396,6 +415,11 @@ class Forecourt {
       (f?.x ?? 0) + fx * this.cos - fy * this.sin,
       (f?.y ?? 0) + fx * this.sin + fy * this.cos,
     ];
+  }
+
+  /** The top of the paving at a city point of the forecourt, so what stands on it sits on it. */
+  private top(x: number, y: number): number {
+    return this.front.forecourtTop(x, y) ?? this.framed?.z ?? 0;
   }
 
   fill(tables: boolean, board: boolean): void {
@@ -451,7 +475,7 @@ class Forecourt {
         continue;
       }
       const turn = this.outward + random.range(-0.4, 0.4);
-      const z = front.paving(x, y);
+      const z = this.top(x, y);
       front.put('cafeTable', x, y, z, turn, random, seats, r);
       if (parasols) {
         front.put('parasol', x, y, z, turn, random, seats, 0);
@@ -475,7 +499,7 @@ class Forecourt {
         'aBoard',
         x,
         y,
-        front.paving(x, y),
+        this.top(x, y),
         this.outward + random.range(-0.3, 0.3),
         random,
         0,

@@ -16,10 +16,13 @@ export { terminal } from './generators/terminal.ts';
 export type { FrontageFlight, FrontageInput, FrontageStyle } from './generators/frontage.ts';
 export {
   forecourtPaving,
+  forecourtTop,
   frontage,
   frontageFlight,
   FRONTAGE_STEP,
   FRONTAGE_STYLES,
+  frontageLean,
+  hasForecourt,
 } from './generators/frontage.ts';
 export { doorSteps, doorStepCount, doorStepsReach } from './generators/door-steps.ts';
 export type { DoorStepsInput } from './generators/door-steps.ts';

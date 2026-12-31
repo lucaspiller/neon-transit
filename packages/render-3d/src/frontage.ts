@@ -1,186 +1,77 @@
-import type { FrontageInput, Vec2 } from '@neon-transit/assets';
-import { FRONTAGE_STEP, frontageFlight, polygon } from '@neon-transit/assets';
+import type { FrontageInput } from '@neon-transit/assets';
+import { FRONTAGE_STEP, frontageFlight, frontageLean } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import { polygonCount, STREET_WIDTH } from '@neon-transit/core';
-import type { StreetKind } from '@neon-transit/core';
 import type { FittedLot } from './fit.ts';
-import {
-  DECK_HEIGHT,
-  KERB_TOP,
-  nearestStation,
-  SHORTEST,
-  streetOf,
-  TUCK,
-} from './front-station.ts';
+import type { FittedFrontage } from './front-layout.ts';
+import { forecourtFront, frontInput, frontLayout } from './front-layout.ts';
 import { drawnGround } from './terrain.ts';
-import { lotRing } from './fit.ts';
+
+export type { FittedFrontage } from './front-layout.ts';
 
 /**
  * Fitting a building's frontage (see the assets' frontage generator): the
  * path from the middle of its front wall, where the simulation's walkers come
  * out (Zones.doorX), square across to the back of the pavement, and the room
- * either side of it.
+ * either side of it (front-layout.ts).
  */
 
-/** A frontage ready to build, and where its frame goes in the city. */
-export interface FittedFrontage {
-  readonly input: FrontageInput;
-  /** The door: the frame's origin, city metres, z the building's floor. */
-  readonly x: number;
-  readonly y: number;
-  readonly z: number;
-  /** Radians about z that turn the frame's +y onto the path. */
-  readonly rotation: number;
-}
-
-/** The paving's end sits this far under the pavement's top, ground to top of paving. */
-const SUNK = 0.1;
-/** No path when the wall is this far from the pavement (or closer than SHORTEST). */
-const LONGEST = 45;
-/** No path when it would leave the wall at more than this to square (cos 35°). */
-const MOST_SKEW = Math.cos((35 * Math.PI) / 180);
-/** Room either side is the front's width, less this, so nothing touches the next lot. */
-const MARGIN = 0.25;
-
-/** Lots by a coarse grid of their boxes, to ask what lot a point is in. */
-interface LotGrid {
-  readonly cell: number;
-  readonly cols: number;
-  readonly lots: Map<number, number[]>;
-  readonly rings: Vec2[][];
-}
-
-const grids = new WeakMap<City, LotGrid>();
-
-function lotGrid(city: City): LotGrid {
-  let grid = grids.get(city);
-  if (grid === undefined) {
-    const cell = 40;
-    const cols = Math.ceil(city.size / cell) + 1;
-    const lots = new Map<number, number[]>();
-    const rings: Vec2[][] = [];
-    for (let lot = 0; lot < polygonCount(city.lots.polygons); lot++) {
-      const ring = lotRing(city, lot);
-      rings.push(ring);
-      const { minX, minY, maxX, maxY } = polygon.bounds(ring);
-      for (let j = Math.floor(minY / cell); j <= Math.floor(maxY / cell); j++) {
-        for (let i = Math.floor(minX / cell); i <= Math.floor(maxX / cell); i++) {
-          const key = j * cols + i;
-          const list = lots.get(key);
-          if (list === undefined) {
-            lots.set(key, [lot]);
-          } else {
-            list.push(lot);
-          }
-        }
-      }
-    }
-    grid = { cell, cols, lots, rings };
-    grids.set(city, grid);
-  }
-  return grid;
-}
-
-/** Whether (x, y) is on a lot other than `lot`. */
-function onOtherLot(grid: LotGrid, lot: number, x: number, y: number): boolean {
-  const key = Math.floor(y / grid.cell) * grid.cols + Math.floor(x / grid.cell);
-  for (const other of grid.lots.get(key) ?? []) {
-    const ring = grid.rings[other];
-    if (other !== lot && ring !== undefined && polygon.contains(ring, x, y)) {
-      return true;
-    }
-  }
-  return false;
-}
+/** Across a forecourt, where its ground is asked for the paving's sides to reach down to. */
+const ACROSS = [0, 0.25, 0.5, 0.75, 1];
 
 /**
  * The frontage for a fitted building standing at `floor`, or undefined where
  * it fronts no street it can walk out onto, is up against the pavement, or
  * the way out would cross another lot.
+ *
+ * A forecourt is a ramp from the floor to the pavement (`forecourtFront`),
+ * with the ground drawn under it noted so its sides reach down to it; any
+ * other frontage follows the ground as drawn, banked up to the street.
  */
 export function fitFrontage(city: City, fit: FittedLot, floor: number): FittedFrontage | undefined {
-  const e = city.lots.frontEdge[fit.lot] ?? -1;
-  const street = streetOf(city, e);
-  if (street === undefined) {
+  const layout = frontLayout(city, fit);
+  if (layout === undefined) {
     return undefined;
   }
-  const { footprint, front } = fit.input;
-  const a = footprint[front] ?? [0, 0];
-  const b = footprint[(front + 1) % footprint.length] ?? [0, 0];
-  const dx = fit.x + (a[0] + b[0]) / 2;
-  const dy = fit.y + (a[1] + b[1]) / 2;
-  const [nx, ny] = polygon.edgeNormal(footprint, front);
-
-  const { station, at, along, past, field, road } = nearestStation(street, dx, dy);
-  if (past || road - field.ground(station) > DECK_HEIGHT) {
-    return undefined;
-  }
-  // The back of the pavement on the door's side.
-  const lx = -along.y;
-  const ly = along.x;
-  const offset = (dx - at.x) * lx + (dy - at.y) * ly;
-  const side = offset >= 0 ? 1 : -1;
-  const out = STREET_WIDTH[(city.edges.kind[e] ?? 0) as StreetKind] / 2 - TUCK;
-  // Square to the street, so the pavement's back runs straight across the frame.
-  const length = Math.abs(offset) - out;
-  if (length < SHORTEST || length > LONGEST) {
-    return undefined;
-  }
-  const ux = -lx * side;
-  const uy = -ly * side;
-  if (ux * nx + uy * ny < MOST_SKEW) {
-    return undefined;
-  }
-  // Across the frame (+x is the path turned a quarter right), the front's corners.
-  const across = (p: Vec2): number => (p[0] + fit.x - dx) * uy - (p[1] + fit.y - dy) * ux;
-  const room: [number, number] = [
-    Math.max(0, -Math.min(across(a), across(b)) - MARGIN),
-    Math.max(0, Math.max(across(a), across(b)) - MARGIN),
-  ];
-  const grid = lotGrid(city);
-  for (let y = 0.5; y < length - 0.3; y += 1) {
-    if (onOtherLot(grid, fit.lot, dx + ux * y, dy + uy * y)) {
-      return undefined;
+  const { dx, dy, ux, uy, length, room } = layout;
+  // The drawn ground at s metres out and x across the frame (+x is (uy, -ux)).
+  const drawn = drawnGround(city);
+  const groundAt = (s: number, x: number): number =>
+    drawn(dx + ux * s + uy * x, dy + uy * s - ux * x);
+  const forecourt = forecourtFront(fit, layout, floor);
+  if (forecourt !== undefined) {
+    const lean = frontageLean(forecourt.input);
+    const under: number[] = [];
+    for (let y = 0; ; y += FRONTAGE_STEP) {
+      const s = Math.min(y, length);
+      let low = Infinity;
+      for (const t of ACROSS) {
+        const x = -room[0] + t * (room[0] + room[1]);
+        low = Math.min(low, groundAt(s, x) - lean(x, s) - floor);
+      }
+      under.push(low);
+      if (s >= length) {
+        break;
+      }
     }
+    return { ...forecourt, input: { ...forecourt.input, under } };
   }
   // The frame's +x is (uy, -ux). Heights of the ground as drawn, banked up to the street.
-  const drawn = drawnGround(city);
   const ground: number[] = [];
   const cross: number[] = [];
   const width = Math.max(1, room[0] + room[1]);
   for (let y = 0; ; y += FRONTAGE_STEP) {
     const s = Math.min(y, length);
-    const cx = dx + ux * s;
-    const cy = dy + uy * s;
-    ground.push(drawn(cx, cy) - floor);
-    const high = drawn(cx + uy * room[1], cy - ux * room[1]);
-    const low = drawn(cx - uy * room[0], cy + ux * room[0]);
-    cross.push((high - low) / width);
+    ground.push(groundAt(s, 0) - floor);
+    cross.push((groundAt(s, room[1]) - groundAt(s, -room[0])) / width);
     if (s >= length) {
       break;
     }
   }
   // Up to just under the pavement's top at the end, so the bit tucked under
   // it stays under.
-  ground[ground.length - 1] = road + KERB_TOP - SUNK - floor;
-  // How the pavement climbs across the path's end: the street's grade runs
-  // along `along`.
-  const ahead = { x: station.x + along.x, y: station.y - along.y };
-  const behindAt = { x: station.x - along.x, y: station.y + along.y };
-  const grade = (field.at(ahead) - field.at(behindAt)) / 2;
-  cross[cross.length - 1] = grade * (along.x * uy - along.y * ux);
-  const input: FrontageInput = {
-    // The terminal's forecourt is a shed's yard.
-    style: fit.archetype === 'terminal' ? 'shed' : fit.archetype,
-    seed: fit.input.seed,
-    length,
-    ground,
-    room,
-    skew: Math.atan2(ux * ny - uy * nx, ux * nx + uy * ny),
-    retail: fit.input.retail,
-    use: fit.input.use,
-    cross,
-  };
+  ground[ground.length - 1] = layout.endTop - floor;
+  cross[cross.length - 1] = layout.endCross;
+  const input: FrontageInput = frontInput(fit, layout, ground, cross);
   // Too steep for steps from the door to reach the ground.
   if (frontageFlight(input) === undefined) {
     return undefined;

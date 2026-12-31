@@ -2,6 +2,7 @@ import { PortableMath } from '@neon-transit/roadlab/portable-math.ts';
 import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import { layout, roadBendRadius } from '@neon-transit/roadlab/geometry.ts';
 import type { Layout, Problem } from '@neon-transit/roadlab/geometry.ts';
+import { layoutMemo } from '@neon-transit/roadlab/memo.ts';
 import type { Point } from '@neon-transit/roadlab/math.ts';
 import { types, verge } from '@neon-transit/roadlab/network.ts';
 import type { Network, Node, Road, RoadType } from '@neon-transit/roadlab/network.ts';
@@ -210,6 +211,12 @@ export interface CityRoads {
  * By the city's edges, as a city with only its lots changed (see removeLots) keeps those, its
  * nodes and its terrain: the same roads.
  */
+/**
+ * Shared by the layouts that look for broken rules: a city edited (a depot's road) is much the
+ * same network as the one before, so its check costs about what the edit touched.
+ */
+const checked = layoutMemo();
+
 const cache = new WeakMap<
   City['edges'],
   { readonly nodes: City['nodes']; readonly terrain: City['terrain']; readonly roads: CityRoads }
@@ -241,7 +248,7 @@ export function cityRoads(city: City): CityRoads {
       get problems(): readonly Problem[] {
         if (found === undefined) {
           found = [];
-          layout(network, { problems: found });
+          layout(network, { problems: found, memo: checked });
         }
         return found;
       },
@@ -260,7 +267,7 @@ export function cityRoadProblems(city: City): readonly Problem[] {
   if (roads !== undefined) return roads.problems;
   const network = cityNetwork(city);
   const problems: Problem[] = [];
-  keep(city, { network, layout: layout(network, { problems }), problems });
+  keep(city, { network, layout: layout(network, { problems, memo: checked }), problems });
   return problems;
 }
 

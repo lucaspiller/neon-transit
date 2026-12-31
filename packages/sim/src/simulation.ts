@@ -661,7 +661,7 @@ export class Simulation {
    * from it again, don't keep them.
    */
   editCity(city: City, edit: DepotJunction): void {
-    const remapped = remapSnapshot(this.snapshot(), this.city, city, edit);
+    const remapped = remapSnapshot(this.snapshot(), this.city, city, edit, this);
     const taken = removeLots(city, remapped, edit.takenLots);
     this.init(taken.city, taken.snapshot, {});
   }

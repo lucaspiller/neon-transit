@@ -203,9 +203,11 @@ function perDirected<T extends Float32Array | Int32Array>(
 }
 
 /** The road network, and an empty kerb parking, of a city. */
-function parkingOf(city: City): { network: RoadNetwork; parking: Parking } {
-  const network = new RoadNetwork(city);
-  const zones = new Zones(city, network);
+function parkingOf(
+  city: City,
+  network = new RoadNetwork(city),
+  zones = new Zones(city, network),
+): { network: RoadNetwork; parking: Parking } {
   return { network, parking: new Parking(network.lanes, lotDriveways(zones, network)) };
 }
 
@@ -456,15 +458,17 @@ function remapFleet(
  * street edge, kerb space and road position in it follows the street that
  * was split. Cars and buses standing where the junction now is move to
  * the end of their lane. What can't be kept (cars' plans, crossing claims)
- * is dropped; the simulation works it out again.
+ * is dropped; the simulation works it out again. `old` is the road network
+ * and zones of `oldCity`, when the caller has them already.
  */
 export function remapSnapshot(
   snapshot: SimSnapshot,
   oldCity: City,
   newCity: City,
   edit: DepotJunction,
+  old?: { readonly network: RoadNetwork; readonly zones: Zones },
 ): SimSnapshot {
-  const was = parkingOf(oldCity);
+  const was = parkingOf(oldCity, old?.network, old?.zones);
   const now = parkingOf(newCity);
   const split = new Split(was.network, now.network, edit);
   const match = matchSpaces(split, was.parking, now.parking);

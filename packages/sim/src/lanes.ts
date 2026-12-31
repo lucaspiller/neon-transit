@@ -1,7 +1,7 @@
 import { Connectors } from './lane-connectors.ts';
 export type { Connector, LanePlace } from './lane-shared.ts';
 export { turnSpeed } from './lane-shared.ts';
-import { NO_CONNECTOR, WAITING_CAR, turnSpeed } from './lane-shared.ts';
+import { NO_CONNECTOR, turnSpeed } from './lane-shared.ts';
 import type { Connector, LanePlace } from './lane-shared.ts';
 import type { City } from '@neon-transit/core';
 import { PortableMath, cityRoads, laneAt } from '@neon-transit/core';
@@ -13,7 +13,7 @@ export { routeLine } from './lane-route.ts';
 export type { RoutePoint } from './lane-route.ts';
 
 import type { Asphalt } from './lane-curves.ts';
-import { cubic, inBox, inRing, line, sampled } from './lane-curves.ts';
+import { TURN_BUS, cubic, line, offRoad, sampled } from './lane-curves.ts';
 import { lerp, snap } from './lane-route.ts';
 
 /**
@@ -59,15 +59,6 @@ const TURN_FIT_STEP = 0.25;
 const TURN_FIT_TRIES = 40;
 /** Turns sharper than this (cosine; about 160 degrees) are not fitted: one cubic instead. */
 const TURN_FIT_COS = -0.94;
-/** A box's corners, as multiples of its half length and half width. */
-const CORNERS = [
-  [1, 1],
-  [1, -1],
-  [-1, -1],
-  [-1, 1],
-] as const;
-/** The body that must stay on the asphalt through a turn, metres: a bus's half length and width, and half its wheelbase. */
-const TURN_BUS = { length: 6, width: 1.25, axles: 3 } as const;
 
 const cache = new WeakMap<City, StreetLanes>();
 
@@ -789,6 +780,7 @@ export class StreetLanes {
     const maxX = Math.max(a.x, b.x, mx) + pad;
     const minY = Math.min(a.y, b.y, my) - pad;
     const maxY = Math.max(a.y, b.y, my) + pad;
+    const asphalt = this.asphalt.length > 0;
     const near = this.asphalt.filter(
       (q) => q.maxX >= minX && q.minX <= maxX && q.maxY >= minY && q.minY <= maxY,
     );
@@ -797,7 +789,7 @@ export class StreetLanes {
     let best = most;
     let bestOff = Infinity;
     for (let tangent = most; tangent > 0.5; tangent -= step) {
-      const off = this.offRoad(sampled(build(tangent)), a, b, near, waiting);
+      const off = offRoad(sampled(build(tangent)), a, b, near, waiting, asphalt, bestOff - 1e-6);
       if (off < bestOff - 1e-6) {
         best = tangent;
         bestOff = off;
@@ -807,80 +799,6 @@ export class StreetLanes {
       }
     }
     return sampled(build(best));
-  }
-
-  /**
-   * Metres of a sampled path from a to b along which a bus on it (TURN_BUS,
-   * standing on its axles as place puts it) is off the asphalt or touching a
-   * car `waiting` at a stop line, by the share of its body that is.
-   */
-  private offRoad(
-    path: { x: Float64Array; y: Float64Array; s: Float64Array },
-    a: LanePlace,
-    b: LanePlace,
-    near: readonly Asphalt[],
-    waiting: readonly LanePlace[],
-  ): number {
-    const asphalt = this.asphalt.length > 0;
-    const { x, y, s } = path;
-    const last = s.length - 1;
-    const total = s[last] ?? 0;
-    // A point `u` metres along the path, on along the lanes either side of it.
-    let k = 0;
-    const at = (u: number): [number, number] => {
-      if (u <= 0) {
-        return [a.x + a.dx * u, a.y + a.dy * u];
-      }
-      if (u >= total) {
-        return [b.x + b.dx * (u - total), b.y + b.dy * (u - total)];
-      }
-      while (k > 0 && (s[k] ?? 0) > u) {
-        k--;
-      }
-      while (k < last - 1 && (s[k + 1] ?? 0) < u) {
-        k++;
-      }
-      const s0 = s[k] ?? 0;
-      const f = (u - s0) / Math.max((s[k + 1] ?? 0) - s0, 1e-9);
-      return [lerp(x[k] ?? 0, x[k + 1] ?? 0, f), lerp(y[k] ?? 0, y[k + 1] ?? 0, f)];
-    };
-    const { length, width, axles } = TURN_BUS;
-    let off = 0;
-    for (let i = 1; i <= last; i++) {
-      const u = s[i] ?? 0;
-      const [fx, fy] = at(u + axles);
-      const [bx, by] = at(u - axles);
-      const n = Math.hypot(fx - bx, fy - by) || 1;
-      const dx = (fx - bx) / n;
-      const dy = (fy - by) / n;
-      const cx = (fx + bx) / 2;
-      const cy = (fy + by) / 2;
-      const step = u - (s[i - 1] ?? 0);
-      // Its corners and points along its sides, which a kerb's corner can poke into.
-      for (let l = -length; l <= length; l += length / 2) {
-        for (const w of [width, -width]) {
-          const px = cx + dx * l - dy * w;
-          const py = cy + dy * l + dx * w;
-          if (asphalt && !near.some((q) => inRing(q, px, py))) {
-            off += step / 10;
-          }
-          if (waiting.some((car) => inBox(car, WAITING_CAR.length, WAITING_CAR.width, px, py))) {
-            off += step / 10;
-          }
-        }
-      }
-      // And a waiting car's corners, which can poke into its side.
-      for (const car of waiting) {
-        for (const [l, w] of CORNERS) {
-          const px = car.x + car.dx * l * WAITING_CAR.length - car.dy * w * WAITING_CAR.width;
-          const py = car.y + car.dy * l * WAITING_CAR.length + car.dx * w * WAITING_CAR.width;
-          if (inBox({ x: cx, y: cy, dx, dy }, length, width, px, py)) {
-            off += step / 10;
-          }
-        }
-      }
-    }
-    return off;
   }
 
   /**

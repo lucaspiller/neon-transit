@@ -176,7 +176,6 @@ export async function createCityScene(
   // Meanwhile, what needs only the city: the lamps, and the light map's ground.
   let lamps = placeLamps(city);
   const lightMap = groundLightMap(city);
-  const half = halfFloats(lightMap);
   // The city now: an edit replaces it.
   let current = city;
   const { parts, workers: built } = await building;
@@ -325,13 +324,16 @@ export async function createCityScene(
   // Light pools, baked into the light map.
   pools.push(...lampPools(lamps));
   const lightStarted = performance.now();
-  addPools(city, lightMap, pools, half);
-  lightTexture.image = { data: half, width: lightMap.size, height: lightMap.size };
+  addPools(city, lightMap, pools);
+  // Only the half floats are kept: edits and depots' lights change them in place.
+  const half = halfFloats(lightMap);
+  const lightSize = lightMap.size;
+  lightTexture.image = { data: half, width: lightSize, height: lightSize };
   lightTexture.needsUpdate = true;
   owned.push(lightTexture);
   const lightMapMs = Math.round(performance.now() - lightStarted);
   // Lights built during play (depots' yards) go on top of the bake.
-  let added = new AddedLight(city, lightMap, half);
+  let added = new AddedLight(city, lightSize, half);
   // What the wet roads reflect: lamp heads and signs, binned by cell.
   const reflected = (): ReturnType<typeof lampSources> => [
     ...lampSources(lamps),
@@ -397,14 +399,14 @@ export async function createCityScene(
     added.set([]);
     rebakePools(
       next,
-      lightMap,
+      lightSize,
       half,
       [...lightPools(tileLights, { signs: options.signSpill ?? true }), ...lampPools(lamps)],
       area,
     );
     lightTexture.needsUpdate = true;
     // The game sets the depots' lights again (CityView.editCity).
-    added = new AddedLight(next, lightMap, half);
+    added = new AddedLight(next, lightSize, half);
     putWindow(lawns.image.data as Uint8Array, LAWN_MASK_SIZE, lawnTexels, lawnsBuilt.texels);
     lawns.needsUpdate = true;
     terrainSwap();

@@ -85,13 +85,16 @@ export class Fleets {
     const build = model?.body ?? bus({ ...options, detail: far ?? 'low' });
     const tag = `bus-${detail}-${String(lineOfKey(line))}`;
     const meshes: InstancedMesh[] = [];
+    const brakes = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
     for (const [name, mesh] of build.parts) {
       if (mesh.vertexCount === 0) {
         continue;
       }
+      const geometry = toGeometry(mesh);
+      if (name === 'glow') geometry.setAttribute('carSignal', brakes);
       const instanced = new InstancedMesh(
-        toGeometry(mesh),
-        this.w.materials[name].material,
+        geometry,
+        name === 'glow' ? this.w.busGlow : this.w.materials[name].material,
         capacity,
       );
       const first = meshes[0];
@@ -149,7 +152,7 @@ export class Fleets {
               this.w.lights,
             ),
           ];
-    const fleet = { meshes, capacity, hazards, doors, bodies };
+    const fleet = { meshes, capacity, hazards, brakes, doors, bodies };
     this.w.fleets.set(line, fleet);
     return fleet;
   }
@@ -364,7 +367,15 @@ export class Fleets {
           const turn = moved ? angleTo(g.th, h) : 0;
           swayMeasure(BUS_SWAY, g.sway, 0, Math.hypot(x - g.tx, y - g.ty), turn, simSeconds);
         }
+        const speed = simSeconds > 0 ? Math.hypot(x - g.tx, y - g.ty) / simSeconds : g.speed;
+        const braking =
+          hazard ||
+          (speed !== undefined &&
+            (speed < 0.5 ||
+              (g.speed !== undefined && simSeconds > 0 && (g.speed - speed) / simSeconds > 1)));
         Object.assign(g, {
+          speed,
+          braking,
           tx: x,
           ty: y,
           tz: z,
@@ -398,6 +409,7 @@ export class Fleets {
           line,
           seen: stamp,
           hazard,
+          braking: hazard,
           inShed,
           ...(cars !== undefined && { cf: cars, ct: cars }),
           open: hazard ? 1 : 0,

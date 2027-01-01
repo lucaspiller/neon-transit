@@ -167,3 +167,34 @@ describe('depot tool rings', () => {
     layer.dispose();
   });
 });
+
+describe('bus brake lights', () => {
+  test('light when slowing and stopped, then go out as the bus pulls away', () => {
+    const layer = new TransitLayer(city, createMaterials());
+    const set = (x: number, tick: number) => {
+      layer.set({ ...frame(false, x), tick }, tick * 1000);
+    };
+    const brake = () => {
+      const glow = meshes(layer, '-glow').find((m) => m.count > 0);
+      return glow?.geometry.getAttribute('carSignal').getX(0);
+    };
+    set(100, 0);
+    // Every detail carries both ordinary glow and tail roles through to the GPU geometry.
+    for (const glow of meshes(layer, '-glow').filter((m) => m.geometry.hasAttribute('carSignal'))) {
+      const roles = glow.geometry.getAttribute('facade');
+      const values = Array.from({ length: roles.count }, (_, i) => roles.getX(i));
+      expect(values).toContain(0);
+      expect(values).toContain(2);
+    }
+    set(110, 1);
+    set(120, 2);
+    expect(brake()).toBe(0);
+    set(125, 3);
+    expect(brake()).toBe(1);
+    set(125, 4);
+    expect(brake()).toBe(1);
+    set(135, 5);
+    expect(brake()).toBe(0);
+    layer.dispose();
+  });
+});

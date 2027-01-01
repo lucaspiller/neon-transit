@@ -1,3 +1,4 @@
+import { CarLamp } from './car.ts';
 import { rotateX, signPaint } from '../components.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { AssetBuilder, place } from '../kit/build.ts';
@@ -63,8 +64,8 @@ const NOSE_BACK = [0.06, 0.0, 0.1, 0.4, 0.62, 0.72, 0.76, 0.79];
 const TAIL_BACK = [0.1, 0.03, 0.0, 0.0, 0.06, 0.2, 0.3, 0.4];
 /** How much narrower the end face is than the side wall, per level. */
 const TAPER = [0.2, 0.12, 0.1, 0.14, 0.1, 0.06, 0.04, 0.02];
-const NOSE_SIGN_FROM = 2.08;
-const NOSE_SIGN_TO = 2.46;
+const NOSE_SIGN_FROM = 2.54;
+const NOSE_SIGN_TO = 2.8;
 const DEST_FROM = 2.54;
 const DEST_TO = 2.8;
 
@@ -406,24 +407,23 @@ export function busModel(options: BusOptions): VehicleModel {
   const panels = new MeshData();
   const signs = new MeshData();
   const panel: Paint = { color: srgb(HEX.rubber) };
-  // On the nose the sign sits across the top of the screen, below the frame bar.
+  // On the forehead, above the windscreen.
   endSkin(panels, noseRings, [3, 4, 5], NOSE_SIGN_FROM, NOSE_SIGN_TO, 0.06, panel);
   endSkin(panels, tailRings, [3, 4, 5], DEST_FROM, DEST_TO, 0.014, panel);
   sideSkin(panels, -1, half - 3.6, half - 2.4, DEST_FROM, DEST_TO, 0.012, panel);
   b.add('rubber', panels);
-  // Nose sign: lit dashes for the text, as plain glow so they always show.
-  const dashes = new MeshData();
-  const dashPaint: Paint = { color: light(destColor, 1.6) };
-  const mid = (NOSE_SIGN_FROM + NOSE_SIGN_TO) / 2;
-  for (const [a, w] of [
-    [0.1, 0.1],
-    [0.23, 0.2],
-    [0.47, 0.12],
-    [0.62, 0.24],
-  ] as const) {
-    endSkin(dashes, noseRings, [4], mid - 0.05, mid + 0.05, 0.08, dashPaint, a, a + w);
-  }
-  b.add('glow', dashes);
+  // The same patterned LED material as the tram, rather than a solid glowing bar.
+  endSkin(
+    signs,
+    noseRings,
+    [4],
+    NOSE_SIGN_FROM + 0.03,
+    NOSE_SIGN_TO - 0.03,
+    0.08,
+    signPaint(light(destColor, 1.4), 0.18, random.seed()),
+    0.08,
+    0.92,
+  );
   endSkin(
     signs,
     tailRings,
@@ -448,16 +448,21 @@ export function busModel(options: BusOptions): VehicleModel {
   b.add('sign', signs);
 
   // Light signature: a thin LED band across the face under the screen, compact
-  // headlamp clusters low in each corner, a red tail band and corner lamps.
+  // headlamp clusters low in each corner and rear corner lamps.
   const lamps = new MeshData();
   endSkin(lamps, noseRings, [2, 3, 4, 5, 6], 0.93, 1.0, 0.02, { color: light(HEX.led, 6) });
   endSkin(lamps, noseRings, [1, 2], 0.62, 0.8, 0.02, { color: light(HEX.led, 9) });
   endSkin(lamps, noseRings, [6, 7], 0.62, 0.8, 0.02, { color: light(HEX.led, 9) });
-  endSkin(lamps, tailRings, [3, 4, 5], 0.92, 0.98, 0.02, { color: light(0xff1a2a, 4) });
-  endSkin(lamps, tailRings, [2], 0.7, 1.7, 0.02, { color: light(0xff1a2a, 3) });
-  endSkin(lamps, tailRings, [6], 0.7, 1.7, 0.02, { color: light(0xff1a2a, 3) });
+  endSkin(lamps, tailRings, [2], 0.7, 1.7, 0.02, {
+    color: light(0xff1a2a, 3),
+    facade: [CarLamp.tail, 0, 0, 0],
+  });
+  endSkin(lamps, tailRings, [6], 0.7, 1.7, 0.02, {
+    color: light(0xff1a2a, 3),
+    facade: [CarLamp.tail, 0, 0, 0],
+  });
   b.add('glow', lamps);
-  // Night glow in the line colour: a stripe low on the flanks and the tail.
+  // Night glow in the line colour: a stripe low on the flanks.
   const neon = new MeshData();
   const neonPaint: Paint = { color: light(lineHex, 2.6) };
   for (const side of [-1, 1] as const) {
@@ -466,13 +471,12 @@ export function busModel(options: BusOptions): VehicleModel {
       let from = Math.max(x0, rearEnd + 1.5);
       const arches = [-half + 3.4, half - 2.7].filter((x) => x + 0.75 > from && x - 0.75 < x1);
       for (const x of arches) {
-        if (x - 0.75 > from) sideSkin(neon, side, from, x - 0.75, 0.55, 0.72, 0.016, neonPaint);
+        if (x - 0.75 > from) sideSkin(neon, side, from, x - 0.75, 0.55, 0.63, 0.016, neonPaint);
         from = Math.max(from, x + 0.75);
       }
-      if (x1 > from) sideSkin(neon, side, from, x1, 0.55, 0.72, 0.016, neonPaint);
+      if (x1 > from) sideSkin(neon, side, from, x1, 0.55, 0.63, 0.016, neonPaint);
     }
   }
-  endSkin(neon, tailRings, [2, 3, 4, 5, 6], 0.6, 0.6 + 0.16999999999999993, 0.016, neonPaint);
 
   b.add('glow', neon);
   b.light({ position: [half + 1.5, 0, 0.8], color: light(HEX.led, 1), intensity: 150, range: 20 });
@@ -520,11 +524,6 @@ export function busModel(options: BusOptions): VehicleModel {
         b.add('metal', cylinder(0.3, 0.32, hub, 16), at);
         b.add('paint', cylinder(0.34, 0.05, rim, 16), at.clone().multiply(place(0, 0, -0.03)));
         b.add('paint', cylinder(0.12, 0.05, rim, 8), at.clone().multiply(place(0, 0, -0.1)));
-        for (let k = 0; k < 5; k++) {
-          const a = (k / 5) * Math.PI * 2;
-          const lug = place(Math.cos(a) * 0.23, Math.sin(a) * 0.23, -0.1);
-          b.add('rubber', cylinder(0.025, 0.04, tyre, 5), at.clone().multiply(lug));
-        }
       } else {
         b.add('rubber', cylinder(0.5, 0.3, tyre, high ? 16 : 12), at);
         const hubFace = new MeshData();
@@ -620,7 +619,17 @@ export function busModel(options: BusOptions): VehicleModel {
       [0.12, 0.26],
       [0.74, 0.88],
     ] as const) {
-      endSkin(rearGlow, tailRings, [4], 0.46, 0.56, 0.06, { color: light(0xff1a2a, 2.5) }, a, c);
+      endSkin(
+        rearGlow,
+        tailRings,
+        [4],
+        0.46,
+        0.56,
+        0.06,
+        { color: light(0xff1a2a, 2.5), facade: [CarLamp.tail, 0, 0, 0] },
+        a,
+        c,
+      );
     }
     b.add('glow', rearGlow);
     // Recessed roof neon: two flush rails either side of the line.

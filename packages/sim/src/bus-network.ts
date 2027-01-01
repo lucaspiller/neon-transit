@@ -147,6 +147,12 @@ export class BusNetwork {
   signals: Signals;
   /** Trips of buses driving out or back, by bus id. */
   readonly trips = new Map<number, BusTrip>();
+  /**
+   * By tram id: the trip out it just joined its line from, kept while its back cars are still on
+   * the way in (the depot's road and the junction onto the line), so they are drawn following it
+   * and not back along the line. Only for drawing: not saved, and nothing the sim decides reads it.
+   */
+  readonly tails = new Map<number, BusTrip>();
   profile: [number, number, number, number];
   nextStopId: number;
   nextLineId: number;

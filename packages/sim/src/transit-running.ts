@@ -200,6 +200,7 @@ export class TransitRunning {
     for (let i = 0; i < b.count; i++) {
       this.stepBus(i);
     }
+    this.w.outputs.dropTails();
     if (b.count > 0) {
       let cost = 0;
       for (let i = 0; i < b.count; i++) {

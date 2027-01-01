@@ -67,7 +67,7 @@ What follows from that:
 - **Citizens make a few trips a day.** Typically 2 or 3, with short walks in between. Travel takes about a quarter of a citizen's day.
 - **The morning rush builds from about 05:00, peaks around 09:00 and clears by midday,** about 10 real minutes at 1x, with the evening rush 20 or so minutes later. That's long enough to watch a jam form and fix it.
 
-Pause, 1x, 2x, 4x. Speed scales both clocks together. Building while paused is allowed. The sky follows the clock, mostly night: dawn 06:00 to 09:00, day till 15:00, dusk 15:00 to 18:00 (`daylightAt` in `packages/core/src/time.ts`).
+Pause, 1x, 4x, 10x. Speed scales both clocks together. Building while paused is allowed. The sky follows the clock, mostly night: dawn 06:00 to 09:00, day till 15:00, dusk 15:00 to 18:00 (`daylightAt` in `packages/core/src/time.ts`).
 
 ## The city
 

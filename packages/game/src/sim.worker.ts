@@ -12,7 +12,7 @@ import {
   testMapOptions,
 } from '@neon-transit/sim';
 import { FLEET_KEYS } from './fleet.ts';
-import type { CallMessage, Calls, FromWorker, ToWorker } from './protocol.ts';
+import type { CallMessage, Calls, FromWorker, SimLoad, ToWorker } from './protocol.ts';
 
 /**
  * Owns the simulation. Steps it at TICKS_PER_SECOND times the speed in real
@@ -29,6 +29,9 @@ let speed = 0;
 let owed = 0;
 let last = performance.now();
 let scratch: SimOutput | undefined;
+/** Stepping cost over the current second, reported as `load` once it's up. */
+const measured = { start: performance.now(), ms: 0, ticks: 0 };
+let load: SimLoad = { msPerSecond: 0, msPerTick: 0, speed: 0 };
 /** The city the page has: the one a load or populate replied with, or the last one posted. */
 let posted: City | undefined;
 /**
@@ -105,6 +108,7 @@ function postOutput(): void {
   const message: FromWorker = {
     ...output,
     type: 'output',
+    load,
     agentX: output.agentX.slice(0, n),
     agentY: output.agentY.slice(0, n),
     agentKind: output.agentKind.slice(0, n),
@@ -273,14 +277,32 @@ setInterval(() => {
   const elapsed = (now - last) / 1000;
   last = now;
   if (sim === undefined || speed === 0) {
+    // Paused: the next second is measured from when it runs again.
+    measured.start = now;
+    measured.ms = 0;
+    measured.ticks = 0;
     return;
   }
   const rate = TICKS_PER_SECOND * speed;
   owed = Math.min(owed + elapsed * rate, Math.max(rate * MAX_CATCH_UP_SECONDS, 1));
   const stepped = owed >= 1;
+  const began = performance.now();
   while (owed >= 1) {
     sim.step();
     owed--;
+    measured.ticks++;
+  }
+  measured.ms += performance.now() - began;
+  const span = now - measured.start;
+  if (span >= 1000) {
+    load = {
+      msPerSecond: (measured.ms * 1000) / span,
+      msPerTick: measured.ticks === 0 ? 0 : measured.ms / measured.ticks,
+      speed: (measured.ticks / TICKS_PER_SECOND) * (1000 / span),
+    };
+    measured.start = now;
+    measured.ms = 0;
+    measured.ticks = 0;
   }
   // Every frame, stepped or not: a held edit is prepared in the time left.
   const landed = held.length > 0 && release(PREPARE_MS);

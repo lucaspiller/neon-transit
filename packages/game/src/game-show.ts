@@ -248,7 +248,7 @@ export function frame(now: number): void {
   showPersonMarks();
   if (state.mode === 'city') {
     state.city3d?.frame(performance.now(), dt);
-    debugPanel.update(state.city3d, now);
+    debugPanel.update(state.city3d, now, simRows);
     showMark();
   } else if (state.dirty && state.view !== undefined) {
     state.view.render();
@@ -263,4 +263,16 @@ export async function nextFrame(): Promise<void> {
       resolve();
     });
   });
+}
+
+/** The debug panel's rows for the sim worker: what stepping costs, and the speed it reaches. */
+function simRows(): [string, string][] {
+  const load = state.lastOutput?.load;
+  if (load === undefined) {
+    return [];
+  }
+  return [
+    ['sim', `${load.msPerSecond.toFixed(0)} ms a second · ${load.msPerTick.toFixed(2)} ms a tick`],
+    ['sim speed', `${load.speed.toFixed(1)}× of ${String(state.speed)}×`],
+  ];
 }

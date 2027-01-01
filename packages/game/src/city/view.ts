@@ -176,7 +176,7 @@ export class CityView {
   /** The sun's strength, 0 to 1: how far it is the key light rather than the moon. */
   private sunShines = 0;
   /** ?exposure=N, the tone mapping's base (1 unless given); a shining sun lifts it by SUN_EXPOSURE. */
-  private exposure = 1;
+  private readonly exposure: number = 1;
   /** A low warm wash standing in for street light bouncing off everything; out by day. */
   private readonly bounce = new DirectionalLight(BOUNCE_COLOR, 0);
   /** 0 night to 1 day. */

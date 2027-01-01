@@ -9,6 +9,7 @@ import { roadMaterial } from './surfaces.ts';
 import type { LodWorkers } from './lod.ts';
 import { DETAIL_TINT, LodUnits } from './lod.ts';
 import { releaseAfterUpload } from './release-arrays.ts';
+import { FarRoads, farMaterial, farShared } from './road-far.ts';
 
 /**
  * Metres from the camera to a block's nearest point at which each level of
@@ -39,6 +40,7 @@ export class RoadLayer {
   private readonly lit: StreetLight;
   private readonly tint = uniform(0);
   private readonly units: LodUnits;
+  private readonly far: FarRoads;
   /** Triangles at the level built with the city, every block. */
   readonly triangles: number;
   /** Meshes at the level built with the city, every block. */
@@ -63,16 +65,24 @@ export class RoadLayer {
     );
     let triangles = 0;
     let drawables = 0;
+    const shared = farShared(blocks);
+    const inFar: [RoadBlock, number][] = [];
     for (const block of blocks) {
-      const group = this.group(coarsest, block);
+      // A far block draws the coarsest level of those that share one.
+      const far = shared.has(block);
+      const group = far ? new Group() : this.group(coarsest, block);
       const built: (Group | undefined)[] = [];
       built[coarsest] = group;
-      this.addBlock(block.i, block.j, block.box, built);
+      const u = this.addBlock(block.i, block.j, block.box, built);
+      if (far) {
+        inFar.push([block, u]);
+      }
       triangles += block.triangles;
       drawables += group.children.length;
     }
+    this.far = new FarRoads(this.root, inFar, (coat) => this.farMaterialOf(coat));
     this.triangles = triangles;
-    this.drawables = drawables;
+    this.drawables = drawables + this.far.drawables;
   }
 
   private addBlock(
@@ -80,8 +90,8 @@ export class RoadLayer {
     j: number,
     box: readonly number[],
     built: readonly (Group | undefined)[],
-  ): void {
-    this.units.add(box, built, (level) => ({ kind: 'road', i, j, level }), blockKey(i, j));
+  ): number {
+    return this.units.add(box, built, (level) => ({ kind: 'road', i, j, level }), blockKey(i, j));
   }
 
   /**
@@ -121,6 +131,8 @@ export class RoadLayer {
               swaps.push(() => {
                 if (u !== undefined) {
                   this.units.replace(u, box ?? this.units.boxOf(u) ?? [], built);
+                  // Built again on its own: its far block leaves it out from now on.
+                  this.far.setApart(i, j);
                 } else if (box !== undefined) {
                   this.addBlock(i, j, box, built);
                 }
@@ -146,6 +158,22 @@ export class RoadLayer {
         color: DETAIL_TINT[level] ?? [1, 1, 1],
         on: this.tint,
       });
+      this.materials.set(key, material);
+    }
+    return material;
+  }
+
+  /** A coat's material for far blocks: the coarsest's, leaving out road blocks shown finer. */
+  private farMaterialOf(coat: string): MeshStandardNodeMaterial {
+    const key = `${coat}-far`;
+    let material = this.materials.get(key);
+    if (material === undefined) {
+      material = farMaterial(
+        roadMaterial(this.lit, coat, {
+          color: DETAIL_TINT[ROAD_DETAIL.length - 1] ?? [1, 1, 1],
+          on: this.tint,
+        }),
+      );
       this.materials.set(key, material);
     }
     return material;
@@ -180,6 +208,8 @@ export class RoadLayer {
   /** Shows each block at the level for its distance from `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void {
     this.units.update(eye);
+    const coarsest = ROAD_DETAIL.length - 1;
+    this.far.update((u) => this.units.shownLevel(u) === coarsest);
   }
 
   /** Builds every finer level of the `count` blocks nearest `point` now (see LodUnits.prepare). */
@@ -189,6 +219,7 @@ export class RoadLayer {
 
   dispose(): void {
     this.units.dispose();
+    this.far.dispose();
     for (const material of this.materials.values()) {
       material.dispose();
     }

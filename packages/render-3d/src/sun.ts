@@ -29,7 +29,8 @@ export interface SunPosition {
 export function sunAt(hour: number): SunPosition {
   // Bent so the sun climbs quickly off the horizon: morning and afternoon stay low, and the
   // stretch around noon high and short-shadowed.
-  const height = Math.sin(((hour - SUNRISE) / (SUNSET - SUNRISE)) * Math.PI) ** HEIGHT_CURVE;
+  const height =
+    Math.max(0, Math.sin(((hour - SUNRISE) / (SUNSET - SUNRISE)) * Math.PI)) ** HEIGHT_CURVE;
   const elevation = ((NOON_ELEVATION * Math.PI) / 180) * Math.max(0, height);
   const bearing = ((NOON_AZIMUTH + (hour - 12) * DEGREES_PER_HOUR) * Math.PI) / 180;
   const flat = Math.cos(elevation);

@@ -55,14 +55,17 @@ const USAGE = [
   '         [--elevated 0|1] [--train still|run|<seconds>]',
   '         [--exposure N] [--bloom 0|1] [--daylight 0..1] [--moon 0..1] [--glow N] [--out <png>]',
   '         [--poses poses.json [--compare <other worktree>] [--out <dir>] [--only a,b]',
-  '            [--measure N [--warmup 10]] [--motion STEPS]]',
+  '            [--measure N [--warmup 10]] [--motion STEPS]',
+  '            [--ab "pass map:2048 taps:1 ao cast:forest shadow" [--ab-pairs 10]]]',
   '  poses.json: [{ name, eye: [x,y,z], target: [x,y,z], hour?: 0..24, time?: "HH:MM", night?: bool,',
   '  daylight?: 0..1, path?: { keys: [{eye, target}, ...], steps?: N } }] in city metres, z up.',
   '  hour/time set daylight and sun (night before 07:00 and from 19:00); night/daylight win.',
   '  --measure N times N frames per pose, each waiting for the GPU (CPU+GPU ms, draw calls,',
   '  triangles); --motion STEPS steps a pan, zoom in and zoom out (STEPS frames each, or the',
   "  pose's own path), timing each frame and measuring shimmer between frames. Both write",
-  '  timings.json with the hardware and browser beside the PNGs.',
+  '  timings.json with the hardware and browser beside the PNGs. --ab flips each debug-panel',
+  '  setting on and off every 30 frames in one page (same machine load for both sides) and writes',
+  '  ab.jsonl: time each with cpu, see measure-ab.ts.',
 ].join('\n');
 
 /** What the page reports (see packages/game/src/city/main.ts). */
@@ -207,6 +210,8 @@ export async function city(args: string[]): Promise<void> {
       only: { type: 'string' },
       measure: { type: 'string' },
       warmup: { type: 'string', default: '10' },
+      ab: { type: 'string' },
+      'ab-pairs': { type: 'string', default: '10' },
       motion: { type: 'string' },
       compare: { type: 'string' },
       out: { type: 'string' },
@@ -339,6 +344,12 @@ export async function city(args: string[]): Promise<void> {
       ...(values.only === undefined ? {} : { only: values.only.split(',') }),
       ...(measure === undefined ? {} : { measure }),
       ...(warmup === undefined ? {} : { warmup }),
+      ...(values.ab === undefined
+        ? {}
+        : {
+            ab: values.ab.split(' ').filter((a) => a !== ''),
+            abPairs: Number(values['ab-pairs']),
+          }),
       ...(motion === undefined ? {} : { motion }),
       settings: { traffic, carLights, night, solid, ...extra },
     });

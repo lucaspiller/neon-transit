@@ -2,16 +2,11 @@ import { VEHICLE_DETAILS } from '@neon-transit/assets';
 import type { CityView } from './view.ts';
 import { ANTIALIAS, ANTIALIAS_LABELS } from './antialias.ts';
 import { bloomScale, setBloomScale } from './day-grade.ts';
+import type { Toggle } from './perf-switches.ts';
+import { PERF_CHOICES, PERF_TOGGLES } from './perf-switches.ts';
 
 /** How often the numbers change, milliseconds: often enough to follow, slow enough to read. */
 const REFRESH_MS = 250;
-
-/** A switch on the panel: its label, and how to read and set it on the view. */
-interface Toggle {
-  readonly label: string;
-  get(view: CityView): boolean;
-  set(view: CityView, on: boolean): void;
-}
 
 const TOGGLES: readonly Toggle[] = [
   {
@@ -76,6 +71,7 @@ const TOGGLES: readonly Toggle[] = [
       view.setDetailTint(on);
     },
   },
+  ...PERF_TOGGLES,
 ];
 
 /** Render scales offered: the screen's full resolution, then smaller and scaled up. */
@@ -94,6 +90,7 @@ export class DebugPanel {
   private readonly stats: HTMLElement;
   private readonly scaleButtons: HTMLButtonElement[] = [];
   private readonly antialiasButtons: HTMLButtonElement[] = [];
+  private readonly choiceButtons: HTMLButtonElement[][] = [];
   /** 0 night to 1 day, dusk and dawn between: for judging the transition, not tied to the clock. */
   private readonly daylight: HTMLInputElement;
   private readonly daylightValue: HTMLElement;
@@ -242,6 +239,28 @@ export class DebugPanel {
       antialias.append(button);
     }
     root.append(antialias);
+    for (const choice of PERF_CHOICES) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const name = document.createElement('span');
+      name.textContent = choice.label;
+      row.append(name);
+      const buttons = choice.options.map((text, i) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = text;
+        button.addEventListener('click', () => {
+          if (this.view !== undefined) {
+            choice.set(this.view, i);
+          }
+          button.blur();
+        });
+        row.append(button);
+        return button;
+      });
+      this.choiceButtons.push(buttons);
+      root.append(row);
+    }
     this.stats = document.createElement('div');
     this.stats.className = 'stats';
     root.append(this.stats, hint);
@@ -297,6 +316,11 @@ export class DebugPanel {
     });
     ANTIALIAS.forEach((mode, i) => {
       this.antialiasButtons[i]?.classList.toggle('active', view.antialias === mode);
+    });
+    PERF_CHOICES.forEach((choice, i) => {
+      this.choiceButtons[i]?.forEach((button, j) => {
+        button.classList.toggle('active', choice.get() === j);
+      });
     });
     const ms = this.frames === 0 ? 0 : this.frameMs / this.frames;
     this.frames = 0;

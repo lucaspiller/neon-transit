@@ -463,13 +463,13 @@ export async function createCityScene(
   const seeThroughSets =
     options.showroom === undefined ? [materials] : [materials, options.showroom];
   const solid = new Map(
-    seeThroughSets.flatMap((set) =>
-      MATERIALS.map((name) => {
-        const { material } = set[name];
-        const { transparent, opacity, depthWrite } = material;
-        return [material, { transparent, opacity, depthWrite }] as const;
-      }),
-    ),
+    [
+      ...seeThroughSets.flatMap((set) => MATERIALS.map((name) => set[name].material)),
+      buildingLayer.merged,
+    ].map((material) => {
+      const { transparent, opacity, depthWrite } = material;
+      return [material, { transparent, opacity, depthWrite }] as const;
+    }),
   );
   let wetness: number | undefined;
   const applyWet = (): void => {

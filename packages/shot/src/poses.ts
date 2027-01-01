@@ -2,8 +2,8 @@
 // Many cameras from one page load: each pose in poses.json is drawn by day or
 // at night, switched in the page, written as its own PNG and as one labelled
 // sheet. --compare serves another checkout too, shoots the same poses there at
-// the same time, and puts before (the other checkout) and after (this one)
-// (before above, after below, a column a pose). poseLooking() writes a street-level pose for a script.
+// the same time, and puts before (the other checkout) above and after (this one)
+// below, a column a pose. poseLooking() writes a street-level pose for a script.
 import { readFile, writeFile } from 'node:fs/promises';
 import { loadavg } from 'node:os';
 import { join } from 'node:path';

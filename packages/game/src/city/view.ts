@@ -79,6 +79,7 @@ import {
   smooth,
   twilightAmount,
 } from './day-grade.ts';
+import { clampScale, type FrameDrawn } from './frame-drawn.ts';
 import { NumberLabels } from './numbers.ts';
 
 export type CityPoint = readonly [number, number, number];
@@ -1041,20 +1042,6 @@ export class CityView {
       this.carLights.update(this.renderer, this.camera, (x, y) => ground(city, x, y));
     }
   }
-}
-
-/** Draw calls and triangles one frame sent to the GPU, after culling. */
-export interface FrameDrawn {
-  /** The scene and its post-processing. */
-  readonly drawCalls: number;
-  readonly triangles: number;
-  /** The car light map, drawn first. */
-  readonly lightDrawCalls: number;
-  readonly lightTriangles: number;
-}
-
-function clampScale(scale: number): number {
-  return Number.isFinite(scale) ? Math.min(1, Math.max(0.25, scale)) : 1;
 }
 
 /** City space to three space: x stays, z becomes up, north becomes -z. */

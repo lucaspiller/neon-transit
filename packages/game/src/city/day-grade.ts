@@ -60,11 +60,26 @@ export function setBloomLowSun(lowSun: number): void {
   bloomLevel.value = BLOOM_THRESHOLD + (BLOOM_THRESHOLD_LOW_SUN - BLOOM_THRESHOLD) * lowSun;
 }
 
-/** The scene colour with the bloom added. */
+/** The bloom passes dayBloom made last, for the debug panel's scale switch. */
+let glow: ReturnType<typeof bloom> | undefined;
+
+/** The scene colour with the bloom added. ?bloomscale=0.25 starts it at a quarter of the screen. */
 export function dayBloom(sceneColor: Node<'vec4'>): Node<'vec4'> {
+  glow = bloom(sceneColor, 0.7, 0.45, bloomLevel);
+  const quarter = new URLSearchParams(location.search).get('bloomscale');
+  setBloomScale(quarter === '0.25' ? 0.25 : 0.5);
   // TSL's typings build nodes as intersections, which this rule can't follow.
   // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
-  return sceneColor.add(bloom(sceneColor, 0.7, 0.45, bloomLevel));
+  return sceneColor.add(glow);
+}
+
+/** The bloom's start, a fraction of the screen: three's 0.5, or 0.25 (cheaper, a little softer). */
+export function bloomScale(): number {
+  return glow?.getResolutionScale() ?? 0.5;
+}
+
+export function setBloomScale(scale: number): void {
+  glow?.setResolutionScale(scale);
 }
 
 /**

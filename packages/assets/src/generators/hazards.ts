@@ -4,7 +4,7 @@ import { box } from '../kit/shapes.ts';
 import { light } from '../palette.ts';
 
 /** Amber, as a car's indicators. */
-const HAZARD = 0xffa020;
+export const HAZARD = 0xffa020;
 /** Lit share when off: the lens shows, dimly. The renderer lights them up as they blink. */
 export const HAZARD_OFF = 0.15;
 

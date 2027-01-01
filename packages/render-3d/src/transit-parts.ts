@@ -120,6 +120,9 @@ export const HAZARD_HZ = 1.4;
 
 export const HAZARD_ON = 3 / HAZARD_OFF;
 
+/** A tram's tail lamps while braking, over their plain brightness. */
+export const BRAKE_GAIN = 2.2;
+
 /** The shed's door light with a bus in the doorway (idle, it's the assets' DOOR_IDLE). */
 export const DOOR_BUSY = 2.6;
 
@@ -149,6 +152,8 @@ export interface Glide {
   seen: number;
   /** Standing at a stop: hazard lights on, doors open. */
   hazard: boolean;
+  /** Braking or standing: brake lights on. */
+  brake: boolean;
   /** A tram's cars, from and to (x, y, z, heading each); undefined for a bus. */
   cf?: Float32Array;
   ct?: Float32Array;
@@ -171,6 +176,8 @@ export interface Fleet {
   readonly cars?: readonly InstancedMesh[][];
   /** Per vehicle slot, 1 with its hazard lights on: one per hazard lamp mesh (a bus's, a tram's cabs). */
   readonly hazards: readonly InstancedBufferAttribute[];
+  /** Per vehicle slot, 1 with its brake lights on: one per brake lamp mesh (a tram's rear cab). */
+  readonly brakes: readonly InstancedBufferAttribute[];
   /** Door leaves, interiors and door light: one for a bus, one per kind of car (front, middle, rear) for a tram. */
   readonly doors: readonly DoorSet[];
   /** The body's geometries per kind of car (a bus has one kind), for drawing a marked one in neon. */

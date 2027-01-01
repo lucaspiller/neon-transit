@@ -208,6 +208,8 @@ export interface BusOutput {
   readonly busCapacity: Uint16Array;
   /** 1 while standing at a stop with the doors open. */
   readonly busDwelling: Uint8Array;
+  /** 1 with its brake lights on: braking hard, or standing. */
+  readonly busBraking: Uint8Array;
   /** 1 fresh, 0 worn out. */
   readonly busCondition: Float32Array;
   /** A BusMode: out (to its line), line, or back (to its depot). Buses in a depot aren't listed. */

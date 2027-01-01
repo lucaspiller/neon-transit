@@ -95,6 +95,8 @@ export const TURN_LATERAL = 2.5 * SPED;
 export const TURN_MIN_SPEED = 3 * MOVEMENT_SPEED;
 /** Below this, m/s, a vehicle counts as stopped (brake lights, waiting, stuck). */
 export const STOPPED_SPEED = 0.5;
+/** Braking harder than this, m/s², shows the brake lights (cars, buses, trams). */
+export const BRAKE_ACCEL = 1;
 /**
  * A vehicle goes through a junction only if the lane it turns into has
  * this much room behind the last vehicle, beyond its own length, so it

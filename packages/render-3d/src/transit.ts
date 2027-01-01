@@ -78,6 +78,7 @@ import {
   angleTo,
   glowMaterial,
   ground,
+  brakeMaterial,
   hazardMaterial,
   lerp,
   neonShell,
@@ -175,6 +176,8 @@ export interface TransitFrame {
   readonly busTram?: Uint8Array | undefined;
   /** 1 while standing at a stop: hazard lights on. */
   readonly busDwelling?: Uint8Array | undefined;
+  /** 1 with its brake lights on (the sim's busBraking). */
+  readonly busBraking?: Uint8Array | undefined;
   /**
    * Per vehicle, its cars as x, y, z, heading each (the sim's tramCars):
    * a tram is drawn car by car so it bends at its joints.
@@ -275,6 +278,7 @@ export class TransitLayer {
   openKey: string | undefined;
   readonly depotMaterial: MeshBasicNodeMaterial;
   readonly hazardMaterial = hazardMaterial();
+  readonly brakeMaterial = brakeMaterial();
   /** The depots' own set of the city's materials: the view lights it as it does the buildings. */
   readonly depotMaterials = createMaterials();
   readonly sheds = new Group();
@@ -651,9 +655,8 @@ export class TransitLayer {
         continue;
       }
       used.set(key, slot + 1);
-      for (const hazard of fleet.hazards) {
-        hazard.array[slot] = g.hazard ? 1 : 0;
-      }
+      fleet.hazards.forEach((lit) => (lit.array[slot] = g.hazard ? 1 : 0));
+      fleet.brakes.forEach((lit) => (lit.array[slot] = g.brake ? 1 : 0));
       g.open = Math.min(1, Math.max(0, g.open + ((g.hazard ? 1 : -1) * dt) / DOOR_SECONDS));
       if (g.ct !== undefined && fleet.cars !== undefined) {
         this.placeTram(g, fleet, slot, alpha, near, false);
@@ -692,8 +695,8 @@ export class TransitLayer {
         doors.end();
       }
       const count = used.get(line) ?? 0;
-      for (const hazard of fleet.hazards) {
-        hazard.needsUpdate = true;
+      for (const lit of [...fleet.hazards, ...fleet.brakes]) {
+        lit.needsUpdate = true;
       }
       const kinds = fleet.cars ?? [fleet.meshes];
       kinds.forEach((meshes, kind) => {
@@ -810,7 +813,7 @@ export class TransitLayer {
     this.depotsOf.setDepotGhost(undefined);
     this.depotsOf.setDepotOpen(undefined);
     this.setTrackGhost(undefined);
-    for (const thing of [this.depotMaterial, this.hazardMaterial]) {
+    for (const thing of [this.depotMaterial, this.hazardMaterial, this.brakeMaterial]) {
       thing.dispose();
     }
     for (const { material } of Object.values(this.depotMaterials)) {

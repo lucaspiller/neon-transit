@@ -12,7 +12,7 @@ import { abs, attribute, float, fract, mix, oneMinus, smoothstep, step, time } f
 import type { ShedTriangles as Triangles } from '@neon-transit/assets';
 import { markGlow } from './agents-paint.ts';
 import type { Fleet } from './transit-parts.ts';
-import { ARROW_SPACING, ARROW_SPEED, HAZARD_HZ, HAZARD_ON } from './transit-parts.ts';
+import { ARROW_SPACING, ARROW_SPEED, BRAKE_GAIN, HAZARD_HZ, HAZARD_ON } from './transit-parts.ts';
 
 /** Removes a fleet's meshes from the scene and frees their geometry. */
 export function dropFleet(fleet: Fleet): void {
@@ -181,6 +181,15 @@ export function hazardMaterial(): MeshBasicNodeMaterial {
         .mul(blink)
         .mul(HAZARD_ON - 1),
     ),
+  );
+  return material;
+}
+
+/** Brake lamps: their tail-lamp red, brighter on the vehicles braking. */
+export function brakeMaterial(): MeshBasicNodeMaterial {
+  const material = new MeshBasicNodeMaterial();
+  material.colorNode = attribute('color', 'vec3').mul(
+    float(1).add(attribute('brake', 'float').mul(BRAKE_GAIN - 1)),
   );
   return material;
 }

@@ -9,14 +9,13 @@ import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 import { LINE_COLORS } from './bus.ts';
 import { faceNormal, MeshData } from '../kit/mesh.ts';
-import { hazardLamps } from './hazards.ts';
+import { HAZARD, HAZARD_OFF } from './hazards.ts';
 import {
   GLASS_LO,
   GLASS_HI,
   A_PILLAR,
   GLASS_FLAT,
   GLASS_END,
-  WIDTH,
   CLEARANCE,
   DOOR_WIDTH,
   DOOR_HEIGHT,
@@ -64,6 +63,8 @@ export interface TramCarOptions {
   readonly length?: number;
   /** Close-up build: rounder forms and every small part (see tramCarModel). */
   readonly ultra?: boolean;
+  /** false leaves the rear cab's tail lamps out, for the game to draw as brake lights (see tramTailLamps). */
+  readonly tailLamps?: boolean;
 }
 
 export interface TramOptions {
@@ -514,32 +515,8 @@ export function tramCarModel(options: TramCarOptions): VehicleModel {
       at(NOSE * ((t0 + t1) / 2), 0, forehead + lift).multiply(tilt);
     b.add('glass', box(0.03, 1.55, 0.3, glassPaint), onForehead(0.02));
     b.add('sign', box(0.03, 1.4, 0.2, display), onForehead(0.035));
-    // LED band across the face, hugging the nose where the windscreen ends.
-    const path: Vec3[] = [];
-    const bandSteps = ultra ? 3 : 1;
-    for (let i = -bandSteps; i <= bandSteps; i++) {
-      const y = (i / bandSteps) * 0.82;
-      const t = Math.min(1, Math.sqrt((1 - (y / (HALF_WIDTH * 0.985)) ** 2) / 0.8));
-      path.push([NOSE * t + 0.022, y, noseAt(t).zt + 0.005]);
-    }
-    b.add(
-      'glow',
-      solidTube(path, 0.02, { color: sign > 0 ? light(HEX.led, 6) : light(0xff1a2a, 4) }, 4),
-      frame,
-    );
-    // Headlamp (or tail lamp) clusters low on the nose, tilted to the curve.
-    for (const side of [-1, 1] as const) {
-      const t = 0.8;
-      const n = noseAt(t);
-      const hw = HALF_WIDTH * n.sx * wallShare(0.3);
-      const slopeY =
-        ((noseAt(t + 0.02).sx - noseAt(t - 0.02).sx) * HALF_WIDTH * wallShare(0.3)) / (0.04 * NOSE);
-      const yaw = Math.atan2(side, -slopeY);
-      b.add(
-        'glow',
-        box(0.04, 0.3, 0.1, { color: sign > 0 ? light(HEX.led, 9) : light(0xff1a2a, 6) }),
-        at(NOSE * t, side * (hw + 0.004), n.zb + (n.zt - n.zb) * 0.3, yaw),
-      );
+    if (sign > 0 || options.tailLamps !== false) {
+      b.add('glow', cabLamps(length, sign, ultra));
     }
   }
   // Side displays by the cab-end door.
@@ -843,8 +820,84 @@ export function tram(options: TramOptions): AssetBuild {
   return b.build();
 }
 
+/** Tail lamps when not braking: the renderer lifts them by BRAKE_GAIN over this. */
+const TAIL = 0xff1a2a;
+
+/**
+ * A cab's light signature, car space: the LED band across the face, hugging
+ * the nose where the windscreen ends, and the lamp clusters low on the nose,
+ * tilted to its curve. White at the front cab (`sign` 1), red at the back.
+ */
+function cabLamps(length: number, sign: 1 | -1, ultra: boolean): MeshData {
+  const out = new MeshData();
+  const frame = place(sign * (length / 2 - NOSE), 0, 0, sign > 0 ? 0 : Math.PI);
+  const at = (x: number, y: number, z: number, yaw = 0): Matrix4 =>
+    frame.clone().multiply(place(x, y, z, yaw));
+  const path: Vec3[] = [];
+  const bandSteps = ultra ? 3 : 1;
+  for (let i = -bandSteps; i <= bandSteps; i++) {
+    const y = (i / bandSteps) * 0.82;
+    const t = Math.min(1, Math.sqrt((1 - (y / (HALF_WIDTH * 0.985)) ** 2) / 0.8));
+    path.push([NOSE * t + 0.022, y, noseAt(t).zt + 0.005]);
+  }
+  out.append(
+    solidTube(path, 0.02, { color: sign > 0 ? light(HEX.led, 6) : light(TAIL, 4) }, 4),
+    frame,
+  );
+  for (const side of [-1, 1] as const) {
+    const t = 0.8;
+    const n = noseAt(t);
+    const hw = HALF_WIDTH * n.sx * wallShare(0.3);
+    const slopeY =
+      ((noseAt(t + 0.02).sx - noseAt(t - 0.02).sx) * HALF_WIDTH * wallShare(0.3)) / (0.04 * NOSE);
+    const yaw = Math.atan2(side, -slopeY);
+    out.append(
+      box(0.04, 0.3, 0.1, { color: sign > 0 ? light(HEX.led, 9) : light(TAIL, 6) }),
+      at(NOSE * t, side * (hw + 0.004), n.zb + (n.zt - n.zb) * 0.3, yaw),
+    );
+  }
+  return out;
+}
+
+/** A rear cab's tail lamps, apart from its model (built with tailLamps: false) so the renderer can light them as brake lights. */
+export function tramTailLamps(length: number, ultra = false): MeshData {
+  return cabLamps(length, -1, ultra);
+}
+
 /** A tram cab's hazard lights, at its cab end: `end` as tramCar's (see hazardLamps). */
 export function tramHazards(length: number, end: TramEnd): MeshData {
   const ends: (1 | -1)[] = end === 'front' ? [1] : end === 'rear' ? [-1] : [];
-  return hazardLamps(length / 2 + 0.005, WIDTH, CLEARANCE, ends);
+  const out = new MeshData();
+  const paint = { color: light(HAZARD, HAZARD_OFF) };
+  for (const sign of ends) {
+    const frame = place(sign * (length / 2 - NOSE), 0, 0, sign > 0 ? 0 : Math.PI);
+    const at = (x: number, y: number, z: number, yaw = 0): Matrix4 =>
+      frame.clone().multiply(place(x, y, z, yaw));
+    // On the nose's tip face, inboard of the lamp clusters.
+    const tip = noseAt(1);
+    for (const side of [-1, 1] as const) {
+      out.append(
+        box(0.04, 0.26, 0.16, paint),
+        at(NOSE + 0.012, side * 0.34, (tip.zb + tip.zt) / 2),
+      );
+    }
+    // On each flank of the nose, flat on its skin: midway between two of its ring
+    // stations (STATIONS), where the loft between them is a straight chord.
+    const [t0, t1] = [0.3, 0.6];
+    const z = CLEARANCE + 0.6;
+    const halfAt = (t: number): number => {
+      const n = noseAt(t);
+      return HALF_WIDTH * n.sx * wallShare((z - n.zb) / (n.zt - n.zb));
+    };
+    const y0 = halfAt(t0);
+    const y1 = halfAt(t1);
+    const slope = Math.atan2(y1 - y0, NOSE * (t1 - t0));
+    for (const side of [-1, 1] as const) {
+      out.append(
+        box(0.4, 0.05, 0.15, paint),
+        at(NOSE * ((t0 + t1) / 2), side * ((y0 + y1) / 2 + 0.015), z, side * slope),
+      );
+    }
+  }
+  return out;
 }

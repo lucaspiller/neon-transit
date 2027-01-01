@@ -40,8 +40,8 @@ export class MeshData {
   readonly windows: number[] = [];
   /**
    * Baked, two numbers a vertex: height above the deck under a wall, and below the deck over
-   * it, each plus 1; 0, 0 for none (see occlusion.ts). Empty unless baked; `append` doesn't
-   * carry it.
+   * it, each plus 1; 0, 0 for none (see occlusion.ts). Empty unless some vertex has it, and
+   * then one pair per vertex; `append` carries it, for a tree's trunk.
    */
   readonly occ: number[] = [];
   /** Closed convex parts, which hide what is inside them (see hidden.ts). */
@@ -118,6 +118,15 @@ export class MeshData {
   /** Appends another mesh, optionally transformed. */
   append(other: MeshData, matrix?: Matrix4): void {
     const offset = this.triangleCount;
+    if (other.occ.length > 0 || this.occ.length > 0) {
+      // Keep one pair per vertex on both sides of the join.
+      while (this.occ.length < this.vertexCount * 2) {
+        this.occ.push(0);
+      }
+      for (let i = 0; i < other.vertexCount * 2; i++) {
+        this.occ.push(other.occ[i] ?? 0);
+      }
+    }
     const turn =
       matrix === undefined || other.solids.length === 0
         ? undefined

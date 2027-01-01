@@ -12,9 +12,10 @@ export function packedGeometry(packed: PackedMesh): BufferGeometry {
   const vertices = packed.positions.length / 3;
   geometry.setAttribute('lot', new BufferAttribute(packed.lots ?? new Float32Array(vertices), 1));
   // The walls' heights for the baked occlusion (zeros, read as open, where there are none).
+  // Unorm16, so the shader gets height / OCC_RANGE.
   geometry.setAttribute(
     'occ',
-    new BufferAttribute(packed.occ ?? new Float32Array(vertices * 2), 2),
+    new BufferAttribute(packed.occ ?? new Uint16Array(vertices * 2), 2, true),
   );
   if (packed.facade !== undefined && packed.windows !== undefined) {
     geometry.setAttribute('facade', new BufferAttribute(packed.facade, 4));

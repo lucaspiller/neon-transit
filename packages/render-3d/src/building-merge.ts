@@ -143,7 +143,7 @@ export function mergeMeshes(
   const colors = new Float32Array(vertices * 3);
   const lots = new Float32Array(vertices);
   const windows = anyWindows ? new Float32Array(vertices * 4) : undefined;
-  const occ = new Float32Array(vertices * 2);
+  const occ = new Uint16Array(vertices * 2);
   const surface = new Float32Array(vertices);
   let at = 0;
   for (const [index, packed] of meshes) {

@@ -1,4 +1,5 @@
 import type { AssetBuild, LightSpec, MaterialName, MeshData } from '@neon-transit/assets';
+import { packOcclusion } from '@neon-transit/assets';
 
 /**
  * Geometry as typed arrays, ready for the GPU and cheap to post between
@@ -16,8 +17,8 @@ export interface PackedMesh {
   /** Only on materials that read them (the facade). */
   readonly facade?: Float32Array;
   readonly windows?: Float32Array;
-  /** Two a vertex, on the materials that hold walls (see bakeOcclusion); 0, 0 is none. */
-  readonly occ?: Float32Array;
+  /** Two a vertex, unorm16 of the heights over OCC_RANGE, on the materials that hold walls (see bakeOcclusion); 0, 0 is none. */
+  readonly occ?: Uint16Array;
 }
 
 /** Every typed array's buffer in some meshes, once each, to hand to another thread rather than copy. */
@@ -72,7 +73,7 @@ export class MeshBatch {
       uvs: new Float32Array(n * 2),
       colors: new Float32Array(n * 3),
       lots: new Float32Array(n),
-      ...(occluded ? { occ: new Float32Array(n * 2) } : {}),
+      ...(occluded ? { occ: new Uint16Array(n * 2) } : {}),
       ...(facade ? { facade: new Float32Array(n * 4), windows: new Float32Array(n * 4) } : {}),
     };
     let v = 0;
@@ -88,7 +89,7 @@ export class MeshBatch {
       out.uvs.set(mesh.uvs, v * 2);
       out.colors.set(mesh.colors, v * 3);
       if (out.occ !== undefined && mesh.occ.length > 0) {
-        out.occ.set(mesh.occ, v * 2);
+        packOcclusion(mesh.occ, out.occ, v * 2);
       }
       if (out.facade !== undefined && out.windows !== undefined) {
         out.facade.set(mesh.facade, v * 4);

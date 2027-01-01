@@ -30,11 +30,17 @@ const MIN_DECK = 3;
 const MIN_DEPTH = 0.7;
 /** Grid cell for finding decks, metres. */
 const CELL = 2;
-/** A height, when there is no deck over a wall. */
-export const NO_DECK = 500;
-/** Walls are triangles whose normal is at most this far from horizontal (steeper roof planes are decks, not walls). */
+/** A height, when there is no deck over a wall: far beyond the bands' reach. */
+export const NO_DECK = 250;
+/**
+ * The metres that the packed heights span: stored as unorm16 of height / OCC_RANGE (a quarter
+ * of a centimetre a step), so a height past it is clamped, which only flattens a gradient
+ * far past the bands' reach.
+ */
+export const OCC_RANGE = 256;
 /** A deck higher than this under a wall is a raised one, not the ground. */
 const RAISED = 0.5;
+/** Walls are triangles whose normal is at most this far from horizontal (steeper roof planes are decks, not walls). */
 const WALL = 0.25;
 
 /** The decks of a build in a grid over the ground plan, to find the ones over a point. */
@@ -62,8 +68,8 @@ class Decks {
     const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
     const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
     const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    const l = Math.hypot(nx, ny, nz);
-    if (l < MIN_DECK || Math.abs(nz) / l < 0.35) {
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (l < MIN_DECK || Math.abs(nz) < 0.35 * l) {
       return;
     }
     // Belt courses, sills and ledges are slivers: a deck is at least this deep (the triangle's
@@ -157,6 +163,13 @@ class Decks {
   }
 }
 
+/** Whether vertex v's normal is a wall's: near horizontal. */
+function isWall(nor: readonly number[], v: number): boolean {
+  const nx = nor[v * 3] ?? 0;
+  const ny = nor[v * 3 + 1] ?? 0;
+  return Math.abs(nor[v * 3 + 2] ?? 0) <= WALL && nx * nx + ny * ny > 0.09;
+}
+
 /**
  * One mesh's wall vertices with their heights. For each wall triangle the deck under the
  * wall is looked for at the triangle's lowest z and the one over it at its highest z, at
@@ -199,14 +212,7 @@ function bakeMesh(mesh: MeshData, decks: Decks): void {
   };
   for (let t = 0; t < mesh.vertexCount / 3; t++) {
     const v0 = t * 3;
-    const wall = [0, 1, 2].every((k) => {
-      const v = v0 + k;
-      return (
-        Math.abs(nor[v * 3 + 2] ?? 0) <= WALL &&
-        Math.hypot(nor[v * 3] ?? 0, nor[v * 3 + 1] ?? 0) > 0.3
-      );
-    });
-    if (!wall) {
+    if (!isWall(nor, v0) || !isWall(nor, v0 + 1) || !isWall(nor, v0 + 2)) {
       occ.push(0, 0, 0, 0, 0, 0);
       continue;
     }
@@ -250,4 +256,13 @@ export function bakeOcclusion(build: AssetBuild): AssetBuild {
     }
   }
   return build;
+}
+
+/** Packs heights (plus 1, from `occ`) to unorm16 of height / OCC_RANGE, into `out` at `at`; 0 stays 0. */
+export function packOcclusion(occ: readonly number[], out: Uint16Array, at: number): void {
+  const k = 65535 / OCC_RANGE;
+  for (let i = 0; i < occ.length; i++) {
+    const v = occ[i] ?? 0;
+    out[at + i] = v <= 0 ? 0 : Math.min(65535, Math.max(1, Math.round(v * k)));
+  }
 }

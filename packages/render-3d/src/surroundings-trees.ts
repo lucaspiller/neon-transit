@@ -171,6 +171,11 @@ export function createForest(
       'lot',
       new BufferAttribute(new Float32Array(proto.positions.length / 3), 1),
     );
+    // The roof material darkens walls' feet by baked heights (see occlusion-look.ts); a crown has none.
+    geometry.setAttribute(
+      'occ',
+      new BufferAttribute(new Uint16Array((proto.positions.length / 3) * 2), 2, true),
+    );
     const count = list.length / 5;
     const mesh = new InstancedMesh(geometry, material, count);
     const matrix = new Matrix4();

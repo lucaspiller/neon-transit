@@ -639,6 +639,7 @@ function compact(mesh: MeshData, keep: Uint8Array): void {
   squeeze(mesh.colors, 3);
   squeeze(mesh.facade, 4);
   squeeze(mesh.windows, 4);
+  squeeze(mesh.occ, 2);
   for (let s = 0; s < mesh.solids.length; s++) {
     const solid = mesh.solids[s];
     if (solid === undefined) {

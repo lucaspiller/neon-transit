@@ -1,4 +1,5 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
+import { OCC_RANGE } from '@neon-transit/assets';
 import type { Node } from 'three/webgpu';
 import { attribute, float, mix, smoothstep, step } from 'three/tsl';
 
@@ -23,8 +24,8 @@ const WITH_OCC: readonly MaterialName[] = ['facade', 'roof', 'stone', 'metal'];
 
 /** The share of sky fill left at this fragment: 1 on anything that has no baked heights. */
 export function occlusionNode(day: Node<'float'>): Node<'float'> {
-  const occ = attribute<'vec2'>('occ', 'vec2');
-  // Stored plus 1, so 0 is none.
+  // Unorm16 of height / OCC_RANGE, plus 1 metre, so 0 is none.
+  const occ = attribute<'vec2'>('occ', 'vec2').mul(OCC_RANGE);
   const present = step(0.5, occ.x);
   const foot = occ.x.sub(1);
   const head = occ.y.sub(1);

@@ -555,6 +555,9 @@ export function tree(spec: TreeSpec): AssetBuild {
   }
   const b = new AssetBuilder();
   if (wood.vertexCount > 0) {
+    if (level < 3) {
+      footShade(wood);
+    }
     b.add('stone', wood);
   }
   if (leaves.vertexCount > 0) {
@@ -564,6 +567,23 @@ export function tree(spec: TreeSpec): AssetBuild {
     b.add('roof', leaves);
   }
   return b.build();
+}
+
+/** A trunk's contact band is this many times shorter than a wall's (see occlusion-look.ts). */
+const TRUNK_TIGHT = 3;
+
+/**
+ * The trunk's foot meets the ground: the same baked height a wall has (see bakeOcclusion),
+ * stretched so the darkening reaches under a metre up. Nothing is said of the crown: the
+ * sun's own shadow already covers the ground beneath it.
+ */
+function footShade(wood: MeshData): void {
+  for (let v = 0; v < wood.vertexCount; v++) {
+    const up = Math.max(0, wood.positions[v * 3 + 2] ?? 0) * TRUNK_TIGHT + 1;
+    // The head band gets the same height, for a second, softer share of the same darkening:
+    // bark is dark, and one band alone is lost on it.
+    wood.occ.push(up, up);
+  }
 }
 
 /** Broadleaves' brightness over the species' own greens, and how far they go toward grey. */

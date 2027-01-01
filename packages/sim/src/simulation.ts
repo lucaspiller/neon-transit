@@ -671,9 +671,11 @@ export class Simulation {
    * from it again, don't keep them.
    */
   editCity(city: City, edit: DepotJunction): void {
+    const walkers = this.walkPaths.walkersOn(edit.split);
     const remapped = remapSnapshot(this.snapshot(), this.city, city, edit, this);
     const taken = removeLots(city, remapped, edit.takenLots);
     this.init(taken.city, taken.snapshot, {});
+    this.walkPaths.putBack(walkers);
   }
 
   /** Closes kerb parking at every stop, for its build-out, and opens it where a stop has gone. */

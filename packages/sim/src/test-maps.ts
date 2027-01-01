@@ -312,51 +312,6 @@ export const TEST_MAPS = {
   },
 
   /**
-   * Stops and their build-outs: a 400 m square of streets with parking,
-   * on a slope, tram track round it in the kerb lane
-   * (see TEST_MAP_SETUP), and a boulevard across the middle. Homes in the
-   * west, work in the east.
-   */
-  stops: (): City => {
-    const nodes: TinyNode[] = [
-      [100, 100],
-      [500, 100],
-      [500, 500],
-      [100, 500],
-      [100, 300],
-      [500, 300],
-    ];
-    const edges: TinyEdge[] = [
-      { from: 0, to: 1, kind: Kind.street },
-      { from: 1, to: 5, kind: Kind.street },
-      { from: 5, to: 2, kind: Kind.street },
-      { from: 2, to: 3, kind: Kind.street },
-      { from: 3, to: 4, kind: Kind.street },
-      { from: 4, to: 0, kind: Kind.street },
-      { from: 4, to: 5, kind: Kind.boulevard },
-    ];
-    const lots: TinyLot[] = [];
-    for (const x of [160, 240, 360, 440]) {
-      const uses: Partial<Record<LandUse, number>> =
-        x < 300 ? { homes: 40 } : { office: 30, retail: 10 };
-      lots.push({ x, y: 60, front: 0, uses, side: 24 });
-      lots.push({ x, y: 540, front: 3, uses, side: 24 });
-      lots.push({ x, y: 200, front: 0, uses, side: 24 });
-      lots.push({ x, y: 400, front: 3, uses, side: 24 });
-    }
-    // Yards inside the square for the depots: 50 m wide and 60 deep, 25 m back from their streets
-    // (room for a tram shed, and wide enough to be a depot on their own).
-    lots.push({ x: 300, y: 155, front: 0, uses: { industry: 5 }, side: 50, sideY: 60 });
-    lots.push({ x: 300, y: 445, front: 3, uses: { industry: 5 }, side: 50, sideY: 60 });
-    // A spare yard off the west street, two lots side by side, for tests that place another depot.
-    lots.push({ x: 150, y: 336, front: 4, uses: { industry: 5 }, side: 50, sideY: 22 });
-    lots.push({ x: 150, y: 358, front: 4, uses: { industry: 5 }, side: 50, sideY: 22 });
-    // Ground rising 12 m across the map, about 7 m across the square.
-    const terrain = { samples: 2, heights: Float32Array.of(10, 10, 22, 22) };
-    return { ...tinyCity(nodes, edges, lots, 650), terrain };
-  },
-
-  /**
    * A small town, 1.3 km square, for building lines, placing depots and quick screenshots:
    * 7 by 5 blocks filled with lots: houses, a park, downtown and industrial yards, with room for a bus
    * depot on almost every street and for tram depots in the yards (see town-map.ts). Starts
@@ -425,41 +380,12 @@ function distanceToPolyline(
   return best;
 }
 
-/** The square's streets round the stops map, in order, and its kerb lane (Road Lab lane 1 of 2) going round. */
-const STOPS_LOOP = [0, 1, 2, 3, 4, 5];
-
 /**
  * What a test map starts with beyond its streets, applied at tick 0 (the
  * game does so when it opens one).
  */
 export const TEST_MAP_SETUP: Partial<Record<TestMapName, readonly Command[]>> = {
   townLines: townLines(),
-  stops: [
-    // Tram track round the square, in the kerb lane, with a stop on the north and the south street.
-    ...STOPS_LOOP.map((e, k): Command => ({
-      type: 'linkTrack',
-      from: { road: e, lane: 1, t: 1 },
-      to: { road: STOPS_LOOP[(k + 1) % STOPS_LOOP.length] ?? 0, lane: 1, t: 0 },
-    })),
-    { type: 'placeStop', x: 300, y: 104, side: 1 },
-    { type: 'placeStop', x: 300, y: 496, side: 1 },
-    { type: 'placeDepot', x: 300, y: 140, mode: 'tram' },
-    { type: 'createLine', stops: [0, 1], mode: 'tram' },
-    { type: 'buyBuses', depot: 0, count: 2 },
-    // Buses the other way round, on the far kerbs: the east street (on the slope) and the west.
-    { type: 'placeStop', x: 500, y: 400, side: -1 },
-    { type: 'placeStop', x: 100, y: 200, side: -1 },
-    { type: 'placeDepot', x: 300, y: 460 },
-    { type: 'createLine', stops: [2, 3] },
-    { type: 'buyBuses', depot: 1, count: 3 },
-    // A second tram line, cutting across the square along the boulevard's middle one way only:
-    // its stop there gets an island in the free half.
-    { type: 'linkTrack', from: { road: 4, lane: 1, t: 1 }, to: { road: 6, lane: 3, t: 0 } },
-    { type: 'linkTrack', from: { road: 6, lane: 3, t: 1 }, to: { road: 2, lane: 1, t: 0 } },
-    { type: 'placeStop', x: 300, y: 300, side: 1 },
-    { type: 'createLine', stops: [4, 1], mode: 'tram' },
-    { type: 'buyBuses', depot: 0, count: 1 },
-  ],
 };
 
 /** A test map's simulation as the game opens it: its people (`population`, or its default) and its setup. */

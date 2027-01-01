@@ -6,6 +6,7 @@ import { Space } from './parking.ts';
 import { decodeSave, encodeSave } from './save.ts';
 import { Simulation } from './simulation.ts';
 import { TEST_MAPS, testMapOptions, testMapSimulation } from './test-maps.ts';
+import { townTrack } from './town-map.ts';
 
 function run(sim: Simulation, commands: readonly Command[]): void {
   for (const command of commands) {
@@ -84,12 +85,32 @@ describe('stops close the kerb beside them to parking', () => {
 
 describe('island platforms', () => {
   test('a tram stop on the middle of a boulevard gets an island while its other track slot is free', () => {
-    const sim = testMapSimulation('stops', 200);
+    // A one-way tram loop north up the town's boulevard, in its middle's lane 3, and back down
+    // the next street east; a stop on each.
+    const sim = testMapSimulation('town', 200);
+    const boulevard = 66;
+    run(sim, [
+      ...townTrack([
+        [700, 400],
+        [700, 550],
+        [700, 700],
+        [700, 850],
+        [850, 850],
+        [850, 700],
+        [850, 550],
+        [850, 400],
+        [700, 400],
+      ]),
+      { type: 'placeStop', x: 700, y: 475, side: 1 },
+      { type: 'placeStop', x: 850, y: 625, side: -1 },
+      { type: 'placeDepot', x: 775, y: 890, mode: 'tram' },
+      { type: 'createLine', stops: [0, 1], mode: 'tram' },
+    ]);
     const island = (): unknown =>
-      sim.transit.transitView().stops.find((s) => s.edge === 6)?.buildOut?.island;
+      sim.transit.transitView().stops.find((s) => s.edge === boulevard)?.buildOut?.island;
     expect(island()).toBe(true);
     // Track the other way along the middle: no room left.
-    run(sim, [{ type: 'layTrack', road: 6, lane: 2 }]);
+    run(sim, [{ type: 'layTrack', road: boulevard, lane: 2 }]);
     expect(island()).toBeUndefined();
   });
 });

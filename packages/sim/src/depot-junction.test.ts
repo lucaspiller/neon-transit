@@ -1,5 +1,5 @@
 import { generateCity, validateCity } from '@neon-transit/citygen';
-import type { City } from '@neon-transit/core';
+import type { City, LandUse } from '@neon-transit/core';
 import {
   StreetFlag,
   StreetKind,
@@ -15,9 +15,50 @@ import { depotEligible } from './depots.ts';
 import { RoadNetwork } from './network.ts';
 import { TEST_MAPS } from './test-maps.ts';
 import { tinyCity } from './test-city.ts';
-import type { TinyLot } from './test-city.ts';
+import type { TinyEdge, TinyLot, TinyNode } from './test-city.ts';
 
-/** The yard on the stops map south of its first street: a 50 by 60 m lot, 25 m from the street. */
+/**
+ * A square of streets 400 m across with a boulevard through the middle, lots along them, and a
+ * yard inside the square by each of the north and south streets: 50 m wide and 60 deep, 25 m back
+ * from the street, room for a tram shed and wide enough to be a depot alone. Two more yards,
+ * side by side, off the west street. On ground rising 12 m across it.
+ */
+function square(): City {
+  const nodes: TinyNode[] = [
+    [100, 100],
+    [500, 100],
+    [500, 500],
+    [100, 500],
+    [100, 300],
+    [500, 300],
+  ];
+  const edges: TinyEdge[] = [
+    { from: 0, to: 1, kind: StreetKind.street },
+    { from: 1, to: 5, kind: StreetKind.street },
+    { from: 5, to: 2, kind: StreetKind.street },
+    { from: 2, to: 3, kind: StreetKind.street },
+    { from: 3, to: 4, kind: StreetKind.street },
+    { from: 4, to: 0, kind: StreetKind.street },
+    { from: 4, to: 5, kind: StreetKind.boulevard },
+  ];
+  const lots: TinyLot[] = [];
+  for (const x of [160, 240, 360, 440]) {
+    const uses: Partial<Record<LandUse, number>> =
+      x < 300 ? { homes: 40 } : { office: 30, retail: 10 };
+    lots.push({ x, y: 60, front: 0, uses, side: 24 });
+    lots.push({ x, y: 540, front: 3, uses, side: 24 });
+    lots.push({ x, y: 200, front: 0, uses, side: 24 });
+    lots.push({ x, y: 400, front: 3, uses, side: 24 });
+  }
+  lots.push({ x: 300, y: 155, front: 0, uses: { industry: 5 }, side: 50, sideY: 60 });
+  lots.push({ x: 300, y: 445, front: 3, uses: { industry: 5 }, side: 50, sideY: 60 });
+  lots.push({ x: 150, y: 336, front: 4, uses: { industry: 5 }, side: 50, sideY: 22 });
+  lots.push({ x: 150, y: 358, front: 4, uses: { industry: 5 }, side: 50, sideY: 22 });
+  const terrain = { samples: 2, heights: Float32Array.of(10, 10, 22, 22) };
+  return { ...tinyCity(nodes, edges, lots, 650), terrain };
+}
+
+/** The square's yard south of its north street (see square). */
 const YARD = { x: 300, y: 155, lot: 16 } as const;
 
 /** One street along y = 100, `length` metres from x = 100, and the given lots. */
@@ -37,8 +78,8 @@ function yard(at: number, extra: Partial<TinyLot> = {}): TinyLot {
   return { x: 100 + at, y: 124, front: 0, uses: { industry: 5 }, side: 44, ...extra };
 }
 
-describe('depotJunction on the stops map', () => {
-  const city = TEST_MAPS.stops();
+describe('depotJunction on a square with yards', () => {
+  const city = square();
   const nodes = city.nodes.x.length;
   const edges = city.edges.from.length;
   const result = depotJunction(city, YARD.x, YARD.y);

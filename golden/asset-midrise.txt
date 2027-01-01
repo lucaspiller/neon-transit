@@ -1,5 +1,5 @@
-hash       be0326f0
-triangles  910
+hash       5ddd55cd
+triangles  950
 size       28.2 x 18 x 20.5
 lights     6
 parts      clear facade glow metal paint roof rubber sign stone

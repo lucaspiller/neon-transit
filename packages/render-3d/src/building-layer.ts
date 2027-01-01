@@ -1,7 +1,7 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { DETAILS, findGenerator, MATERIALS, setFlatBody } from '@neon-transit/assets';
 import type { BufferGeometry, Node, Object3D } from 'three/webgpu';
-import { Group, Mesh } from 'three/webgpu';
+import { DoubleSide, Group, Mesh } from 'three/webgpu';
 import { float, mix, step, uniform, vec3 } from 'three/tsl';
 import type { LightSpec } from '@neon-transit/assets';
 import type { BuildingTile } from './buildings.ts';
@@ -211,6 +211,9 @@ export class BuildingLayer {
       // Walls, roofs and trees (leaves are roof, trunks stone) of the nearest levels cast the sun's
       // shadow; farther ones don't, and the shadow has faded out by where they take over.
       mesh.castShadow = level <= CAST_LEVELS && CASTERS.includes(material);
+      if (mesh.castShadow) {
+        mesh.material.shadowSide = DoubleSide;
+      }
       // Picking reads where the triangles are and their lots (see CityView.pickLot).
       releaseAfterUpload(mesh, PICKED);
       if (this.showroom !== undefined && !front && level === 0 && SHOWROOM.includes(material)) {

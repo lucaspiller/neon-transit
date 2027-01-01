@@ -434,6 +434,11 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
   return fitShape(city, lot, true);
 }
 
+/** `fitLot` without its sign and ad plans: the same footprint, for much less. */
+export function fitBareLot(city: City, lot: number): FittedLot | undefined {
+  return fitShape(city, lot, false);
+}
+
 /** `fitLot`, with its sign and ad plans or without (the ad plan itself is made from the bare shapes). */
 function fitShape(city: City, lot: number, planned: boolean): FittedLot | undefined {
   const use = dominantUse(city.lots, lot);

@@ -31,7 +31,6 @@ body {
   width: 100vw;
   height: 100vh;
   display: block;
-  cursor: crosshair;
 }
 
 /* Glass: the one surface every bar, pill and panel is drawn on. */

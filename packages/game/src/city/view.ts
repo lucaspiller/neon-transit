@@ -1004,7 +1004,7 @@ export class CityView {
     // Ground under where the camera looks: the view's ground plane.
     const eye = this.camera.position;
     const look = this.camera.getWorldDirection(new Vector3());
-    const reach = look.y < -0.05 ? Math.min(400, (eye.y - 0) / -look.y) : 0;
+    const reach = look.y < -0.05 ? Math.min(400, eye.y / -look.y) : 0;
     const x = eye.x + look.x * reach;
     const z = eye.z + look.z * reach;
     this.sunShadow.update(this.camera, ground(city, x, -z), this.sunShines);

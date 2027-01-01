@@ -84,7 +84,7 @@ export function sunColor(elevation: number, out = new Color()): Color {
 }
 
 /** The sun's light when high and at full strength; a low sun is boosted so the ground stays bright. */
-export const SUN_INTENSITY = 2.6;
+export const SUN_INTENSITY = 3.4;
 const LOW_SUN_BOOST = 1.3;
 
 /** Its intensity at this elevation and strength. */

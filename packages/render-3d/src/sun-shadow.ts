@@ -1,11 +1,6 @@
-import type {
-  DirectionalLight,
-  LightShadow,
-  OrthographicCamera,
-  PerspectiveCamera,
-} from 'three/webgpu';
+import type { DirectionalLight, LightShadow, PerspectiveCamera } from 'three/webgpu';
 import type { Node } from 'three/webgpu';
-import { Vector3 } from 'three/webgpu';
+import { OrthographicCamera, Vector3 } from 'three/webgpu';
 import {
   Fn,
   PCFShadowFilter,
@@ -14,6 +9,7 @@ import {
   mix,
   positionWorld,
   smoothstep,
+  uniform,
 } from 'three/tsl';
 import { fitShadow } from './sun.ts';
 
@@ -48,14 +44,31 @@ const pcf = PCFShadowFilter as unknown as (inputs: FilterInputs) => Node<'float'
 /** PCF, faded to no shadow between SHADOW_FADE_FROM and SHADOW_REACH metres from the camera. */
 const fadedFilter = (Fn as unknown as (body: (inputs: FilterInputs) => Node<'float'>) => Node)(
   ({ depthTexture, shadowCoord, shadow, depthLayer }) => {
-    const near = smoothstep(
-      float(SHADOW_REACH),
-      float(SHADOW_FADE_FROM),
-      positionWorld.sub(cameraPosition).length(),
-    );
-    return mix(float(1), pcf({ depthTexture, shadowCoord, shadow, depthLayer }), near);
+    return mix(float(1), pcf({ depthTexture, shadowCoord, shadow, depthLayer }), nearCamera());
   },
 );
+
+/** 1 within SHADOW_FADE_FROM metres of the camera, down to 0 at SHADOW_REACH. */
+function nearCamera(): Node<'float'> {
+  const far = smoothstep(
+    float(SHADOW_FADE_FROM),
+    float(SHADOW_REACH),
+    positionWorld.sub(cameraPosition).length(),
+  );
+  return float(1).sub(far);
+}
+
+/** 1 while the sun's shadow map is drawn, 0 otherwise. */
+const shadowOn = uniform(0);
+
+/**
+ * What a by-day contact blob keeps of its darkness: `keep` (0 to 1) where the sun's real shadow
+ * shows, so the two don't add up to a double-dark patch; all of it by night, where no sun casts, and
+ * beyond the shadow's reach.
+ */
+export function blobKeep(keep: number): Node<'float'> {
+  return float(1).sub(shadowOn.mul(nearCamera()).mul(1 - keep));
+}
 
 export class SunShadow {
   private readonly shadow: LightShadow;
@@ -88,6 +101,7 @@ export class SunShadow {
   off(): void {
     this.shadow.intensity = 0;
     this.shadow.autoUpdate = false;
+    shadowOn.value = 0;
   }
 
   /**
@@ -108,7 +122,10 @@ export class SunShadow {
       this.off();
       return;
     }
-    const lens = this.shadow.camera as OrthographicCamera;
+    const lens = this.shadow.camera;
+    if (!(lens instanceof OrthographicCamera)) {
+      return;
+    }
     lens.left = -box.halfWidth;
     lens.right = box.halfWidth;
     lens.top = box.halfHeight;
@@ -120,5 +137,6 @@ export class SunShadow {
     this.light.target.position.copy(box.target);
     this.shadow.intensity = 1;
     this.shadow.autoUpdate = true;
+    shadowOn.value = strength;
   }
 }

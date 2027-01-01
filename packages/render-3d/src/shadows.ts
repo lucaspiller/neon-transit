@@ -1,4 +1,5 @@
 import type { InstancedBufferAttribute } from 'three/webgpu';
+import { blobKeep } from './sun-shadow.ts';
 import { InstancedMesh, MeshBasicNodeMaterial, PlaneGeometry } from 'three/webgpu';
 import { abs, float, length, max, min, smoothstep, uv, vec2, vec3 } from 'three/tsl';
 
@@ -7,6 +8,8 @@ import { abs, float, length, max, min, smoothstep, uv, vec2, vec3 } from 'three/
  * shadow map, one flat quad each, drawn with the owner's own matrices.
  */
 
+/** What a blob keeps of its darkness where the sun's own shadow shows: a small contact patch. */
+const SUN_KEEP = 0.55;
 /** Darkness out to the body's edge, 0 to 1. */
 const SHADOW_DARKNESS = 0.55;
 /** Metres above a vehicle's base: drawn level, a vehicle on a slope mustn't bury its own. */
@@ -37,7 +40,8 @@ export function blob(long: number, wide: number, spread: number, lift: number): 
   material.colorNode = vec3(0, 0, 0);
   material.opacityNode = float(1)
     .sub(smoothstep(-0.2 * spread, spread, outside))
-    .mul(SHADOW_DARKNESS);
+    .mul(SHADOW_DARKNESS)
+    .mul(blobKeep(SUN_KEEP));
   material.transparent = true;
   material.depthWrite = false;
   // Pulled nearer than a line's route band (which pulls itself over the road)

@@ -186,6 +186,8 @@ export function createForest(
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
     mesh.name = `forest-${key}`;
+    // The near trees cast onto the ground about them; the far forest is beyond the shadow map.
+    mesh.castShadow = detail === 'low';
     root.add(mesh);
     owned.push(geometry, mesh);
     triangles += (proto.positions.length / 9) * count;

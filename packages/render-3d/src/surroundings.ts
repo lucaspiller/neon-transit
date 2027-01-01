@@ -105,6 +105,7 @@ export function createSurroundings(
     geometry.computeBoundingSphere();
     const mesh = new Mesh(geometry, material);
     mesh.name = `surroundings-${String(k)}`;
+    mesh.receiveShadow = true;
     root.add(mesh);
     owned.push(geometry);
     triangles += ring.index.length / 3;

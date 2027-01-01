@@ -146,6 +146,9 @@ export class WaitSpots {
   private offUY = new Float32Array(0);
   /** Per citizen: metres a second they make up the way from where they set off. */
   private offV = new Float32Array(0);
+  /** Per citizen waiting at a stop: the way toward the road there (unit; 0, 0 at a kerb or not waiting). */
+  private acrossX = new Float32Array(0);
+  private acrossY = new Float32Array(0);
   /** Per citizen: where they were last headed, and how fast that was moving (metres a second). */
   private toX = new Float32Array(0);
   private toY = new Float32Array(0);
@@ -183,6 +186,8 @@ export class WaitSpots {
     this.offUX = grow(this.offUX, (k) => new Float32Array(k));
     this.offUY = grow(this.offUY, (k) => new Float32Array(k));
     this.offV = grow(this.offV, (k) => new Float32Array(k));
+    this.acrossX = grow(this.acrossX, (k) => new Float32Array(k));
+    this.acrossY = grow(this.acrossY, (k) => new Float32Array(k));
     this.toX = grow(this.toX, (k) => new Float32Array(k));
     this.toY = grow(this.toY, (k) => new Float32Array(k));
     this.toVX = grow(this.toVX, (k) => new Float32Array(k));
@@ -195,6 +200,8 @@ export class WaitSpots {
    */
   place(c: number, key: number, place: WaitPlace, kerb: boolean, now: number): Drawn {
     const spots = kerb ? KERB : STOP;
+    this.acrossX[c] = kerb ? 0 : place.wx;
+    this.acrossY[c] = kerb ? 0 : place.wy;
     const fits = (s: number): boolean => {
       const u = spots.u[s] ?? 0;
       return u >= place.uMin && u <= place.uMax;
@@ -247,6 +254,10 @@ export class WaitSpots {
       this.release(c);
       if (blend) {
         this.startOff(c, now);
+        // Off a stop they go straight over the street first, if their way on is across it (as
+        // when they give up and walk on from the junction), not slantwise down its lanes.
+        this.offUX[c] = this.acrossX[c] ?? 0;
+        this.offUY[c] = this.acrossY[c] ?? 0;
       }
     }
     if (!blend) {
@@ -403,6 +414,8 @@ export class WaitSpots {
       this.offY[c] = this.lastY[c] ?? 0;
       t0 = Number.NaN;
     }
+    const movedX = fresh && !jumped ? x - (this.toX[c] ?? x) : 0;
+    const movedY = fresh && !jumped ? y - (this.toY[c] ?? y) : 0;
     this.toX[c] = x;
     this.toY[c] = y;
     if (Number.isNaN(t0)) {
@@ -415,10 +428,24 @@ export class WaitSpots {
     let px = x;
     let py = y;
     if (t0 !== -Infinity) {
-      const ox = this.offX[c] ?? 0;
-      const oy = this.offY[c] ?? 0;
+      let ox = this.offX[c] ?? 0;
+      let oy = this.offY[c] ?? 0;
       // Split into along (u) and across (v = (-uy, ux)); with no way along, it's all along.
       const straight = ux === 0 && uy === 0;
+      if (
+        !waiting &&
+        !straight &&
+        Math.abs(ox * ux + oy * uy) > (now - t0) * (this.offV[c] ?? STEP_SPEED)
+      ) {
+        // Still stepping out the way (off a bus or tram to the pavement): not carried along the
+        // street by where they're headed meanwhile, or they'd walk down the lanes. How far out
+        // they are doesn't depend on how far behind, so only the way along changes.
+        const along = -movedX * uy + movedY * ux;
+        ox += uy * along;
+        oy -= ux * along;
+        this.offX[c] = ox;
+        this.offY[c] = oy;
+      }
       const metres = Math.hypot(ox, oy);
       const au = straight ? ox / Math.max(metres, 1e-9) : ux;
       const av = straight ? oy / Math.max(metres, 1e-9) : uy;

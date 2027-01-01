@@ -24,10 +24,9 @@ export interface Footprint {
   readonly height: number;
 }
 
-/** Distance bands, metres from the camera: brackets out to MARK_FAR, the beam from MARK_CLOSE on. */
+/** Metres from the camera where the beam comes in; the brackets show at any distance. */
 export const MARK_CLOSE = 60;
-export const MARK_FAR = 350;
-/** Metres each band takes to blend into the next. */
+/** Metres the beam takes to blend in. */
 export const MARK_BLEND = 20;
 /** No input for this long, ms, and the marker fades out. */
 export const MARK_IDLE_MS = 5000;
@@ -54,12 +53,10 @@ const smooth = (a: number, b: number, v: number): number => {
   return t * t * (3 - 2 * t);
 };
 
-/** Each band's strength at `d` metres: brackets, beam; each 0 to 1, blended over MARK_BLEND. */
+/** Each band's strength at `d` metres: brackets (always on), beam (0 to 1, blended in over MARK_BLEND). */
 export function markBands(d: number): { brackets: number; beam: number } {
   const h = MARK_BLEND / 2;
-  const mid = smooth(MARK_CLOSE - h, MARK_CLOSE + h, d);
-  const far = smooth(MARK_FAR - h, MARK_FAR + h, d);
-  return { brackets: 1 - far, beam: mid };
+  return { brackets: 1, beam: smooth(MARK_CLOSE - h, MARK_CLOSE + h, d) };
 }
 
 /** The marker's idle strength: 1 until MARK_IDLE_MS after the last input, then down to 0 over MARK_FADE_MS. */

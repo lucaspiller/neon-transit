@@ -71,3 +71,5 @@ export {
   knobs,
   setCaster,
 } from './perf-knobs.ts';
+export { debugWeather } from './weather.ts';
+export type { Weather } from './weather.ts';

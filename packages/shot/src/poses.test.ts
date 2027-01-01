@@ -53,6 +53,16 @@ describe('poses file', () => {
     ).toThrow(/path/);
   });
 
+  it('accepts explicit weather and independent wetness', () => {
+    const base = { name: 'rain', eye: [0, 0, 2], target: [0, 1, 0] };
+    expect(parsePoses(JSON.stringify([{ ...base, weather: 'rain', wet: 0.5 }]))[0]).toMatchObject({
+      weather: 'rain',
+      wet: 0.5,
+    });
+    expect(() => parsePoses(JSON.stringify([{ ...base, weather: 'snow' }]))).toThrow(/weather/);
+    expect(() => parsePoses(JSON.stringify([{ ...base, wet: 2 }]))).toThrow(/wet/);
+  });
+
   it('rejects junk', () => {
     const one = (pose: unknown): string => JSON.stringify([pose]);
     expect(() => parsePoses('{')).toThrow(/Bad poses file/);

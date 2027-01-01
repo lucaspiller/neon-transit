@@ -1,10 +1,25 @@
 import type { BufferAttribute } from 'three/webgpu';
-import { LineSegments, PerspectiveCamera, Scene } from 'three/webgpu';
+import { Color, LineSegments, PerspectiveCamera, Scene } from 'three/webgpu';
 import { describe, expect, test } from 'vitest';
 import { addSkyGlow } from './atmosphere.ts';
-import { debugWeather } from './weather.ts';
+import { debugWeather, weatherCloud } from './weather.ts';
 
 describe('debug weather', () => {
+  test('cloud colour follows daylight continuously without changing the daylight endpoint', () => {
+    const color = new Color();
+    weatherCloud(color, 0);
+    const night = color.clone();
+    expect(night.toArray()).toEqual(new Color(0x3a4258).toArray());
+    weatherCloud(color, 1);
+    const day = color.clone();
+    expect(day.toArray()).toEqual(new Color(0xb4c1ce).toArray());
+    weatherCloud(color, 0.5);
+    expect(color.toArray()).toEqual(night.clone().lerp(day, 0.5).toArray());
+    weatherCloud(color, -1);
+    expect(color.toArray()).toEqual(night.toArray());
+    weatherCloud(color, 2);
+    expect(color.toArray()).toEqual(day.toArray());
+  });
   test('weather is opt-in, rain is removed, and clear restores the original atmosphere', () => {
     const scene = new Scene();
     const camera = new PerspectiveCamera();

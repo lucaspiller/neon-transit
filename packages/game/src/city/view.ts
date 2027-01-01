@@ -534,6 +534,7 @@ export class CityView {
     const light = cityLight(t, strength);
     carReflectionLevel.value = 0.3 + 0.7 * light;
     this.glow.setDaylight(light);
+    this.weatherEffect?.setDaylight(light);
     // The warm horizon belongs to a sun that has set: while it shines the far haze stays cool.
     this.glow.setTwilight(twilightAmount(t, strength));
     this.current?.built.setDaylight(light);

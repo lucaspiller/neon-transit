@@ -7,9 +7,17 @@ import {
   LineSegments,
 } from 'three/webgpu';
 import type { Camera, Node, Scene } from 'three/webgpu';
-import { cameraPosition, exp, float, fog, max, mix, positionWorld, sin, vec3 } from 'three/tsl';
+import { cameraPosition, exp, float, fog, max, mix, positionWorld, sin, uniform } from 'three/tsl';
 
 export type Weather = 'clear' | 'overcast' | 'mist' | 'rain';
+
+const NIGHT_CLOUD = new Color(0x3a4258);
+const DAY_CLOUD = new Color(0xb4c1ce);
+
+/** Cool cloud and fog share a colour, blending in linear light with the existing day cycle. */
+export function weatherCloud(color: Color, daylight: number): void {
+  color.copy(NIGHT_CLOUD).lerp(DAY_CLOUD, Math.min(1, Math.max(0, daylight)));
+}
 
 /** Weather swaps the fog graph only when requested: clear has no weather shader or rain draw. */
 export function debugWeather(
@@ -17,13 +25,14 @@ export function debugWeather(
   camera: Camera,
 ): {
   set(weather: Weather): void;
+  setDaylight(daylight: number): void;
   update(seconds: number): void;
   dispose(): void;
 } {
   const clearFog = scene.fogNode;
   const clearSky = scene.backgroundNode;
-  const grey = new Color(0xb4c1ce);
-  const cloud = vec3(grey.r, grey.g, grey.b);
+  const cloud = uniform(new Color());
+  weatherCloud(cloud.value, 0);
   const distance = positionWorld.sub(cameraPosition).length();
   const ground = exp(max(positionWorld.y, 0).div(-80));
   // Broad, overlapping patches rather than a repeating high-frequency fog texture.
@@ -93,6 +102,9 @@ export function debugWeather(
           attachedCamera = true;
         }
       }
+    },
+    setDaylight(daylight) {
+      weatherCloud(cloud.value, daylight);
     },
     update(seconds) {
       if (rain === undefined) return;

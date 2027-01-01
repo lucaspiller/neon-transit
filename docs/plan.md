@@ -336,7 +336,7 @@ Lamp light is baked. Every lamp's pool, and every building's own lights (shed do
 
 ```
 yarn shot city --seed 1 --view all                 # overview, district, street and river on one sheet
-yarn shot city saves/demo.json --view street
+yarn shot city --map town --view overview         # the small town: seconds, not minutes
 yarn shot city --seed 1 --view all --size 2880x1800 --scale 2   # Retina cost
 ```
 
@@ -414,7 +414,7 @@ Every line is a loop: it calls at its stops in order, then drives from the last 
 **Scripts.**
 
 - `yarn replay one-line --days 5` plays `saves/fixtures/one-line.recipe.json` (7 stops down the demo city, 5 more coming back on the other kerb, 6 buses) and prints a row a day: trips by mode, boardings, stranded, fares, running costs and money. Use `--every 2` for 2-hour rows. On 2026-12-28, with sided stops, the line carried about 860 boardings a day, about 2% of trips, with an 11.6-minute round trip. It earned about §1,700 in fares against §1,440 running costs, and stranded 80 to 115 a day (about 30 before stops had sides).
-- `yarn shot play saves/demo.json saves/plays/first-line.play` builds the same line through the line tool and the panel buttons, then screenshots named moments into `shots/play/`. The step list is at the top of `packages/shot/src/play.ts`.
+- `yarn new-save saves/demo.json` (seed 42; saves aren't in git, so make it fresh), then `yarn shot play saves/demo.json saves/plays/first-line.play` builds the same line through the line tool and the panel buttons, then screenshots named moments into `shots/play/`. The step list is at the top of `packages/shot/src/play.ts`.
 - Recipes accept every sim command: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineHeadway, setLineFare, setLineDepot, placeDepot, removeDepot, buyBuses, sellBuses, setServiceProfile, sendBusToDepot, sellBus, layTrack, linkTrack and removeTrack.
 
 On the M3 Pro, 20,000 agents (14,021 cars and 5,979 walkers) add about 0.2 ms of CPU and 0.3 ms of GPU to a district-view frame, and it stays at 60 fps. `yarn golden` adds `asset-car` and `city3d-traffic`, which is the street preset with the same 20,000 agents, captured without the glide so it's stable.

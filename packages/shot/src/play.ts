@@ -1,4 +1,4 @@
-// yarn shot play <save> <script> [--size WxH] [--out <dir>]
+// yarn shot play <save> | --map NAME | --seed N <script> [--size WxH] [--out <dir>]
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -8,13 +8,14 @@ import {
   parseTimeOfDay,
   TICKS_PER_HOUR,
 } from '@neon-transit/core';
-import { displayPath, parseSize, REPO_ROOT, resolveFromCaller } from './args.ts';
+import { displayPath, parseSeed, parseSize, REPO_ROOT, resolveFromCaller } from './args.ts';
 import { withGamePage } from './harness.ts';
 import type { ProfileResult } from './profile.ts';
 import { profileSummary, startProfile } from './profile.ts';
 import { measureMemory } from './memory.ts';
 
-export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [--out <dir>]';
+export const PLAY_USAGE =
+  'usage: yarn shot play <save> | --map NAME | --seed N <script> [--size WxH] [--out <dir>]';
 
 /**
  * One line of a play script. Scripts play the game page as a person would,
@@ -267,22 +268,42 @@ export async function play(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { size: { type: 'string', default: '1600x1000' }, out: { type: 'string' } },
+    options: {
+      size: { type: 'string', default: '1600x1000' },
+      out: { type: 'string' },
+      map: { type: 'string' },
+      seed: { type: 'string' },
+    },
   });
-  const [saveArg, scriptArg, ...extra] = positionals;
-  if (saveArg === undefined || scriptArg === undefined || extra.length > 0) {
+  // A test map (TEST_MAPS, e.g. town) or a fresh generated city instead of a save: no file to go stale.
+  const generated = values.map !== undefined || values.seed !== undefined;
+  const [saveArg, scriptArg, ...extra] = generated ? [undefined, ...positionals] : positionals;
+  if (
+    scriptArg === undefined ||
+    extra.length > 0 ||
+    (values.map !== undefined && values.seed !== undefined) ||
+    (!generated && saveArg === undefined)
+  ) {
     throw new Error(PLAY_USAGE);
   }
-  const savePath = resolveFromCaller(saveArg);
+  const savePath = saveArg === undefined ? undefined : resolveFromCaller(saveArg);
   const scriptPath = resolveFromCaller(scriptArg);
   const [saveText, scriptText] = await Promise.all([
-    readFile(savePath, 'utf8').catch(() => {
-      throw new Error(`Can't read save ${displayPath(savePath)}`);
-    }),
+    savePath === undefined
+      ? undefined
+      : readFile(savePath, 'utf8').catch(() => {
+          throw new Error(`Can't read save ${displayPath(savePath)}`);
+        }),
     readFile(scriptPath, 'utf8').catch(() => {
       throw new Error(`Can't read script ${displayPath(scriptPath)}`);
     }),
   ]);
+  const source =
+    saveText !== undefined
+      ? { saveText, params: { hud: '1' } }
+      : values.map !== undefined
+        ? { seed: 1, params: { hud: '1', map: values.map } }
+        : { seed: parseSeed(values.seed ?? ''), params: { hud: '1' } };
   const scriptName = basename(scriptPath, extname(scriptPath));
   const steps = parsePlayScript(scriptText, displayPath(scriptPath));
   const outDir =
@@ -291,7 +312,7 @@ export async function play(args: string[]): Promise<void> {
   const { width, height } = parseSize(values.size);
 
   const result = await withGamePage(
-    { saveText, params: { hud: '1' }, width, height },
+    { ...source, width, height },
     async (game) => {
       const { page } = game;
       const lines: string[] = [];
@@ -444,7 +465,11 @@ export async function play(args: string[]): Promise<void> {
   );
 
   const out = [
-    `save     ${displayPath(savePath)}`,
+    savePath !== undefined
+      ? `save     ${displayPath(savePath)}`
+      : values.map !== undefined
+        ? `map      ${values.map}`
+        : `seed     ${values.seed ?? ''}`,
     `script   ${displayPath(scriptPath)} (${String(steps.length)} steps)`,
     ...result.lines,
     `clock    ${result.end.clock}`,

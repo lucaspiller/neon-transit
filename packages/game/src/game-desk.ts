@@ -564,6 +564,10 @@ export function setTool(tool: ToolName): void {
   if (!TOOL_NAMES.includes(tool)) {
     throw new Error(`Unknown tool "${tool}" (known: ${TOOL_NAMES.join(', ')})`);
   }
+  if (tool === 'track') {
+    // Track is in the Tram menu, so what's built next is for trams.
+    tools.setVehicle('tram');
+  }
   tools.setTool(tool);
   showToolState();
 }

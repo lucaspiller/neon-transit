@@ -7,6 +7,31 @@ export type { Polygon, Vec2 } from './kit/polygon.ts';
 export * as polygon from './kit/polygon.ts';
 export * as shapes from './kit/shapes.ts';
 export type { BuildingInput } from './generators/building.ts';
+export { backEdge } from './generators/building.ts';
+export type { FocalSign, SignLot, SignPlan, SignRole, StreetCharacter } from './signage.ts';
+export {
+  FOCAL_SIGNS,
+  planSigns,
+  shopPlan,
+  shopRoles,
+  SIGN_ROLES,
+  soloPlan,
+  STREET_CHARACTERS,
+  streetCharacters,
+  vitality,
+} from './signage.ts';
+export { coolOf, neonOfQuarter } from './quarter-neon.ts';
+export type { AdArt, AdPlan, AdSite, AdSpec } from './ads.ts';
+export {
+  AD_ARTS,
+  AD_ART_DESIGNS,
+  AD_PULL,
+  AD_RADIUS,
+  AD_SPACING,
+  adKey,
+  planAds,
+  soloAd,
+} from './ads.ts';
 export { midrise } from './generators/midrise.ts';
 export { tenement } from './generators/tenement.ts';
 export { tower } from './generators/tower.ts';

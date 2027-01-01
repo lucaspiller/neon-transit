@@ -28,6 +28,7 @@ import { parcelVan } from './generators/parcelVan.ts';
 import { fireEngine } from './generators/fireEngine.ts';
 import { truck, TRUCK_LAYOUTS } from './generators/truck.ts';
 import { BRAND_BOARD_DETAILS, brandBoard } from './generators/brandBoard.ts';
+import { adBoard } from './generators/adBoard.ts';
 import { sfera, sferaPaints } from './generators/sfera.ts';
 import { house, sampleHouse } from './generators/house.ts';
 import { sampleShed, shed } from './generators/shed.ts';
@@ -453,6 +454,13 @@ export const GENERATORS: readonly AssetGenerator[] = [
     details: BRAND_BOARD_DETAILS,
     detail: 'high',
     generate: (seed, options) => brandBoard(options?.detail, seed),
+  },
+  {
+    name: 'adBoard',
+    kind: 'kit',
+    summary: 'Review sheet of the city ads: every poster design and advertiser, wall and rooftop',
+    front: 0,
+    generate: (seed) => adBoard(seed),
   },
   {
     name: 'stop',

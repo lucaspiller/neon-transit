@@ -74,7 +74,10 @@ describe('fitting lots', () => {
     const full = tenement(input);
     const low = atDetail('medium', () => tenement(input));
     expect(triangleCount(low)).toBeLessThan(triangleCount(full));
-    expect(sizeOf(low)).toEqual(sizeOf(full));
+    // Within a shop step's depth: a 12 cm ledge at the door goes at 100 m.
+    for (const [axis, size] of sizeOf(low).entries()) {
+      expect(size).toBeCloseTo(sizeOf(full)[axis] ?? 0, 0);
+    }
   });
 });
 

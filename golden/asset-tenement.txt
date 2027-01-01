@@ -1,5 +1,5 @@
-hash       7db2766b
-triangles  650
-size       13.4 x 15.1 x 22
-lights     5
-parts      clear facade glass glow metal rubber sign stone
+hash       1152e0f0
+triangles  646
+size       13.4 x 14.3 x 22
+lights     3
+parts      clear facade glass glow metal roof rubber sign stone

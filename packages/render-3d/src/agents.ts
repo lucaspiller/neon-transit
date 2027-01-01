@@ -14,7 +14,7 @@ import {
   VEHICLE_DETAILS,
 } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import { heightAt, WATER_SURFACE, StreetIndex } from '@neon-transit/core';
+import { heightAt, SECONDS_PER_TICK, WATER_SURFACE, StreetIndex } from '@neon-transit/core';
 import type { Material, MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { Group, InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
 import { uniform } from 'three/tsl';
@@ -28,8 +28,10 @@ import { vehicleLevel } from './vehicle-level.ts';
 import { Walkers } from './walkers.ts';
 import type { Footprint } from './marker.ts';
 import { measuredPitch, pitchOf } from './grade.ts';
+import { CAR_SWAY, SWAY_STRIDE, swayMeasure, swayRest, swayStep, swayWake } from './suspension.ts';
 import { carFinishPaint, carGlow, carPaint } from './agents-paint.ts';
 import { carMerged, carParts, partMaterial } from './car-merge.ts';
+import { fract1, hashId, lengthOf, lerp, lerpAngle, upload, writeMatrix } from './agent-math.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
 export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4, parkedCar: 5 } as const;
@@ -65,6 +67,8 @@ export interface AgentFrame {
   readonly signal?: Uint8Array | undefined;
   /** Per car: picks its model and colour, so a car looks the same parked and driven. Defaults to the id. */
   readonly look?: Int32Array | undefined;
+  /** The sim's tick, to measure how cars speed up and turn in sim time (see suspension.ts); real time without. */
+  readonly tick?: number | undefined;
 }
 
 export interface AgentStats {
@@ -120,6 +124,8 @@ const MIN_BEND = 0.1;
 const SURFACE_REFRESH = 1;
 /** Half a car's length, metres: where a car seen for the first time looks the street up ahead and behind. */
 const GRADE_REACH = 2;
+/** Cars drawn at this detail level or nearer (within about 100 m) ride their springs (suspension.ts). */
+const SWAY_LEVEL = 1;
 
 /** How far an agent can be from a street's centre line and still be on it. */
 const ON_STREET = 7;
@@ -209,6 +215,13 @@ export class AgentLayer {
   private signalOf = new Uint8Array(0);
   /** Per id: the car's look (AgentFrame.look). */
   private lookOf = new Int32Array(0);
+  /** Per car, SWAY_STRIDE floats: its body on its springs (suspension.ts). */
+  private sway = new Float32Array(0);
+  /** Per car, the update it last swayed in: one not swayed in the last is woken level. */
+  private swayedAt = new Uint32Array(0);
+  private updates = 0;
+  private updateTime = Number.NaN;
+  private lastTick: number | undefined;
   /** Index into VEHICLE_DETAILS a car was last drawn at. */
   private detailOf = new Uint8Array(0);
   private seenAt = new Uint32Array(0);
@@ -423,6 +436,12 @@ export class AgentLayer {
       this.frameGap += (gap - this.frameGap) * 0.3;
     }
     const alpha = this.alpha(now);
+    // Sim seconds since the last output, for how cars speed up and turn.
+    const simSeconds =
+      frame.tick !== undefined && this.lastTick !== undefined
+        ? (frame.tick - this.lastTick) * SECONDS_PER_TICK
+        : this.frameGap / 1000;
+    this.lastTick = frame.tick;
     this.frameTime = now;
     this.frameNumber++;
     const stamp = this.frameNumber;
@@ -480,6 +499,12 @@ export class AgentLayer {
       }
       if (isCar(kind)) {
         this.measureGrade(id, continuing, alpha, x, y, z, heading);
+        if (continuing) {
+          const turn = lerpAngle(0, heading - (this.toH[id] ?? heading), 1);
+          swayMeasure(CAR_SWAY, this.sway, id * SWAY_STRIDE, Math.hypot(dx, dy), turn, simSeconds);
+        } else {
+          swayRest(this.sway, id * SWAY_STRIDE);
+        }
       }
       this.toX[id] = x;
       this.toY[id] = y;
@@ -519,6 +544,9 @@ export class AgentLayer {
    */
   update(now: number, eye?: readonly [number, number, number]): void {
     const alpha = this.alpha(now);
+    const dt = Number.isNaN(this.updateTime) ? 0 : Math.max((now - this.updateTime) / 1000, 0);
+    this.updateTime = now;
+    this.updates++;
     this.clock.value = now / 1000;
     const levels = VEHICLE_DETAILS.length;
     const carCounts = new Array<number>(this.carBatches.length * levels).fill(0);
@@ -550,10 +578,24 @@ export class AgentLayer {
           continue;
         }
         const pitch = lerp(this.fromPitch[id] ?? 0, this.toPitch[id] ?? 0, alpha);
-        writeMatrix(batch.matrices.array, n, x, y, z, h, pitch);
+        const swaying = level <= SWAY_LEVEL && kind !== AgentKind.parkedCar;
+        const o = id * SWAY_STRIDE;
+        if (swaying) {
+          this.swayCar(id, dt, alpha);
+        }
+        writeMatrix(
+          batch.matrices.array,
+          n,
+          x,
+          y,
+          swaying ? z + (this.sway[o + 4] ?? 0) : z,
+          h,
+          swaying ? pitch + (this.sway[o] ?? 0) : pitch,
+          swaying ? (this.sway[o + 2] ?? 0) : 0,
+        );
         // Day and night: by night the dark patch keeps a car on the wet, mirror-bright road.
         if (shadows < shadowRoom) {
-          writeMatrix(shadowArray, shadows++, x, y, z, h, pitch, this.carShadowScale[v] ?? 1);
+          writeMatrix(shadowArray, shadows++, x, y, z, h, pitch, 0, this.carShadowScale[v] ?? 1);
         }
         this.writeLooks(batch, v, level, n, id);
         carCounts[slot] = n + 1;
@@ -567,7 +609,7 @@ export class AgentLayer {
           continue;
         }
         if (this.dayOn && walkers < this.walkerShadows.instanceMatrix.count) {
-          writeMatrix(walkerShadowArray, walkers, x, y, z, h, 0);
+          writeMatrix(walkerShadowArray, walkers, x, y, z, h, 0, 0);
           walkers++;
         }
       }
@@ -759,6 +801,19 @@ export class AgentLayer {
     };
   }
 
+  /** Moves car `id`'s springs on `dt` seconds, waking it level if it wasn't swaying in the last update. */
+  private swayCar(id: number, dt: number, alpha: number): void {
+    const o = id * SWAY_STRIDE;
+    // How fast the road under it climbs as drawn: its glide's, until the glide runs out.
+    const rise =
+      alpha < 1 ? ((this.toZ[id] ?? 0) - (this.fromZ[id] ?? 0)) / (this.frameGap / 1000) : 0;
+    if (this.swayedAt[id] !== this.updates - 1) {
+      swayWake(this.sway, o, rise);
+    }
+    this.swayedAt[id] = this.updates;
+    swayStep(CAR_SWAY, this.sway, o, dt, rise);
+  }
+
   private alpha(now: number): number {
     return Math.min(Math.max((now - this.frameTime) / this.frameGap, 0), 1);
   }
@@ -882,6 +937,12 @@ export class AgentLayer {
     this.gradeY = f32(this.gradeY);
     this.gradeZ = f32(this.gradeZ);
     this.speedOf = f32(this.speedOf);
+    const sway = new Float32Array(size * SWAY_STRIDE);
+    sway.set(this.sway);
+    this.sway = sway;
+    const swayed = new Uint32Array(size);
+    swayed.set(this.swayedAt);
+    this.swayedAt = swayed;
     this.walkers.reserve(size);
     const details = new Uint8Array(size);
     details.set(this.detailOf);
@@ -904,89 +965,6 @@ export class AgentLayer {
   }
 }
 
-/** Bumper to bumper along x, for a model facing +x centred on the origin. */
-function lengthOf(parts: Iterable<{ readonly positions: ArrayLike<number> }>): number {
-  let front = 0;
-  let back = 0;
-  for (const part of parts) {
-    for (let i = 0; i < part.positions.length; i += 3) {
-      const x = part.positions[i] ?? 0;
-      front = Math.max(front, x);
-      back = Math.min(back, x);
-    }
-  }
-  return front - back;
-}
-
-/** Uploads the first `count` floats of an instance buffer this frame. */
-function upload(buffer: InstancedBufferAttribute | undefined, count: number): void {
-  if (buffer === undefined) {
-    return;
-  }
-  buffer.clearUpdateRanges();
-  buffer.addUpdateRange(0, count);
-  buffer.needsUpdate = true;
-}
-
-/** 0 to 1 from an agent id, the same every frame. */
-function hashId(id: number): number {
-  let h = Math.imul(id ^ 0x9e3779b9, 0x85ebca6b);
-  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
-  h ^= h >>> 16;
-  return (h >>> 0) / 4_294_967_296;
-}
-
-function fract1(x: number): number {
-  return x - Math.floor(x);
-}
-
 function isCar(kind: number): boolean {
   return kind === AgentKind.car || kind === AgentKind.stuckCar || kind === AgentKind.parkedCar;
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-/** The short way round. */
-function lerpAngle(a: number, b: number, t: number): number {
-  let d = b - a;
-  d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI;
-  return a + d * t;
-}
-
-/** A turn about z by `heading`, a tilt nose up by `pitch`, then a move: column-major, as Three stores it. */
-function writeMatrix(
-  out: Float32Array | ArrayLike<number>,
-  index: number,
-  x: number,
-  y: number,
-  z: number,
-  heading: number,
-  pitch: number,
-  scale = 1,
-): void {
-  const m = out as Float32Array;
-  const o = index * 16;
-  const c = Math.cos(heading);
-  const s = Math.sin(heading);
-  const cp = Math.cos(pitch);
-  const sp = Math.sin(pitch);
-  // Columns: forward (tilted nose up by pitch), left (level), up; forward and left scaled.
-  m[o] = scale * c * cp;
-  m[o + 1] = scale * s * cp;
-  m[o + 2] = scale * sp;
-  m[o + 3] = 0;
-  m[o + 4] = -scale * s;
-  m[o + 5] = scale * c;
-  m[o + 6] = 0;
-  m[o + 7] = 0;
-  m[o + 8] = -c * sp;
-  m[o + 9] = -s * sp;
-  m[o + 10] = cp;
-  m[o + 11] = 0;
-  m[o + 12] = x;
-  m[o + 13] = y;
-  m[o + 14] = z;
-  m[o + 15] = 1;
 }

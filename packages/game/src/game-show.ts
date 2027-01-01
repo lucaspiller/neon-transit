@@ -17,12 +17,10 @@ import {
   hintText,
   moneyText,
   noticeBox,
+  buildMenus,
+  menuButtons,
   toolButtons,
   tipFor,
-  trackModeButtons,
-  trackModeRow,
-  vehicleButtons,
-  vehicleRow,
 } from './game-dom.ts';
 import { send } from './game-worker.ts';
 import { TOOL_HINTS, TRAM_HINTS, trackHint } from './game-hints.ts';
@@ -102,21 +100,27 @@ export function showToolState(): void {
   state.city3d?.setSelection(tools.selection);
   showPanels();
   showProfile();
+  // A tool in hand shows the menu it's in (it may come from a key or a panel).
+  if (tools.tool !== 'select') {
+    state.buildMenu = tools.tool === 'track' ? 'tram' : tools.vehicle;
+  }
+  for (const button of menuButtons) {
+    button.classList.toggle('active', button.dataset['menu'] === state.buildMenu);
+  }
+  for (const menu of buildMenus) {
+    menu.hidden = menu.dataset['menu'] !== state.buildMenu;
+  }
   for (const button of toolButtons) {
-    button.classList.toggle('active', button.dataset['tool'] === tools.tool);
+    const mode = button.dataset['trackMode'];
+    button.classList.toggle(
+      'active',
+      button.dataset['tool'] === tools.tool && (mode === undefined || mode === tools.trackMode),
+    );
   }
   hintText.textContent =
     tools.tool === 'track'
       ? trackHint()
       : ((tools.vehicle === 'tram' ? TRAM_HINTS[tools.tool] : undefined) ?? TOOL_HINTS[tools.tool]);
-  trackModeRow.hidden = tools.tool !== 'track';
-  for (const button of trackModeButtons) {
-    button.classList.toggle('active', button.dataset['trackMode'] === tools.trackMode);
-  }
-  vehicleRow.hidden = tools.tool !== 'line' && tools.tool !== 'depot';
-  for (const button of vehicleButtons) {
-    button.classList.toggle('active', button.dataset['vehicle'] === tools.vehicle);
-  }
   showDepotOpen();
   state.dirty = true;
 }
@@ -189,6 +193,7 @@ export function showAgents(output: OutputMessage): void {
       heading: output.agentHeading,
       signal: output.agentSignal,
       look: output.agentLook,
+      tick: output.tick,
     },
     performance.now(),
   );

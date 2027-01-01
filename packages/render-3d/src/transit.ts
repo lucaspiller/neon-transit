@@ -41,6 +41,7 @@ import type { RailTrack } from './rails.ts';
 import { VEHICLE_SHADOW_LIFT, shadowMesh } from './shadows.ts';
 import { vehicleShadowShape } from './vehicle-shadow.ts';
 import { pitchOf } from './grade.ts';
+import { BUS_SWAY, swayStep, swayWake } from './suspension.ts';
 import { STREET_LIFT, halfWidth, surfaceAt } from './streets.ts';
 
 import type { Fleet, Glide } from './transit-parts.ts';
@@ -290,6 +291,8 @@ export class TransitLayer {
   frameGap = 100;
   /** When update() last ran, ms, to move the doors by. */
   lastUpdate: number | undefined;
+  /** Counts update() calls, to wake a bus's springs when it comes near (see Glide.swayedAt). */
+  private updates = 0;
   /** The camera update() was last given, for the updates set() makes. */
   eye: readonly [number, number, number] | undefined;
   readonly matrix = new Matrix4();
@@ -587,6 +590,7 @@ export class TransitLayer {
     const alpha = Math.min(1, Math.max(0, (now - this.frameTime) / this.frameGap));
     const dt = Math.min(0.25, Math.max(0, (now - (this.lastUpdate ?? now)) / 1000));
     this.lastUpdate = now;
+    this.updates++;
     for (const fleet of this.fleets.values()) {
       for (const doors of fleet.doors) {
         doors.begin();
@@ -642,8 +646,25 @@ export class TransitLayer {
         continue;
       }
       const h = g.fh + angleTo(g.fh, g.th) * alpha;
-      this.face(h, lerp(g.fp, g.tp, alpha));
-      this.at.set(lerp(g.fx, g.tx, alpha), lerp(g.fy, g.ty, alpha), lerp(g.fz, g.tz, alpha));
+      // Near ones ride their springs (suspension.ts); the rest sit level on the road.
+      let pitch = 0;
+      let roll = 0;
+      let heave = 0;
+      if (near) {
+        const rise = alpha < 1 ? (g.tz - g.fz) / (this.frameGap / 1000) : 0;
+        if (g.swayedAt !== this.updates - 1) {
+          swayWake(g.sway, 0, rise);
+        }
+        g.swayedAt = this.updates;
+        swayStep(BUS_SWAY, g.sway, 0, dt, rise);
+        [pitch, roll, heave] = [g.sway[0] ?? 0, g.sway[2] ?? 0, g.sway[4] ?? 0];
+      }
+      this.face(h, lerp(g.fp, g.tp, alpha) + pitch, roll);
+      this.at.set(
+        lerp(g.fx, g.tx, alpha),
+        lerp(g.fy, g.ty, alpha),
+        lerp(g.fz, g.tz, alpha) + heave,
+      );
       this.drawn.push(this.at.x, this.at.y);
       this.matrix.compose(this.at, this.turn, this.one);
       fleet.meshes[0]?.setMatrixAt(slot, this.matrix);
@@ -683,9 +704,9 @@ export class TransitLayer {
     }
   }
 
-  /** Sets `turn` to face `heading`, tilted nose up by `pitch` (radians). */
-  private face(heading: number, pitch: number): void {
-    this.turn.setFromEuler(this.tilt.set(0, -pitch, heading, 'ZYX'));
+  /** Sets `turn` to face `heading`, tilted nose up by `pitch` and leaning right side down by `roll` (radians). */
+  private face(heading: number, pitch: number, roll = 0): void {
+    this.turn.setFromEuler(this.tilt.set(roll, -pitch, heading, 'ZYX'));
   }
 
   /** Tram `slot`'s cars, each between its from and to place: the cab first, then the middles, then the rear cab. */

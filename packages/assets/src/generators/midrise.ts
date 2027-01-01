@@ -5,9 +5,9 @@ import {
   parapetStrip,
   poster,
   roofHut,
-  shopfront,
   waterTank,
 } from '../components.ts';
+import { shopfront } from '../shopfront.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint, Vec3 } from '../kit/mesh.ts';
@@ -18,6 +18,8 @@ import { shows, showsGlow, showsLine } from '../kit/detail.ts';
 import { box, cap, cylinder, extrude, lathe, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
+import { shopPlan, soloPlan } from '../signage.ts';
+import { cornerSign, focalColor, roofSign } from '../focal.ts';
 import { wallLook } from './house-trim.ts';
 import type { RoofSpot } from '../roofs.ts';
 import { condenserBank, ROOF_TONES, roofTone, solarArray } from '../roofs.ts';
@@ -227,10 +229,23 @@ export function midrise(input: BuildingInput): AssetBuild {
     const width = edgeLength(lot, front);
     const shops = Math.max(1, Math.round(width / random.range(6, 9)));
     const shopW = width / shops;
+    const plan = input.signs ?? soloPlan(true, input.seed);
+    const { roles, own } = shopPlan(plan, shops, input.seed);
+    const neon = quarterNeon(input);
     for (let i = 0; i < shops; i++) {
       const color = light(random.pick(quarterNeon(input)), 1);
       b.include(
-        shopfront(random, shopW - 0.6, ground - 0.2, color, detail),
+        shopfront(
+          random,
+          shopW - 0.6,
+          ground - 0.2,
+          color,
+          detail,
+          roles[i],
+          Math.min(6.5, ground + floorH),
+          i === own ? plan.focal : undefined,
+          plan.focal === undefined ? undefined : focalColor(neon, plan.focal, input.seed),
+        ),
         edgeFrame(lot, front, (i + 0.5) / shops, 0),
       );
       if (recessed) {
@@ -407,16 +422,48 @@ export function midrise(input: BuildingInput): AssetBuild {
     }
   }
 
-  // A rooftop billboard facing the street, on some.
-  if (random.chance(0.35)) {
+  // A rooftop billboard facing the street: the ad plan's, or on some when there is no plan.
+  const rolled = random.chance(0.35);
+  const ownBoard = input.ads === undefined ? rolled : input.ads.billboard !== undefined;
+  if (ownBoard) {
     const width = Math.min(edgeLength(roofRing, top.front) * 0.7, random.range(6, 10));
     const frame = edgeFrame(roofRing, top.front, 0.5, roofZ, -1.5);
-    b.include(
-      billboard(random, width, width * random.range(0.3, 0.45), light(random.pick(SIGN), 1)),
-      frame,
+    // Drawn from the stream either way; a roof-edge focal sign takes its place.
+    const board = billboard(
+      random,
+      width,
+      width * random.range(0.3, 0.45),
+      light(random.pick(SIGN), 1),
+      input.ads?.billboard,
     );
+    if (input.signs?.focal !== 'hotel' && input.signs?.focal !== 'office') {
+      b.include(board, frame);
+    }
     const e = frame.elements;
     keep.push([e[12], e[13], width / 2]);
+  }
+  // A hotel's letters or an office's mark along the parapet.
+  const focal = input.signs?.focal;
+  const roofed = roofSign(
+    focal,
+    input.seed,
+    edgeLength(roofRing, top.front),
+    focalColor(quarterNeon(input), focal ?? 'office', input.seed),
+  );
+  if (roofed !== undefined) {
+    b.include(
+      roofed,
+      edgeFrame(roofRing, top.front, 0.5, roofZ + (shows(parapet) ? parapet : 0), -0.15),
+    );
+  }
+  const corner = cornerSign(
+    focal,
+    input.seed,
+    5,
+    focalColor(quarterNeon(input), focal ?? 'office', input.seed),
+  );
+  if (corner !== undefined) {
+    b.include(corner, edgeFrame(roofRing, top.front, 0.92, roofZ - 5.6, 0));
   }
   if (solar && signedArea(roofRing) > 70) {
     solarArray(b, random, roofRing, roofZ, keep);
@@ -460,11 +507,18 @@ export function midrise(input: BuildingInput): AssetBuild {
   const openWalls = open.filter((e) => edgeLength(lot, e) >= 9);
   const side = longest(lot, openWalls.length > 0 ? openWalls : sideEdges(lot, front));
   const sideLength = side === undefined ? 0 : edgeLength(lot, side);
-  if (side !== undefined && sideLength >= 9 && accents.chance(openWalls.length > 0 ? 0.45 : 0.12)) {
+  const posterRoll = accents.chance(openWalls.length > 0 ? 0.45 : 0.12);
+  // Planned: the plan's poster, on a wall that is seen. Otherwise on some by chance.
+  const hung =
+    input.ads === undefined ? posterRoll : input.ads.poster !== undefined && openWalls.length > 0;
+  if (side !== undefined && sideLength >= 9 && hung) {
     const width = Math.min(sideLength * 0.6, accents.range(7, 11));
     const height = Math.min((posterTop - ground) * 0.8, width * accents.range(1, 1.5));
     const z = ground + (posterTop - ground - height) * 0.5;
-    b.include(poster(accents, width, height), edgeFrame(lot, side, 0.5, z, 0.02));
+    b.include(
+      poster(accents, width, height, input.ads?.poster),
+      edgeFrame(lot, side, 0.5, z, 0.02),
+    );
   }
   return b.build();
 }

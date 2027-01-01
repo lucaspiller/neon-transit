@@ -38,6 +38,11 @@ export class MeshData {
   readonly colors: number[] = [];
   readonly facade: number[] = [];
   readonly windows: number[] = [];
+  /**
+   * Baked openness per vertex, 1 in the open and less where another part stands close (see
+   * occlusion.ts). Empty unless baked, and not carried by `append`: bake a finished building.
+   */
+  readonly ao: number[] = [];
   /** Closed convex parts, which hide what is inside them (see hidden.ts). */
   readonly solids: Solid[] = [];
   /**

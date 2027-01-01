@@ -294,6 +294,70 @@ test('city estate variants retain their model at every detail level', () => {
   }
 });
 
+/**
+ * How much of an asset is see-through above `floor` metres: looking down at it from all round
+ * (three pitches, twelve headings), the 2 cm cells whose nearest face is a back face, summed.
+ * Back faces are culled, so in those cells the road shows through a hole in the shell.
+ */
+function seeThrough(build: AssetBuild, floor: number): number {
+  const p: number[] = [];
+  for (const [material, mesh] of build.parts) if (material !== 'clear') p.push(...mesh.positions);
+  const cell = 0.02,
+    n = 300;
+  let holes = 0;
+  for (const pitch of [20, 45, 70])
+    for (let k = 0; k < 12; k++) {
+      const yaw = (k * Math.PI) / 6,
+        up = (pitch * Math.PI) / 180;
+      // Looking along d; a and b are the screen's right and up.
+      const d = [-Math.cos(up) * Math.cos(yaw), -Math.cos(up) * Math.sin(yaw), -Math.sin(up)];
+      const a = [-Math.sin(yaw), Math.cos(yaw), 0];
+      const [a0 = 0, a1 = 0] = a,
+        [d0 = 0, d1 = 0, d2 = 0] = d;
+      const b = [a1 * d2, -a0 * d2, a0 * d1 - a1 * d0];
+      const depth = new Float64Array(n * n).fill(Infinity);
+      const hole = new Uint8Array(n * n);
+      const at = (i: number): number[] => {
+        const x = p[i] ?? 0,
+          y = p[i + 1] ?? 0,
+          z = p[i + 2] ?? 0;
+        const dot = (v: number[]): number => x * (v[0] ?? 0) + y * (v[1] ?? 0) + z * (v[2] ?? 0);
+        return [dot(a) / cell + n / 2, dot(b) / cell + n / 2, dot(d), z];
+      };
+      for (let i = 0; i < p.length; i += 9) {
+        const [x0 = 0, y0 = 0, d0 = 0, z0 = 0] = at(i);
+        const [x1 = 0, y1 = 0, d1 = 0, z1 = 0] = at(i + 3);
+        const [x2 = 0, y2 = 0, d2 = 0, z2 = 0] = at(i + 6);
+        const area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+        if (Math.abs(area) < 1e-9) continue;
+        const top = Math.min(n - 1, Math.floor(Math.max(y0, y1, y2) - 0.5));
+        const right = Math.min(n - 1, Math.floor(Math.max(x0, x1, x2) - 0.5));
+        for (let yy = Math.max(0, Math.ceil(Math.min(y0, y1, y2) - 0.5)); yy <= top; yy++)
+          for (let xx = Math.max(0, Math.ceil(Math.min(x0, x1, x2) - 0.5)); xx <= right; xx++) {
+            const l1 = ((xx + 0.5 - x0) * (y2 - y0) - (x2 - x0) * (yy + 0.5 - y0)) / area;
+            const l2 = ((x1 - x0) * (yy + 0.5 - y0) - (xx + 0.5 - x0) * (y1 - y0)) / area;
+            const l0 = 1 - l1 - l2;
+            const c = yy * n + xx;
+            const dd = l0 * d0 + l1 * d1 + l2 * d2;
+            if (l0 < 0 || l1 < 0 || l2 < 0 || dd >= (depth[c] ?? Infinity)) continue;
+            depth[c] = dd;
+            // Front faces wind clockwise on this screen.
+            hole[c] = area < 0 && l0 * z0 + l1 * z1 + l2 * z2 > floor ? 1 : 0;
+          }
+      }
+      for (const h of hole) holes += h;
+    }
+  return holes;
+}
+
+test('the Vektor Estate cabin is closed: no road through the roof, glass ends or pillars', () => {
+  // Bare glass once left its frame's margins open (about 600 to 2300 cells); what is left is
+  // slivers at creases, under 200, as on the cars that draw fine.
+  for (const detail of VEHICLE_DETAILS) {
+    expect(seeThrough(vektorEstate(detail, 1), 0.85), detail).toBeLessThan(300);
+  }
+});
+
 test('default car seeds reach both estates', () => {
   const generator = findGenerator('car');
   if (generator === undefined) throw new Error('Missing car generator');

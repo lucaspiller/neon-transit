@@ -148,6 +148,8 @@ export function vektorEstate(detail: CarDetail | 'ultra', seed = 1, override?: V
       paint,
     );
   }
+  // Where the roof bends, from the tailgate to the windscreen; below high it is one flat panel.
+  const roofX = high ? [-1.8, -1.35, -0.55, 0.1, 0.32] : [-1.8, 0.32];
   // Upright, elongated glasshouse; three side windows retain the estate silhouette.
   const pt = (s: number, x: number, h: number, out = 0): Vec3 => [
     x,
@@ -155,14 +157,19 @@ export function vektorEstate(detail: CarDetail | 'ultra', seed = 1, override?: V
     0.86 + h * (0.53 - 0.04 * Math.pow((x + 0.55) / 1.6, 2)),
   ];
   for (const s of [-1, 1]) {
-    if (near) panel(body, [pt(s, -2.0, 0), pt(s, 1.0, 0), pt(s, 0.32, 1), pt(s, -1.8, 1)], paint);
+    // Its top follows the roof's edge through each of the roof's stations (see roofX). Far
+    // off, the glass covers the whole side instead.
+    const side = [pt(s, -2.0, 0), pt(s, 1.0, 0), ...roofX.map((x) => pt(s, x, 1)).reverse()];
+    panel(detail === 'lowest' ? windows : body, side, detail === 'lowest' ? glass : paint);
     const panes: readonly (readonly [number, number])[] = near
       ? [
           [-1.88, -1.28],
           [-1.23, -0.36],
           [-0.31, 0.82],
         ]
-      : [[-1.88, 0.82]];
+      : detail === 'lowest'
+        ? []
+        : [[-1.88, 0.82]];
     for (const [a, c] of panes) {
       const cargo = a < -1.8;
       const slope = c > 0 ? 0.5 : 0.04;
@@ -315,7 +322,6 @@ export function vektorEstate(detail: CarDetail | 'ultra', seed = 1, override?: V
     return [x, u * side[1], side[2] + 0.045 * (1 - u * u)];
   };
   if (high) {
-    const roofX = [-1.8, -1.35, -0.55, 0.1, 0.32];
     for (let i = 0; i < roofX.length - 1; i++) {
       const a = roofX[i] ?? -1.8,
         c = roofX[i + 1] ?? 0.32;
@@ -326,16 +332,33 @@ export function vektorEstate(detail: CarDetail | 'ultra', seed = 1, override?: V
       ] as const)
         panel(body, [roof(a, u), roof(c, u), roof(c, v), roof(a, v)], paint);
     }
+    // Close the crown's ends over the tailgate and windscreen, or the cabin shows through.
+    for (const x of [roofX[0] ?? -1.8, roofX[roofX.length - 1] ?? 0.32])
+      panel(body, [roof(x, -1), roof(x, -0.65), roof(x, 0.65), roof(x, 1)], paint, [0, 0, 1]);
   } else panel(body, [pt(-1, -1.8, 1), pt(-1, 0.32, 1), pt(1, 0.32, 1), pt(1, -1.8, 1)], paint);
   for (const front of [false, true]) {
     const x0 = front ? 1.0 : -2.0,
       x1 = front ? 0.32 : -1.8;
+    // The glass and its frame leave a margin: paint the whole end of the cabin behind them,
+    // down into the body (the cabin is hollow, so any gap shows the road through it). Far
+    // off, the glass covers the whole end instead.
+    const inside: Vec3 = [front ? -1 : 1, 0, 1];
+    if (near) {
+      panel(body, [pt(-1, x0, 0), pt(1, x0, 0), pt(1, x1, 1), pt(-1, x1, 1)], paint, inside);
+      panel(
+        body,
+        [[x0, -0.77, 0.82], [x0, 0.77, 0.82], pt(1, x0, 0), pt(-1, x0, 0)],
+        paint,
+        inside,
+      );
+    }
     if (high && !front) {
-      const hatch = (u: number, h: number, out: number): Vec3 => [
-        x0 + (x1 - x0) * h - out,
-        u * (0.77 - 0.1 * h),
-        0.86 + 0.49 * h,
-      ];
+      // On the cabin's end (see pt), so the frame and glass sit just proud of the paint.
+      const hatch = (u: number, h: number, out: number): Vec3 => {
+        const x = x0 + (x1 - x0) * h;
+        const p = pt(1, x, h);
+        return [x - out, u * p[1], p[2]];
+      };
       const outline = (
         left: number,
         right: number,
@@ -376,13 +399,17 @@ export function vektorEstate(detail: CarDetail | 'ultra', seed = 1, override?: V
         glass,
         [-1, 0, 1],
       );
-    } else
-      panel(
-        windows,
-        [pt(-1, x0, 0.07), pt(1, x0, 0.07), pt(1, x1, 0.94), pt(-1, x1, 0.94)],
-        glass,
-        [front ? -1 : 1, 0, 1],
-      );
+    } else {
+      // On the cabin's end, just proud of its paint; far off, the whole end, in its place.
+      const lift = near ? 0.004 : 0;
+      const end = (u: number, h: number): Vec3 => {
+        const x = x0 + (x1 - x0) * h;
+        const p = pt(u, x, h);
+        return [x + (front ? lift : -lift), p[1], p[2] + lift];
+      };
+      const [h0, h1] = near ? [0.07, 0.94] : [0, 1];
+      panel(windows, [end(-1, h0), end(1, h0), end(1, h1), end(-1, h1)], glass, inside);
+    }
   }
   // Black grille, broad bumpers and rectangular lamps rather than a modern light bar.
   for (const front of [false, true]) {
@@ -391,7 +418,25 @@ export function vektorEstate(detail: CarDetail | 'ultra', seed = 1, override?: V
     const faceX = (y: number): number => (front ? x - 0.12 * (y / 0.74) ** 2 : x);
     const face = (y0: number, y1: number, z0: number, z1: number, p: Paint, m: MeshData): void => {
       const steps = front && high ? 6 : 1;
-      const out = front && m !== body ? 0.006 : 0;
+      const out = front ? (m === glow ? 0.012 : m === body ? 0 : 0.006) : 0;
+      // Below high the nose is flat: drawn on the body's front, inside its outline, so nothing
+      // stands proud of it with an open back.
+      if (front && !high) {
+        const [yy0, yy1] = [y0 * 0.85, y1 * 0.85];
+        const [zz0, zz1] = [Math.min(z0, 0.67), Math.min(z1, 0.67)];
+        panel(
+          m,
+          [
+            [1.986 + out, yy0, zz0],
+            [1.986 + out, yy1, zz0],
+            [1.986 + out, yy1, zz1],
+            [1.986 + out, yy0, zz1],
+          ],
+          p,
+          [x - 1, 0, 0.6],
+        );
+        return;
+      }
       for (let i = 0; i < steps; i++) {
         const a = y0 + ((y1 - y0) * i) / steps;
         const c = y0 + ((y1 - y0) * (i + 1)) / steps;
@@ -498,7 +543,7 @@ export function vektorEstate(detail: CarDetail | 'ultra', seed = 1, override?: V
             front ? head : tail,
             glow,
           );
-        if (near && !front) face(s * 0.69, s * 0.74, 0.55, 0.7, indicator(s), glow);
+        if (near && !front) face(s * 0.69, s * 0.71, 0.55, 0.7, indicator(s), glow);
         if (high && front) {
           // Fog and indicator lamps in the lower bumper, below the headlamps.
           const bumperLight = (a: number, c: number, p: Paint): void => {
@@ -519,6 +564,38 @@ export function vektorEstate(detail: CarDetail | 'ultra', seed = 1, override?: V
         }
       }
     if (near) face(-0.19, 0.19, 0.32, 0.42, silver, metal);
+    if (front && high) {
+      // The nose stands proud of the bonnet's tip and wider than the body's end: lid it and
+      // close its cheeks back into the body, or the road shows through past the grille.
+      const top = 0.72,
+        bottom = 0.27,
+        steps = 6;
+      panel(
+        body,
+        [
+          [1.9, -0.72, 0.68],
+          ...Array.from({ length: steps + 1 }, (_, i): Vec3 => {
+            const y = -0.72 + (1.44 * i) / steps;
+            return [faceX(y) + 0.012, y, top];
+          }),
+          [1.9, 0.72, 0.68],
+        ],
+        paint,
+        [1.9, 0, 0],
+      );
+      for (const s of [-1, 1])
+        panel(
+          body,
+          [
+            [faceX(0.72) + 0.012, s * 0.72, bottom],
+            [faceX(0.72) + 0.012, s * 0.72, top],
+            [1.86, s * 0.7, top],
+            [1.86, s * 0.7, bottom],
+          ],
+          paint,
+          [1.9, 0, 0.5],
+        );
+    }
   }
   if (high) {
     // Low raised roof rails on short feet.
@@ -572,7 +649,7 @@ export function vektorEstate(detail: CarDetail | 'ultra', seed = 1, override?: V
     };
     for (const side of [-1, 1]) {
       back(side * 0.53, side * 0.71, 0.53, 0.64, tail, glow);
-      back(side * 0.53, side * 0.71, 0.77, 0.84, tail, glow);
+      back(side * 0.53, side * 0.71, 0.77, 0.825, tail, glow);
       back(side * 0.53, side * 0.71, 0.7, 0.765, indicator(side), glow);
       back(side * 0.53, side * 0.71, 0.645, 0.695, reverse, glow);
     }

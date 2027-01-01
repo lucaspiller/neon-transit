@@ -4,6 +4,7 @@ import type {
   LineView,
   RouteStop,
   TrackPick,
+  TrackStep,
   TransitView,
   VehicleMode,
 } from '@neon-transit/sim';
@@ -25,11 +26,14 @@ import { insertAt } from './panels.ts';
  *   (the sim picks them, see depotLots); click a depot to look at it,
  *   shift-click one to close it. Armed by pickDepot, a click on a depot
  *   makes it a line's home instead.
- * - track: lays tram track as Road Lab's Tram tool does. Lay: a click lays
- *   the lane under it, one way; shift-click takes it up. Link: click a lane
- *   running into a junction, then one running out of it, and the sim joins
- *   them with a curve (or says it needs more room). Trams turn only where
- *   track is linked.
+ * - track: lays tram track as Road Lab's Tram tool does, one lane one way,
+ *   and links it as it goes. A click on a bare lane lays it and, when the
+ *   lane laid or picked last meets it at a junction and Road Lab fits the
+ *   curve, links the two; a click on laid track picks it, or links it the
+ *   same way. So clicking lane after lane lays a linked run. The cursor
+ *   works out which it will be (trackStep) and the page shows it as a ghost.
+ *   Shift-click takes a lane up, Escape lets go of the picked one. Trams
+ *   turn only where track is linked.
  *
  * The Line and Depot tools make bus lines and depots, or tram ones with
  * `vehicle` set to 'tram'.
@@ -45,9 +49,6 @@ export const TOOL_KEYS: Readonly<Partial<Record<string, ToolName>>> = {
   '6': 'track',
 };
 
-/** The Track tool's two steps, as in Road Lab. */
-export type TrackMode = 'lay' | 'link';
-
 /** A click on the ground: where, and the street point it snaps to (and which kerb), if any. */
 export interface ToolHit {
   readonly x: number;
@@ -62,6 +63,8 @@ export interface ToolHit {
   } | null;
   /** The track lane under the click, as Road Lab picks it; only the Track tool asks. */
   readonly track?: TrackPick | null | undefined;
+  /** What a Track tool click there does, worked out by the page from `track` and trackStart. */
+  readonly trackStep?: TrackStep | null | undefined;
   /**
    * The lot whose building is under the click: in 3D the building the ray
    * meets first, on the map the lot the point is in. Undefined over a street,
@@ -135,8 +138,7 @@ export class Tools {
   selection: Selection = {};
   /** What the Line and Depot tools make. */
   vehicle: VehicleMode = 'bus';
-  trackMode: TrackMode = 'lay';
-  /** Link mode: the lane picked first, waiting for the one to link it to. */
+  /** The Track tool's lane laid or picked last: the next click links to it where it can. */
   trackStart: TrackPick | undefined;
   private draftStops: DraftStop[] = [];
   private pendingAge = 0;
@@ -179,11 +181,6 @@ export class Tools {
 
   /** The city was edited, so street ids and places along them mean something else: drops what holds them. */
   cityChanged(): void {
-    this.trackStart = undefined;
-  }
-
-  setTrackMode(mode: TrackMode): void {
-    this.trackMode = mode;
     this.trackStart = undefined;
   }
 
@@ -302,7 +299,7 @@ export class Tools {
     }
   }
 
-  /** Lay: one lane, one way. Link: the first lane, then the second, then the sim links them. */
+  /** Lays, links or picks the lane clicked, as hit.trackStep says; it is then the one picked. */
   private trackClick(hit: ToolHit, shift: boolean): Command[] {
     const at = hit.track;
     if (at === undefined || at === null) {
@@ -312,16 +309,17 @@ export class Tools {
       this.trackStart = undefined;
       return [{ type: 'removeTrack', road: at.road, lane: at.lane }];
     }
-    if (this.trackMode === 'lay') {
-      return [{ type: 'layTrack', road: at.road, lane: at.lane }];
-    }
     const from = this.trackStart;
-    if (from === undefined) {
-      this.trackStart = at;
-      return [];
+    this.trackStart = at;
+    switch (hit.trackStep?.kind) {
+      case 'link':
+        return from === undefined ? [] : [{ type: 'linkTrack', from, to: at }];
+      case 'lay':
+        return [{ type: 'layTrack', road: at.road, lane: at.lane }];
+      case 'pick':
+      case undefined:
+        return [];
     }
-    this.trackStart = undefined;
-    return [{ type: 'linkTrack', from, to: at }];
   }
 
   key(key: string): Command[] {

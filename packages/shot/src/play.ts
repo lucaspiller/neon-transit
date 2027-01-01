@@ -26,6 +26,7 @@ export const PLAY_USAGE =
  *   click 1980 662 [shift]    a click with the tool at a map point, metres
  *   click bus 0               a click on the first bus out on its line, wherever it is by now
  *   tap 800 600 [shift]       a real mouse click at a screen point, CSS pixels
+ *   point 1980 662            moves the real mouse over a map point, metres (a tool's ghost)
  *   key Enter                 Enter, Escape, Backspace, or 1-3, 5, 6 for the tools
  *   press #depot-buy [3]      clicks a page button, optionally several times
  *   press #panel-line-0 [data-act=openBus]   a selector may have spaces
@@ -57,6 +58,7 @@ export type PlayStep =
   | { readonly kind: 'click'; readonly x: number; readonly y: number; readonly shift: boolean }
   | { readonly kind: 'clickBus'; readonly bus: number }
   | { readonly kind: 'tap'; readonly x: number; readonly y: number; readonly shift: boolean }
+  | { readonly kind: 'point'; readonly x: number; readonly y: number }
   | { readonly kind: 'key'; readonly key: string }
   | { readonly kind: 'press'; readonly selector: string; readonly times: number }
   | { readonly kind: 'hover'; readonly selector: string }
@@ -135,6 +137,9 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
           y: number(args[1], 'y'),
           shift: shift(args[2]),
         });
+        return;
+      case 'point':
+        steps.push({ kind: 'point', x: number(args[0], 'x'), y: number(args[1], 'y') });
         return;
       case 'key':
         steps.push({ kind: 'key', key: args[0] ?? fail('key needs a key name') });
@@ -370,6 +375,13 @@ export async function play(args: string[]): Promise<void> {
               await page.keyboard.up('Shift');
             }
             break;
+          case 'point': {
+            const to: { x: number; y: number } = await page.evaluate(
+              `neonTransit.screenOf(${String(step.x)}, ${String(step.y)})`,
+            );
+            await page.mouse.move(to.x, to.y);
+            break;
+          }
           case 'key':
             await page.keyboard.press(step.key);
             break;

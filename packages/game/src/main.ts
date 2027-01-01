@@ -9,7 +9,7 @@ import { lotAt } from './building-panel.ts';
 import { installTooltips } from './tooltip.ts';
 import type { Periods } from './service.ts';
 import { stepProfile } from './service.ts';
-import type { ToolName, TrackMode } from './tools.ts';
+import type { ToolName } from './tools.ts';
 import { TOOL_KEYS } from './tools.ts';
 export { state } from './game-state.ts';
 
@@ -54,7 +54,7 @@ import {
   showToolState,
   showTransit,
 } from './game-show.ts';
-import { clickAt, hover, pick, snap, trackAt } from './game-cursor.ts';
+import { clickAt, hover, pick, refreshTrackGhost, snap, stepAt, trackAt } from './game-cursor.ts';
 import {
   load,
   replaceCity,
@@ -156,20 +156,20 @@ window.neonTransit = {
   click(px, py, shift = false) {
     useTool(px, py, shift);
   },
+  screenOf(x, y) {
+    const at = canvasPoint(x, y);
+    const rect = (state.mode === 'city' ? canvas3d : canvas).getBoundingClientRect();
+    return { x: rect.left + at.x, y: rect.top + at.y };
+  },
   clickWorld(x, y, shift = false) {
     // Where it is on screen, so a panel opens beside it and a confirm points at it.
-    const at =
-      state.mode === 'city' && state.city3d !== undefined && state.currentCity !== undefined
-        ? state.city3d.toScreen(x, y, ground(state.currentCity, x, y))
-        : (state.view?.worldToScreen(x, y) ?? {
-            x: window.innerWidth / 2,
-            y: window.innerHeight / 2,
-          });
+    const at = canvasPoint(x, y);
     const lot =
       tools.tool === 'select' && state.currentCity !== undefined
         ? lotAt(state.currentCity, x, y)
         : undefined;
-    clickTool({ x, y, street: snap(x, y), track: trackAt(x, y), lot }, shift, at);
+    const track = trackAt(x, y);
+    clickTool({ x, y, street: snap(x, y), track, trackStep: stepAt(track), lot }, shift, at);
   },
   key(key) {
     sendCommands(tools.key(key));
@@ -221,10 +221,24 @@ window.neonTransit = {
   sceneMemory: () => state.city3d?.sceneMemory() ?? [],
 };
 
+/** Where a map point (metres) is on the canvas showing, CSS pixels. */
+function canvasPoint(x: number, y: number): { x: number; y: number } {
+  return state.mode === 'city' && state.city3d !== undefined && state.currentCity !== undefined
+    ? state.city3d.toScreen(x, y, ground(state.currentCity, x, y))
+    : (state.view?.worldToScreen(x, y) ?? {
+        x: window.innerWidth / 2,
+        y: window.innerHeight / 2,
+      });
+}
+
 worker.onmessage = (event: MessageEvent<FromWorker>) => {
   const message = event.data;
   switch (message.type) {
     case 'output':
+      if (tools.tool === 'track' && message.transit.version !== state.lastOutput?.transit.version) {
+        state.lastOutput = message;
+        refreshTrackGhost();
+      }
       state.lastOutput = message;
       state.tick = message.tick;
       state.moving = {
@@ -377,6 +391,7 @@ window.addEventListener('keydown', (event) => {
   }
   sendCommands(commands);
   showToolState();
+  refreshTrackGhost();
 });
 
 for (const button of menuButtons) {
@@ -392,10 +407,6 @@ for (const button of toolButtons) {
   button.addEventListener('click', () => {
     const menu = button.closest<HTMLElement>('.build-menu')?.dataset['menu'] as VehicleMode;
     tools.setVehicle(menu);
-    const mode = button.dataset['trackMode'] as TrackMode | undefined;
-    if (mode !== undefined) {
-      tools.setTrackMode(mode);
-    }
     setTool(button.dataset['tool'] as ToolName);
   });
 }

@@ -87,6 +87,9 @@ import {
 /** A draw key no ghost or lot list matches, so the next one redraws, even a hide. */
 const STALE = '\0stale';
 
+/** Half the width of the Track tool's ghost lines, metres: about a track bed's. */
+const TRACK_GHOST_HALF = 0.9;
+
 /**
  * The player's bus network in 3D: a glowing ribbon per line along the
  * streets it drives, a shelter on the kerb of every stop with a ring on the
@@ -220,6 +223,14 @@ export interface DepotGhost {
   readonly end?: { readonly x: number; readonly y: number } | undefined;
 }
 
+/** The Track tool's ghost: lines along lanes and link curves (city metres), each in its colour. */
+export interface TrackGhost {
+  readonly lines: readonly {
+    readonly points: readonly { readonly x: number; readonly y: number }[];
+    readonly colour: number;
+  }[];
+}
+
 export interface TransitSelection {
   readonly line?: number | undefined;
   readonly stop?: number | undefined;
@@ -255,6 +266,8 @@ export class TransitLayer {
   shelters: InstancedMesh[] = [];
   depots: Mesh | undefined;
   depotGhost: Mesh | undefined;
+  trackGhost: Mesh | undefined;
+  trackGhostKey: string | undefined;
   /** What the ghost shows now (its lot and road), so an unchanged one isn't rebuilt. */
   ghostKey: string | undefined;
   /** The lots a depot could go on, lit faintly while the Depot tool is out, and which they are. */
@@ -368,6 +381,7 @@ export class TransitLayer {
     // Not undefined: that reads as "nothing drawn" and a hide would leave the old rings up.
     this.ghostKey = STALE;
     this.openKey = STALE;
+    this.setTrackGhost(undefined);
     if (this.last !== undefined) {
       this.set(this.last, performance.now());
     }
@@ -795,6 +809,7 @@ export class TransitLayer {
     this.depotsOf.clearDepots();
     this.depotsOf.setDepotGhost(undefined);
     this.depotsOf.setDepotOpen(undefined);
+    this.setTrackGhost(undefined);
     for (const thing of [this.depotMaterial, this.hazardMaterial]) {
       thing.dispose();
     }
@@ -888,5 +903,38 @@ export class TransitLayer {
 
   setGhost(ghost: StopGhost | undefined): void {
     this.stopsOf.setGhost(ghost);
+  }
+
+  /** The Track tool's ghost: the picked lane, and what a click would lay or link; undefined hides it. */
+  setTrackGhost(ghost: TrackGhost | undefined): void {
+    const key = ghost === undefined ? undefined : JSON.stringify(ghost);
+    if (key === this.trackGhostKey) {
+      return;
+    }
+    this.trackGhostKey = key;
+    if (this.trackGhost !== undefined) {
+      this.root.remove(this.trackGhost);
+      this.trackGhost.geometry.dispose();
+      this.trackGhost = undefined;
+    }
+    if (ghost === undefined) {
+      return;
+    }
+    const out = new RibbonWriter();
+    for (const line of ghost.lines) {
+      if (line.points.length > 1) {
+        out.strip(
+          line.points.map((p) => [p.x, p.y] as const),
+          TRACK_GHOST_HALF,
+          0,
+          (x, y) => ground(this.city, x, y) + 0.5,
+          srgb(line.colour),
+        );
+      }
+    }
+    this.trackGhost = out.mesh(this.draftMaterial);
+    this.trackGhost.name = 'track-ghost';
+    this.trackGhost.renderOrder = 10;
+    this.root.add(this.trackGhost);
   }
 }

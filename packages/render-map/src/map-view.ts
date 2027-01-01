@@ -90,6 +90,14 @@ export interface MapDepotGhost {
   readonly end?: { readonly x: number; readonly y: number } | undefined;
 }
 
+/** The Track tool's ghost: lines along lanes and link curves (metres), each in its colour. */
+export interface MapTrackGhost {
+  readonly lines: readonly {
+    readonly points: readonly { readonly x: number; readonly y: number }[];
+    readonly colour: number;
+  }[];
+}
+
 /** What's picked: a line, a stop, a depot, a bus by id. */
 export interface MapSelection {
   readonly line?: number | undefined;
@@ -149,6 +157,8 @@ export interface MapView {
   setSelection(selection: MapSelection): void;
   /** Outlines the lots a depot would take, or none. */
   setDepotGhost(ghost: MapDepotGhost | undefined): void;
+  /** The Track tool's ghost, or none. */
+  setTrackGhost(ghost: MapTrackGhost | undefined): void;
   /** Outlines the lots a depot could go on, faintly, or none. */
   setDepotOpen(lots: readonly number[] | undefined): void;
   readonly backend: string;
@@ -290,6 +300,7 @@ export function createMapView(canvas: HTMLCanvasElement, city: City): MapView {
     setSelection: transit.setSelection,
     setDepotGhost: transit.setDepotGhost,
     setDepotOpen: transit.setDepotOpen,
+    setTrackGhost: transit.setTrackGhost,
     // three's WebGLRenderer is WebGL 2 only.
     backend: 'webgl2',
     dispose() {

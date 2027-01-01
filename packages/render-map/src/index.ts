@@ -1,5 +1,6 @@
 export type {
   MapDepotGhost,
+  MapTrackGhost,
   MapDraft,
   MapOverlay,
   MapSelection,

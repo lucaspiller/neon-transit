@@ -115,6 +115,40 @@ window.addEventListener('keydown', (event) => {
   }
 });
 
+/**
+ * The page is a game, not a form: no browser focus, Tab order, text
+ * selection or context menu outside the fields you type in. A clicked button
+ * would otherwise keep focus, and then Space clicks it again and Tab walks
+ * the HUD instead of the keys reaching the game.
+ */
+function typesText(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  );
+}
+document.addEventListener('focusin', (event) => {
+  if (!typesText(event.target) && event.target instanceof HTMLElement) {
+    event.target.blur();
+  }
+});
+window.addEventListener(
+  'keydown',
+  (event) => {
+    if (event.key === 'Tab' && !typesText(event.target)) {
+      event.preventDefault();
+    }
+  },
+  { capture: true },
+);
+document.addEventListener('contextmenu', (event) => {
+  if (!typesText(event.target)) {
+    event.preventDefault();
+  }
+});
+
 /** The hint and cursor lines show "--" until they have something to say; the page hides them then. */
 for (const line of [cursorText, hintText]) {
   const fit = (): void => {

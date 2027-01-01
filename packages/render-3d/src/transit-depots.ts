@@ -209,6 +209,7 @@ export class DepotPieces {
         [parts.walls, 'facade'],
         [parts.roof, 'roof'],
         [parts.glow, 'glow'],
+        [parts.paving, 'paving'],
       ] as const) {
         if (mesh.vertexCount > 0) {
           group.add(drawn(mesh, material, -x, -y, -z));

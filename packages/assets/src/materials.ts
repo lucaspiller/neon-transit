@@ -41,7 +41,7 @@ import { LAND_USES } from '@neon-transit/core';
 import type { AssetBuild, MaterialName } from './kit/build.ts';
 import { blade } from './blade-sign.ts';
 import { dressedWall, FRAME, footLight, splitPair } from './facade-dress.ts';
-import { darkGlass, glazingBars, litRoom } from './facade-glass.ts';
+import { darkGlass, glazingBars, hallGlass, litRoom } from './facade-glass.ts';
 import { roofCovering } from './roof-cover.ts';
 import { hash3 } from './material-nodes.ts';
 import { light, srgb, USE_HEX, useIndex } from './palette.ts';
@@ -201,7 +201,9 @@ function facade(): AssetMaterial {
       .mul(step(abs(first.sub(INDUSTRY)), 0.5))
       .mul(step(abs(second.sub(INDUSTRY)), 0.5)),
   };
-  const bars = glazingBars(pane).mul(dressed).mul(inWindow);
+  // A hall (pane.bare) has its own small panes in a steel grid, a few lit warm.
+  const hall = hallGlass(pane, amber.mul(WARM_WINDOW_LIGHT * 0.6), lit, nightAmount());
+  const bars = mix(glazingBars(pane), hall.bars, pane.bare).mul(dressed).mul(inWindow);
   // Near enough to read, a lamp stands in some lit panes.
   const seen = smoothstep(0.05, 0.025, fwidth(p.y)).mul(dressed);
   const light = select(
@@ -209,9 +211,10 @@ function facade(): AssetMaterial {
     useColor(useIdx).mul(WINDOW_LIGHT),
     warmTone.mul(WARM_WINDOW_LIGHT),
   ).mul(brightness.mul(paneLevel));
-  const emissive = litRoom(pane, light, seen)
+  const houseGlass = litRoom(pane, light, seen)
     .mul(lit)
-    .add(darkGlass(pane, nightAmount()).mul(inWindow).mul(float(1).sub(lit)))
+    .add(darkGlass(pane, nightAmount()).mul(inWindow).mul(float(1).sub(lit)));
+  const emissive = mix(houseGlass, hall.emissive.mul(inWindow), pane.bare)
     .mul(float(1).sub(bars))
     .add(footLight(p, style, ground, seed));
 
@@ -245,7 +248,7 @@ function roof(): AssetMaterial {
   const p = uv();
   const w = windowParams();
   // A pitched roof's covering rides in windows.x (see roof-cover.ts); flat roofs have none.
-  const cover = roofCovering(vertexColor().mul(ROOF_ALBEDO), p, floor(w.x.add(0.5)), w.y);
+  const cover = roofCovering(vertexColor().mul(ROOF_ALBEDO), p, floor(w.x.add(0.5)), w.y, w.z);
   const puddle = smoothstep(0.25, 0.5, mx_noise_float(vec3(p.x.mul(0.12), p.y.mul(0.12), 1.7))).mul(
     float(1).sub(cover.covered),
   );

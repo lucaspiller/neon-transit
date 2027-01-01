@@ -6,6 +6,7 @@ import {
   fwidth,
   hash,
   max,
+  min,
   mix,
   mx_noise_float,
   select,
@@ -30,7 +31,7 @@ export const ROOF_KINDS = { plain: 0, slate: 1, clay: 2, seam: 3 } as const;
 export type RoofKind = keyof typeof ROOF_KINDS;
 
 /** 1 below `from`, 0 above `to`. */
-function fade(v: Float, from: number, to: number): Float {
+function fade(v: Float, from: Float | number, to: Float | number): Float {
   return float(1).sub(smoothstep(from, to, v));
 }
 
@@ -54,6 +55,7 @@ function tiled(
   tint: Vec3Node,
   detail: Float,
   aa: Float,
+  bold: Float,
 ): Vec3Node {
   const cy = v.div(rise);
   const course = floor(cy);
@@ -61,33 +63,46 @@ function tiled(
   const id = floor(across).mul(17.3).add(course.mul(131.7));
   const fy = fract(cy);
   const fx = fract(across);
-  const tone = hash(id)
-    .mul(spread * 2)
-    .add(1 - spread);
+  // A bold roof (a hall's, seen from a distance) has more tone between tiles and darker joints.
+  const wide = bold.mul(2).add(1).mul(spread);
+  const tone = hash(id).mul(wide.mul(2)).add(float(1).sub(wide));
   const hue = mix(vec3(1, 1, 1), tint, hash(id.add(5.1)));
-  const shadow = float(1).sub(smoothstep(0.62, 1, fy).mul(0.4));
+  const shadow = float(1).sub(smoothstep(0.62, 1, fy).mul(bold.mul(0.3).add(0.4)));
   const edge = smoothstep(0.93, 0.985, fy)
     .mul(smoothstep(1, 0.985, fy))
-    .mul(0.25);
+    .mul(bold.mul(0.5).add(0.25));
   const joint = max(gap(fx, 0.02, aa.div(run)), gap(fx.oneMinus(), 0.02, aa.div(run)));
   const face = base.mul(tone).mul(hue).mul(shadow).mul(float(1).add(edge));
-  const laid = mix(face, face.mul(0.35), joint.mul(0.8));
+  const laid = mix(face, face.mul(0.35), joint.mul(mix(float(0.8), float(1), bold)));
   return mix(base.mul(0.82), laid, detail);
 }
 
 /** Standing seams: panels 55 cm wide, a raised seam between, each panel a shade apart. */
-function seamed(base: Vec3Node, u: Float, v: Float, detail: Float, aa: Float): Vec3Node {
+function seamed(
+  base: Vec3Node,
+  u: Float,
+  v: Float,
+  detail: Float,
+  aa: Float,
+  bold: Float,
+): Vec3Node {
   const across = u.div(0.55);
   const id = floor(across);
   const f = fract(across);
-  const panel = base.mul(hash(id.mul(7.3)).mul(0.14).add(0.93));
+  const panel = base.mul(
+    hash(id.mul(7.3))
+      .mul(bold.mul(0.3).add(0.14))
+      .add(float(0.93).sub(bold.mul(0.15))),
+  );
   // Brushed along the run, lighter at the left of a seam, shaded on its right.
   const sheen = mx_noise_float(vec3(u.mul(9), v.mul(0.25), id))
     .mul(0.04)
     .add(1);
   const lit = gap(f, 0.02, aa.div(0.55));
   const shade = smoothstep(0.02, 0.026, f).mul(float(1).sub(smoothstep(0.05, 0.06, f)));
-  const seam = float(1).add(lit.mul(0.5)).sub(shade.mul(0.4));
+  const seam = float(1)
+    .add(lit.mul(bold.mul(0.6).add(0.5)))
+    .sub(shade.mul(bold.mul(0.4).add(0.4)));
   return mix(base.mul(0.95), panel.mul(sheen).mul(seam), detail);
 }
 
@@ -100,14 +115,16 @@ export function roofCovering(
   p: Node<'vec2'>,
   kind: Float,
   seed: Float,
+  bold: Float = float(0),
 ): { color: Vec3Node; roughness: Float; covered: Float } {
   const { x: u, y: v } = p;
-  const px = max(fwidth(u), fwidth(v));
-  const detail = fade(px, 0.02, 0.07);
+  // A bold roof is seen along its slope, where uv.y runs fast: judge it by the slower axis.
+  const px = mix(max(fwidth(u), fwidth(v)), min(fwidth(u), fwidth(v)).mul(2), bold);
+  const detail = fade(px, bold.mul(0.03).add(0.02), bold.mul(0.05).add(0.07));
   const aa = px.mul(0.7);
-  const slate = tiled(base, u, v, 0.17, 0.3, 0.16, vec3(1, 1, 1), detail, aa);
-  const clay = tiled(base, u, v, 0.105, 0.18, 0.22, vec3(1.14, 0.9, 0.78), detail, aa);
-  const metal = seamed(base, u, v, detail, aa);
+  const slate = tiled(base, u, v, 0.17, 0.3, 0.16, vec3(1, 1, 1), detail, aa, bold);
+  const clay = tiled(base, u, v, 0.105, 0.18, 0.22, vec3(1.14, 0.9, 0.78), detail, aa, bold);
+  const metal = seamed(base, u, v, detail, aa, bold);
   const isSlate = select(kind.greaterThan(0.5).and(kind.lessThan(1.5)), float(1), float(0));
   const isClay = select(kind.greaterThan(1.5).and(kind.lessThan(2.5)), float(1), float(0));
   const isSeam = select(kind.greaterThan(2.5), float(1), float(0));

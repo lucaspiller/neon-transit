@@ -401,7 +401,8 @@ function pave(
       const p1 = rest[k];
       const p2 = rest[k + 1];
       if (p1 !== undefined && p2 !== undefined) {
-        parts.walls.tri(at(p0), at(p1), at(p2), PAVING.paint, [p0, p1, p2]);
+        // Near, flagstones from the paving shader; further off a plain colour in the walls'.
+        (level <= 1 ? parts.paving : parts.walls).tri(at(p0), at(p1), at(p2), PAVING, [p0, p1, p2]);
       }
     }
   };

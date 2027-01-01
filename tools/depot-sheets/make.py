@@ -6,7 +6,7 @@ The depot's review sheets, into shots/port/depots/ (run from the repo root):
                                                      ultra (full) and standard (medium) side by side
   python3 tools/depot-sheets/make.py sheet           only the sheet, from the shots already there
   python3 tools/depot-sheets/make.py city <before>   the depot-frontage play (saves/plays/depot-frontage.play)
-                                                     here and in the <before> checkout, each shot side by side
+                                                     here and in the <before> checkout, day and night, each shot side by side
 
 `before` is a worktree of the commit to compare against, with its node_modules. Needs Pillow.
 """
@@ -55,17 +55,24 @@ def city(before, rerun=True):
     here = Path.cwd()
     after_dir, before_dir = OUT / "play-after", OUT / "play-before"
     for checkout, directory in ((here, after_dir), (Path(before), before_dir)) if rerun else ():
-        directory.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["cp", str(here / play), str(checkout / play)] if checkout != here else ["true"], check=True)
-        subprocess.run(["yarn", "shot", "play", "saves/demo.json", play, "--out", str((here / directory).resolve())],
-                       cwd=checkout, check=True, capture_output=True)
+        if checkout != here:
+            subprocess.run(["cp", str(here / play), str(checkout / play)], check=True)
+            subprocess.run(["cp", str(here / "packages/shot/src/play.ts"), str(checkout / "packages/shot/src/play.ts")], check=True)
+        for night in (False, True):
+            target = directory.with_name(directory.name + ("-night" if night else ""))
+            target.mkdir(parents=True, exist_ok=True)
+            args = ["yarn", "shot", "play", "saves/demo.json", play, "--out", str((here / target).resolve())]
+            subprocess.run(args + (["--night"] if night else []), cwd=checkout, check=True, capture_output=True)
     names = sorted(p.name for p in after_dir.glob("*.png"))
     tile = (800, 500)
-    sheet = Image.new("RGB", (tile[0] * 2, tile[1] * len(names)))
+    sheet = Image.new("RGB", (tile[0] * 2, tile[1] * len(names) * 2))
     for y, name in enumerate(names):
-        for x, (directory, what) in enumerate(((before_dir, "before"), (after_dir, "after"))):
-            image = Image.open(directory / name).convert("RGB").resize(tile)
-            sheet.paste(label(image, f"{name[len('depot-frontage-'):-4]} {what}"), (x * tile[0], y * tile[1]))
+        for n, suffix in enumerate(("", "-night")):
+            for x, (directory, what) in enumerate(((before_dir, "before"), (after_dir, "after"))):
+                shots = directory.with_name(directory.name + suffix)
+                image = Image.open(shots / name).convert("RGB").resize(tile)
+                text = f"{name[len('depot-frontage-'):-4]}{suffix} {what}"
+                sheet.paste(label(image, text), (x * tile[0], (y * 2 + n) * tile[1]))
     sheet.save(OUT / "sheet-city.png")
 
 

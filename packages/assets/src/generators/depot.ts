@@ -100,6 +100,7 @@ export function depot(
   }
   b.add('facade', level.walls);
   b.add('roof', level.roof);
+  b.add('paving', level.paving);
   if (index === 0) {
     // The lit back of the bay behind the door.
     const { positions, colors } = parts.door;

@@ -1,4 +1,4 @@
-// yarn shot play <save> <script> [--size WxH] [--out <dir>]
+// yarn shot play <save> <script> [--size WxH] [--out <dir>] [--night]
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -14,7 +14,8 @@ import type { ProfileResult } from './profile.ts';
 import { profileSummary, startProfile } from './profile.ts';
 import { measureMemory } from './memory.ts';
 
-export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [--out <dir>]';
+export const PLAY_USAGE =
+  'usage: yarn shot play <save> <script> [--size WxH] [--out <dir>] [--night]';
 
 /**
  * One line of a play script. Scripts play the game page as a person would,
@@ -267,7 +268,11 @@ export async function play(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { size: { type: 'string', default: '1600x1000' }, out: { type: 'string' } },
+    options: {
+      size: { type: 'string', default: '1600x1000' },
+      out: { type: 'string' },
+      night: { type: 'boolean', default: false },
+    },
   });
   const [saveArg, scriptArg, ...extra] = positionals;
   if (saveArg === undefined || scriptArg === undefined || extra.length > 0) {
@@ -291,7 +296,7 @@ export async function play(args: string[]): Promise<void> {
   const { width, height } = parseSize(values.size);
 
   const result = await withGamePage(
-    { saveText, params: { hud: '1' }, width, height },
+    { saveText, params: values.night ? { hud: '1', night: '1' } : { hud: '1' }, width, height },
     async (game) => {
       const { page } = game;
       const lines: string[] = [];

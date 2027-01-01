@@ -1,5 +1,5 @@
 import type { ShedParts } from '@neon-transit/assets';
-import { buildYard, DEPOT_PAVING } from '@neon-transit/assets';
+import { buildYard } from '@neon-transit/assets';
 import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import { KERB_HALF, lotRing, lotsOutline, StreetKind } from '@neon-transit/core';
 import { depotOpenSpots, depotSpot } from '@neon-transit/sim';
@@ -33,6 +33,7 @@ describe('depot yards', () => {
     const length = Math.hypot(end.x - junction.x, end.y - junction.y);
     const part = (): ShedParts => ({
       walls: new MeshData(),
+      paving: new MeshData(),
       roof: new MeshData(),
       glow: new MeshData(),
     });
@@ -57,18 +58,14 @@ describe('depot yards', () => {
       },
       levels,
     );
-    const [r, g, b] = DEPOT_PAVING.paint.color;
     const paving = (level: number): Tri[] => {
-      const walls = levels[level]?.walls;
-      if (walls === undefined) {
+      const mesh = levels[level]?.paving;
+      if (mesh === undefined) {
         throw new Error('no level');
       }
       const tris: Tri[] = [];
-      for (let i = 0; i < walls.colors.length; i += 9) {
-        const c = walls.colors;
-        if (c[i] === r && c[i + 1] === g && c[i + 2] === b) {
-          tris.push(walls.positions.slice(i, i + 9) as unknown as Tri);
-        }
+      for (let i = 0; i + 8 < mesh.positions.length; i += 9) {
+        tris.push(mesh.positions.slice(i, i + 9) as unknown as Tri);
       }
       return tris;
     };

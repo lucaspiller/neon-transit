@@ -5,7 +5,7 @@
  * share these, so they match each other and the houses beside them.
  */
 import { WALL_STYLES } from '../facade-dress.ts';
-import type { Vec3 } from '../kit/mesh.ts';
+import type { Paint, Vec3 } from '../kit/mesh.ts';
 import { srgb, usePair } from '../palette.ts';
 import type { Skin } from './depot-pen.ts';
 
@@ -22,6 +22,8 @@ export interface WindowGrid {
   readonly storey: number;
   readonly winW: number;
   readonly winH: number;
+  /** Where the wall's storeys count from, metres up its uv (0 unless the wall starts higher). */
+  readonly ground?: number;
 }
 
 /** Of the windows of a hall, the share the shader leaves lit (it lights about 1.15 times this). */
@@ -39,7 +41,7 @@ export function skin(
     u0,
     paint: {
       color: colour,
-      facade: [grid?.bay ?? 7, grid?.storey ?? 8.5, 0, seed],
+      facade: [grid?.bay ?? 7, grid?.storey ?? 8.5, grid?.ground ?? 0, seed],
       windows: [
         grid?.winW ?? 0,
         grid?.winH ?? 0,
@@ -54,5 +56,8 @@ export function skin(
 export const YARD_BRICK = skin(BRICK, 'brick', 0, 11);
 export const YARD_STONE = skin(PALE, 'stone', 0, 13);
 
-/** Flagstone paving: dressed stone laid flat, a shade under the walls' trim. */
-export const PAVING = skin(srgb(0x6a655c), 'stone', 0, 17);
+/**
+ * The yard's paving, the grey of a shop's forecourt and the pavement: the paving shader lays its
+ * flags, joints and puddles over this colour.
+ */
+export const PAVING: Paint = { color: srgb(0x363534) };

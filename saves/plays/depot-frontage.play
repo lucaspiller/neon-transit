@@ -2,11 +2,15 @@
 # the frontage, the yard behind the gate and the shed beside its neighbours. Each lot's ground
 # drops 8 to 11 m across the shed. Run it in two checkouts to compare before and after:
 #   yarn shot play saves/demo.json saves/plays/depot-frontage.play --out shots/port/depots/play
+# and again with --night for the same poses by night (lamps and neon on).
 view 2409,2301,400
 tool depot
 click 2409 2301
 view 669,1586,400
 click 669 1586
+# Lot 764 is flat: the street-level shots there show the dressing without a slope.
+view 2011,1256,400
+click 2011 1256
 tool select
 key Escape
 mode city
@@ -25,11 +29,9 @@ look 640,1640,110 685,1595,22
 shot c-high
 look 688,1606,44 668,1604,28
 shot c-inside
-# The same depots at night, the lamps and the neon on.
-until 21:30
-look 2454,2329,40 2434,2318,31
-shot night-a-gate
-look 640,1640,110 685,1595,22
-shot night-c-high
-look 661,1618,40 672,1605,26
-shot night-c-gate
+# Street level, 15 to 20 m from the gate and 3 to 4 m up: the bollards, planters, bench, stop pole and
+# lamps at the gate. Lot 324 falls 11 m across the shed; lot 764 is flat.
+look 2454,2338.8,36 2437,2322,32
+shot s-slope
+look 1990,1217,51 1992,1236,47.3
+shot s-flat

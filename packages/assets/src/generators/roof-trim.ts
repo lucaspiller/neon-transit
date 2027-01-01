@@ -45,9 +45,9 @@ export function pickCovering(random: Random, only?: readonly RoofKind[]): Coveri
   };
 }
 
-/** The roof shader's paint for a covering: its kind and weather seed ride in the windows values. */
-export function coveringPaint(cover: Covering): Paint {
-  return { color: cover.color, windows: [ROOF_KINDS[cover.kind], cover.seed, 0, 0] };
+/** The roof shader's paint for a covering: its kind, weather seed and `bold` (0 to 1: more tone, darker joints, for a big roof seen from far) ride in the windows values. */
+export function coveringPaint(cover: Covering, bold = 0): Paint {
+  return { color: cover.color, windows: [ROOF_KINDS[cover.kind], cover.seed, bold, 0] };
 }
 
 /**

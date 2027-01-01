@@ -29,6 +29,8 @@ import { coveringPaint, pickCovering } from './roof-trim.ts';
 export const SHED_HEIGHT = 8.5;
 export const TOOTH_RISE = 1.6;
 const TOOTH_LENGTH = 7;
+/** The covering's uv scale on the saw-tooth: 0.5 doubles the size of its slates and panels. */
+const GRAIN = { slate: 0.5, seam: 0.6 } as const;
 /** The bay door's height at its jambs (the arch springs there), metres. */
 export const DOOR_HEIGHT = 5;
 /** How much higher the arch's crown is than its springing: a bus's arch is flatter. */
@@ -89,6 +91,8 @@ export interface ShedParts {
   readonly roof: MeshData;
   /** North lights, the lettering, the neon and lamps. */
   readonly glow: MeshData;
+  /** The yard's flagstones, from the paving shader, at the two nearest levels; further off they are in `walls`. */
+  readonly paving: MeshData;
 }
 
 /** A shed's detail levels, most detailed first, and the metres from which each is drawn: the buildings'. */
@@ -184,7 +188,12 @@ export function buildShed(fit: ShedFit, place: ShedPlace, look: ShedLook): ShedM
   ];
   const door: Triangles = { positions: [], colors: [] };
   const levels = SHED_LEVELS.map((_, level) => {
-    const parts: ShedParts = { walls: new MeshData(), roof: new MeshData(), glow: new MeshData() };
+    const parts: ShedParts = {
+      walls: new MeshData(),
+      roof: new MeshData(),
+      glow: new MeshData(),
+      paving: new MeshData(),
+    };
     const pens = {
       walls: new Pen(parts.walls, to),
       roof: new Pen(parts.roof, to),
@@ -228,14 +237,18 @@ function sawTooth(
   W: number,
   cover: Paint,
   brick: Skin,
+  seed: number,
 ): void {
-  const { walls, roof, glow } = pens;
+  const { walls, roof } = pens;
   const H = SHED_HEIGHT;
   const full = level === 0;
   const teeth = Math.max(1, Math.round((2 * L) / TOOTH_LENGTH));
   const step = (2 * L) / teeth;
   const slope = Math.hypot(step, TOOTH_RISE);
   const cap = scale(cover.color, 1.2);
+  // A hall's roof is laid in large sheets and slabs: the covering's uvs run slower, so its courses
+  // show from the road.
+  const grain = GRAIN[cover.windows?.[0] === 3 ? 'seam' : 'slate'];
   const at = roof.at;
   for (let t = 0; t < teeth; t++) {
     const a = L - t * step;
@@ -248,9 +261,9 @@ function sawTooth(
       cover,
       [
         [0, 0],
-        [0, slope],
-        [2 * W, slope],
-        [2 * W, 0],
+        [0, slope * grain],
+        [2 * W * grain, slope * grain],
+        [2 * W * grain, 0],
       ],
     );
     // The tooth's two gable ends, in the long walls' plane: brick under the slope.
@@ -267,14 +280,21 @@ function sawTooth(
     if (t === 0) {
       continue;
     }
-    // The north light: a steel sash, lit from inside; close up, mullions with glass between them.
-    walls.face(SASH, [a, -W, H], [0, 2 * W, 0], [0, 0, TOOTH_RISE]);
-    const lights = full ? 3 : 1;
-    const width = (2 * W) / lights;
-    for (let i = 0; i < lights; i++) {
-      const c0 = -W + i * width + 0.15;
-      glow.face(NORTH, [a + PROUD, c0, H + 0.15], [0, width - 0.3, 0], [0, 0, TOOTH_RISE - 0.3]);
-    }
+    // The north light: a glazed wall in steel bars, a few panes lit from inside. Its storey is its
+    // height, so it is one row of windows, a bay of about 5.5 m each.
+    const bays = Math.max(1, Math.round((2 * W) / 5.5));
+    walls.face(
+      skin(SASH, 'render', 0, seed, {
+        bay: (2 * W) / bays,
+        storey: TOOTH_RISE,
+        winW: 0.93,
+        winH: 0.74,
+        ground: H,
+      }),
+      [a, -W, H],
+      [0, 2 * W, 0],
+      [0, 0, TOOTH_RISE],
+    );
     if (level <= 1) {
       roof.box(
         cap,
@@ -496,8 +516,8 @@ function drawShed(
   }
 
   // The saw-tooth, in slate or standing seam (a depot's own pick, the same at every level).
-  const cover = coveringPaint(pickCovering(new Random(look.seed * 53 + 11), ['slate', 'seam']));
-  sawTooth(pens, level, L, W, cover, brick(-L));
+  const cover = coveringPaint(pickCovering(new Random(look.seed * 53 + 11), ['slate', 'seam']), 1);
+  sawTooth(pens, level, L, W, cover, brick(-L), seed);
 
   // The stepped gable over the front, coped in stone: the depot's name, its district, a clock.
   const gableHalf = (k: number): number => W * (1 - 0.24 * k);

@@ -1,4 +1,4 @@
-import { TICKS_PER_SECOND } from '@neon-transit/core';
+import { TICKS_PER_SECOND, cityRoadProblems } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
 import type { Command, SimOutput, TestMapName } from '@neon-transit/sim';
 import { generateCity } from '@neon-transit/citygen';
@@ -264,6 +264,9 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
         // every walker's way to their door, which takes a good part of a second.
         if (message.type === 'load' || message.type === 'populate') {
           postOutput();
+          // Road Lab's check of the city, which the first depot's is compared with: a quarter of a
+          // second in one piece, done now, while the city loads, not as a stall when it's placed.
+          cityRoadProblems(current().city);
         }
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);

@@ -54,9 +54,15 @@ const USAGE = [
   '         [--wet 0..1] [--reflect 0|1] [--moving-lights 0|1] [--signs off|spill|reflect]',
   '         [--elevated 0|1] [--train still|run|<seconds>]',
   '         [--exposure N] [--bloom 0|1] [--daylight 0..1] [--moon 0..1] [--glow N] [--out <png>]',
-  '         [--poses poses.json [--compare <other worktree>] [--out <dir>]]',
-  '  poses.json: [{ name, eye: [x,y,z], target: [x,y,z], time?: "HH:MM", night?: bool }] in city',
-  '  metres, z up. time only picks day or night (night before 07:00 and from 19:00).',
+  '         [--poses poses.json [--compare <other worktree>] [--out <dir>] [--only a,b]',
+  '            [--measure N [--warmup 10]] [--motion STEPS]]',
+  '  poses.json: [{ name, eye: [x,y,z], target: [x,y,z], hour?: 0..24, time?: "HH:MM", night?: bool,',
+  '  daylight?: 0..1, path?: { keys: [{eye, target}, ...], steps?: N } }] in city metres, z up.',
+  '  hour/time set daylight and sun (night before 07:00 and from 19:00); night/daylight win.',
+  '  --measure N times N frames per pose, each waiting for the GPU (CPU+GPU ms, draw calls,',
+  '  triangles); --motion STEPS steps a pan, zoom in and zoom out (STEPS frames each, or the',
+  "  pose's own path), timing each frame and measuring shimmer between frames. Both write",
+  '  timings.json with the hardware and browser beside the PNGs.',
 ].join('\n');
 
 /** What the page reports (see packages/game/src/city/main.ts). */
@@ -198,6 +204,10 @@ export async function city(args: string[]): Promise<void> {
       night: { type: 'boolean', default: false },
       solid: { type: 'boolean', default: false },
       poses: { type: 'string' },
+      only: { type: 'string' },
+      measure: { type: 'string' },
+      warmup: { type: 'string', default: '10' },
+      motion: { type: 'string' },
       compare: { type: 'string' },
       out: { type: 'string' },
       'car-finish': { type: 'string' },
@@ -299,6 +309,24 @@ export async function city(args: string[]): Promise<void> {
         ? resolve(REPO_ROOT, 'shots', `city-${name}-poses`)
         : resolveFromCaller(values.out);
     await mkdir(out, { recursive: true });
+    const count = (
+      flag: 'measure' | 'motion' | 'warmup',
+      min: number,
+      max: number,
+    ): number | undefined => {
+      const text = values[flag];
+      if (text === undefined) {
+        return undefined;
+      }
+      const n = Number(text);
+      if (!Number.isInteger(n) || n < min || n > max) {
+        throw new Error(`Bad --${flag} "${text}" (expected ${String(min)} to ${String(max)})`);
+      }
+      return n;
+    };
+    const measure = count('measure', 1, 5000);
+    const motion = count('motion', 2, 200);
+    const warmup = count('warmup', 0, 500);
     const run = await runPoses({
       source,
       name,
@@ -308,6 +336,11 @@ export async function city(args: string[]): Promise<void> {
       width,
       height,
       scale,
+      ...(values.only === undefined ? {} : { only: values.only.split(',') }),
+      ...(measure === undefined ? {} : { measure }),
+      ...(warmup === undefined ? {} : { warmup }),
+      ...(motion === undefined ? {} : { motion }),
+      settings: { traffic, carLights, night, solid, ...extra },
     });
     process.stdout.write(
       `${[sourceLine, ...run.lines, `wall     ${String(Math.round(performance.now() - started))} ms`].join('\n')}\n`,

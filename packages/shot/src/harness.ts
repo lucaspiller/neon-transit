@@ -59,6 +59,8 @@ export interface OpenSeedOptions {
 /** A dev server and a headless browser, shared by any number of pages. */
 export interface Harness {
   readonly browser: Browser;
+  /** Chromium command-line flags added on top of Playwright's defaults. */
+  readonly launchArgs: readonly string[];
   /** The game page's URL, ending in a slash. */
   readonly base: string;
   /** Opens the game page and waits for it to be ready; close it with `game.page.close()`. */
@@ -75,7 +77,16 @@ export interface HarnessOptions {
   readonly webgpu?: boolean;
   /** Another checkout's root to serve the game from, for before/after shots. */
   readonly root?: string;
+  /**
+   * Turns off Chromium's vsync and frame-rate limit, so requestAnimationFrame
+   * is not pinned to 60 fps while timing. Frame cost itself is read with
+   * cityPage.measureSync, which does not wait for vsync at all.
+   */
+  readonly unthrottled?: boolean;
 }
+
+/** Chromium flags the harness adds for timing runs (see HarnessOptions.unthrottled). */
+export const UNTHROTTLED_ARGS = ['--disable-gpu-vsync', '--disable-frame-rate-limit'];
 
 /** Starts the game's dev server and headless Chromium. */
 export async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
@@ -93,12 +104,16 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     if (base === undefined) {
       throw new Error('Vite dev server did not report a URL');
     }
-    browser = await chromium.launch(
-      options.webgpu === true ? { headless: true, channel: 'chromium' } : { headless: true },
-    );
+    const launchArgs = options.unthrottled === true ? UNTHROTTLED_ARGS : [];
+    browser = await chromium.launch({
+      headless: true,
+      ...(options.webgpu === true ? { channel: 'chromium' as const } : {}),
+      ...(launchArgs.length === 0 ? {} : { args: [...launchArgs] }),
+    });
     const started = { server, browser, base };
     return {
       browser,
+      launchArgs,
       base,
       open: async (options) => openGamePage(started.browser, started.base, options),
       async close() {

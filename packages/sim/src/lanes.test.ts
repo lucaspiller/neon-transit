@@ -77,6 +77,26 @@ describe('street lanes', () => {
     expect(Math.abs(Math.abs(last.heading) - Math.PI)).toBeLessThan(0.15);
   });
 
+  test('a left turn keeps right of both centre lines, clear of the traffic coming back', () => {
+    for (const kind of [StreetKind.street, StreetKind.avenue]) {
+      const { lanes } = cross(kind);
+      // North up the south arm (edge 3 forward: 6), left onto the west arm (edge 2 backward: 5).
+      const turn = lanes.turn(6, 5, 0);
+      const connector = lanes.connector(
+        6,
+        lanes.right(6, turn.leave),
+        5,
+        lanes.right(5, turn.enter),
+      );
+      // The centre lines are x = 300 (south arm) and y = 300 (west arm): never south-west of both.
+      for (let i = 0; i < connector.x.length; i++) {
+        const x = connector.x[i] ?? 0;
+        const y = connector.y[i] ?? 0;
+        expect(x >= 300 - 1e-6 || y >= 300 - 1e-6).toBe(true);
+      }
+    }
+  });
+
   test('a stop half way along is half the street in, less the lane start', () => {
     const { lanes } = cross(StreetKind.street);
     expect(lanes.alongOf(0, 0.5)).toBeCloseTo(60 - (lanes.laneStart[0] ?? 0), 5);

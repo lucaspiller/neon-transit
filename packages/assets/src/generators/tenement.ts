@@ -12,6 +12,7 @@ import { rollFrontStyle, streetFront } from './facade-detail.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 import { soloPlan } from '../signage.ts';
+import { focalColor, roofSign } from '../focal.ts';
 import { slopePanels } from '../roofs.ts';
 import { ROOF_KINDS } from '../roof-cover.ts';
 import type { RoofKind } from '../roof-cover.ts';
@@ -189,6 +190,8 @@ export function tenement(input: BuildingInput): AssetBuild {
         detail,
         signs.role,
         Math.min(wallTop - ground - 1, 7),
+        signs.focal,
+        signs.focal === undefined ? undefined : focalColor(neon, signs.focal, input.seed),
       ),
       edgeFrame(lot, front, 0.5, 0),
     );
@@ -396,6 +399,17 @@ export function tenement(input: BuildingInput): AssetBuild {
         b.include(antenna(random, random.range(2, 4), false), at);
       }
     }
+  }
+
+  // A hotel's letters or an office's mark on the roof edge, on the cornice.
+  const roofed = roofSign(
+    signs.focal,
+    input.seed,
+    edgeLength(lot, front),
+    focalColor(neon, signs.focal ?? 'office', input.seed),
+  );
+  if (roofed !== undefined) {
+    b.include(roofed, edgeFrame(lot, front, 0.5, eaves, 0.1));
   }
 
   // Blades are the street plan's (signage.ts): a shop's own is part of its

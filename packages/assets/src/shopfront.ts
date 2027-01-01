@@ -11,7 +11,8 @@ import { shows, showsGlow, showsLine } from './kit/detail.ts';
 import { HEX, light, scale, srgb } from './palette.ts';
 import { Random } from './random.ts';
 import type { AssetBuild } from './kit/build.ts';
-import type { SignRole } from './signage.ts';
+import type { FocalSign, SignRole } from './signage.ts';
+import { clubDoor, marquee, pharmacyCross } from './focal.ts';
 import { SIGN_LIT_SHARE, METAL, bladeSign, faceLight, rotateX, signPaint } from './components.ts';
 
 /** A flat face `w` by `h` looking out along +y, base at z = 0: lit rooms and glass seen only from the street. */
@@ -118,6 +119,11 @@ const GOODS = [0x3a2418, 0x1e2a3a, 0x40301c, 0x2a1e2e, 0x1c2a22, 0x4a3a2a];
  * sign by the door, up to `bladeMax` metres tall. The building's stream is
  * drawn the same whatever the role, so it changes the look, not the rest of
  * the building.
+ *
+ * A `focal` sign takes the frontage's bright part (see signage.ts): a pharmacy
+ * is a cool white room with a lit cross in place of the blade, a cinema has a
+ * marquee over its entrance in place of the awning, a club is dark but for a
+ * very bright door. `accent` is its colour.
  */
 export function shopfront(
   random: Random,
@@ -127,6 +133,8 @@ export function shopfront(
   detail: Random,
   role: SignRole = 'fascia',
   bladeMax = 0,
+  focal?: FocalSign,
+  accent: Vec3 = signColor,
 ): AssetBuild {
   const b = new AssetBuilder();
   const wasOpen = random.chance(0.75);
@@ -147,6 +155,10 @@ export function shopfront(
   const hasDoor = width > 2.6;
   const doorX = hasDoor ? detail.pick([-1, 1]) * (width / 2 - doorW / 2 - 0.25) : 0;
   const kind = detail.pick(['goods', 'goods', 'rail', 'cafe'] as const);
+  // A pharmacy is never a café bar; the rolls above and below stay as they were.
+  const look = focal === 'pharmacy' && kind === 'cafe' ? 'goods' : kind;
+  const pharmacy = focal === 'pharmacy';
+  const club = focal === 'club';
   // Frame and stall riser, broken by the door.
   if (shows(0.5)) {
     for (const [x0, x1] of hasDoor
@@ -202,12 +214,18 @@ export function shopfront(
             : 'warm';
     // A warm front is an amber room; a quiet one is a dim bar; a pharmacy is
     // cool white only where the street lets it be bright.
-    const mood =
-      role === 'warm' ? 'warm' : role === 'quiet' && rolledMood === 'cool' ? 'dim' : rolledMood;
+    const mood = pharmacy
+      ? 'cool'
+      : role === 'warm'
+        ? 'warm'
+        : role === 'quiet' && rolledMood === 'cool'
+          ? 'dim'
+          : rolledMood;
     // A low-key room gives a little less light than a bright one.
     // A warm front glows brighter than an open shop on its own would; a quiet one stays visibly lit.
-    const gain = role === 'quiet' ? 0.8 : role === 'warm' ? 1.45 : 1;
-    const roomCap = role === 'warm' ? 1.7 : ROOM_CAP;
+    // A pharmacy is the brightest white room of its street, a club's front is dark.
+    const gain = pharmacy ? 1.7 : club ? 0.12 : role === 'quiet' ? 0.8 : role === 'warm' ? 1.45 : 1;
+    const roomCap = pharmacy ? 1.6 : role === 'warm' ? 1.7 : ROOM_CAP;
     const coolTone = light(detail.pick([0xc4ecec, 0xd0e8f8, 0xbce8d8]), detail.range(0.6, 0.75));
     const dimTone = light(detail.pick([0xff7a34, 0xff6a40, 0xe8603a]), detail.range(0.35, 0.5));
     const base = scale(mood === 'cool' ? coolTone : mood === 'dim' ? dimTone : warm, gain);
@@ -310,7 +328,7 @@ export function shopfront(
         width - 0.4,
         openingH,
         fill,
-        role === 'warm' ? 3 : 1,
+        pharmacy ? 3 : role === 'warm' ? 3 : 1,
         0.3,
       ),
     );
@@ -368,7 +386,7 @@ export function shopfront(
         const x = -width / 2 + 0.5 + item.x + item.w / 2;
         b.add(
           'glow',
-          pane(item.w, item.h, { color: item.color }),
+          pane(item.w, item.h, { color: club ? scale(item.color, 0.12) : item.color }),
           place(x, back + 0.22, boardZ(item.board) + 0.05),
         );
       }
@@ -380,7 +398,7 @@ export function shopfront(
       }
     }
     // A café's back-lit menu board over the bar.
-    if (deep && kind === 'cafe') {
+    if (deep && look === 'cafe') {
       const menuW = Math.min(1.6, span * 0.45);
       const menuZ = Math.min(1.9, top - 0.8);
       if (shows(0.05)) {
@@ -430,28 +448,32 @@ export function shopfront(
     }
     // The display: on a counter, a rail or a bar, just inside the glass.
     const left = -width / 2 + 0.4;
-    const deskZ = kind === 'goods' ? 0.85 : kind === 'cafe' ? 1.05 : 0.5;
+    const deskZ = look === 'goods' ? 0.85 : look === 'cafe' ? 1.05 : 0.5;
     const shown = deep && shows(0.15);
     const counter: Paint = { color: srgb(mood === 'cool' ? 0x3a4448 : 0x241812) };
-    if (shown && kind !== 'rail') {
+    if (shown && look !== 'rail') {
       const w = span;
       const x = left + w / 2 + (hasDoor && doorX < 0 ? doorW : 0);
       b.add('paint', box(w, 0.4, deskZ - 0.5, counter), place(x, -0.3, 0.5));
     }
-    if (shown && kind === 'rail' && showsLine(0.03)) {
+    if (shown && look === 'rail' && showsLine(0.03)) {
       const x = left + span / 2 + (hasDoor && doorX < 0 ? doorW : 0);
       b.add('metal', box(span, 0.03, 0.03, METAL), place(x, -0.35, 0.5 + 1.5));
     }
     for (const g of goods) {
-      if (!shown || kind === 'cafe') {
+      if (!shown || look === 'cafe') {
         break;
       }
       const x = left + g.x + g.w / 2 + (hasDoor && doorX < 0 ? doorW : 0);
-      const z = kind === 'rail' ? 2 - g.h : deskZ;
+      const z = look === 'rail' ? 2 - g.h : deskZ;
       // Goods stand at staggered depths, each a face toward the glass.
-      b.add(g.lit ? 'glow' : 'paint', pane(g.w, g.h, { color: g.color }), place(x, -0.15 - g.d, z));
+      b.add(
+        g.lit ? 'glow' : 'paint',
+        pane(g.w, g.h, { color: club && g.lit ? scale(g.color, 0.12) : g.color }),
+        place(x, -0.15 - g.d, z),
+      );
     }
-    if (shown && kind === 'cafe') {
+    if (shown && look === 'cafe') {
       // Bottles lit on the back bar, stools in front of the bar.
       if (showsGlow(span, 0.25)) {
         b.add(
@@ -478,8 +500,12 @@ export function shopfront(
       b.add('metal', box(0.08, 0.1, openingH, METAL), place(x, 0.08, 0.5));
     }
     // The door: a lit glass leaf in a dark frame, a transom over it, a step.
-    if (hasDoor && showsGlow(doorW - 0.2, 2.1)) {
+    if (hasDoor && showsGlow(doorW - 0.2, 2.1) && !club) {
       b.add('glow', pane(doorW - 0.2, 2.1, { color: scale(room, 0.75) }), place(doorX, 0.04, 0.05));
+    }
+    // A club's door: its own colour in a bright surround, and a pool on the pavement.
+    if (club) {
+      b.include(clubDoor(doorW, accent), place(hasDoor ? doorX : 0, 0.05, 0));
     }
     if (hasDoor && showsLine(0.1)) {
       b.add('metal', box(doorW, 0.12, 0.1, METAL), place(doorX, 0.1, 2.15));
@@ -509,18 +535,32 @@ export function shopfront(
   const rolledW = width * random.range(0.55, 0.9);
   // A lit fascia runs nearly the shop's width, so neighbours join into a band.
   const signW = banded ? width * 0.94 : rolledW;
-  const rolledStrength = random.range(3.5, 6);
+  // The hottest boards are held back a little: a run of them must not clip.
+  const rolledStrength = random.range(3.5, 5.4);
   // The street plan sets how bright the fascia is: full where it is the block's
   // lit sign, a faint band on a warm front, low on a quiet one, and none on a
   // shuttered shop, whose board stays dark.
-  const signStrength =
-    role === 'warm'
-      ? rolledStrength * 0.4
-      : role === 'quiet'
-        ? rolledStrength * 0.5
-        : rolledStrength;
+  // A focal sign takes the frontage's brightness: its fascia is a dim board.
+  const signStrength = club
+    ? rolledStrength * 0.06
+    : focal !== undefined
+      ? rolledStrength * 0.35
+      : role === 'warm'
+        ? rolledStrength * 0.4
+        : role === 'quiet'
+          ? rolledStrength * 0.5
+          : rolledStrength;
+  const fasciaColor = focal === undefined ? signColor : accent;
   const signSeed = random.seed();
-  const signPaintFace = signPaint(scale(signColor, signStrength), fasciaH * 0.55, signSeed);
+  // The board's form, from its own stream: a full box, letters on a slimmer
+  // board, or a tube-thin strip, so neighbouring strips differ in height and
+  // width and not only in colour.
+  const formRoll = new Random(signSeed * 29 + 3);
+  const form = formRoll.pick(['box', 'box', 'letters', 'letters', 'tube'] as const);
+  const signH =
+    fasciaH * 0.7 * (form === 'box' ? 1 : form === 'letters' ? formRoll.range(0.55, 0.8) : 0.32);
+  const signPaintFace = signPaint(scale(fasciaColor, signStrength), signH * 0.79, signSeed);
+  const formW = banded ? signW : signW * (form === 'box' ? 1 : formRoll.range(0.7, 1));
   if (open) {
     // The sign lights the street at every level, drawn or not, so the light
     // stays put as finer tiles arrive.
@@ -528,24 +568,24 @@ export function shopfront(
       faceLight(
         [0, 0.34, fasciaZ + fasciaH * 0.5],
         [0, 1, 0],
-        signW,
-        fasciaH * 0.7,
-        signColor,
+        formW,
+        signH,
+        fasciaColor,
         signStrength,
         banded ? 0.55 : SIGN_LIT_SHARE,
       ),
     );
-    if (showsGlow(signW, fasciaH * 0.7)) {
+    if (showsGlow(formW, signH)) {
       b.add(
         'sign',
-        box(signW, 0.04, fasciaH * 0.7, signPaintFace),
-        place(0, 0.32, fasciaZ + fasciaH * 0.15),
+        box(formW, 0.04, signH, signPaintFace),
+        place(0, 0.32, fasciaZ + (fasciaH - signH) / 2),
       );
     }
     // A lit fascia has a tube of the quarter's colour along its top and foot, so
     // from above a run of them is one band of colour.
     if (banded && showsGlow(width, 0.08)) {
-      const tube: Paint = { color: capped(scale(signColor, signStrength * 0.9), 5) };
+      const tube: Paint = { color: capped(scale(fasciaColor, signStrength * 0.9), 5) };
       b.add('glow', box(width - 0.1, 0.06, 0.1, tube), place(0, 0.3, fasciaZ + 0.02));
       // The top is a deep cap, lit on its upper face, so a run of fascias shows from above.
       b.add('glow', box(width - 0.1, 0.44, 0.06, tube), place(0, 0.2, fasciaZ + fasciaH));
@@ -559,7 +599,13 @@ export function shopfront(
     );
   }
   // A blade sign by the door: the block's one, on the shop's own entrance side.
-  if (role === 'blade' && bladeMax > 2.5) {
+  if (pharmacy) {
+    const side = doorX < 0 ? -1 : 1;
+    b.include(
+      pharmacyCross(accent),
+      place(hasDoor ? side * (width / 2 - 0.05) : 0, 0.3, fasciaZ + fasciaH + 1.1),
+    );
+  } else if (role === 'blade' && bladeMax > 2.5) {
     const sign = new Random(signSeed * 61 + 7);
     const tall = Math.min(bladeMax, sign.range(3.5, 7));
     const side = doorX < 0 ? -1 : 1;
@@ -575,7 +621,11 @@ export function shopfront(
   const awning = oldAwning || (open && detail.chance(0.4)) || (open && role === 'warm');
   const depth = oldAwning ? oldDepth : detail.range(1, 1.5);
   const cloth: Paint = { color: scale(srgb(detail.pick(AWNINGS)), detail.range(0.9, 1.4)) };
-  if (awning) {
+  // A cinema's marquee stands where the awning would.
+  if (focal === 'cinema') {
+    b.include(marquee(new Random(signSeed * 41 + 5), width, accent), place(0, 0, fasciaZ - 0.75));
+  }
+  if (awning && focal !== 'cinema' && !club) {
     const angle = 0.38;
     const tilt = place(0, 0.3, fasciaZ - 0.1).multiply(rotateX(-angle));
     if (shows(depth)) {

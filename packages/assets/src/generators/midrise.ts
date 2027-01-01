@@ -18,7 +18,8 @@ import { shows, showsGlow, showsLine } from '../kit/detail.ts';
 import { box, cap, cylinder, extrude, lathe, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
-import { shopRoles, soloPlan } from '../signage.ts';
+import { shopPlan, soloPlan } from '../signage.ts';
+import { focalColor, roofSign } from '../focal.ts';
 import { wallLook } from './house-trim.ts';
 import type { RoofSpot } from '../roofs.ts';
 import { condenserBank, ROOF_TONES, roofTone, solarArray } from '../roofs.ts';
@@ -228,7 +229,9 @@ export function midrise(input: BuildingInput): AssetBuild {
     const width = edgeLength(lot, front);
     const shops = Math.max(1, Math.round(width / random.range(6, 9)));
     const shopW = width / shops;
-    const roles = shopRoles(input.signs ?? soloPlan(true, input.seed), shops, input.seed);
+    const plan = input.signs ?? soloPlan(true, input.seed);
+    const { roles, own } = shopPlan(plan, shops, input.seed);
+    const neon = quarterNeon(input);
     for (let i = 0; i < shops; i++) {
       const color = light(random.pick(quarterNeon(input)), 1);
       b.include(
@@ -240,6 +243,8 @@ export function midrise(input: BuildingInput): AssetBuild {
           detail,
           roles[i],
           Math.min(6.5, ground + floorH),
+          i === own ? plan.focal : undefined,
+          plan.focal === undefined ? undefined : focalColor(neon, plan.focal, input.seed),
         ),
         edgeFrame(lot, front, (i + 0.5) / shops, 0),
       );
@@ -421,12 +426,32 @@ export function midrise(input: BuildingInput): AssetBuild {
   if (random.chance(0.35)) {
     const width = Math.min(edgeLength(roofRing, top.front) * 0.7, random.range(6, 10));
     const frame = edgeFrame(roofRing, top.front, 0.5, roofZ, -1.5);
-    b.include(
-      billboard(random, width, width * random.range(0.3, 0.45), light(random.pick(SIGN), 1)),
-      frame,
+    // Drawn from the stream either way; a roof-edge focal sign takes its place.
+    const board = billboard(
+      random,
+      width,
+      width * random.range(0.3, 0.45),
+      light(random.pick(SIGN), 1),
     );
+    if (input.signs?.focal !== 'hotel' && input.signs?.focal !== 'office') {
+      b.include(board, frame);
+    }
     const e = frame.elements;
     keep.push([e[12], e[13], width / 2]);
+  }
+  // A hotel's letters or an office's mark along the parapet.
+  const focal = input.signs?.focal;
+  const roofed = roofSign(
+    focal,
+    input.seed,
+    edgeLength(roofRing, top.front),
+    focalColor(quarterNeon(input), focal ?? 'office', input.seed),
+  );
+  if (roofed !== undefined) {
+    b.include(
+      roofed,
+      edgeFrame(roofRing, top.front, 0.5, roofZ + (shows(parapet) ? parapet : 0), -0.15),
+    );
   }
   if (solar && signedArea(roofRing) > 70) {
     solarArray(b, random, roofRing, roofZ, keep);

@@ -26,9 +26,15 @@ export const SIGN_ROLES = ['blade', 'fascia', 'warm', 'quiet', 'shuttered', 'non
 export type SignRole = (typeof SIGN_ROLES)[number];
 
 /**
- * A landmark sign for one building in a district: the slot for later phases
- * (a pharmacy cross, a cinema marquee, hotel roof letters, a club entrance,
- * office logos). The planner never sets one yet.
+ * A landmark sign for one building of a block, at most one a block, more
+ * often at a corner on the way to a square, market or big junction. It takes
+ * the place of the block's bright fascia or blade, never adds to it:
+ *
+ * - `pharmacy`: a lit cross over a cool white shopfront (local and high streets).
+ * - `hotel`: lit letters on the roof edge (mid-rise or taller, on a high street).
+ * - `cinema`: a marquee with chaser bulbs over the entrance (leisure lots, rare).
+ * - `club`: a dark front with a very bright door (nightlife only).
+ * - `office`: a small, restrained mark on the roof edge (office streets).
  */
 export const FOCAL_SIGNS = ['pharmacy', 'cinema', 'hotel', 'club', 'office'] as const;
 export type FocalSign = (typeof FOCAL_SIGNS)[number];
@@ -57,7 +63,7 @@ export type StreetCharacter = (typeof STREET_CHARACTERS)[number];
 export interface SignPlan {
   readonly role: SignRole;
   readonly character: StreetCharacter;
-  /** A landmark sign, when the building is its district's one; unset in phase A. */
+  /** A landmark sign, when the building is its block's one. */
   readonly focal?: FocalSign;
 }
 
@@ -78,6 +84,15 @@ export interface SignLot {
   readonly density: number;
   /** 0 to 1: how central and passed-by. */
   readonly accessibility: number;
+  /**
+   * 0 to 1: how near a decision point (a square, a market, a big junction), where
+   * focal signs go. Unset is 0.
+   */
+  readonly focus?: number;
+  /** The building type the lot gets: focal signs hang on tenements and mid-rise blocks. */
+  readonly archetype?: string;
+  /** Whether its quarter's neon set has a cool colour (a pharmacy cross needs one). Unset is yes. */
+  readonly cool?: boolean;
 }
 
 /** Radius, metres, within which lots make up a street's character. */
@@ -268,6 +283,135 @@ export function blockSignSeed(seed: number, block: number): number {
   return ((h ^ (h >>> 13)) >>> 0) % 1_000_000;
 }
 
+/** The role a shop takes under each focal sign: the sign is the bright part, the rest is low. */
+const FOCAL_ROLE: Readonly<Record<FocalSign, SignRole>> = {
+  pharmacy: 'blade',
+  hotel: 'warm',
+  cinema: 'warm',
+  club: 'quiet',
+  office: 'quiet',
+};
+
+/** Chance a block has a focal sign at all, by how near a decision point it is (0 to 1). */
+export function focalChance(focus: number): number {
+  return 0.02 + 0.45 * focus ** 1.5;
+}
+
+/**
+ * The block's landmark sign, if it has one: the lot and the kind. A block
+ * near a square, a market or a big junction is likelier to, and the lot
+ * nearest that point is likelier to carry it.
+ */
+function chooseFocal(
+  lots: readonly (SignLot | undefined)[],
+  ring: readonly number[],
+  character: StreetCharacter,
+  seed: number,
+): { lot: number; sign: FocalSign } | undefined {
+  const random = new Random(seed);
+  const blockFocus = Math.max(0, ...ring.map((i) => lots[i]?.focus ?? 0));
+  if (!random.chance(focalChance(blockFocus))) {
+    return undefined;
+  }
+  const options: { lot: number; sign: FocalSign; weight: number }[] = [];
+  for (const i of ring) {
+    const lot = lots[i];
+    if (
+      lot === undefined ||
+      (lot.archetype !== undefined && !['tenement', 'midrise'].includes(lot.archetype))
+    ) {
+      continue;
+    }
+    const lively = leisurely(lot);
+    const cool = lot.cool !== false;
+    const near = 0.3 + (lot.focus ?? 0);
+    const add = (sign: FocalSign, weight: number): void => {
+      options.push({ lot: i, sign, weight: weight * near });
+    };
+    if (
+      lot.retail &&
+      (character === 'high' || character === 'local') &&
+      cool &&
+      vitality(lot) > 0.2
+    ) {
+      add('pharmacy', 0.4);
+    }
+    if (
+      character === 'high' &&
+      (lot.use === 'retail' || lot.use === 'leisure') &&
+      lot.density > 0.55 &&
+      lot.accessibility > 0.45 &&
+      cool
+    ) {
+      add('hotel', 1);
+    }
+    const leisure = lot.retail && lot.leisureCapacity > 0;
+    if (leisure && (character === 'nightlife' || character === 'high')) {
+      add('cinema', lively ? 1 : 0.5);
+    }
+    if (leisure && character === 'nightlife') {
+      add('club', lively ? 2 : 1);
+    }
+    if (
+      lot.use === 'office' &&
+      lot.density > 0.4 &&
+      character !== 'works' &&
+      character !== 'homes'
+    ) {
+      add('office', 0.7);
+    }
+  }
+  let total = 0;
+  for (const o of options) {
+    total += o.weight;
+  }
+  let pick = random.float() * total;
+  for (const o of options) {
+    pick -= o.weight;
+    if (pick <= 0) {
+      return { lot: o.lot, sign: o.sign };
+    }
+  }
+  return undefined;
+}
+
+/** Metres between two focal signs at least: a landmark is one of its neighbourhood. */
+export const FOCAL_SPACING = 80;
+
+/**
+ * Each block's landmark sign, if any, with the blocks thinned so no two are
+ * within `FOCAL_SPACING`: the ones nearest a decision point are kept.
+ */
+function chooseFocals(
+  lots: readonly (SignLot | undefined)[],
+  byBlock: ReadonlyMap<number, readonly number[]>,
+  characters: readonly StreetCharacter[],
+  seed: number,
+): Map<number, { lot: number; sign: FocalSign }> {
+  const found: { block: number; lot: number; sign: FocalSign; focus: number }[] = [];
+  for (const [block, members] of byBlock) {
+    const first = members[0];
+    const character = (first === undefined ? undefined : characters[first]) ?? 'local';
+    const focal = chooseFocal(lots, members, character, blockSignSeed(seed, block) * 7 + 3);
+    if (focal !== undefined) {
+      found.push({ block, ...focal, focus: lots[focal.lot]?.focus ?? 0 });
+    }
+  }
+  found.sort((a, b) => b.focus - a.focus || a.block - b.block);
+  const kept = new Map<number, { lot: number; sign: FocalSign }>();
+  for (const f of found) {
+    const at = lotAt(lots, f.lot);
+    const crowded = [...kept.values()].some((k) => {
+      const other = lotAt(lots, k.lot);
+      return Math.hypot(other.x - at.x, other.y - at.y) < FOCAL_SPACING;
+    });
+    if (!crowded) {
+      kept.set(f.block, { lot: f.lot, sign: f.sign });
+    }
+  }
+  return kept;
+}
+
 /**
  * A plan for every lot (undefined lots, those with nothing built, get
  * none). Lots of a block are taken in order round it, so blades are spaced.
@@ -289,6 +433,7 @@ export function planSigns(
     }
   });
   const plans: (SignPlan | undefined)[] = lots.map(() => undefined);
+  const focals = chooseFocals(lots, byBlock, characters, seed);
   for (const [block, members] of byBlock) {
     const random = new Random(blockSignSeed(seed, block));
     const first = members[0];
@@ -310,7 +455,12 @@ export function planSigns(
         Math.atan2((lb?.y ?? 0) - cy, (lb?.x ?? 0) - cx)
       );
     });
-    const shops = ring.filter((i) => lots[i]?.retail === true);
+    const allShops = ring.filter((i) => lots[i]?.retail === true);
+    // The block's landmark sign, if it has one: chosen first from a stream of its own
+    // (so the rest of the plan is the same without it), and it takes the place of the
+    // block's bright fascia or blade.
+    const focal = focals.get(block);
+    const shops = allShops.filter((i) => i !== focal?.lot);
     // A bar or club without a shop can carry a blade too, on a nightlife street.
     const halls =
       character === 'nightlife'
@@ -320,11 +470,20 @@ export function planSigns(
           })
         : [];
     const role = new Map<number, SignRole>();
+    if (focal !== undefined) {
+      const shop = lots[focal.lot]?.retail === true;
+      role.set(focal.lot, shop ? FOCAL_ROLE[focal.sign] : 'none');
+    }
 
     // Blades: as many as the street's rate gives, rounded up or down by chance.
     const candidates = [...shops, ...halls].filter((i) => lots[i]?.use !== 'industry');
     const expected = candidates.length * BLADE_RATE[character];
     let blades = Math.floor(expected) + (random.chance(expected - Math.floor(expected)) ? 1 : 0);
+    // A pharmacy's cross is the block's blade: it counts as one, and keeps its neighbours clear.
+    const taken: number[] = focal?.sign === 'pharmacy' ? [focal.lot] : [];
+    if (focal?.sign === 'pharmacy') {
+      blades = Math.max(0, blades - 1);
+    }
     // A block with shops and a living street gets at least one, when it is big enough to show.
     if (blades === 0 && shops.length >= 5 && BLADE_RATE[character] >= 0.1 && random.chance(0.7)) {
       blades = 1;
@@ -333,7 +492,6 @@ export function planSigns(
       const lot = lots[i];
       return lot === undefined ? 0 : 0.25 + vitality(lot) + (lot.retail ? 0 : 0.2);
     };
-    const taken: number[] = [];
     while (blades > 0 && taken.length < candidates.length) {
       let total = 0;
       const open = candidates.filter((i) => {
@@ -403,7 +561,8 @@ export function planSigns(
     });
 
     for (const i of members) {
-      plans[i] = { role: role.get(i) ?? 'none', character };
+      const plan: SignPlan = { role: role.get(i) ?? 'none', character };
+      plans[i] = focal?.lot === i ? { ...plan, focal: focal.sign } : plan;
     }
   }
   return plans;
@@ -441,11 +600,16 @@ export function soloPlan(retail: boolean, seed: number): SignPlan {
 }
 
 /**
- * The roles of a building's `count` shopfronts. One, picked by the seed,
- * takes the building's role; the others are rolled from its street's shares (never a
+ * The roles of a building's `count` shopfronts, and which of them is the
+ * building's own. That one, picked by the seed, takes the building's role (and
+ * its focal sign); the others are rolled from its street's shares (never a
  * blade: a blade belongs to the block's one frontage).
  */
-export function shopRoles(plan: SignPlan, count: number, seed: number): SignRole[] {
+export function shopPlan(
+  plan: SignPlan,
+  count: number,
+  seed: number,
+): { roles: SignRole[]; own: number } {
   const random = new Random(seed * 53 + 29);
   const shares = SHOP_SHARES[plan.character];
   const kinds: SignRole[] = ['fascia', 'warm', 'quiet', 'shuttered'];
@@ -464,6 +628,12 @@ export function shopRoles(plan: SignPlan, count: number, seed: number): SignRole
     roles.push(role);
   }
   // The building's own role goes to one of them.
-  roles[random.int(0, count - 1)] = plan.role === 'none' ? 'shuttered' : plan.role;
-  return roles;
+  const own = random.int(0, count - 1);
+  roles[own] = plan.role === 'none' ? 'shuttered' : plan.role;
+  return { roles, own };
+}
+
+/** The roles of a building's shopfronts (see `shopPlan`). */
+export function shopRoles(plan: SignPlan, count: number, seed: number): SignRole[] {
+  return shopPlan(plan, count, seed).roles;
 }

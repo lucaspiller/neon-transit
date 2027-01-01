@@ -19,6 +19,7 @@ import { atDetail, shows } from '../kit/detail.ts';
 import { cap, walls } from '../kit/shapes.ts';
 import { usePair } from '../palette.ts';
 import { Random } from '../random.ts';
+import { QUARTER_NEON } from '../quarter-neon.ts';
 import type { SignPlan } from '../signage.ts';
 
 /**
@@ -293,15 +294,6 @@ export function splitAcross(
 export function quarterRandom(input: BuildingInput, salt: number): Random {
   return new Random((input.quarter ?? input.seed * 13 + 5) * 31 + salt);
 }
-
-/** Neon a quarter's shop and blade signs share: 3 colours, so a street keeps a look. */
-const QUARTER_NEON: readonly (readonly number[])[] = [
-  [0xff2bd6, 0x24e1ff, 0xffa63d],
-  [0xff4a1c, 0xffc23d, 0xff2bd6],
-  [0x24e1ff, 0xff2bd6, 0x8a5bff],
-  [0xffa63d, 0xff4a1c, 0x24e1ff],
-  [0xb4ff2b, 0xff2bd6, 0xffc23d],
-];
 
 /** The quarter's 3 sign colours (hex), the same for every building in it. */
 export function quarterNeon(input: BuildingInput): readonly number[] {

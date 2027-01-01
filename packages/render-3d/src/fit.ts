@@ -7,7 +7,7 @@ import type {
   SignPlan,
   Vec2,
 } from '@neon-transit/assets';
-import { atDetail, planSigns } from '@neon-transit/assets';
+import { atDetail, neonOfQuarter, coolOf, planSigns } from '@neon-transit/assets';
 import { house, midrise, polygon, shed, tenement, terminal, tower } from '@neon-transit/assets';
 import type { City, LandUse } from '@neon-transit/core';
 import {
@@ -176,6 +176,100 @@ export function quarterSeed(city: City, x: number, y: number): number {
   return ((h ^ (h >>> 15)) >>> 0) % 1_000_000;
 }
 
+/** A place signs gather toward: a square, a market or a big junction. */
+interface DecisionPoint {
+  readonly x: number;
+  readonly y: number;
+  /** Metres from the centre that count as on it. */
+  readonly radius: number;
+  readonly weight: number;
+}
+
+/** Metres past a decision point's edge over which its pull fades out. */
+const DECISION_REACH = 110;
+/** Closer than this to its edge, a lot is as near as can be. */
+const DECISION_NEAR = 20;
+
+/**
+ * Squares and markets (their middle and size) and the junctions where a
+ * boulevard or avenue meets a third street: where a street decides to go on
+ * and where a landmark sign gets seen from furthest.
+ */
+function decisionPoints(city: City): DecisionPoint[] {
+  const points: DecisionPoint[] = [];
+  const { polygons, kind } = city.blocks;
+  for (let i = 0; i < kind.length; i++) {
+    if (kind[i] !== BlockKind.square && kind[i] !== BlockKind.market) {
+      continue;
+    }
+    const [begin, end] = polygonRange(polygons, i);
+    const ring: Vec2[] = [];
+    for (let k = begin; k < end; k++) {
+      ring.push([polygons.x[k] ?? 0, polygons.y[k] ?? 0]);
+    }
+    const [x, y] = polygon.centroid(ring);
+    points.push({
+      x,
+      y,
+      radius: Math.sqrt(Math.abs(polygon.signedArea(ring)) / Math.PI),
+      weight: 1,
+    });
+  }
+  const nodeCount = city.nodes.x.length;
+  const degree = new Uint8Array(nodeCount);
+  const biggest = new Uint8Array(nodeCount);
+  for (let e = 0; e < city.edges.from.length; e++) {
+    const k = city.edges.kind[e] ?? 0;
+    for (const n of [city.edges.from[e] ?? 0, city.edges.to[e] ?? 0]) {
+      degree[n] = (degree[n] ?? 0) + 1;
+      biggest[n] = Math.max(biggest[n] ?? 0, k);
+    }
+  }
+  for (let n = 0; n < nodeCount; n++) {
+    if ((degree[n] ?? 0) >= 3 && (biggest[n] ?? 0) >= 2) {
+      points.push({
+        x: city.nodes.x[n] ?? 0,
+        y: city.nodes.y[n] ?? 0,
+        radius: 8,
+        weight: (biggest[n] ?? 0) >= 3 ? 0.85 : 0.55,
+      });
+    }
+  }
+  return points;
+}
+
+/** 0 to 1: how near (x, y) is to a decision point, the pull of the strongest. */
+function focusAt(points: readonly DecisionPoint[], x: number, y: number): number {
+  let best = 0;
+  for (const p of points) {
+    const d = Math.hypot(p.x - x, p.y - y) - p.radius;
+    if (d >= DECISION_REACH) {
+      continue;
+    }
+    const k = d <= DECISION_NEAR ? 1 : 1 - (d - DECISION_NEAR) / (DECISION_REACH - DECISION_NEAR);
+    best = Math.max(best, p.weight * k);
+  }
+  return best;
+}
+
+/** The archetype a lot will get, as `fitLot` chooses it, for the sign plan. */
+function planArchetype(city: City, lot: number, use: LandUse): Archetype {
+  if (
+    city.blocks.kind[city.lots.block[lot] ?? -1] === BlockKind.airport &&
+    (city.lots.uses.retail[lot] ?? 0) > 0
+  ) {
+    return 'terminal';
+  }
+  const ring = polygon.ccw(polygon.simplify(lotRing(city, lot), 1));
+  const front = frontEdge(city, ring, lot);
+  return chooseArchetype(
+    use,
+    city.lots.density[lot] ?? 0,
+    polygon.signedArea(ring),
+    polygon.edgeLength(ring, front),
+  );
+}
+
 const signPlans = new WeakMap<City, readonly (SignPlan | undefined)[]>();
 
 /**
@@ -188,6 +282,7 @@ export function signPlanOf(city: City, lot: number): SignPlan | undefined {
   if (plans === undefined) {
     const count = city.lots.density.length;
     const lots: (SignLot | undefined)[] = [];
+    const points = decisionPoints(city);
     for (let i = 0; i < count; i++) {
       const use = dominantUse(city.lots, i);
       if (use === undefined || city.blocks.kind[city.lots.block[i] ?? -1] === BlockKind.park) {
@@ -205,6 +300,9 @@ export function signPlanOf(city: City, lot: number): SignPlan | undefined {
         leisureCapacity: city.lots.uses.leisure[i] ?? 0,
         density: city.lots.density[i] ?? 0,
         accessibility: city.lots.accessibility[i] ?? 0,
+        focus: focusAt(points, x, y),
+        archetype: planArchetype(city, i, use),
+        cool: coolOf(neonOfQuarter(quarterSeed(city, x, y))) !== undefined,
       });
     }
     plans = planSigns(lots, city.seed);

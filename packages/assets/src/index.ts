@@ -10,6 +10,7 @@ export type { FocalSign, SignLot, SignPlan, SignRole, StreetCharacter } from './
 export {
   FOCAL_SIGNS,
   planSigns,
+  shopPlan,
   shopRoles,
   SIGN_ROLES,
   soloPlan,
@@ -17,6 +18,7 @@ export {
   streetCharacters,
   vitality,
 } from './signage.ts';
+export { coolOf, neonOfQuarter } from './quarter-neon.ts';
 export { midrise } from './generators/midrise.ts';
 export { tenement } from './generators/tenement.ts';
 export { tower } from './generators/tower.ts';

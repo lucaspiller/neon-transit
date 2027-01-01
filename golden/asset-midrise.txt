@@ -1,4 +1,4 @@
-hash       87e80478
+hash       4c5b7c8b
 triangles  942
 size       28.2 x 18 x 20.5
 lights     7

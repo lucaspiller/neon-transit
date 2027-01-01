@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import type { SignLot } from './signage.ts';
+import type { SignLot, SignPlan } from './signage.ts';
 import { planSigns, shopRoles, soloPlan, streetCharacters, vitality } from './signage.ts';
 
 /** A ring of `count` lots round a block centred at (cx, cy). */
@@ -134,5 +134,67 @@ describe('a building on its own or with several shops', () => {
       expect(other).not.toContain('blade');
       expect(other).toContain('warm');
     }
+  });
+});
+
+describe('focal signs', () => {
+  const lots = street(12, 7, {
+    focus: 1,
+    cool: true,
+    archetype: 'midrise',
+    use: 'retail' as const,
+    leisureCapacity: 10,
+  });
+
+  test('a block has at most one, and landmarks keep their distance', () => {
+    const plans = planSigns(lots, 5);
+    const byBlock = new Map<number, number>();
+    plans.forEach((p, i) => {
+      const lot = lots[i];
+      if (p?.focal !== undefined && lot !== undefined) {
+        byBlock.set(lot.block, (byBlock.get(lot.block) ?? 0) + 1);
+      }
+    });
+    expect(byBlock.size).toBeGreaterThan(0);
+    expect([...byBlock.values()].every((n) => n === 1)).toBe(true);
+    const at = plans.flatMap((p, i) => {
+      const lot = lots[i];
+      return p?.focal === undefined || lot === undefined ? [] : [lot];
+    });
+    for (const a of at) {
+      for (const b of at) {
+        if (a !== b) {
+          expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(80);
+        }
+      }
+    }
+  });
+
+  test('a focal lot is never also a blade or a bright fascia', () => {
+    for (const p of planSigns(lots, 6)) {
+      if (p?.focal !== undefined) {
+        expect(['blade', 'fascia']).not.toContain(p.role);
+      }
+    }
+  });
+
+  test('they come likelier near a decision point, and not at all in homes streets', () => {
+    const near = planSigns(street(12, 7, { focus: 1, cool: true }), 9);
+    const far = planSigns(street(12, 7, { focus: 0, cool: true }), 9);
+    const count = (ps: (SignPlan | undefined)[]) => ps.filter((p) => p?.focal !== undefined).length;
+    expect(count(near)).toBeGreaterThan(count(far));
+    const homes = planSigns(street(12, 7, { focus: 1, cool: true, retailCapacity: 0 }), 9);
+    expect(count(homes)).toBe(0);
+  });
+
+  test('a pharmacy or hotel needs a cool colour in the quarter', () => {
+    const plans = planSigns(street(12, 7, { focus: 1, cool: false, archetype: 'midrise' }), 2);
+    for (const p of plans) {
+      expect(['pharmacy', 'hotel']).not.toContain(p?.focal);
+    }
+  });
+
+  test('are the same for the same lots and seed', () => {
+    expect(planSigns(lots, 5)).toEqual(planSigns(lots, 5));
   });
 });

@@ -177,7 +177,8 @@ export class RoadLayer {
       geometry.computeBoundingSphere();
       const mesh = new Mesh(geometry, this.materialOf(coat, level));
       mesh.name = `road-${coat}-${key}-${String(level)}`;
-      mesh.receiveShadow = true;
+      // The coarsest level starts past the sun shadow's reach (SHADOW_REACH), so has no shadow code.
+      mesh.receiveShadow = level < ROAD_DETAIL_FROM.length - 1;
       // Nothing reads a road's geometry back (picking skips roads; an edit builds new blocks).
       releaseAfterUpload(mesh);
       group.add(mesh);

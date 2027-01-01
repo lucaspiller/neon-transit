@@ -571,7 +571,7 @@ export class TransitLayer {
     matrices: InstancedBufferAttribute,
     capacity: number,
   ): InstancedMesh {
-    const shape = vehicleShadowShape(build, VEHICLE_SHADOW_LIFT);
+    const shape = vehicleShadowShape(build, VEHICLE_SHADOW_LIFT, 0.4);
     const mesh = shadowMesh(shape, matrices, capacity);
     mesh.visible = true;
     // The fleet's meshes are dropped with their geometry; the material goes with it.

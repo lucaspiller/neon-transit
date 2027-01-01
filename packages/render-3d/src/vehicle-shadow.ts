@@ -9,6 +9,7 @@ import type { Node } from 'three/webgpu';
 import { MeshBasicNodeMaterial, PlaneGeometry } from 'three/webgpu';
 import { abs, cameraPosition, float, max, mix, positionWorld, uv, vec2 } from 'three/tsl';
 import type { Blob } from './shadows.ts';
+import { blobKeep } from './sun-shadow.ts';
 
 /** Metres the shadow spreads past the rounded box (its falloff ends at 0.7). */
 const MARGIN = 0.75;
@@ -44,9 +45,10 @@ export function tyreContacts(build: AssetBuild): Patch[] {
 
 /**
  * A vehicle's contact shadow in its own asset space (z up): a quad `lift`
- * metres above its base, centred under the build's bounds, and its material.
+ * metres above its base, centred under the build's bounds, and its material. By day, where the
+ * sun's shadow shows, it keeps `keep` of its darkness: the body it sits under doesn't cast one.
  */
-export function vehicleShadowShape(build: AssetBuild, lift: number): Blob {
+export function vehicleShadowShape(build: AssetBuild, lift: number, keep = 0.7): Blob {
   const { min, max: top } = boundsOf(build);
   const cx = (min[0] + top[0]) / 2;
   const cy = (min[1] + top[1]) / 2;
@@ -84,7 +86,8 @@ export function vehicleShadowShape(build: AssetBuild, lift: number): Blob {
   material.opacityNode = body
     .mul(mix(0.45, 1, seen))
     .add(tyres.mul(seen))
-    .clamp(0, 0.95);
+    .clamp(0, 0.95)
+    .mul(blobKeep(keep));
   // Pulled nearer than a line's route band (which pulls itself over the road), so it darkens
   // the band too.
   material.polygonOffset = true;

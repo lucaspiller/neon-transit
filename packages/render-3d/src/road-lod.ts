@@ -177,6 +177,7 @@ export class RoadLayer {
       geometry.computeBoundingSphere();
       const mesh = new Mesh(geometry, this.materialOf(coat, level));
       mesh.name = `road-${coat}-${key}-${String(level)}`;
+      mesh.receiveShadow = true;
       // Nothing reads a road's geometry back (picking skips roads; an edit builds new blocks).
       releaseAfterUpload(mesh);
       group.add(mesh);

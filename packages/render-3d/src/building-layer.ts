@@ -7,7 +7,7 @@ import type {
   Node,
   Object3D,
 } from 'three/webgpu';
-import { BufferAttribute, Group, Mesh } from 'three/webgpu';
+import { BufferAttribute, DoubleSide, Group, Mesh } from 'three/webgpu';
 import { float, mix, step, uniform, vec3 } from 'three/tsl';
 import type { LightSpec } from '@neon-transit/assets';
 import type { BuildingTile } from './buildings.ts';
@@ -34,6 +34,10 @@ const DETAIL_FROM: readonly number[] = findGenerator('tenement')?.detailFrom ?? 
  * 1.1 MB) is kept everywhere.
  */
 const KEEP: Readonly<Partial<Record<number, number>>> = { 0: 15, 1: 30 };
+
+/** Levels of DETAILS (0 full, 1 medium) whose meshes cast shadows, and the materials of them that do. */
+const CAST_LEVELS = 1;
+const CASTERS: readonly MaterialName[] = ['facade', 'roof', 'stone'];
 
 /** Per object, its level's index in DETAILS: what the debug tint paints. */
 const DETAIL_KEY = 'detail';
@@ -87,6 +91,9 @@ export class BuildingLayer {
     this.frontMaterials = frontMaterials;
     this.merged = mergedMaterial(MERGED.map((name) => materials[name]));
     this.frontMerged = mergedMaterial(MERGED.map((name) => frontMaterials[name]));
+    // All of MERGED that has walls (stone and metal) shares one occlusion; the rest have no heights.
+    this.merged.aoNode = materials.stone.material.aoNode;
+    this.frontMerged.aoNode = frontMaterials.stone.material.aoNode;
     this.geometryOf = geometryOf;
     this.root.name = 'buildings';
     this.cols = cols;
@@ -212,6 +219,17 @@ export class BuildingLayer {
       const mesh = new Mesh(geometry, material);
       mesh.name = key;
       mesh.userData[DETAIL_KEY] = level;
+      mesh.receiveShadow = true;
+      // Walls, roofs and trees (leaves are roof, trunks stone) of the nearest levels cast the sun's
+      // shadow; farther ones don't, and the shadow has faded out by where they take over. The
+      // merged mesh holds stone (trunks, plinths) with metal, paint, rubber, glass and glow, which
+      // are small and ride along.
+      const name = (key.startsWith('front:') ? key.slice('front:'.length) : key) as
+        MaterialName | 'merged';
+      mesh.castShadow = level <= CAST_LEVELS && (name === 'merged' || CASTERS.includes(name));
+      if (mesh.castShadow) {
+        mesh.material.shadowSide = DoubleSide;
+      }
       // Picking reads where the triangles are and their lots (see CityView.pickLot).
       releaseAfterUpload(mesh, PICKED);
       group.add(mesh);

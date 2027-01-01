@@ -1,6 +1,12 @@
 import './style.css';
 import type { TransitDraft } from '@neon-transit/render-3d';
-import { daylightAt, SECONDS_PER_TICK, TICKS_PER_SECOND } from '@neon-transit/core';
+import {
+  daylightAt,
+  SECONDS_PER_TICK,
+  TICKS_PER_DAY,
+  TICKS_PER_HOUR,
+  TICKS_PER_SECOND,
+} from '@neon-transit/core';
 import type { OutputMessage } from './protocol.ts';
 import type { City } from '@neon-transit/core';
 import type { Command, DepotView } from '@neon-transit/sim';
@@ -154,7 +160,10 @@ const trackShown: { built: unknown; version: number } = { built: undefined, vers
 /** Hands the sim's moving things to the 3D view. */
 export function showAgents(output: OutputMessage): void {
   // The day-night cycle, unless the debug panel holds the daylight.
-  state.city3d?.followClock(daylightAt(output.tick));
+  state.city3d?.followClock(
+    daylightAt(output.tick),
+    (output.tick % TICKS_PER_DAY) / TICKS_PER_HOUR,
+  );
   const agents = state.city3d?.agents;
   // While the 3D city is rebuilt for an edit, the old one stays up: the same place, so the
   // crowd keeps moving on it. Track and signals go by street and wait for the new one.

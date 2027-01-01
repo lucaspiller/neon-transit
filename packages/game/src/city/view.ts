@@ -37,6 +37,13 @@ import {
   rayToGround,
   sameLand,
   sceneMemory,
+  SunShadow,
+  daylightAtHour,
+  hourOfDaylight,
+  sunAt,
+  sunColor,
+  sunIntensity,
+  sunStrength,
   tintBuildings,
   TransitLayer,
 } from '@neon-transit/render-3d';
@@ -48,6 +55,7 @@ import {
   GPUTimer,
   InstancedMesh,
   Mesh,
+  PCFShadowMap,
   PerspectiveCamera,
   Raycaster,
   RenderPipeline,
@@ -61,6 +69,7 @@ import { pass } from 'three/tsl';
 import type { Antialias } from './antialias.ts';
 import { antialiased, parseAntialias, sceneSamples } from './antialias.ts';
 import { CityControls } from './controls.ts';
+import { bounceShare, dayExposure, dayGrade, smooth } from './day-grade.ts';
 import { NumberLabels } from './numbers.ts';
 
 export type CityPoint = readonly [number, number, number];
@@ -78,12 +87,7 @@ export interface CityViewOptions {
   readonly seeThrough?: boolean;
 }
 
-/** The sun, high and a little south-west (three space, y up), and as it sets at dusk. */
-const SUN_COLOR = new Color(0xffffff);
-const SUN_INTENSITY = 1.6;
-const SUN_FROM = new Vector3(-0.4, 3, -1);
-const DUSK_SUN_COLOR = new Color(0xff8a4a);
-const DUSK_SUN_FROM = new Vector3(-0.4, 0.35, -1);
+/** The sun's colour, strength and place come from the clock's hour (render-3d's sun.ts). */
 /** The moon: a cool rim on roof edges. */
 const MOON_COLOR = new Color(0x8090ff);
 const MOON_INTENSITY = 0.6;
@@ -104,13 +108,11 @@ const DAY_OVER_NIGHT = 12;
 const TWILIGHT_AT = 0.52;
 const TWILIGHT_SPAN = 0.22;
 
+/** How much day the city shows once the sun is fully up, whatever the eased level of the clock's ramp. */
+const SUNLIT = 0.97;
+
 function lightLevel(daylight: number): number {
   return (DAY_OVER_NIGHT ** daylight - 1) / (DAY_OVER_NIGHT - 1);
-}
-
-/** Eased 0 to 1: flat at both ends, so the lights settle into day and night. */
-function smooth(x: number): number {
-  return x * x * (3 - 2 * x);
 }
 
 /**
@@ -161,6 +163,16 @@ export class CityView {
    * no shader rebuilds when the time of day does. See setDaylight.
    */
   private readonly key = new DirectionalLight();
+  /** The key light's shadow map, fitted to the view each frame by day (see sun-shadow.ts). */
+  private readonly sunShadow: SunShadow;
+  /** The clock's hour the sun stands at (0 to 24), or undefined to go by the daylight alone. */
+  private sunHour: number | undefined;
+  /** The sun's strength, 0 to 1: how far it is the key light rather than the moon. */
+  private sunShines = 0;
+  /** How far the exposure lift has eased off towards noon, 0 to 1. */
+  private noonEase = 0;
+  /** ?exposure=N, the tone mapping's base (1 unless given); a shining sun lifts it by SUN_EXPOSURE. */
+  private readonly exposure: number = 1;
   /** A low warm wash standing in for street light bouncing off everything; out by day. */
   private readonly bounce = new DirectionalLight(BOUNCE_COLOR, 0);
   /** 0 night to 1 day. */
@@ -226,6 +238,10 @@ export class CityView {
     }
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1;
+    const exposure = Number(new URLSearchParams(window.location.search).get('exposure') ?? '1');
+    this.exposure = exposure > 0 ? exposure : 1;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = PCFShadowMap;
     this.renderer = renderer;
 
     this.glow = addSkyGlow(this.scene, options.glow ?? 1);
@@ -233,7 +249,8 @@ export class CityView {
     // lights the undersides. Day: the same fill is the sky's light and the key light the sun.
     // All three stay visible always: hiding one would rebuild every shader in the city.
     this.bounce.position.copy(BOUNCE_FROM);
-    this.scene.add(this.glow.fill, this.key, this.bounce);
+    this.scene.add(this.glow.fill, this.key, this.key.target, this.bounce);
+    this.sunShadow = new SunShadow(this.key);
     // The page's address can change either: ?night=1, ?solid=0 (see-through); ?lod=1 colours cars by detail level.
     const params = new URLSearchParams(window.location.search);
     this.detailTintOn = params.get('lod') === '1';
@@ -246,6 +263,13 @@ export class CityView {
     }
     // Asked for a time of day: hold it rather than follow the cycle.
     if (params.has('night') || Number.isFinite(daylight)) {
+      this.autoDaylight = false;
+    }
+    // Debug: ?hour=8.5 puts the sun where the clock has it at 08:30 (and the daylight with it).
+    const hour = Number(params.get('hour') ?? 'NaN');
+    if (Number.isFinite(hour)) {
+      this.sunHour = hour;
+      this.daylight = daylightAtHour(hour);
       this.autoDaylight = false;
     }
     const moon = Number(params.get('moon') ?? 'NaN');
@@ -455,10 +479,20 @@ export class CityView {
   autoDaylight = true;
 
   /** The day-night cycle's daylight, 0 night to 1 day: shown unless autoDaylight is off. */
-  followClock(amount: number): void {
+  followClock(amount: number, hour?: number): void {
     if (this.autoDaylight) {
+      this.sunHour = hour;
       this.setDaylight(amount);
     }
+  }
+
+  /**
+   * Puts the clock at `hour` (0 to 24): the daylight as the game's day has it then, and the sun
+   * where it stands, low and warm from the east at 08:30, high at noon, low from the west at 16:00.
+   */
+  setHour(hour: number): void {
+    this.sunHour = hour;
+    this.setDaylight(daylightAtHour(hour));
   }
 
   /**
@@ -469,23 +503,44 @@ export class CityView {
     const t = Math.min(1, Math.max(0, amount));
     this.daylight = t;
     // The key light is the sun over the brighter half and the moon over the darker one, out at
-    // the middle where it swaps. The sun sinks low and warm as it goes, toward dusk.
+    // the middle where it swaps. The sun stands where the clock has it (low and warm in the
+    // morning and afternoon, high and neutral at noon); with only the daylight known, at noon, or
+    // for a lower daylight in the evening, where dusk is.
+    const strength = sunStrength(t);
+    this.sunShines = strength;
+    let lowSun = 0;
     if (t >= 0.5) {
-      const up = smooth((t - 0.5) * 2);
-      this.key.color.copy(DUSK_SUN_COLOR).lerp(SUN_COLOR, up);
-      this.key.intensity = SUN_INTENSITY * up;
-      this.key.position.copy(DUSK_SUN_FROM).lerp(SUN_FROM, up);
+      // An hour that doesn't fit this daylight (a slider moved on) is no longer the clock's.
+      const hour =
+        this.sunHour !== undefined && Math.abs(daylightAtHour(this.sunHour) - t) < 0.02
+          ? this.sunHour
+          : hourOfDaylight(t);
+      const sun = sunAt(hour);
+      sunColor(sun.elevation, this.key.color);
+      this.key.intensity = sunIntensity(sun.elevation, strength);
+      this.sunShadow.aim(sun.toSun);
+      ({ noonEase: this.noonEase, lowSun } = dayGrade(sun.elevation));
     } else {
+      this.noonEase = 0;
+      this.sunShadow.off();
+      this.key.target.position.set(0, 0, 0);
       const up = smooth((0.5 - t) * 2);
       this.key.color.copy(MOON_COLOR);
       this.key.intensity = MOON_INTENSITY * this.moon * up;
       this.key.position.copy(MOON_FROM);
     }
-    this.bounce.intensity = BOUNCE_INTENSITY * (1 - smooth(t));
-    const light = lightLevel(t);
+    this.glow.setLowSun(lowSun * strength);
+    this.bounce.intensity = BOUNCE_INTENSITY * bounceShare(t, strength);
+    // The city's light follows the sun once it is up: a morning or an afternoon with the sun
+    // shining is day, with the lamps and windows fading out, not dusk. Below that it is the eased
+    // level the night's and twilight's looks are tuned to.
+    const light = Math.max(lightLevel(t), SUNLIT * strength);
     carReflectionLevel.value = 0.3 + 0.7 * light;
     this.glow.setDaylight(light);
-    this.glow.setTwilight(smooth(Math.max(0, 1 - Math.abs(t - TWILIGHT_AT) / TWILIGHT_SPAN)));
+    // The warm horizon belongs to a sun that has set: while it shines the far haze stays cool.
+    this.glow.setTwilight(
+      smooth(Math.max(0, 1 - Math.abs(t - TWILIGHT_AT) / TWILIGHT_SPAN)) * (1 - strength),
+    );
     this.current?.built.setDaylight(light);
     this.elevated?.setDaylight(light);
     this.skyline?.setDay(this.day);
@@ -927,6 +982,9 @@ export class CityView {
   render(): void {
     this.updateDetail();
     this.elevated?.update(this.trainTime ?? performance.now() / 1000);
+    this.fitSunShadow();
+    // A little brighter under a shining sun, so the day is crisp; the night's stays as tuned.
+    this.renderer.toneMappingExposure = dayExposure(this.exposure, this.sunShines, this.noonEase);
     const { info } = this.renderer;
     info.autoReset = false;
     info.reset();
@@ -954,6 +1012,21 @@ export class CityView {
       lightDrawCalls: lightCalls,
       lightTriangles,
     };
+  }
+
+  /** By day, fits the sun's shadow map to what the camera sees now (see SunShadow). */
+  private fitSunShadow(): void {
+    const city = this.current?.city;
+    if (city === undefined || this.sunShines <= 0) {
+      return;
+    }
+    // Ground under where the camera looks: the view's ground plane.
+    const eye = this.camera.position;
+    const look = this.camera.getWorldDirection(new Vector3());
+    const reach = look.y < -0.05 ? Math.min(400, eye.y / -look.y) : 0;
+    const x = eye.x + look.x * reach;
+    const z = eye.z + look.z * reach;
+    this.sunShadow.update(this.camera, ground(city, x, -z), this.sunShines);
   }
 
   private makeGpuTimers(): { light: GPUTimer; scene: GPUTimer } {

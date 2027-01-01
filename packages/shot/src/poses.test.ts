@@ -1,6 +1,6 @@
 import { TEST_MAPS } from '@neon-transit/sim';
 import { describe, expect, it } from 'vitest';
-import { isNight, parsePoses, poseLooking } from './poses.ts';
+import { isNight, parsePoses, poseHour, poseLooking } from './poses.ts';
 
 describe('poses file', () => {
   it('reads poses', () => {
@@ -14,6 +14,43 @@ describe('poses file', () => {
       { name: 'a', eye: [0, 0, 2], target: [10, 0, 2] },
       { name: 'b.night', eye: [1, 2, 3], target: [4, 5, 6], time: '21:30', night: false },
     ]);
+  });
+
+  it('reads an hour and a camera path', () => {
+    const [pose] = parsePoses(
+      JSON.stringify([
+        {
+          name: 'a',
+          eye: [0, 0, 2],
+          target: [10, 0, 2],
+          hour: 8.5,
+          path: {
+            keys: [
+              { eye: [0, 0, 2], target: [10, 0, 2] },
+              { eye: [1, 0, 2], target: [11, 0, 2] },
+            ],
+            steps: 4,
+          },
+        },
+      ]),
+    );
+    expect(pose?.hour).toBe(8.5);
+    expect(pose === undefined ? undefined : poseHour(pose)).toBe(8.5);
+    expect(pose?.path?.steps).toBe(4);
+    expect(isNight({ name: 'n', eye: [0, 0, 0], target: [0, 0, 1], time: '06:30' }, false)).toBe(
+      true,
+    );
+    expect(
+      poseHour({ name: 'n', eye: [0, 0, 0], target: [0, 0, 1], time: '08:30', hour: 12 }),
+    ).toBe(12);
+    expect(() =>
+      parsePoses(JSON.stringify([{ name: 'a', eye: [0, 0, 0], target: [0, 0, 1], hour: 25 }])),
+    ).toThrow(/hour/);
+    expect(() =>
+      parsePoses(
+        JSON.stringify([{ name: 'a', eye: [0, 0, 0], target: [0, 0, 1], path: { keys: [] } }]),
+      ),
+    ).toThrow(/path/);
   });
 
   it('rejects junk', () => {

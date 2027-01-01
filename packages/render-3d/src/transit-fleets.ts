@@ -102,6 +102,9 @@ export class Fleets {
       }
       instanced.count = 0;
       instanced.frustumCulled = false;
+      // Near buses cast the sun's shadow; far ones keep their blob.
+      instanced.castShadow = far === undefined;
+      instanced.receiveShadow = far === undefined;
       instanced.name = `${tag}-${name}`;
       meshes.push(instanced);
       this.w.root.add(instanced);
@@ -207,6 +210,8 @@ export class Fleets {
         }
         instanced.count = 0;
         instanced.frustumCulled = false;
+        instanced.castShadow = far === undefined;
+        instanced.receiveShadow = far === undefined;
         instanced.name = `tram-${detail}-${String(line)}-${end}-${name}`;
         meshes.push(instanced);
         this.w.root.add(instanced);

@@ -391,6 +391,8 @@ export class AgentLayer {
       }
       instanced.count = 0;
       instanced.frustumCulled = false;
+      // Cars take the sun's shadow but don't cast it: every part is a draw in the shadow pass.
+      instanced.receiveShadow = true;
       instanced.name = `car-${String(v)}-${detail}-${name}`;
       const finish = finishing?.finish;
       if (finish !== undefined && name !== 'glow' && name !== 'merged') {

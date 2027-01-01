@@ -8,7 +8,8 @@ import { BlockKind, cityRoads, heightAt, polygonRange, StreetKind } from '@neon-
 import type { AgentStats, CityScene, CitySceneStats } from '@neon-transit/render-3d';
 import { FakeTraffic, surfaceAt } from '@neon-transit/render-3d';
 import { decodeSave, isTestMap, TEST_MAPS } from '@neon-transit/sim';
-import { GPUTimer, InstancedMesh, Mesh } from 'three/webgpu';
+import type { BufferGeometry } from 'three/webgpu';
+import { Frustum, GPUTimer, InstancedMesh, Matrix4, Mesh } from 'three/webgpu';
 import { CityView, ground } from './view.ts';
 import { DebugPanel } from './debug-panel.ts';
 import '../style.css';
@@ -62,6 +63,29 @@ export interface FrameTiming {
   readonly drawnTriangles: number;
 }
 
+/** Frame cost with the GPU waited for after every frame, so it does not depend on vsync. */
+export interface SyncTiming {
+  readonly frames: number;
+  /** Per frame: the CPU submitting it, then the wait for the GPU to finish it. Milliseconds. */
+  readonly cpuMs: readonly number[];
+  readonly totalMs: readonly number[];
+  /**
+   * Draw calls and triangles of the last frame's scene after frustum culling,
+   * counted from the scene graph (visible meshes, instances counted): the
+   * city's static parts are render bundles, which renderer.info does not
+   * count when they are replayed, so info is not used for these.
+   */
+  readonly drawCalls: number;
+  readonly triangles: number;
+  /** Visible meshes that cast shadows (an upper bound for a shadow pass's draws). */
+  readonly shadowCasters: number;
+  /** What renderer.info counted: only what was recorded this frame, not replayed bundles. */
+  readonly infoDrawCalls: number;
+  readonly infoTriangles: number;
+  /** Render passes (renderer.info.render.frameCalls). */
+  readonly renderPasses: number;
+}
+
 interface CityPageApi {
   readonly backend: string;
   readonly views: readonly string[];
@@ -76,6 +100,23 @@ interface CityPageApi {
   /** Where the camera is now, city space. */
   eye(): readonly [number, number, number];
   measure(frames: number): Promise<FrameTiming>;
+  /**
+   * Draws `frames` frames back to back (after `warmup` unrecorded ones), each
+   * waiting for the GPU to finish (queue.onSubmittedWorkDone), so the time
+   * is CPU plus GPU per frame and moves with load. measure() is pinned to vsync.
+   */
+  measureSync(frames: number, warmup?: number): Promise<SyncTiming>;
+  /**
+   * One frame of a camera path: points the camera, draws (levels of detail
+   * are picked as in play, not settled), waits for the GPU, then for a
+   * presented frame so a screenshot sees it. Milliseconds for the draw alone.
+   */
+  step(
+    eye: readonly [number, number, number],
+    target: readonly [number, number, number],
+  ): Promise<{ cpuMs: number; totalMs: number }>;
+  /** Hour of day, 0 to 24 (sets daylight and the sun where the view has it); see ?hour=. */
+  setHour(hour: number): void;
   /** Sky glow strength, live: 0 is a black sky, 1 the default. */
   setGlow(strength: number): void;
   /** Daylight, or the night. Day is the default; ?night=1 starts at night. */
@@ -490,6 +531,94 @@ async function measure(frames: number): Promise<FrameTiming> {
   };
 }
 
+/** Waits for everything submitted so far to finish on the GPU. */
+async function gpuIdle(): Promise<void> {
+  const device = (
+    renderer.backend as { device?: { queue: { onSubmittedWorkDone(): Promise<void> } } }
+  ).device;
+  if (device === undefined) {
+    throw new Error('No WebGPU device to wait on');
+  }
+  await device.queue.onSubmittedWorkDone();
+}
+
+const cullFrustum = new Frustum();
+const cullMatrix = new Matrix4();
+
+/** Draw calls and triangles the camera sees: visible meshes inside its frustum. */
+function culledDraws(): { drawCalls: number; triangles: number; shadowCasters: number } {
+  camera.updateMatrixWorld();
+  cullMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  cullFrustum.setFromProjectionMatrix(cullMatrix);
+  let drawCalls = 0;
+  let triangles = 0;
+  let shadowCasters = 0;
+  view3d.scene.traverseVisible((object) => {
+    if (!(object instanceof Mesh)) {
+      return;
+    }
+    const instances = object instanceof InstancedMesh ? object.count : 1;
+    if (instances === 0 || (object.frustumCulled && !cullFrustum.intersectsObject(object))) {
+      return;
+    }
+    const geometry = object.geometry as BufferGeometry;
+    const vertices = geometry.index?.count ?? geometry.getAttribute('position').count;
+    drawCalls++;
+    triangles += (vertices / 3) * instances;
+    if (object.castShadow) {
+      shadowCasters++;
+    }
+  });
+  return { drawCalls, triangles, shadowCasters };
+}
+
+async function measureSync(frames: number, warmup = 10): Promise<SyncTiming> {
+  const cpuMs: number[] = [];
+  const totalMs: number[] = [];
+  await gpuIdle();
+  for (let i = -warmup; i < frames; i++) {
+    camera.rotation.y += i % 2 === 0 ? 1e-4 : -1e-4;
+    const before = performance.now();
+    moveTraffic(before);
+    // The scene pass renders once per node frame, and the renderer's own loop only
+    // starts a new one on requestAnimationFrame: without this most frames draw nothing.
+    renderer.updateFrame();
+    view3d.render();
+    const submitted = performance.now();
+    await gpuIdle();
+    if (i >= 0) {
+      cpuMs.push(submitted - before);
+      totalMs.push(performance.now() - before);
+    }
+  }
+  const { render } = renderer.info;
+  return {
+    frames,
+    cpuMs,
+    totalMs,
+    ...culledDraws(),
+    infoDrawCalls: render.drawCalls,
+    infoTriangles: render.triangles,
+    renderPasses: render.frameCalls,
+  };
+}
+
+async function step(
+  eye: readonly [number, number, number],
+  target: readonly [number, number, number],
+): Promise<{ cpuMs: number; totalMs: number }> {
+  const before = performance.now();
+  applyPose({ eye, target });
+  settleTraffic();
+  renderer.updateFrame();
+  view3d.render();
+  const submitted = performance.now();
+  await gpuIdle();
+  const done = performance.now();
+  await nextFrame();
+  return { cpuMs: submitted - before, totalMs: done - before };
+}
+
 function hud(stats: CitySceneStats, view: string): void {
   info.textContent = [
     `city ${view} · ${view3d.backend}`,
@@ -590,6 +719,18 @@ async function start(): Promise<void> {
     },
     eye: () => view3d.eye(),
     measure,
+    measureSync,
+    step,
+    setHour: (hour) => {
+      view3d.autoDaylight = false;
+      // CityView.setHour arrives with the sun work; until then a pose's hour only picks day or night.
+      const setHour = (view3d as { setHour?: (hour: number) => void }).setHour;
+      if (setHour === undefined) {
+        view3d.setDay(hour >= 7 && hour < 19);
+      } else {
+        setHour.call(view3d, hour);
+      }
+    },
     setGlow: (strength) => {
       view3d.glow.setStrength(strength);
     },

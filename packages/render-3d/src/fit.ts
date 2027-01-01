@@ -12,6 +12,7 @@ import type {
 import {
   atDetail,
   backEdge,
+  bakeOcclusion,
   neonOfQuarter,
   coolOf,
   planAds,
@@ -623,5 +624,7 @@ function nearestEdge(ring: Polygon, x: number, y: number): number {
 
 /** Builds a fitted lot's asset in its own space (origin at x, y), at a level of detail. */
 export function buildLot(fitted: FittedLot, detail: Detail = 'medium'): AssetBuild {
-  return atDetail(detail, () => GENERATE[fitted.archetype](fitted.input));
+  const build = atDetail(detail, () => GENERATE[fitted.archetype](fitted.input));
+  // From 1200 m the bands are a few pixels and lost in the haze: not worth the time at load.
+  return detail === 'lowest' ? build : bakeOcclusion(build);
 }

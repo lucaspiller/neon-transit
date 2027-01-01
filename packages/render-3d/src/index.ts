@@ -50,3 +50,13 @@ export type { PersonType } from './person-tags.ts';
 export { PERSON_TYPES } from './person-tags.ts';
 export { sceneMemory } from './scene-memory.ts';
 export type { SceneMemoryRow } from './scene-memory.ts';
+export {
+  daylightAtHour,
+  hourOfDaylight,
+  sunAt,
+  sunColor,
+  sunIntensity,
+  sunStrength,
+  NOON_ELEVATION,
+} from './sun.ts';
+export { SunShadow } from './sun-shadow.ts';

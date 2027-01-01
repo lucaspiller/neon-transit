@@ -171,6 +171,11 @@ export function createForest(
       'lot',
       new BufferAttribute(new Float32Array(proto.positions.length / 3), 1),
     );
+    // The roof material darkens walls' feet by baked heights (see occlusion-look.ts); a crown has none.
+    geometry.setAttribute(
+      'occ',
+      new BufferAttribute(new Uint16Array((proto.positions.length / 3) * 2), 2, true),
+    );
     const count = list.length / 5;
     const mesh = new InstancedMesh(geometry, material, count);
     const matrix = new Matrix4();
@@ -186,6 +191,8 @@ export function createForest(
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
     mesh.name = `forest-${key}`;
+    // The near trees cast onto the ground about them; the far forest is beyond the shadow map.
+    mesh.castShadow = detail === 'low';
     root.add(mesh);
     owned.push(geometry, mesh);
     triangles += (proto.positions.length / 9) * count;

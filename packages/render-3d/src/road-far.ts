@@ -193,6 +193,8 @@ function farMesh(
   geometry.computeBoundingSphere();
   const mesh = new Mesh(geometry, material);
   mesh.name = `road-${coat}-far`;
+  // As the road blocks it stands for (see RoadLayer.group): the sun's shadow reaches roads.
+  mesh.receiveShadow = true;
   releaseAfterUpload(mesh);
   return mesh;
 }

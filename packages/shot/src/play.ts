@@ -1,4 +1,4 @@
-// yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>] [--night]
+// yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>] [--night | --day]
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -15,7 +15,7 @@ import { profileSummary, startProfile } from './profile.ts';
 import { measureMemory } from './memory.ts';
 
 export const PLAY_USAGE =
-  'usage: yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>] [--night]';
+  'usage: yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>] [--night | --day]';
 
 /**
  * One line of a play script. Scripts play the game page as a person would,
@@ -38,6 +38,8 @@ export const PLAY_USAGE =
  *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
  *   mode map | city
  *   look 1590,1370,20 1630,1396,8   (city mode) camera eye and target, city metres, z up
+ *   lookbus 0 30,-35,80 [line]  (city mode) camera that far from the first bus out on its line (of
+ *                             that line, if given) (dx,dy,dz, metres, z up from the bus), looking at it; redo it per shot to follow
  *   shot [name]               a screenshot, and a line of the state; in the city, once the
  *                             finer levels of detail the camera wants are in (up to 30 s), so
  *                             no sleep is needed before it
@@ -79,6 +81,13 @@ export type PlayStep =
       readonly kind: 'look';
       readonly eye: readonly [number, number, number];
       readonly target: readonly [number, number, number];
+    }
+  | {
+      readonly kind: 'lookBus';
+      readonly bus: number;
+      readonly offset: readonly [number, number, number];
+      /** Only the vehicles of this line. */
+      readonly line: number | undefined;
     }
   | { readonly kind: 'shot'; readonly name: string | undefined }
   | { readonly kind: 'profile'; readonly start: true; readonly trace: boolean }
@@ -217,6 +226,20 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
         steps.push({ kind: 'look', eye, target });
         return;
       }
+      case 'lookbus': {
+        const [dx, dy, dz] = (args[1] ?? '').split(',').map(Number);
+        const bus = Number(args[0]);
+        if (!(bus >= 0) || dx === undefined || dy === undefined || dz === undefined) {
+          return fail('lookbus needs a bus number and dx,dy,dz in metres');
+        }
+        steps.push({
+          kind: 'lookBus',
+          bus,
+          offset: [dx, dy, dz],
+          line: args[2] === undefined ? undefined : Number(args[2]),
+        });
+        return;
+      }
       case 'mode':
         if (args[0] !== 'map' && args[0] !== 'city') {
           fail('mode must be map or city');
@@ -277,6 +300,7 @@ export async function play(args: string[]): Promise<void> {
       size: { type: 'string', default: '1600x1000' },
       out: { type: 'string' },
       night: { type: 'boolean', default: false },
+      day: { type: 'boolean', default: false },
       map: { type: 'string' },
       seed: { type: 'string' },
       detail: { type: 'string', default: 'coarse' },
@@ -309,8 +333,11 @@ export async function play(args: string[]): Promise<void> {
       throw new Error(`Can't read script ${displayPath(scriptPath)}`);
     }),
   ]);
-  // night=0 holds the daylight; without it the daylight follows the sim's clock, dark at 04:00.
-  const params = { hud: '1', night: values.night ? '1' : '0', ...detail };
+  // By default the game's clock drives the sun (and the daylight), so a shot at 16:00 has the
+  // afternoon sun and its shadows; a run that starts at 04:00 is dark until `until` moves it on.
+  // --day holds full daylight whatever the clock says, --night holds the night.
+  const hold = values.night ? { night: '1' } : values.day ? { night: '0' } : {};
+  const params = { hud: '1', ...hold, ...detail };
   const source =
     saveText !== undefined
       ? { saveText, params }
@@ -424,6 +451,21 @@ export async function play(args: string[]): Promise<void> {
               `neonTransit.look(${JSON.stringify(step.eye)}, ${JSON.stringify(step.target)})`,
             );
             break;
+          case 'lookBus': {
+            const buses: { x: number; y: number; z: number; mode: number; line: number }[] =
+              await page.evaluate('neonTransit.buses');
+            const bus = buses.filter(
+              (b) => b.mode === 2 && (step.line === undefined || b.line === step.line),
+            )[step.bus];
+            if (bus === undefined) {
+              throw new Error(`lookbus ${String(step.bus)}: no such bus out on a line`);
+            }
+            const [dx, dy, dz] = step.offset;
+            await page.evaluate(
+              `neonTransit.look([${String(bus.x + dx)}, ${String(bus.y + dy)}, ${String(bus.z + dz)}], [${String(bus.x)}, ${String(bus.y)}, ${String(bus.z + 1)}])`,
+            );
+            break;
+          }
           case 'mode':
             await page.evaluate(`neonTransit.setMode(${JSON.stringify(step.mode)})`);
             break;

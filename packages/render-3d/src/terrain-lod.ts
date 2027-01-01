@@ -69,6 +69,7 @@ export class TerrainLayer {
     geometry.computeBoundingSphere();
     const mesh = new Mesh(geometry, this.materials[level]);
     mesh.name = `terrain-${String(c)}-${String(level)}`;
+    mesh.receiveShadow = true;
     return mesh;
   }
 

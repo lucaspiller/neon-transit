@@ -2,6 +2,7 @@ export type { AssetBuild, LightArea, LightSpec, MaterialName } from './kit/build
 export { AssetBuilder, edgeFrame, MATERIALS, place, triangleCount } from './kit/build.ts';
 export type { Paint, Vec3, Vec4 } from './kit/mesh.ts';
 export { MeshData } from './kit/mesh.ts';
+export { bakeOcclusion, NO_DECK, OCC_RANGE, packOcclusion } from './kit/occlusion.ts';
 export type { Polygon, Vec2 } from './kit/polygon.ts';
 export * as polygon from './kit/polygon.ts';
 export * as shapes from './kit/shapes.ts';

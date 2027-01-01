@@ -1,4 +1,5 @@
 import type { AssetBuild, LightSpec, MaterialName, MeshData } from '@neon-transit/assets';
+import { packOcclusion } from '@neon-transit/assets';
 
 /**
  * Geometry as typed arrays, ready for the GPU and cheap to post between
@@ -16,13 +17,15 @@ export interface PackedMesh {
   /** Only on materials that read them (the facade). */
   readonly facade?: Float32Array;
   readonly windows?: Float32Array;
+  /** Two a vertex, unorm16 of the heights over OCC_RANGE, on the materials that hold walls (see bakeOcclusion); 0, 0 is none. */
+  readonly occ?: Uint16Array;
 }
 
 /** Every typed array's buffer in some meshes, once each, to hand to another thread rather than copy. */
 export function packedBuffers(meshes: Iterable<PackedMesh>): ArrayBuffer[] {
   const buffers = new Set<ArrayBuffer>();
-  for (const { positions, normals, uvs, colors, lots, facade, windows } of meshes) {
-    for (const view of [positions, normals, uvs, colors, lots, facade, windows]) {
+  for (const { positions, normals, uvs, colors, lots, facade, windows, occ } of meshes) {
+    for (const view of [positions, normals, uvs, colors, lots, facade, windows, occ]) {
       if (view?.buffer instanceof ArrayBuffer) {
         buffers.add(view.buffer);
       }
@@ -33,6 +36,9 @@ export function packedBuffers(meshes: Iterable<PackedMesh>): ArrayBuffer[] {
 
 /** Materials whose shader reads the facade and windows attributes. */
 const WITH_FACADE: ReadonlySet<MaterialName> = new Set(['facade', 'sign']);
+
+/** Materials whose walls carry baked occlusion. */
+const WITH_OCC: ReadonlySet<MaterialName> = new Set(['facade', 'roof', 'stone', 'metal']);
 
 /** Appends meshes in one material and packs them in one go. */
 export class MeshBatch {
@@ -59,12 +65,15 @@ export class MeshBatch {
   pack(): PackedMesh {
     const n = this.vertices;
     const facade = WITH_FACADE.has(this.material);
+    const occluded =
+      WITH_OCC.has(this.material) && this.parts.some((part) => part.mesh.occ.length > 0);
     const out = {
       positions: new Float32Array(n * 3),
       normals: new Float32Array(n * 3),
       uvs: new Float32Array(n * 2),
       colors: new Float32Array(n * 3),
       lots: new Float32Array(n),
+      ...(occluded ? { occ: new Uint16Array(n * 2) } : {}),
       ...(facade ? { facade: new Float32Array(n * 4), windows: new Float32Array(n * 4) } : {}),
     };
     let v = 0;
@@ -79,6 +88,9 @@ export class MeshBatch {
       out.normals.set(mesh.normals, v * 3);
       out.uvs.set(mesh.uvs, v * 2);
       out.colors.set(mesh.colors, v * 3);
+      if (out.occ !== undefined && mesh.occ.length > 0) {
+        packOcclusion(mesh.occ, out.occ, v * 2);
+      }
       if (out.facade !== undefined && out.windows !== undefined) {
         out.facade.set(mesh.facade, v * 4);
         out.windows.set(mesh.windows, v * 4);
@@ -140,4 +152,3 @@ export class BuildBatch {
     return out;
   }
 }
-

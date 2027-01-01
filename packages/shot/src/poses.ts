@@ -2,9 +2,10 @@
 // Many cameras from one page load: each pose in poses.json is drawn by day or
 // at night, switched in the page, written as its own PNG and as one labelled
 // sheet. --compare serves another checkout too, shoots the same poses there at
-// the same time, and puts before (the other checkout) and after (this one)
-// side by side. poseLooking() writes a street-level pose for a script.
+// the same time, and puts before (the other checkout) above and after (this one)
+// below, a column a pose. poseLooking() writes a street-level pose for a script.
 import { readFile, writeFile } from 'node:fs/promises';
+import { loadavg } from 'node:os';
 import { join } from 'node:path';
 import type { City } from '@neon-transit/core';
 import { heightAt, SEA_LEVEL } from '@neon-transit/core';
@@ -15,6 +16,10 @@ import { openCityPage } from './city.ts';
 import type { Tile } from './compose.ts';
 import { compose } from './compose.ts';
 import { startHarness } from './harness.ts';
+import type { Environment, PoseTiming } from './measure.ts';
+import { environment, environmentLines, measurePose, timingLine } from './measure.ts';
+import type { MotionResult, PosePath } from './motion.ts';
+import { defaultPath, motionLines, runMotion } from './motion.ts';
 
 type Vec3 = readonly [number, number, number];
 
@@ -24,14 +29,21 @@ export interface Pose {
   readonly eye: Vec3;
   readonly target: Vec3;
   /**
-   * "HH:MM". city.html has no clock, only day and night, so this only picks
-   * one of them: night before 07:00 and from 19:00.
+   * "HH:MM", the hour of day (same as `hour`): daylight and sun follow it, and
+   * it counts as night before 07:00 and from 19:00.
    */
   readonly time?: string;
   /** At night rather than by day; wins over `time`. Else the run's --night. */
   readonly night?: boolean;
   /** 0 night to 1 day, dusk and dawn between; wins over `night` and `time`. */
   readonly daylight?: number;
+  /**
+   * Hour of day, 0 to 24: sets daylight and the sun together (cityPage.setHour).
+   * Wins over `time`; `night` and `daylight` win over it.
+   */
+  readonly hour?: number;
+  /** A camera move for `--motion`: keyframes of eye and target (see motion.ts). */
+  readonly path?: PosePath;
 }
 
 function vec3(value: unknown, where: string): Vec3 {
@@ -62,7 +74,10 @@ export function parsePoses(text: string): Pose[] {
     if (typeof item !== 'object' || item === null) {
       throw new Error(`${where} must be an object`);
     }
-    const { name, eye, target, time, night, daylight } = item as Record<string, unknown>;
+    const { name, eye, target, time, night, daylight, hour, path } = item as Record<
+      string,
+      unknown
+    >;
     if (typeof name !== 'string' || !/^[\w.-]+$/.test(name)) {
       throw new Error(`${where}: name must be letters, digits, . _ or -`);
     }
@@ -79,6 +94,9 @@ export function parsePoses(text: string): Pose[] {
     if (daylight !== undefined && (typeof daylight !== 'number' || daylight < 0 || daylight > 1)) {
       throw new Error(`${where}: daylight must be 0 to 1`);
     }
+    if (hour !== undefined && (typeof hour !== 'number' || !(hour >= 0 && hour <= 24))) {
+      throw new Error(`${where}: hour must be 0 to 24`);
+    }
     return {
       name,
       eye: vec3(eye, `${where}: eye`),
@@ -86,8 +104,31 @@ export function parsePoses(text: string): Pose[] {
       ...(time === undefined ? {} : { time }),
       ...(night === undefined ? {} : { night }),
       ...(daylight === undefined ? {} : { daylight }),
+      ...(hour === undefined ? {} : { hour }),
+      ...(path === undefined ? {} : { path: parsePath(path, where) }),
     };
   });
+}
+
+function parsePath(value: unknown, where: string): PosePath {
+  const { keys, steps, segments } = (value ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(keys) || keys.length < 2) {
+    throw new Error(`${where}: path.keys must be a list of at least two {eye, target}`);
+  }
+  if (steps !== undefined && (!Number.isInteger(steps) || (steps as number) < 1)) {
+    throw new Error(`${where}: path.steps must be a whole number above 0`);
+  }
+  return {
+    keys: keys.map((k: unknown, i) => {
+      const { eye, target } = (k ?? {}) as Record<string, unknown>;
+      return {
+        eye: vec3(eye, `${where}: path.keys[${String(i)}].eye`),
+        target: vec3(target, `${where}: path.keys[${String(i)}].target`),
+      };
+    }),
+    ...(steps === undefined ? {} : { steps: steps as number }),
+    ...(Array.isArray(segments) ? { segments: segments.map(String) } : {}),
+  };
 }
 
 function hourOf(time: string): number | undefined {
@@ -102,8 +143,13 @@ export function isNight(pose: Pose, fallback: boolean): boolean {
   if (pose.night !== undefined) {
     return pose.night;
   }
-  const hour = pose.time === undefined ? undefined : hourOf(pose.time);
+  const hour = poseHour(pose);
   return hour === undefined ? fallback : hour < 7 || hour >= 19;
+}
+
+/** The pose's hour of day, from `hour` or `time`. */
+export function poseHour(pose: Pose): number | undefined {
+  return pose.hour ?? (pose.time === undefined ? undefined : hourOf(pose.time));
 }
 
 /**
@@ -140,6 +186,15 @@ export interface PosesRun {
   readonly width: number;
   readonly height: number;
   readonly scale: number;
+  /** Only the poses with these names. */
+  readonly only?: readonly string[];
+  /** Frames to time per pose (cityPage.measureSync), after `warmup` unrecorded ones. */
+  readonly measure?: number;
+  readonly warmup?: number;
+  /** Steps a camera path for each pose, this many frames per segment (poses with a `path` use it; others a pan and a zoom). */
+  readonly motion?: number;
+  /** Settings to record beside the numbers (flags of the run). */
+  readonly settings?: Readonly<Record<string, unknown>>;
 }
 
 interface Shot {
@@ -147,6 +202,8 @@ interface Shot {
   readonly night: boolean;
   readonly png?: Buffer;
   readonly error?: string;
+  readonly timing?: PoseTiming;
+  readonly motion?: MotionResult;
 }
 
 /** Shoots every pose on one open city page, switching day and night in the page. */
@@ -156,7 +213,8 @@ async function shootAll(
   run: PosesRun,
   poses: readonly Pose[],
   errors: string[],
-): Promise<{ shots: Shot[]; loadMs: number }> {
+  launchArgs: readonly string[],
+): Promise<{ shots: Shot[]; loadMs: number; env: Environment }> {
   const page = await browser.newPage({
     viewport: { width: run.width, height: run.height },
     deviceScaleFactor: run.scale,
@@ -171,27 +229,59 @@ async function shootAll(
     const loading = performance.now();
     await openCityPage(page, base, run.source, 'overview');
     const loadMs = Math.round(performance.now() - loading);
+    const env = await environment(
+      browser,
+      page,
+      launchArgs,
+      {
+        ...run.settings,
+        source: run.name,
+        measureFrames: run.measure,
+        warmup: run.warmup,
+        motionSteps: run.motion,
+      },
+      { width: run.width, height: run.height, deviceScaleFactor: run.scale },
+    );
     const shots: Shot[] = [];
     for (const pose of poses) {
       const night = isNight(pose, run.source.night === true);
       try {
-        shots.push({ pose, night, png: await shoot(page, pose, night) });
+        const png = await shoot(page, pose, night);
+        const timing =
+          run.measure === undefined || run.measure < 1
+            ? undefined
+            : await measurePose(page, run.measure, run.warmup ?? 10);
+        const path =
+          pose.path ?? (run.motion === undefined ? undefined : defaultPath(pose, run.motion));
+        const motion =
+          path === undefined ? undefined : await runMotion(browser, page, pose.name, path, run.out);
+        shots.push({
+          pose,
+          night,
+          png,
+          ...(timing === undefined ? {} : { timing }),
+          ...(motion === undefined ? {} : { motion }),
+        });
       } catch (error) {
         shots.push({ pose, night, error: oneLine(error) });
         errors.push(oneLine(error));
       }
     }
-    return { shots, loadMs };
+    env.loadAfter = Math.round((loadavg()[0] ?? 0) * 100) / 100;
+    return { shots, loadMs, env };
   } finally {
     await page.close();
   }
 }
 
 async function shoot(page: Page, pose: Pose, night: boolean): Promise<Buffer> {
+  const hour = poseHour(pose);
   await page.evaluate(
-    pose.daylight === undefined
-      ? `cityPage.setDay(${String(!night)})`
-      : `cityPage.setDaylight(${String(pose.daylight)})`,
+    pose.daylight !== undefined
+      ? `cityPage.setDaylight(${String(pose.daylight)})`
+      : pose.night !== undefined || hour === undefined
+        ? `cityPage.setDay(${String(!night)})`
+        : `cityPage.setHour(${String(hour)})`,
   );
   await page.evaluate(`cityPage.look(${JSON.stringify(pose.eye)}, ${JSON.stringify(pose.target)})`);
   return page.screenshot();
@@ -205,9 +295,9 @@ function caption(shot: Shot, side?: string): string {
     ...(side === undefined ? [] : [`<b>${side}</b>`]),
     shot.pose.daylight !== undefined
       ? `daylight ${shot.pose.daylight.toFixed(2)}`
-      : shot.pose.time === undefined
+      : poseHour(shot.pose) === undefined
         ? look
-        : `${shot.pose.time} ${look}`,
+        : `${shot.pose.time ?? `hour ${String(shot.pose.hour)}`} ${look}`,
     `eye ${at(shot.pose.eye)} → ${at(shot.pose.target)}`,
   ].join(' · ');
 }
@@ -220,20 +310,41 @@ function tile(shot: Shot, side?: string): Tile {
   };
 }
 
+/** Poses across a comparison sheet, before above and after below. */
+const SHEET_COLS = 5;
+
 /** Runs --poses (and --compare): returns the summary's lines and whether anything failed. */
 export async function runPoses(run: PosesRun): Promise<{ lines: string[]; failed: boolean }> {
-  const poses = parsePoses(await readFile(run.posesPath, 'utf8'));
+  const all = parsePoses(await readFile(run.posesPath, 'utf8'));
+  const poses =
+    run.only === undefined ? all : all.filter((p) => run.only?.includes(p.name) === true);
+  if (poses.length === 0) {
+    throw new Error(`No pose named ${run.only?.join(', ') ?? ''} in ${displayPath(run.posesPath)}`);
+  }
+  const timed = (run.measure ?? 0) > 0 || run.motion !== undefined;
   const errors: string[] = [];
   const harnesses = await Promise.all([
-    startHarness({ webgpu: true }),
-    ...(run.compare === undefined ? [] : [startHarness({ webgpu: true, root: run.compare })]),
+    startHarness({ webgpu: true, unthrottled: timed }),
+    ...(run.compare === undefined
+      ? []
+      : [startHarness({ webgpu: true, unthrottled: timed, root: run.compare })]),
   ]);
   const files: string[] = [];
   const loads: string[] = [];
+  const timingLines: string[] = [];
   try {
-    const [after, before] = await Promise.all(
-      harnesses.map(async (h) => shootAll(h.browser, h.base, run, poses, errors)),
-    );
+    const shootOn = async (h: (typeof harnesses)[number]): ReturnType<typeof shootAll> =>
+      shootAll(h.browser, h.base, run, poses, errors, h.launchArgs);
+    // Timings are only fair when nothing else uses the GPU, so before and after take turns.
+    const results: Awaited<ReturnType<typeof shootAll>>[] = [];
+    if (timed) {
+      for (const h of harnesses) {
+        results.push(await shootOn(h));
+      }
+    } else {
+      results.push(...(await Promise.all(harnesses.map(shootOn))));
+    }
+    const [after, before] = results;
     if (after === undefined) {
       throw new Error('No pictures');
     }
@@ -242,6 +353,7 @@ export async function runPoses(run: PosesRun): Promise<{ lines: string[]; failed
       loads.push(`load     ${String(before.loadMs)} ms (before)`);
     }
     const tiles: Tile[] = [];
+    const beforeTiles: Tile[] = [];
     for (const [i, shot] of after.shots.entries()) {
       const old = before?.shots[i];
       for (const [side, s] of old === undefined
@@ -252,8 +364,17 @@ export async function runPoses(run: PosesRun): Promise<{ lines: string[]; failed
           await writeFile(path, s.png);
           files.push(path);
         }
-        tiles.push(tile(s, side));
+        (side === 'before' ? beforeTiles : tiles).push(tile(s, side));
       }
+    }
+    // A comparison: a column a pose, the before on top and the after below (in rows of SHEET_COLS).
+    const columns = before === undefined ? 2 : Math.min(SHEET_COLS, tiles.length);
+    if (before !== undefined) {
+      const rows: Tile[] = [];
+      for (let at = 0; at < tiles.length; at += columns) {
+        rows.push(...beforeTiles.slice(at, at + columns), ...tiles.slice(at, at + columns));
+      }
+      tiles.splice(0, tiles.length, ...rows);
     }
     const sheet = join(run.out, 'sheet.png');
     await compose(harnesses[0].browser, sheet, tiles, {
@@ -264,9 +385,52 @@ export async function runPoses(run: PosesRun): Promise<{ lines: string[]; failed
       ].join(' · '),
       width: Math.round(run.width / 2),
       height: Math.round(run.height / 2),
-      cols: 2,
+      cols: columns,
     });
     files.unshift(sheet);
+    if (timed) {
+      const side = (r: NonNullable<typeof before>): unknown[] =>
+        r.shots.map((s) => ({
+          name: s.pose.name,
+          hour: poseHour(s.pose) ?? null,
+          daylight: s.pose.daylight ?? null,
+          night: s.night,
+          eye: s.pose.eye,
+          target: s.pose.target,
+          timing: s.timing ?? null,
+          motion: s.motion ?? null,
+          error: s.error ?? null,
+        }));
+      const json = join(run.out, 'timings.json');
+      await writeFile(
+        json,
+        `${JSON.stringify(
+          {
+            environment: after.env,
+            ...(before === undefined ? {} : { environmentBefore: before.env }),
+            poses: side(after),
+            ...(before === undefined ? {} : { before: side(before) }),
+          },
+          null,
+          1,
+        )}\n`,
+      );
+      files.push(json);
+      timingLines.push(...environmentLines(after.env));
+      for (const [label, r] of [
+        ['', after],
+        ['(before) ', before],
+      ] as const) {
+        for (const s of r?.shots ?? []) {
+          if (s.timing !== undefined) {
+            timingLines.push(timingLine(`${label}${s.pose.name}`, s.timing));
+          }
+          if (s.motion !== undefined) {
+            timingLines.push(...motionLines(`${label}${s.pose.name}`, s.motion));
+          }
+        }
+      }
+    }
   } finally {
     await Promise.all(harnesses.map(async (h) => h.close()));
   }
@@ -274,7 +438,8 @@ export async function runPoses(run: PosesRun): Promise<{ lines: string[]; failed
     lines: [
       `poses    ${String(poses.length)} from ${displayPath(run.posesPath)}`,
       ...loads,
-      ...files.map((f) => `png      ${displayPath(f)}`),
+      ...files.map((f) => `${f.endsWith('.json') ? 'json    ' : 'png     '} ${displayPath(f)}`),
+      ...timingLines,
       `errors   ${String(errors.length)}`,
       ...errors.slice(0, 3).map((e) => `  ${e.split('\n')[0] ?? ''}`),
     ],

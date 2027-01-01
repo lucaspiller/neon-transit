@@ -5,6 +5,7 @@ import type { Command } from './commands.ts';
 import { Simulation } from './simulation.ts';
 import { tinyCity } from './test-city.ts';
 import { BusMode } from './transit.ts';
+import { BUS_BODY } from './tuning.ts';
 
 /** A straight street east along y = 60 in six 150 m blocks, with two lots north of the third block, side by side, big enough for a depot. */
 function street(): City {
@@ -60,6 +61,15 @@ describe('buses on a depot road', () => {
     const road = depot()?.road ?? -1;
     expect((sim.city.edges.flags[road] ?? 0) & StreetFlag.depot).toBe(StreetFlag.depot);
     expect(from(sim.output(), depot()?.endX, depot()?.endY)).toBeLessThan(8);
+    // All of it, nose too, starts inside the shed: it drives out, not appears in the doorway.
+    const shed = depot()?.shed;
+    const out = sim.output();
+    const middleOut =
+      ((out.busX[0] ?? 0) - (shed?.x ?? 0)) * -(shed?.dx ?? 0) +
+      ((out.busY[0] ?? 0) - (shed?.y ?? 0)) * -(shed?.dy ?? 0) -
+      (shed?.depth ?? 0) / 2;
+    expect(middleOut + BUS_BODY.front).toBeLessThan(-2);
+    expect(middleOut - BUS_BODY.back).toBeGreaterThan(-(shed?.depth ?? 0));
     // It reaches the junction with the street, and is on its line.
     let atGate = false;
     for (let k = 0; k < 40 * 20 && !atGate; k++) {

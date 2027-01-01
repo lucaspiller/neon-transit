@@ -187,3 +187,30 @@ describe('bends', () => {
     expect(free).toBe(0);
   }, 60_000);
 });
+
+describe('short links', () => {
+  test('a car that has waited pulls into the end of its turn that no one else crosses', () => {
+    // A short link after a junction (Road Lab trims streets hard at odd-angled junctions) holds
+    // less than a car, so the driver used to wait at the line for the street beyond to clear.
+    const held = (free: boolean): number => {
+      const sim = new Simulation(TEST_MAPS.grid(), undefined, testMapOptions());
+      const w = (sim as unknown as { traffic: Traffic }).traffic;
+      if (!free) {
+        w.junctions.freeEnd = (): number => 0;
+      }
+      let ticks = 0;
+      const run = w.run.bind(w);
+      w.run = (): void => {
+        run();
+        for (let s = 0; s < w.count; s++) {
+          if (w.outHeld[s] === Held.noRoom) ticks++;
+        }
+      };
+      sim.runUntil(Math.round(8.5 * TICKS_PER_HOUR));
+      return ticks;
+    };
+    const on = held(true);
+    const off = held(false);
+    expect(on).toBeLessThan(off);
+  }, 60_000);
+});

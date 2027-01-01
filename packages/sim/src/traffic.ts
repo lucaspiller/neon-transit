@@ -18,7 +18,7 @@ import { Junctions } from './traffic-junction.ts';
 import { LookAhead } from './traffic-ahead.ts';
 import { Priority } from './traffic-priority.ts';
 import type { Body, Crossings } from './crossings.ts';
-import type { StreetLanes } from './lanes.ts';
+import type { Connector, StreetLanes } from './lanes.ts';
 import { Turn } from './lanes.ts';
 import { rushFor, type Signals, stopFor } from './signals.ts';
 import type { RoadNetwork } from './network.ts';
@@ -112,6 +112,9 @@ export interface VehicleSpec {
   /** For vehicles that keep to set lanes (trams): metres of the connector onto `next`, and of the one it came in on. */
   connector: number;
   fromConnector: number;
+  /** For trams: the ways themselves, along the rails (null: the lanes' own). */
+  path: Connector | null;
+  fromPath: Connector | null;
   /** Ranks it may leave this edge by, as a bit mask (0: those the lane links allow). */
   mask: number;
   /** Ranks it would like to be in on `next` (0: those that lead on to `next2`). */
@@ -160,6 +163,8 @@ export class Traffic {
     nextLane: PICK_LANE,
     connector: 0,
     fromConnector: 0,
+    path: null,
+    fromPath: null,
     mask: 0,
     nextMask: 0,
     stop: Infinity,
@@ -189,6 +194,9 @@ export class Traffic {
   nextLane = new Int8Array(0);
   connector = new Float64Array(0);
   fromConnector = new Float64Array(0);
+  /** Per slot, a tram's way onto `next` and the one it came in on (VehicleSpec.path, fromPath). */
+  path: (Connector | null)[] = [];
+  fromPath: (Connector | null)[] = [];
   mask = new Int32Array(0);
   nextMask = new Int32Array(0);
   stop = new Float64Array(0);
@@ -356,6 +364,13 @@ export class Traffic {
       if (own !== null) {
         crossP = own.p;
         crossAt = this.junctions.blockedOn(s, net.head[from] ?? 0, connector, own.p);
+      }
+    } else if (along < 0 && fixed) {
+      // A tram goes first, but stops short of a car in its way there already.
+      const own = this.junctions.pathOf(s);
+      if (own !== null && from >= 0) {
+        crossP = own.p;
+        crossAt = this.junctions.blockedOn(s, net.head[from] ?? 0, own.path, own.p);
       }
     }
     const leaveRank = to;

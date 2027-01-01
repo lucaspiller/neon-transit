@@ -138,14 +138,16 @@ export class TransitRunning {
         spec.shift = 0;
         spec.fromLane = prev >= 0 ? this.trackRank(prev, right(prevSeg, 1)) : NO_LANE;
         spec.nextLane = next >= 0 ? this.trackRank(next, right(nextSeg, 0)) : NO_LANE;
-        spec.connector =
+        spec.path =
           next >= 0
-            ? this.w.trackWork.tramConnector(d, right(seg, 1), next, right(nextSeg, 0)).length
-            : 0;
-        spec.fromConnector =
+            ? this.w.trackWork.tramConnector(d, right(seg, 1), next, right(nextSeg, 0))
+            : null;
+        spec.fromPath =
           prev >= 0
-            ? this.w.trackWork.tramConnector(prev, right(prevSeg, 1), d, right(seg, 0)).length
-            : 0;
+            ? this.w.trackWork.tramConnector(prev, right(prevSeg, 1), d, right(seg, 0))
+            : null;
+        spec.connector = spec.path?.length ?? 0;
+        spec.fromConnector = spec.fromPath?.length ?? 0;
         spec.mask = 0;
         spec.keepRight = false;
         spec.fixed = true;
@@ -157,6 +159,8 @@ export class TransitRunning {
         spec.nextLane = PICK_LANE;
         spec.connector = 0;
         spec.fromConnector = 0;
+        spec.path = null;
+        spec.fromPath = null;
         // Into the kerb lane for a stop on this street, if the way on goes from there.
         const kerb = 1 << Math.max(0, lanes.lanes(d) - 1);
         spec.mask = due && next >= 0 && (traffic.leaves(d, next) & kerb) !== 0 ? kerb : 0;

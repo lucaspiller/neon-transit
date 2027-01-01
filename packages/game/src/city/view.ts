@@ -325,6 +325,8 @@ export class CityView {
     const built = await createCityScene(city, materials, carLights?.light, {
       signSpill: this.signSpill,
       showroom,
+      // ?detail=coarse: the coarsest level only (yarn shot play's default), so scripted shots load fast.
+      coarsestOnly: new URLSearchParams(window.location.search).get('detail') === 'coarse',
       ...(carLights === undefined ? {} : { highlights: carLights.highlights }),
     });
     // The overlays tint buildings, so moving things and stops get their own set.
@@ -898,6 +900,10 @@ export class CityView {
     const preparing = built.prepareDetail();
     await this.scenePass.compileAsync(this.renderer);
     const objects = await preparing;
+    // ?detail=coarse: no finer levels, nothing more to compile.
+    if (objects.length === 0) {
+      return;
+    }
     const restore: (() => void)[] = [];
     for (const object of objects) {
       object.traverse((child) => {

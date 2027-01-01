@@ -1,4 +1,4 @@
-// yarn shot play <save> | --map NAME | --seed N <script> [--size WxH] [--out <dir>]
+// yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>]
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -15,7 +15,7 @@ import { profileSummary, startProfile } from './profile.ts';
 import { measureMemory } from './memory.ts';
 
 export const PLAY_USAGE =
-  'usage: yarn shot play <save> | --map NAME | --seed N <script> [--size WxH] [--out <dir>]';
+  'usage: yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>]';
 
 /**
  * One line of a play script. Scripts play the game page as a person would,
@@ -38,7 +38,12 @@ export const PLAY_USAGE =
  *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
  *   mode map | city
  *   look 1590,1370,20 1630,1396,8   (city mode) camera eye and target, city metres, z up
- *   shot [name]               a screenshot, and a line of the state
+ *   shot [name]               a screenshot, and a line of the state; in the city, once the
+ *                             finer levels of detail the camera wants are in (up to 30 s), so
+ *                             no sleep is needed before it
+ *
+ * The 3D city draws only each layer's coarsest level (?detail=coarse), which loads at once and is
+ * enough to check tools, panels and layout; --detail full draws it as a player sees it, for the look.
  *   profile start [trace]     starts a CPU profile of the page's main thread (not its workers);
  *                             with trace, a Chrome trace too (all threads, native work as well)
  *   profile stop [name]       ends it: <out>/<script>-<name>.cpuprofile (and .trace.json), for
@@ -273,8 +278,13 @@ export async function play(args: string[]): Promise<void> {
       out: { type: 'string' },
       map: { type: 'string' },
       seed: { type: 'string' },
+      detail: { type: 'string', default: 'coarse' },
     },
   });
+  if (values.detail !== 'coarse' && values.detail !== 'full') {
+    throw new Error(`Bad --detail "${values.detail}" (expected coarse or full)`);
+  }
+  const detail = values.detail === 'coarse' ? { detail: 'coarse' } : {};
   // A test map (TEST_MAPS, e.g. town) or a fresh generated city instead of a save: no file to go stale.
   const generated = values.map !== undefined || values.seed !== undefined;
   const [saveArg, scriptArg, ...extra] = generated ? [undefined, ...positionals] : positionals;
@@ -300,10 +310,10 @@ export async function play(args: string[]): Promise<void> {
   ]);
   const source =
     saveText !== undefined
-      ? { saveText, params: { hud: '1' } }
+      ? { saveText, params: { hud: '1', ...detail } }
       : values.map !== undefined
-        ? { seed: 1, params: { hud: '1', map: values.map } }
-        : { seed: parseSeed(values.seed ?? ''), params: { hud: '1' } };
+        ? { seed: 1, params: { hud: '1', map: values.map, ...detail } }
+        : { seed: parseSeed(values.seed ?? ''), params: { hud: '1', ...detail } };
   const scriptName = basename(scriptPath, extname(scriptPath));
   const steps = parsePlayScript(scriptText, displayPath(scriptPath));
   const outDir =
@@ -447,6 +457,17 @@ export async function play(args: string[]): Promise<void> {
               `${scriptName}-${step.name ?? String(shots).padStart(2, '0')}.png`,
             );
             await settle();
+            // The finer levels the camera wants, built on workers: none at --detail coarse.
+            await page
+              .waitForFunction(
+                'neonTransit.mode !== "city" || neonTransit.detailSettled',
+                undefined,
+                {
+                  timeout: 30_000,
+                  polling: 'raf',
+                },
+              )
+              .catch(() => lines.push('detail   still building after 30 s; shot taken anyway'));
             await page.screenshot({ path });
             const s = await state();
             lines.push(

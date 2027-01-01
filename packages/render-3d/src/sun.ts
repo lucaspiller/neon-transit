@@ -12,7 +12,7 @@ import { DAWN_FROM, DAY_FROM, DUSK_FROM, NIGHT_FROM } from '@neon-transit/core';
 const SUNRISE = 6.5;
 const SUNSET = 17.5;
 /** Its height at midday, degrees: stylised: higher than an autumn sun really gets, so noon shadows are short and open. */
-const NOON_ELEVATION = 44;
+export const NOON_ELEVATION = 44;
 /** Compass bearing (degrees clockwise from north) at midday: due south; it swings this far per hour. */
 const NOON_AZIMUTH = 180;
 const DEGREES_PER_HOUR = 17;

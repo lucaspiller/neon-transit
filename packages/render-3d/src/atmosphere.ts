@@ -63,6 +63,14 @@ const SUN_FILL_SKY = new Color(0xd6e4fb);
 const SUN_FILL_GROUND = new Color(0x8c8276);
 const SUN_FILL_INTENSITY = 1.6;
 /**
+ * With the sun low (the afternoon's long shadows) the shade is lifted and cooled: more of a blue
+ * sky's light in it, and the ground's bounce less warm, so unlit surfaces don't take on the
+ * sun's colour as a veil. 0 for the sun at its morning benchmark height and above.
+ */
+const LOW_SUN_FILL_SKY = new Color(0xbfd2ff);
+const LOW_SUN_FILL_GROUND = new Color(0x7b7e86);
+const LOW_SUN_LIFT = 0.35;
+/**
  * Haze per metre at strength 1: a thin layer everywhere plus a thick one at
  * the ground that halves every FOG_SCALE_HEIGHT * ln 2 metres up. Looking
  * down from high up, the ray crosses mostly thin air, so the overview stays
@@ -91,6 +99,8 @@ export interface SkyGlow {
   setStrength(strength: number): void;
   /** 0 night's glow, 1 a daytime sky and haze; in between, dusk or dawn. */
   setDaylight(amount: number): void;
+  /** 0 to 1: how low the sun stands, below the morning's benchmark height; it cools and lifts the shade. */
+  setLowSun(amount: number): void;
   /** 0 to 1: the warm band low in the sky while the sun is near the horizon. */
   setTwilight(amount: number): void;
   /**
@@ -154,6 +164,7 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   fill.intensity = 1;
   let shown = strength;
   let daylight = 0;
+  let lowSun = 0;
   const update = (): void => {
     const night = FILL_INTENSITY * NIGHT_LEVEL * shown * (1 - daylight);
     const t = Math.min(1, Math.max(0, (daylight - FULL_DAY_FROM) / (FULL_DAY_TO - FULL_DAY_FROM)));
@@ -163,11 +174,21 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
     fill.color
       .copy(FILL_SKY)
       .multiplyScalar(night)
-      .add(DAY_FILL_SKY.clone().lerp(SUN_FILL_SKY, sunny).multiplyScalar(sunlit));
+      .add(
+        DAY_FILL_SKY.clone()
+          .lerp(SUN_FILL_SKY, sunny)
+          .lerp(LOW_SUN_FILL_SKY, lowSun * sunny)
+          .multiplyScalar(sunlit * (1 + LOW_SUN_LIFT * lowSun * sunny)),
+      );
     fill.groundColor
       .copy(FILL_GROUND)
       .multiplyScalar(night)
-      .add(DAY_FILL_GROUND.clone().lerp(SUN_FILL_GROUND, sunny).multiplyScalar(sunlit));
+      .add(
+        DAY_FILL_GROUND.clone()
+          .lerp(SUN_FILL_GROUND, sunny)
+          .lerp(LOW_SUN_FILL_GROUND, lowSun * sunny)
+          .multiplyScalar(sunlit),
+      );
   };
   update();
   return {
@@ -181,6 +202,10 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
     setDaylight(amount) {
       daylight = Math.min(1, Math.max(0, amount));
       day.value = daylight;
+      update();
+    },
+    setLowSun(amount) {
+      lowSun = Math.min(1, Math.max(0, amount));
       update();
     },
     setTwilight(amount) {

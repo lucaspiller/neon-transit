@@ -57,5 +57,6 @@ export {
   sunColor,
   sunIntensity,
   sunStrength,
+  NOON_ELEVATION,
 } from './sun.ts';
 export { SunShadow } from './sun-shadow.ts';

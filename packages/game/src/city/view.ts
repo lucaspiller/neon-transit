@@ -69,6 +69,7 @@ import { pass } from 'three/tsl';
 import type { Antialias } from './antialias.ts';
 import { antialiased, parseAntialias, sceneSamples } from './antialias.ts';
 import { CityControls } from './controls.ts';
+import { bounceShare, dayExposure, dayGrade, smooth } from './day-grade.ts';
 import { NumberLabels } from './numbers.ts';
 
 export type CityPoint = readonly [number, number, number];
@@ -109,16 +110,9 @@ const TWILIGHT_SPAN = 0.22;
 
 /** How much day the city shows once the sun is fully up, whatever the eased level of the clock's ramp. */
 const SUNLIT = 0.97;
-/** The tone mapping's exposure gain under a fully shining sun. */
-const SUN_EXPOSURE = 0.14;
 
 function lightLevel(daylight: number): number {
   return (DAY_OVER_NIGHT ** daylight - 1) / (DAY_OVER_NIGHT - 1);
-}
-
-/** Eased 0 to 1: flat at both ends, so the lights settle into day and night. */
-function smooth(x: number): number {
-  return x * x * (3 - 2 * x);
 }
 
 /**
@@ -175,6 +169,8 @@ export class CityView {
   private sunHour: number | undefined;
   /** The sun's strength, 0 to 1: how far it is the key light rather than the moon. */
   private sunShines = 0;
+  /** How far the exposure lift has eased off towards noon, 0 to 1. */
+  private noonEase = 0;
   /** ?exposure=N, the tone mapping's base (1 unless given); a shining sun lifts it by SUN_EXPOSURE. */
   private readonly exposure: number = 1;
   /** A low warm wash standing in for street light bouncing off everything; out by day. */
@@ -510,6 +506,7 @@ export class CityView {
     // for a lower daylight in the evening, where dusk is.
     const strength = sunStrength(t);
     this.sunShines = strength;
+    let lowSun = 0;
     if (t >= 0.5) {
       // An hour that doesn't fit this daylight (a slider moved on) is no longer the clock's.
       const hour =
@@ -520,7 +517,9 @@ export class CityView {
       sunColor(sun.elevation, this.key.color);
       this.key.intensity = sunIntensity(sun.elevation, strength);
       this.sunShadow.aim(sun.toSun);
+      ({ noonEase: this.noonEase, lowSun } = dayGrade(sun.elevation));
     } else {
+      this.noonEase = 0;
       this.sunShadow.off();
       this.key.target.position.set(0, 0, 0);
       const up = smooth((0.5 - t) * 2);
@@ -528,7 +527,8 @@ export class CityView {
       this.key.intensity = MOON_INTENSITY * this.moon * up;
       this.key.position.copy(MOON_FROM);
     }
-    this.bounce.intensity = BOUNCE_INTENSITY * (1 - smooth(t));
+    this.glow.setLowSun(lowSun * strength);
+    this.bounce.intensity = BOUNCE_INTENSITY * bounceShare(t, strength);
     // The city's light follows the sun once it is up: a morning or an afternoon with the sun
     // shining is day, with the lamps and windows fading out, not dusk. Below that it is the eased
     // level the night's and twilight's looks are tuned to.
@@ -976,7 +976,7 @@ export class CityView {
     this.elevated?.update(this.trainTime ?? performance.now() / 1000);
     this.fitSunShadow();
     // A little brighter under a shining sun, so the day is crisp; the night's stays as tuned.
-    this.renderer.toneMappingExposure = this.exposure * (1 + SUN_EXPOSURE * this.sunShines);
+    this.renderer.toneMappingExposure = dayExposure(this.exposure, this.sunShines, this.noonEase);
     const { info } = this.renderer;
     info.autoReset = false;
     info.reset();

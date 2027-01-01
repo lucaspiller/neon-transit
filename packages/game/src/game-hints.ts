@@ -32,5 +32,6 @@ export function trackHint(): string {
 /** The Line and Depot tools' hint for trams. */
 export const TRAM_HINTS: Partial<Record<ToolName, string>> = {
   line: 'Tram line: click stops in order on laid track · trams only take linked track · Enter finishes',
-  depot: 'Tram depot: click a big lot on a street with track · trams leave and come back by track',
+  depot:
+    "Tram depot: click a big lot on a street · it lays the street's track if there's none · trams leave and come back by track",
 };

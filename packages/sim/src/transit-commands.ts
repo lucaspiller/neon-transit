@@ -6,6 +6,8 @@ import { BUS_FIELD_NAMES, BusFlag, BusMode, planLinePath } from './transit.ts';
 import { depotJunction } from './depot-junction.ts';
 import { DEPOT_NO_ROOM } from './depot-lots.ts';
 import { depotTrack } from './transit-track.ts';
+import { roadTypes } from './tram-track.ts';
+import { types } from '@neon-transit/roadlab/network.ts';
 import {
   BUS_COST,
   DEFAULT_FARE,
@@ -313,8 +315,8 @@ export class TransitCommands {
 
   /**
    * Places a depot: cuts its road into its lots' street (the city is swapped by the host once
-   * this command is done) and adds it. A tram depot needs track on the street, and the road
-   * linked to it both ways.
+   * this command is done) and adds it. A tram depot's road is linked to the street's track both
+   * ways; a street without track gets its middle lane each way laid, charged with the depot.
    */
   placeDepot(x: number, y: number, mode: VehicleMode): boolean {
     const taken = new Set(this.w.depots.flatMap((d) => d.lots));
@@ -323,16 +325,35 @@ export class TransitCommands {
       return this.refuse(DEPOT_NO_ROOM);
     }
     const { city, junction, site, lots, cost, shed, capacity } = result;
+    // A tram depot's street gets track where it has none: its middle lane each way, laid with it.
+    let track = this.w.track;
+    let trackCost = 0;
     if (mode === 'tram') {
-      if (!this.w.tram.fronts(junction.split)) {
-        return this.refuse('A tram depot must front a street with track');
+      if (depotTrack(city, track, junction) === undefined) {
+        const street = junction.split;
+        const type = roadTypes(this.w.host.network)(street);
+        const half = types[type].lanes / 2;
+        const middle = [Math.ceil(half) - 1, Math.floor(half)].filter(
+          (lane, k, all) =>
+            all.indexOf(lane) === k &&
+            this.w.trackWork.trackable(street, lane) === undefined &&
+            this.w.tram.find(street, lane) < 0,
+        );
+        track = {
+          ...track,
+          lanes: [...track.lanes, ...middle.map((lane) => ({ road: street, lane }))],
+        };
+        trackCost = middle.reduce((sum, lane) => sum + this.w.trackWork.laneCost(street, lane), 0);
       }
-      if (depotTrack(city, this.w.track, junction) === undefined) {
+      if (depotTrack(city, track, junction) === undefined) {
         return this.refuse("The street's track can't be linked to a depot there");
       }
     }
-    if (!this.spend(cost)) {
+    if (!this.spend(cost + trackCost)) {
       return false;
+    }
+    if (track !== this.w.track) {
+      this.w.trackWork.setTrack(track);
     }
     const id = this.w.nextDepotId++;
     this.w.depots.push({

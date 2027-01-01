@@ -215,7 +215,7 @@ Track costs §6 a metre, for lanes and link curves alike, so a 300 m lane is §1
 
 **Tram lines and depots.** The Line and Depot tools get a Bus/Tram switch.
 
-- A tram depot is a normal depot on an eligible lot, but its street must have track. Trams leave and come back by track.
+- A tram depot is a normal depot on an eligible lot. Its road links to the street's track both ways; a street with no track (or none that links) gets its middle lane each way laid with the depot, charged with it, so a depot can go down before any track. Trams leave and come back by track.
 - A tram stop has to be on a track lane on the stop's kerb side. Lines are loops as with buses: stops in order, then back to the first, only over linked track. If there's no way through, the line isn't made and the notice says so.
 - Trams reuse the bus rows in the sim (`Buses`) and the same commands (buyBuses, sellBuses, sendBusToDepot). A vehicle is a tram when its depot is a tram depot. This kept commands and saves small.
 - The line being drawn shows straight dashes between stops in tram mode, because the draft planner only knows the bus network.

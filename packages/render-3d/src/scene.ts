@@ -366,7 +366,7 @@ export async function createCityScene(
   let lensColors = new Float32Array(0);
   const setSources = (): void => {
     lensColors = new Float32Array(signals.lights.heads.length * 3);
-    wet.setSources([...fixedSources, ...signalSources(signals.lights)], city.size);
+    wet.setSources(fixedSources, city.size, signalSources(signals.lights));
   };
   setSources();
   let signalSeconds = 0;

@@ -61,6 +61,17 @@ describe('binning static sources', () => {
     expect(cellList(cells, 2, 5)).toEqual([]);
   });
 
+  test('binning more sources on from the first ones makes the same lists as binning all', () => {
+    const all = Array.from({ length: 40 }, (_, k) =>
+      source((k * 37) % 150, (k * 61) % 150, 1 + ((k * 7) % 5), 10 + (k % 4) * 8),
+    );
+    const whole = binSources(all, 160);
+    const first = binSources(all.slice(0, 25), 160);
+    const after = binSources(all, 160, first);
+    expect(after.slots).toEqual(whole.slots);
+    expect(first.count).toBe(25);
+  });
+
   test('a crowded cell keeps its strongest sources', () => {
     const many = Array.from({ length: VIEW_SLOTS + 4 }, (_, k) => source(24, 24, k + 1));
     const kept = cellList(binSources(many, 64), 1, 1);

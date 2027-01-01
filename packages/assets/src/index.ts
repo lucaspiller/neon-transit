@@ -151,3 +151,4 @@ export {
   visibleUntil,
 } from './kit/detail.ts';
 export { flatNoise, flatNoise2, noiseTexture } from './flat-noise.ts';
+export { litCheaplyAtNight, setNightLighting } from './night-lighting.ts';

@@ -28,6 +28,7 @@ export {
   clockMatrix,
   clockTurns,
   DOOR_IDLE,
+  SHED_HEIGHT,
   SHED_LEVEL_FROM,
   SHED_LEVELS,
 } from './generators/depot-shed.ts';

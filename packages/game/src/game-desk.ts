@@ -490,7 +490,7 @@ export function lotCentre(lot: number): { x: number; y: number; z: number } | un
   return at === undefined ? undefined : { x: at[0], y: at[1], z: at[2] };
 }
 
-/** Each frame: the front person panel's person in neon under a beam (or the bus they're on, or the building they're in), where they're going, and a place lit from it. */
+/** Each frame: the markers for the front panel: the person (or the bus they're on, or the building they're in), where they're going, and a place lit from it. */
 export function showPersonMarks(): void {
   if (state.mode !== 'city' || state.city3d === undefined) {
     return;
@@ -498,7 +498,7 @@ export function showPersonMarks(): void {
   const id = tools.selection.person;
   const detail = id === undefined ? undefined : people.get(id)?.detail;
   if (id === undefined) {
-    // A building in the front panel glows, with its beam.
+    // A building in the front panel gets the marker.
     state.city3d.setPersonMarks({ here: tools.selection.building });
     return;
   }

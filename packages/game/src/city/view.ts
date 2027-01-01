@@ -533,14 +533,14 @@ export class CityView {
     }
   }
 
-  /** The selection marker: what's selected (a person, their car or ride, a bus, a stop) gets the teal one. */
+  /** The selection marker: what's selected (a person, their car or ride, a bus, a stop, a depot) gets the teal one. */
   private showMarks(now: number): void {
     const current = this.current;
     if (current === undefined) {
       return;
     }
     const state = this.markState;
-    const { bus, stop } = this.selection;
+    const { bus, stop, depot } = this.selection;
     const subject =
       state.vehicle !== undefined
         ? current.transit.footprintOf(state.vehicle, now)
@@ -550,7 +550,9 @@ export class CityView {
             ? current.transit.footprintOf(bus, now)
             : state.citizen === undefined && stop !== undefined && state.here === undefined
               ? current.transit.stopFootprint(stop)
-              : undefined;
+              : state.citizen === undefined && depot !== undefined && state.here === undefined
+                ? current.transit.depotFootprint(depot)
+                : undefined;
     current.marks.set({ ...state, subject }, this.eye());
   }
 

@@ -470,16 +470,16 @@ export function tenement(input: BuildingInput): AssetBuild {
     openWalls.length > 0
       ? openWalls
       : sideAndOther(lot.length, front, back).filter((i) => edgeLength(lot, i) >= 7);
-  if (
-    sides.length > 0 &&
-    wallTop - ground > 6 &&
-    accents.chance(openWalls.length > 0 ? 0.3 : 0.08)
-  ) {
+  const posterRoll = accents.chance(openWalls.length > 0 ? 0.3 : 0.08);
+  // Planned: the plan's poster, only on a wall that is seen. Otherwise on some by chance.
+  const hung =
+    input.ads === undefined ? posterRoll : input.ads.poster !== undefined && openWalls.length > 0;
+  if (sides.length > 0 && wallTop - ground > 6 && hung) {
     const side = accents.pick(sides);
     const width = Math.min(edgeLength(lot, side) * 0.65, accents.range(5, 8));
     const height = Math.min(wallTop - ground - 1, width * accents.range(1.1, 1.6));
     b.include(
-      poster(accents, width, height),
+      poster(accents, width, height, input.ads?.poster),
       edgeFrame(lot, side, 0.5, ground + (wallTop - ground - height) * 0.6, 0.02),
     );
   }

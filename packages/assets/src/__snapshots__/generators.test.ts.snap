@@ -2,6 +2,7 @@
 
 exports[`generator output is pinned, so an accidental change shows up 1`] = `
 {
+  "adBoard": "c4b14364",
   "airliner": "6770f203",
   "airliner-full": "b780d0ef",
   "airliner-lowest": "a1d00295",
@@ -16,11 +17,11 @@ exports[`generator output is pinned, so an accidental change shows up 1`] = `
   "articulatedLorry-low": "acfa440a",
   "articulatedLorry-lowest": "3a76002c",
   "articulatedLorry-ultra": "5016e415",
-  "brandBoard": "173d905b",
-  "brandBoard-low": "0fdc4927",
-  "brandBoard-lowest": "41c8bb5d",
-  "brandBoard-standard": "f784a92a",
-  "brandBoard-ultra": "faa62e78",
+  "brandBoard": "ea2cebe9",
+  "brandBoard-low": "a9da6a39",
+  "brandBoard-lowest": "a0c9ef0f",
+  "brandBoard-standard": "a200c804",
+  "brandBoard-ultra": "58a52c1e",
   "bus": "45e01379",
   "bus-high": "b7d72e13",
   "bus-low": "81f2f277",

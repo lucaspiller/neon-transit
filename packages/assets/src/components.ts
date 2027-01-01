@@ -10,7 +10,13 @@ import { MeshData } from './kit/mesh.ts';
 import type { Polygon } from './kit/polygon.ts';
 import { ccw, edgeLength } from './kit/polygon.ts';
 import { box, cylinder, extrude, lathe, tube } from './kit/shapes.ts';
-import { LOW_CONTRAST, shows, showsGlow, showsLine } from './kit/detail.ts';
+import { DETAILS, LOW_CONTRAST, detailLevel, shows, showsGlow, showsLine } from './kit/detail.ts';
+import type { AdSpec } from './ads.ts';
+import { AD_ART_DESIGNS, soloAd } from './ads.ts';
+import type { AnyDetail } from './brand-decals.ts';
+import { onWall } from './brand-decals.ts';
+import { brandById } from './brand-data.ts';
+import { brandSign } from './brands.ts';
 import { circle } from './kit/polygon.ts';
 import { HEX, light, scale, srgb } from './palette.ts';
 import type { Random } from './random.ts';
@@ -273,14 +279,27 @@ export function tame(color: Vec3): Vec3 {
   return looks <= 0.3 ? color : scale(color, Math.pow(0.3 / looks, 0.6));
 }
 
-/** The poster material's segmented wordmark (facade.y), for billboards. */
-const WORDMARK = 4;
+/** The detail being built, by name, for the brand library's decals. */
+function brandDetail(): AnyDetail {
+  return DETAILS[detailLevel()] ?? 'full';
+}
+
+/** Brightness of a brand's own sign, as its decals' intensity: a poster under a floodlight, a board lit from within. */
+const BRAND_POSTER_LIGHT = 1.5;
+const BRAND_BOARD_LIGHT = 2.2;
 
 /**
- * A billboard on a frame facing +y: poster artwork on some, a big
- * segmented wordmark on the rest, both drawn on one quad by the sign material.
+ * A billboard on a frame facing +y, `width` by `height`, its face `ad`: procedural artwork
+ * the sign material draws on one quad, or a fictional brand's own sign (its mark, its name
+ * and colours). Without an `ad`, one from the board's own seed: contact sheets, tests.
  */
-export function billboard(random: Random, width: number, height: number, color: Vec3): AssetBuild {
+export function billboard(
+  random: Random,
+  width: number,
+  height: number,
+  color: Vec3,
+  ad?: AdSpec,
+): AssetBuild {
   const b = new AssetBuilder();
   const legs = random.range(1.2, 2.5);
   for (const x of [-width * 0.35, width * 0.35]) {
@@ -306,16 +325,33 @@ export function billboard(random: Random, width: number, height: number, color: 
   b.add('metal', box(width + 0.3, 0.3, height + 0.3, METAL), place(0, -0.1, legs - 0.15));
   const strength = random.range(3, 5);
   const seed = random.seed();
-  // From the seed already drawn, so the rest of the building stays as it was.
-  const art = seed % 20 < 9;
-  const design = art ? 1 + (seed % POSTER_DESIGNS) : WORDMARK;
-  const tone = tame(color);
-  const glow = strength * (art ? 0.3 : 0.5);
+  const spec = ad ?? soloAd(seed, 'billboard', [0xff2bd6, 0x24e1ff, 0xffa63d]);
+  const brand = spec.brand === undefined ? undefined : brandById(spec.brand);
+  if (brand !== undefined) {
+    const tone = tame(brand.palette.primary);
+    brandSign(brand, b, onWall(0, 0.06, legs + height / 2), width, height, brandDetail(), {
+      intensity: BRAND_BOARD_LIGHT,
+    });
+    b.light(
+      faceLight(
+        [0, 0.06, legs + height / 2],
+        [0, 1, 0],
+        width,
+        height,
+        tone,
+        1.4,
+        POSTER_LIT_SHARE,
+      ),
+    );
+    return b.build();
+  }
+  const tone = tame(ad === undefined ? color : light(spec.accent, 1));
+  const glow = strength * 0.3;
   b.add(
     'sign',
     posterQuad(width, height, 0.06, {
       color: scale(tone, glow),
-      facade: [-1, design, width / height, seed],
+      facade: [-1, spec.design, width / height, spec.seed + seed],
     }),
     place(0, 0, legs),
   );
@@ -338,37 +374,51 @@ function posterQuad(width: number, height: number, y: number, paint: Paint): Mes
   return face;
 }
 
-/** Poster designs the sign material draws (facade.y = 1 to this). */
-export const POSTER_DESIGNS = 3;
 /**
  * Posters and wordmarks light the street as if about a third of their face were lit at the
  * accent's strength: their dark grounds leave most of each design dim.
  */
 const POSTER_LIT_SHARE = 0.3;
 /**
- * Accent colours for posters, picked by seed: koi red, magenta, cyan, amber. No pale accent:
- * the artwork's whites would vanish into it.
+ * Accent colours for a poster with no plan, picked by seed: koi red, magenta, cyan, amber.
+ * No pale accent: the artwork's whites would vanish into it. A planned ad takes one of its
+ * quarter's neon colours instead.
  */
 const POSTER_ACCENTS = [0xff3b2f, 0xff2bd6, 0x2fd2ff, 0xffa63d];
 
 /**
  * A big floodlit poster on a blank wall, `width` by `height`, its base at
- * z = 0, facing +y: one of POSTER_DESIGNS in a dark frame. The artwork is
- * drawn by the sign material on one quad, so it costs 2 triangles at every
- * level, and it lights the street in front of it like a sign.
+ * z = 0, facing +y, in a dark frame: one of the art designs (see ads.ts) drawn by the sign
+ * material on one quad, which costs 2 triangles at every level, or a fictional brand's own
+ * sign. It lights the street in front of it like a sign. Without an `ad`, a design and
+ * accent from the stream, for contact sheets and tests.
  */
-export function poster(random: Random, width: number, height: number): AssetBuild {
+export function poster(random: Random, width: number, height: number, ad?: AdSpec): AssetBuild {
   const b = new AssetBuilder();
-  const design = random.int(1, POSTER_DESIGNS);
-  const accent = tame(light(random.pick(POSTER_ACCENTS), 1));
+  const roll = random.int(1, AD_ART_DESIGNS);
+  const rolled = random.pick(POSTER_ACCENTS);
   const strength = random.range(0.9, 1.3);
-  const paint: Paint = {
-    color: scale(accent, strength),
-    facade: [-1, design, width / height, random.seed()],
-  };
+  const seed = random.seed();
+  const spec: AdSpec = ad ?? { design: roll, accent: rolled, seed };
   if (shows(0.12)) {
     b.add('metal', box(width + 0.3, 0.1, height + 0.3, METAL), place(0, 0.05, -0.15));
   }
+  const brand = spec.brand === undefined ? undefined : brandById(spec.brand);
+  if (brand !== undefined) {
+    const tone = tame(brand.palette.primary);
+    brandSign(brand, b, onWall(0, 0.11, height / 2), width, height, brandDetail(), {
+      intensity: BRAND_POSTER_LIGHT,
+    });
+    b.light(
+      faceLight([0, 0.11, height / 2], [0, 1, 0], width, height, tone, 0.9, POSTER_LIT_SHARE),
+    );
+    return b.build();
+  }
+  const accent = tame(light(spec.accent, 1));
+  const paint: Paint = {
+    color: scale(accent, strength),
+    facade: [-1, spec.design, width / height, spec.seed],
+  };
   b.add('sign', posterQuad(width, height, 0.11, paint));
   b.light(
     faceLight([0, 0.11, height / 2], [0, 1, 0], width, height, accent, strength, POSTER_LIT_SHARE),

@@ -338,6 +338,55 @@ export function markPieces(kind: MarkKind, fine: boolean): Piece[] {
       out.push(P('s', rect(-0.38, 0.7, -0.18, 1)), P('s', rect(0.18, 0.7, 0.38, 1)));
       out.push(P('a', rect(-0.14, -1, 0.14, -0.3)));
       break;
+    case 'wolf':
+      out.push(
+        P('p', [
+          [-0.9, 1],
+          [-0.2, 0.55],
+          [-0.85, 0.1],
+        ]),
+        P('p', [
+          [0.9, 1],
+          [0.85, 0.1],
+          [0.2, 0.55],
+        ]),
+        P('p', [
+          [-0.85, 0.1],
+          [-0.2, 0.55],
+          [0.2, 0.55],
+          [0.85, 0.1],
+          [0.55, -0.4],
+          [0, -0.95],
+          [-0.55, -0.4],
+        ]),
+        P('a', stroke([-0.55, 0.02], [-0.15, -0.14], 0.16)),
+        P('a', stroke([0.55, 0.02], [0.15, -0.14], 0.16)),
+        P('s', [
+          [-0.15, -0.58],
+          [0.15, -0.58],
+          [0, -0.78],
+        ]),
+      );
+      break;
+    case 'star': {
+      const star = (r0: number, r1: number): Vec2[] =>
+        Array.from({ length: 10 }, (_, i) =>
+          polar(0, 0, i % 2 === 0 ? r1 : r0, PI / 2 + (PI * i) / 5),
+        );
+      out.push(P('p', star(0.42, 1)));
+      if (fine) {
+        out.push(P('s', star(0.2, 0.5)), P('a', disc(0, 0, 0.12, 6)));
+      }
+      break;
+    }
+    case 'bubbles':
+      out.push(P('p', disc(-0.2, -0.25, 0.6, fine ? 12 : 8)));
+      out.push(P('s', disc(0.5, 0.4, 0.34, fine ? 10 : 6)));
+      out.push(P('a', disc(-0.55, 0.62, 0.22, fine ? 8 : 5)));
+      if (fine) {
+        out.push(P('s', disc(0.62, -0.6, 0.16, 6)));
+      }
+      break;
   }
   return out;
 }

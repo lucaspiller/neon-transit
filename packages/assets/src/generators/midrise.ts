@@ -422,8 +422,10 @@ export function midrise(input: BuildingInput): AssetBuild {
     }
   }
 
-  // A rooftop billboard facing the street, on some.
-  if (random.chance(0.35)) {
+  // A rooftop billboard facing the street: the ad plan's, or on some when there is no plan.
+  const rolled = random.chance(0.35);
+  const ownBoard = input.ads === undefined ? rolled : input.ads.billboard !== undefined;
+  if (ownBoard) {
     const width = Math.min(edgeLength(roofRing, top.front) * 0.7, random.range(6, 10));
     const frame = edgeFrame(roofRing, top.front, 0.5, roofZ, -1.5);
     // Drawn from the stream either way; a roof-edge focal sign takes its place.
@@ -432,6 +434,7 @@ export function midrise(input: BuildingInput): AssetBuild {
       width,
       width * random.range(0.3, 0.45),
       light(random.pick(SIGN), 1),
+      input.ads?.billboard,
     );
     if (input.signs?.focal !== 'hotel' && input.signs?.focal !== 'office') {
       b.include(board, frame);
@@ -504,11 +507,18 @@ export function midrise(input: BuildingInput): AssetBuild {
   const openWalls = open.filter((e) => edgeLength(lot, e) >= 9);
   const side = longest(lot, openWalls.length > 0 ? openWalls : sideEdges(lot, front));
   const sideLength = side === undefined ? 0 : edgeLength(lot, side);
-  if (side !== undefined && sideLength >= 9 && accents.chance(openWalls.length > 0 ? 0.45 : 0.12)) {
+  const posterRoll = accents.chance(openWalls.length > 0 ? 0.45 : 0.12);
+  // Planned: the plan's poster, on a wall that is seen. Otherwise on some by chance.
+  const hung =
+    input.ads === undefined ? posterRoll : input.ads.poster !== undefined && openWalls.length > 0;
+  if (side !== undefined && sideLength >= 9 && hung) {
     const width = Math.min(sideLength * 0.6, accents.range(7, 11));
     const height = Math.min((posterTop - ground) * 0.8, width * accents.range(1, 1.5));
     const z = ground + (posterTop - ground - height) * 0.5;
-    b.include(poster(accents, width, height), edgeFrame(lot, side, 0.5, z, 0.02));
+    b.include(
+      poster(accents, width, height, input.ads?.poster),
+      edgeFrame(lot, side, 0.5, z, 0.02),
+    );
   }
   return b.build();
 }

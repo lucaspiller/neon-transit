@@ -31,15 +31,16 @@ describe('rebakePools', () => {
     const after = poolsOf([inside(city.size * 0.5, city.size * 0.35)]);
 
     const whole = groundLightMap(city, SIZE);
+    addPools(city, whole, after);
     const wholeHalf = halfFloats(whole);
-    addPools(city, whole, after, wholeHalf);
 
     const map = groundLightMap(city, SIZE);
+    addPools(city, map, before);
     const half = halfFloats(map);
-    addPools(city, map, before, half);
-    rebakePools(city, map, half, after, area);
+    const lit = half.slice();
+    rebakePools(city, SIZE, half, after, area);
 
-    expect(map.data).toEqual(whole.data);
+    expect(half).not.toEqual(lit);
     expect(half).toEqual(wholeHalf);
   });
 });
@@ -48,16 +49,20 @@ describe('AddedLight', () => {
   test('goes back to the bake when its lights go, and swaps one set for another', () => {
     const yard = (x: number): Pool => ({ x, y: city.size * 0.4, radius: 16, color: [4, 3, 2] });
     const map = groundLightMap(city, SIZE);
+    addPools(city, map, poolsOf([]));
     const half = halfFloats(map);
-    addPools(city, map, poolsOf([]), half);
-    const bake = { data: map.data.slice(), half: half.slice() };
-    const added = new AddedLight(city, map, half);
+    const bake = half.slice();
+    const added = new AddedLight(city, SIZE, half);
 
     expect(added.set([yard(city.size * 0.45)])).toBe(true);
-    expect(map.data).not.toEqual(bake.data);
+    expect(half).not.toEqual(bake);
     added.set([yard(city.size * 0.5)]);
     added.set([]);
-    expect(map.data).toEqual(bake.data);
-    expect(half).toEqual(bake.half);
+    expect(half).toEqual(bake);
+    // Yards far apart, each lit in its own window.
+    added.set([yard(city.size * 0.1), yard(city.size * 0.9)]);
+    expect(half).not.toEqual(bake);
+    added.set([]);
+    expect(half).toEqual(bake);
   });
 });

@@ -205,7 +205,10 @@ export class CityView {
   };
 
   constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
-    const renderer = new WebGPURenderer({ canvas, antialias: true });
+    // MSAA lives in the scene pass (see `pipeline`). The renderer itself only draws the
+    // pipeline's full-screen quad, where antialias would add a second multisampled colour and
+    // depth buffer the size of the screen (about 80 MB at 1600 by 1000) for nothing.
+    const renderer = new WebGPURenderer({ canvas, antialias: false });
     this.numbers = new NumberLabels(canvas);
     for (const kind of ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const) {
       window.addEventListener(
@@ -255,7 +258,7 @@ export class CityView {
     this.setDaylight(this.daylight);
 
     this.pipeline = new RenderPipeline(renderer);
-    const scenePass = pass(this.scene, this.camera);
+    const scenePass = pass(this.scene, this.camera, { samples: 4 });
     this.scenePass = scenePass;
     const sceneColor = scenePass.getTextureNode();
     this.sceneColor = sceneColor;

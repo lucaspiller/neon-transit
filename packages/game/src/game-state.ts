@@ -4,7 +4,7 @@ import type { AgentStats, SceneMemoryRow } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import type { CityPoint, CityView } from './city/view.ts';
 import type { OutputMessage } from './protocol.ts';
-import type { Command, TrackPick } from '@neon-transit/sim';
+import type { Command, TrackPick, VehicleMode } from '@neon-transit/sim';
 import type { DraftPlanner } from './draft-route.ts';
 import type { PanelRef, Selected } from './desk.ts';
 import type { ToolName } from './tools.ts';
@@ -194,6 +194,8 @@ export const state = {
   cityViewReady: undefined as Promise<CityView> | undefined,
   building: undefined as { city: City; done: Promise<void>; over: boolean } | undefined,
   press: undefined as { x: number; y: number } | undefined,
+  /** The build menu open over the dock, Bus's or Tram's. */
+  buildMenu: undefined as VehicleMode | undefined,
 };
 
 /** The city the 3D view was built for; it's rebuilt when this changes. */

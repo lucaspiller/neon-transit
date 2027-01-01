@@ -53,15 +53,14 @@ for (const button of modeButtons) {
   button.classList.toggle('active', button.dataset['mode'] === startMode);
 }
 
-export const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('#tools button')];
+/** The dock's top level: Bus and Tram, each opening its build menu. */
+export const menuButtons = [...document.querySelectorAll<HTMLButtonElement>('#tools button')];
 
-export const trackModeRow = element('#track-modes', HTMLDivElement);
+/** The build menus over the dock, one per vehicle (data-menu). */
+export const buildMenus = [...document.querySelectorAll<HTMLDivElement>('.build-menu')];
 
-export const trackModeButtons = [...trackModeRow.querySelectorAll<HTMLButtonElement>('button')];
-
-export const vehicleRow = element('#vehicles', HTMLDivElement);
-
-export const vehicleButtons = [...vehicleRow.querySelectorAll<HTMLButtonElement>('button')];
+/** The tools in the build menus: data-tool, and data-track-mode for the track ones. */
+export const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('.build-menu button')];
 
 export const moneyText = element('#money', HTMLDivElement);
 

@@ -32,9 +32,8 @@ import {
   speedButtons,
   tipFor,
   toggleDebug,
+  menuButtons,
   toolButtons,
-  trackModeButtons,
-  vehicleButtons,
 } from './game-dom.ts';
 import { call, waiting, worker } from './game-worker.ts';
 import {
@@ -343,13 +342,18 @@ window.addEventListener('keydown', (event) => {
     setTool(tool);
     return;
   }
-  // Esc: a tool's own step back first, then following, then the panel opened last.
+  // Esc: a tool's own step back first, then the build menu, then following, then the panel opened last.
   // Backspace: the line tool's last stop, else every panel.
   const toolBusy =
     tools.tool !== 'select' ||
     tools.inserting !== undefined ||
     tools.pickingFor !== undefined ||
     tools.trackStart !== undefined;
+  if (event.key === 'Escape' && !toolBusy && state.buildMenu !== undefined) {
+    state.buildMenu = undefined;
+    showToolState();
+    return;
+  }
   if (event.key === 'Escape' && !toolBusy && state.following !== undefined) {
     stopFollowing();
     showToolState();
@@ -375,21 +379,24 @@ window.addEventListener('keydown', (event) => {
   showToolState();
 });
 
+for (const button of menuButtons) {
+  button.addEventListener('click', () => {
+    const menu = button.dataset['menu'] as VehicleMode;
+    // The other menu, or this one again to put it away; either way, nothing in hand.
+    state.buildMenu = state.buildMenu === menu ? undefined : menu;
+    tools.setVehicle(menu);
+    setTool('select');
+  });
+}
 for (const button of toolButtons) {
   button.addEventListener('click', () => {
+    const menu = button.closest<HTMLElement>('.build-menu')?.dataset['menu'] as VehicleMode;
+    tools.setVehicle(menu);
+    const mode = button.dataset['trackMode'] as TrackMode | undefined;
+    if (mode !== undefined) {
+      tools.setTrackMode(mode);
+    }
     setTool(button.dataset['tool'] as ToolName);
-  });
-}
-for (const button of trackModeButtons) {
-  button.addEventListener('click', () => {
-    tools.setTrackMode(button.dataset['trackMode'] as TrackMode);
-    showToolState();
-  });
-}
-for (const button of vehicleButtons) {
-  button.addEventListener('click', () => {
-    tools.setVehicle(button.dataset['vehicle'] as VehicleMode);
-    showToolState();
   });
 }
 

@@ -470,10 +470,14 @@ const Z_BASE = 5;
 
 /**
  * The open panels, back to front. A pointer down on one brings it to the
- * front; the front one is what the map highlights and what Esc closes.
+ * front; the front one is what the map highlights. Esc closes the one
+ * opened last (clicking one doesn't change that), then the one before it;
+ * Backspace closes them all.
  */
 export class Desk {
   private readonly panels: Panel[] = [];
+  /** The same panels in the order they were opened (or opened again), oldest first. */
+  private readonly opened: Panel[] = [];
   private readonly onAct: OnAct;
   private readonly onTab: () => void;
   /** After the front panel changed (opened, brought forward, closed). */
@@ -506,6 +510,11 @@ export class Desk {
     return this.panels.at(-1);
   }
 
+  /** The panel opened last, the one Esc closes. */
+  get newest(): Panel | undefined {
+    return this.opened.at(-1);
+  }
+
   find(ref: PanelRef): Panel | undefined {
     return this.panels.find((p) => sameRef(p.ref, ref));
   }
@@ -528,6 +537,7 @@ export class Desk {
         this.raise(panel);
       });
       this.panels.push(panel);
+      this.opened.push(panel);
       this.raise(panel);
       return panel;
     }
@@ -539,6 +549,8 @@ export class Desk {
     } else {
       panel.flash();
     }
+    this.opened.splice(this.opened.indexOf(panel), 1);
+    this.opened.push(panel);
     this.raise(panel);
     return panel;
   }
@@ -549,10 +561,18 @@ export class Desk {
       return;
     }
     this.panels.splice(at, 1);
+    this.opened.splice(this.opened.indexOf(panel), 1);
     panel.remove();
     this.onClosed(panel.ref);
     this.stack();
     this.onFront(this.front);
+  }
+
+  /** Closes every panel, front to back. */
+  closeAll(): void {
+    for (const panel of [...this.panels].reverse()) {
+      this.close(panel);
+    }
   }
 
   /** Draws each panel; one whose thing is gone (`model` undefined) closes. */

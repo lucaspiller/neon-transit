@@ -217,8 +217,8 @@ function lotAt(lots: readonly (SignLot | undefined)[], index: number): SignLot {
 
 /** Blades per frontage, by street: about one in a typical block of seven. */
 const BLADE_RATE: Readonly<Record<StreetCharacter, number>> = {
-  nightlife: 0.3,
-  high: 0.19,
+  nightlife: 0.4,
+  high: 0.26,
   local: 0.15,
   homes: 0.03,
   offices: 0.04,
@@ -233,11 +233,11 @@ const BLADE_RATE: Readonly<Record<StreetCharacter, number>> = {
 const SHOP_SHARES: Readonly<
   Record<StreetCharacter, readonly [fascia: number, warm: number, quiet: number, shut: number]>
 > = {
-  nightlife: [0.36, 0.3, 0.2, 0.14],
-  high: [0.3, 0.32, 0.24, 0.14],
-  local: [0.16, 0.3, 0.3, 0.24],
-  homes: [0.04, 0.22, 0.34, 0.4],
-  offices: [0.08, 0.22, 0.34, 0.36],
+  nightlife: [0.46, 0.34, 0.2, 0],
+  high: [0.42, 0.36, 0.2, 0.02],
+  local: [0.3, 0.38, 0.24, 0.08],
+  homes: [0.08, 0.3, 0.44, 0.18],
+  offices: [0.1, 0.28, 0.4, 0.22],
   works: [0.0, 0.1, 0.3, 0.6],
 };
 
@@ -366,14 +366,36 @@ export function planSigns(
     // The rest of the shops, brightest to the liveliest trade.
     const rest = shops.filter((i) => !role.has(i));
     const counts = allocate(rest.length, SHOP_SHARES[character], random);
+    const scoreOf = new Map(
+      rest.map((i) => [i, vitality(lotAt(lots, i)) + random.float() * 0.6] as const),
+    );
     const scored = rest
-      .map((i) => ({ i, score: vitality(lotAt(lots, i)) + random.float() * 0.6 }))
+      .map((i) => ({ i, score: scoreOf.get(i) ?? 0 }))
       .sort((a, b) => b.score - a.score);
-    const kinds: SignRole[] = ['fascia', 'warm', 'quiet', 'shuttered'];
+    // Fascia shops stand side by side: the run of neighbours with the liveliest trade
+    // takes them, so on a high street they join into one band of colour.
+    const fascias = counts[0] ?? 0;
+    let start = 0;
+    let best = -Infinity;
+    for (let s0 = 0; s0 < rest.length && fascias > 0; s0++) {
+      let sum = 0;
+      for (let n = 0; n < fascias; n++) {
+        sum += scoreOf.get(rest[(s0 + n) % rest.length] ?? -1) ?? 0;
+      }
+      if (sum > best) {
+        best = sum;
+        start = s0;
+      }
+    }
+    for (let n = 0; n < fascias; n++) {
+      role.set(rest[(start + n) % rest.length] ?? -1, 'fascia');
+    }
+    const others = scored.filter((entry) => !role.has(entry.i));
+    const kinds: SignRole[] = ['warm', 'quiet', 'shuttered'];
     let at = 0;
     kinds.forEach((kind, k) => {
-      for (let n = counts[k] ?? 0; n > 0; n--) {
-        const entry = scored[at++];
+      for (let n = counts[k + 1] ?? 0; n > 0; n--) {
+        const entry = others[at++];
         if (entry !== undefined) {
           role.set(entry.i, kind);
         }

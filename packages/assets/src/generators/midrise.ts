@@ -5,9 +5,9 @@ import {
   parapetStrip,
   poster,
   roofHut,
-  shopfront,
   waterTank,
 } from '../components.ts';
+import { shopfront } from '../shopfront.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint, Vec3 } from '../kit/mesh.ts';

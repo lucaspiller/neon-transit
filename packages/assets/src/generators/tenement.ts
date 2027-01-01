@@ -1,4 +1,5 @@
-import { bladeSign, chimney, antenna, dish, acUnit, poster, shopfront } from '../components.ts';
+import { bladeSign, chimney, antenna, dish, acUnit, poster } from '../components.ts';
+import { shopfront } from '../shopfront.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { edgeFrame } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';

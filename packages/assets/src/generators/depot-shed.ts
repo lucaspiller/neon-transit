@@ -1,8 +1,9 @@
 /**
  * A depot's garage, in the city's old civic brick: a long shed on the depot's
- * lots under a saw-tooth roof of dark metal, its north lights glowing sodium
- * at night; pilasters down the long walls with tall arched windows between;
- * a pale plinth and cornice; and at the front a stepped brick gable over the
+ * lots under a saw-tooth roof of slate or standing seam, its north lights glowing sodium
+ * at night; pilasters down the long walls with tall windows between; the walls,
+ * windows and roof are the houses' own shaders (brick and dressed stone from the facade
+ * shader, a covering from the roof's), so they match; a pale plinth and cornice; and at the front a stepped brick gable over the
  * arched bay door, lettered in light with what it keeps and its district,
  * a clock at the top and one neon strip in its line's colour over the arch.
  * The door is as wide as the access road's carriageway and the road runs on
@@ -13,17 +14,23 @@
  * in through the door, a tram car by car).
  */
 import { Matrix4 } from 'three';
-import { GLYPHS, glyphRects } from '../brand-livery.ts';
 import { DETAIL_FROM, DETAILS } from '../kit/detail.ts';
-import type { Vec3 } from '../kit/mesh.ts';
+import type { Paint, Vec3 } from '../kit/mesh.ts';
 import { MeshData } from '../kit/mesh.ts';
-import { srgb } from '../palette.ts';
+import { scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
+import { BACK, FRONT, LEFT, Pen, RIGHT, textCells } from './depot-pen.ts';
+import type { Out, P3, Skin } from './depot-pen.ts';
+import { BRICK, PALE, PIER, skin, STEEL } from './depot-skin.ts';
+import type { WindowGrid } from './depot-skin.ts';
+import { coveringPaint, pickCovering } from './roof-trim.ts';
 
 /** Eaves height and the saw-tooth's rise, metres. */
 export const SHED_HEIGHT = 8.5;
 export const TOOTH_RISE = 1.6;
 const TOOTH_LENGTH = 7;
+/** The covering's uv scale on the saw-tooth: 0.5 doubles the size of its slates and panels. */
+const GRAIN = { slate: 0.5, seam: 0.6 } as const;
 /** The bay door's height at its jambs (the arch springs there), metres. */
 export const DOOR_HEIGHT = 5;
 /** How much higher the arch's crown is than its springing: a bus's arch is flatter. */
@@ -40,8 +47,9 @@ const BAY = 7;
 const BAY_DEPTH = 14;
 /** Glow stands this far off a face, so it never fights it. */
 const PROUD = 0.04;
-/** Of the depot's windows, the share left dark. */
-const DARK_WINDOWS = 0.25;
+/** Hall windows run from 2.2 m to 7.1 m up: tall, under the cornice. */
+const WINDOW_TOP = 7.1;
+const WINDOW_HEIGHT = 4.9;
 
 export type Rgb = readonly [number, number, number];
 
@@ -74,10 +82,17 @@ export interface Triangles {
 
 /** One level of detail of a depot, in the city's own materials. */
 export interface ShedParts {
-  /** Brick, stone, concrete, the roof's metal and steel: lit like the buildings. */
-  readonly stone: MeshData;
-  /** Windows, north lights, the lettering, the neon and lamps. */
+  /**
+   * Everything drawn with the facade shader: brick walls with their windows, dressed stone trim,
+   * and the plain concrete, steel and bay inside (the yard's too).
+   */
+  readonly walls: MeshData;
+  /** The saw-tooth's covering and ridge caps, from the roof shader; none at the lowest level. */
+  readonly roof: MeshData;
+  /** North lights, the lettering, the neon and lamps. */
   readonly glow: MeshData;
+  /** The yard's flagstones, from the paving shader, at the two nearest levels; further off they are in `walls`. */
+  readonly paving: MeshData;
 }
 
 /** A shed's detail levels, most detailed first, and the metres from which each is drawn: the buildings'. */
@@ -101,7 +116,7 @@ export interface ShedMesh {
   readonly levels: readonly ShedParts[];
   /** The light inside the bay at full detail, brightened while a bus passes. */
   readonly door: Triangles;
-  /** The clock's hands, if the gable has room for a clock; drawn at full detail. */
+  /** The clock's hands, if the gable has room for a clock; drawn at full and medium detail. */
   readonly clock: ShedClock | undefined;
   /** Where the door is, city space: buses near this are in the doorway. */
   readonly doorX: number;
@@ -120,14 +135,8 @@ export interface ShedPlace {
   readonly base: number;
 }
 
-/** Dark red brick, as the older blocks between the wars, and a darker one for the piers. */
-export const BRICK = srgb(0x4a3229);
-const PIER = srgb(0x3e2922);
-/** Pale stone for the plinth, cornice, sills, copings and the arch. */
-export const PALE = srgb(0x6e695f);
-const ROOF = srgb(0x26282c);
-/** Painted steel: the door frame, railings, masts. */
-export const STEEL = srgb(0x222428);
+/** The saw-tooth's sash, the frames round the north lights: dark steel. */
+const SASH = srgb(0x2a2b2d);
 const INSIDE = srgb(0x2c2925);
 /** Warm lit windows: a deep amber, under the window shader's so it never blows to white. */
 export const WINDOW: Vec3 = scaled(srgb(0xff9a3c), 0.75);
@@ -137,7 +146,19 @@ const NORTH: Vec3 = scaled(srgb(0xff9030), 0.55);
 const LETTERS: Vec3 = scaled(srgb(0xffd9a0), 2.2);
 const CLOCK: Vec3 = scaled(srgb(0xfff0d0), 0.9);
 const BAY_LIGHT: Rgb = [0.32, 0.21, 0.1];
+/** A parked vehicle's lit windscreen. */
+const BAY_SCREEN: Vec3 = [0.3, 0.22, 0.11];
+/** The lamps' light on the back wall. */
+const BAY_PATCH: Rgb = [0.6, 0.42, 0.2];
+/** Lamps on the bay's back wall: across from, across to, up from, up to (metres; clipped to the door). */
+const BAY_PATCHES: readonly (readonly [number, number, number, number])[] = [
+  [-3.4, -1.8, 3.1, 3.7],
+  [-0.8, 0.8, 3.1, 3.7],
+  [1.8, 3.4, 3.1, 3.7],
+];
 const BAY_LAMP: Rgb = [1.1, 0.85, 0.5];
+/** Parked buses and trams in the bay: near black with a hint of blue. */
+const VEHICLE = srgb(0x171a20);
 /** How bright the city keeps the bay's light with no bus in the doorway (the far levels bake it in). */
 export const DOOR_IDLE = 0.8;
 /** Far off, the roof's colour: dark metal with the north lights' glow spread over it. */
@@ -148,178 +169,7 @@ function scaled(c: Vec3, k: number): Vec3 {
   return [c[0] * k, c[1] * k, c[2] * k];
 }
 
-type P3 = readonly [number, number, number];
-/** A wall's outward direction in the shed frame, (along, across). */
-type Out = readonly [number, number];
-const FRONT: Out = [1, 0];
-const BACK: Out = [-1, 0];
-const LEFT: Out = [0, 1];
-const RIGHT: Out = [0, -1];
-
-/**
- * Draws faces in the shed frame (along, across, up) into a mesh in city
- * space. Walls are drawn in their own (s, z): s runs along the wall so that
- * a shape counter-clockwise in (s, z) faces out of it.
- */
-export class Pen {
-  readonly mesh: MeshData;
-  /** From the shed frame to city space. */
-  readonly at: (a: number, c: number, z: number) => Vec3;
-
-  constructor(mesh: MeshData, at: (a: number, c: number, z: number) => Vec3) {
-    this.mesh = mesh;
-    this.at = at;
-  }
-
-  /** The parallelogram p, p+e1, p+e1+e2, p+e2: it faces e1 × e2. */
-  face(colour: Vec3, p: P3, e1: P3, e2: P3): void {
-    const at = (s: number, t: number): Vec3 =>
-      this.at(
-        p[0] + e1[0] * s + e2[0] * t,
-        p[1] + e1[1] * s + e2[1] * t,
-        p[2] + e1[2] * s + e2[2] * t,
-      );
-    this.mesh.quad(at(0, 0), at(1, 0), at(1, 1), at(0, 1), { color: colour });
-  }
-
-  /** A triangle facing (q - p) × (r - p). */
-  tri(colour: Vec3, p: P3, q: P3, r: P3): void {
-    const [a, b, c] = [p, q, r].map(([x, y, z]) => this.at(x, y, z));
-    if (a !== undefined && b !== undefined && c !== undefined) {
-      this.mesh.tri(a, b, c, { color: colour }, [
-        [0, 0],
-        [1, 0],
-        [0, 1],
-      ]);
-    }
-  }
-
-  /** A box's sides and top (no bottom). */
-  box(colour: Vec3, a0: number, a1: number, c0: number, c1: number, z0: number, z1: number): void {
-    const [da, dc, dz] = [a1 - a0, c1 - c0, z1 - z0];
-    this.face(colour, [a1, c0, z0], [0, dc, 0], [0, 0, dz]);
-    this.face(colour, [a0, c1, z0], [0, -dc, 0], [0, 0, dz]);
-    this.face(colour, [a1, c1, z0], [-da, 0, 0], [0, 0, dz]);
-    this.face(colour, [a0, c0, z0], [da, 0, 0], [0, 0, dz]);
-    this.face(colour, [a0, c0, z1], [da, 0, 0], [0, dc, 0]);
-  }
-
-  /** The point s along the wall facing `out`, `d` out from the centre, z up. */
-  wall(out: Out, d: number, s: number, z: number): P3 {
-    return [out[0] * d - out[1] * s, out[1] * d + out[0] * s, z];
-  }
-
-  /** A convex polygon in a wall's plane, its corners (s, z) counter-clockwise. */
-  poly(colour: Vec3, out: Out, d: number, corners: readonly (readonly [number, number])[]): void {
-    const [first, ...rest] = corners.map(([s, z]) => this.wall(out, d, s, z));
-    for (let i = 0; first !== undefined && i + 1 < rest.length; i++) {
-      const q = rest[i];
-      const r = rest[i + 1];
-      if (q !== undefined && r !== undefined) {
-        this.tri(colour, first, q, r);
-      }
-    }
-  }
-
-  rect(colour: Vec3, out: Out, d: number, s0: number, s1: number, z0: number, z1: number): void {
-    if (s1 > s0 && z1 > z0) {
-      this.poly(colour, out, d, [
-        [s0, z0],
-        [s1, z0],
-        [s1, z1],
-        [s0, z1],
-      ]);
-    }
-  }
-
-  /**
-   * A band standing `proud` out of a wall at `d`, s0 to s1 and z0 to z1: its face, ends,
-   * and its top and underside where asked.
-   */
-  band(
-    colour: Vec3,
-    out: Out,
-    d: number,
-    s0: number,
-    s1: number,
-    z0: number,
-    z1: number,
-    proud: number,
-    top = true,
-    under = false,
-  ): void {
-    if (s1 <= s0 || z1 <= z0) {
-      return;
-    }
-    this.rect(colour, out, d + proud, s0, s1, z0, z1);
-    const o: P3 = [out[0] * proud, out[1] * proud, 0];
-    const along = (len: number): P3 => [-out[1] * len, out[0] * len, 0];
-    const up: P3 = [0, 0, z1 - z0];
-    if (top) {
-      this.face(colour, this.wall(out, d, s0, z1), o, along(s1 - s0));
-    }
-    if (under) {
-      this.face(colour, this.wall(out, d, s0, z0), along(s1 - s0), o);
-    }
-    this.face(colour, this.wall(out, d, s0, z0), o, up);
-    this.face(colour, this.wall(out, d, s1, z0), up, o);
-  }
-
-  /** A window: a rectangle up to `spring`, under a round arch as wide as it is. */
-  arched(
-    colour: Vec3,
-    out: Out,
-    d: number,
-    s0: number,
-    s1: number,
-    z0: number,
-    spring: number,
-  ): void {
-    this.rect(colour, out, d, s0, s1, z0, spring);
-    const r = (s1 - s0) / 2;
-    const m = s0 + r;
-    const segments = 4;
-    for (let i = 0; i < segments; i++) {
-      const u = (Math.PI * i) / segments;
-      const v = (Math.PI * (i + 1)) / segments;
-      this.poly(colour, out, d, [
-        [m, spring],
-        [m + r * Math.cos(u), spring + r * Math.sin(u)],
-        [m + r * Math.cos(v), spring + r * Math.sin(v)],
-      ]);
-    }
-  }
-
-  /** Words in 5x7 capitals of `height`, centred on s = 0 with their top at `top`; spaces are narrow. */
-  letters(colour: Vec3, out: Out, d: number, text: string, height: number, top: number): void {
-    const cell = height / 7;
-    let s = (-textCells(text) * cell) / 2;
-    for (const ch of text) {
-      const rows = GLYPHS[ch];
-      if (rows === undefined) {
-        s += SPACE_CELLS * cell;
-        continue;
-      }
-      for (const [gx, gy, gw, gh] of glyphRects(rows)) {
-        const z1 = top - gy * cell;
-        this.rect(colour, out, d, s + gx * cell, s + (gx + gw) * cell, z1 - gh * cell, z1);
-      }
-      s += ((rows[0]?.length ?? 5) + 1) * cell;
-    }
-  }
-}
-
-const SPACE_CELLS = 3;
-
-/** Cells wide a line of 5x7 capitals is, a cell between letters. */
-export function textCells(text: string): number {
-  let n = 0;
-  for (const ch of text) {
-    const rows = GLYPHS[ch];
-    n += rows === undefined ? SPACE_CELLS : (rows[0]?.length ?? 5) + 1;
-  }
-  return Math.max(0, n - 1);
-}
+export { BRICK, PALE, Pen, STEEL, textCells };
 
 /** What the gable says a depot is. */
 export function depotTitle(mode: 'bus' | 'tram'): string {
@@ -350,8 +200,18 @@ export function buildShed(fit: ShedFit, place: ShedPlace, look: ShedLook): ShedM
   ];
   const door: Triangles = { positions: [], colors: [] };
   const levels = SHED_LEVELS.map((_, level) => {
-    const parts: ShedParts = { stone: new MeshData(), glow: new MeshData() };
-    drawShed(new Pen(parts.stone, to), new Pen(parts.glow, to), level, fit, place, look, door);
+    const parts: ShedParts = {
+      walls: new MeshData(),
+      roof: new MeshData(),
+      glow: new MeshData(),
+      paving: new MeshData(),
+    };
+    const pens = {
+      walls: new Pen(parts.walls, to),
+      roof: new Pen(parts.roof, to),
+      glow: new Pen(parts.glow, to),
+    };
+    drawShed(pens, level, fit, place, look, door);
     return parts;
   });
   const clockFace = clockSpot(fit);
@@ -368,21 +228,118 @@ export function buildShed(fit: ShedFit, place: ShedPlace, look: ShedLook): ShedM
   return { levels, door, clock, doorX, doorY };
 }
 
+interface Pens {
+  /** The facade shader's: walls, trim, concrete and steel. */
+  readonly walls: Pen;
+  /** The roof shader's. */
+  readonly roof: Pen;
+  readonly glow: Pen;
+}
+
 /**
- * One level of the shed (SHED_LEVELS). Full has every pier, sill and mullion, arched windows,
- * the district's name and the lit bay behind the door (`door`, drawn only then); medium keeps the
- * door's arch, the cornices, the depot's name and the clock's face; low is the brick mass under its saw-tooth roof, the stepped gable, windows and
- * door as light; lowest, a box with the roof's glow and the name as a band.
+ * The saw-tooth: each tooth rises towards the front and drops through its glazed north light,
+ * the ridges running across the shed. Slopes are the roof shader's covering (uv in metres along
+ * the eaves and up the slope); the gable ends are brick; a ridge cap at medium, a valley gutter
+ * at full. Furthest off there is no roof to draw: the glow stands in (lowestShed).
+ */
+function sawTooth(
+  pens: Pens,
+  level: number,
+  L: number,
+  W: number,
+  cover: Paint,
+  brick: Skin,
+  seed: number,
+): void {
+  const { walls, roof } = pens;
+  const H = SHED_HEIGHT;
+  const full = level === 0;
+  const teeth = Math.max(1, Math.round((2 * L) / TOOTH_LENGTH));
+  const step = (2 * L) / teeth;
+  const slope = Math.hypot(step, TOOTH_RISE);
+  const cap = scale(cover.color, 1.2);
+  // A hall's roof is laid in large sheets and slabs: the covering's uvs run slower, so its courses
+  // show from the road.
+  const grain = GRAIN[cover.windows?.[0] === 3 ? 'seam' : 'slate'];
+  const at = roof.at;
+  for (let t = 0; t < teeth; t++) {
+    const a = L - t * step;
+    const b = a - step;
+    roof.mesh.quad(
+      at(b, -W, H),
+      at(a, -W, H + TOOTH_RISE),
+      at(a, W, H + TOOTH_RISE),
+      at(b, W, H),
+      cover,
+      [
+        [0, 0],
+        [0, slope * grain],
+        [2 * W * grain, slope * grain],
+        [2 * W * grain, 0],
+      ],
+    );
+    // The tooth's two gable ends, in the long walls' plane: brick under the slope.
+    walls.poly(brick, LEFT, W, [
+      [-a, H],
+      [-b, H],
+      [-a, H + TOOTH_RISE],
+    ]);
+    walls.poly(brick, RIGHT, W, [
+      [b, H],
+      [a, H],
+      [a, H + TOOTH_RISE],
+    ]);
+    if (t === 0) {
+      continue;
+    }
+    // The north light: a glazed wall in steel bars, a few panes lit from inside. Its storey is its
+    // height, so it is one row of windows, a bay of about 5.5 m each.
+    const bays = Math.max(1, Math.round((2 * W) / 5.5));
+    walls.face(
+      skin(SASH, 'render', 0, seed, {
+        bay: (2 * W) / bays,
+        storey: TOOTH_RISE,
+        winW: 0.93,
+        winH: 0.74,
+        ground: H,
+      }),
+      [a, -W, H],
+      [0, 2 * W, 0],
+      [0, 0, TOOTH_RISE],
+    );
+    if (level <= 1) {
+      roof.box(
+        cap,
+        a - 0.3,
+        a + 0.02,
+        -W - 0.03,
+        W + 0.03,
+        H + TOOTH_RISE - 0.06,
+        H + TOOTH_RISE + 0.1,
+      );
+    }
+    if (full) {
+      walls.box(STEEL, a, a + 0.3, -W, W, H, H + 0.12);
+    }
+  }
+}
+
+/**
+ * One level of the shed (SHED_LEVELS). Full has every pilaster, sill and lintel, the
+ * district's name and the lit bay behind the door (`door`, drawn only then); medium keeps the
+ * door's arch, the cornices, the names, the clock and the ridge caps; low is the brick mass under
+ * its saw-tooth, the stepped gable, windows and door as light; lowest, a box with the roof's glow
+ * and the name as a band. The walls' brick, stone and windows are the facade shader's.
  */
 function drawShed(
-  stone: Pen,
-  glow: Pen,
+  pens: Pens,
   level: number,
   fit: ShedFit,
   place: ShedPlace,
   look: ShedLook,
   door: Triangles,
 ): void {
+  const { walls, glow } = pens;
   const { halfLength: L, halfWidth: W } = fit;
   const H = SHED_HEIGHT;
   const base = Math.min(place.base - place.z, 0) - 0.5;
@@ -392,32 +349,56 @@ function drawShed(
   const full = level === 0;
   const medium = level <= 1;
   const low = level <= 2;
+  const seed = look.seed % 89;
+  const brick = (u0: number, grid?: WindowGrid): Skin => skin(BRICK, 'brick', u0, seed, grid);
+  const stone = skin(PALE, 'stone', 0, seed);
+  const grid = (bay: number, width: number): WindowGrid => ({
+    bay,
+    storey: H,
+    winW: width / bay,
+    winH: WINDOW_HEIGHT / H,
+  });
   if (!low) {
-    lowestShed(stone, glow, L, W, base, dw);
+    lowestShed(pens, L, W, base, dw, brick);
     return;
   }
   // Room left over the arch's ring for the neon strip, under the cornice.
   const crown = Math.min(spring + ARCH_RISE[look.mode], H - CORNICE - 1.1);
-  // Windows lit or dark by their number, so every level agrees.
-  let windows = 0;
-  const pane = (): Vec3 =>
-    new Random(look.seed * 131 + windows++).chance(DARK_WINDOWS) ? DARK : WINDOW;
-  const window = (out: Out, d: number, s0: number, s1: number, top: number): void => {
+  // A window's stone sill and lintel, standing out of the wall's own painted frame.
+  const trim = (out: Out, d: number, m: number, width: number): void => {
     if (full) {
-      stone.rect(PALE, out, d + 0.06, s0 - 0.2, s1 + 0.2, 1.7, 1.9);
-      glow.arched(pane(), out, d + PROUD, s0, s1, 1.9, top);
-    } else {
-      glow.rect(pane(), out, d + PROUD, s0, s1, 1.9, top + (s1 - s0) / 2);
+      walls.band(
+        stone,
+        out,
+        d,
+        m - width / 2 - 0.2,
+        m + width / 2 + 0.2,
+        1.9,
+        WINDOW_TOP - WINDOW_HEIGHT - 0.1,
+        0.1,
+      );
+      walls.band(
+        stone,
+        out,
+        d,
+        m - width / 2 - 0.2,
+        m + width / 2 + 0.2,
+        WINDOW_TOP + 0.05,
+        WINDOW_TOP + 0.3,
+        0.1,
+        true,
+        true,
+      );
     }
   };
-  const bands = (out: Out, d: number, s0: number, s1: number): void => {
+  const plinth = (out: Out, d: number, s0: number, s1: number): void => {
     if (full) {
-      stone.rect(PALE, out, d + 0.08, s0, s1, base, PLINTH);
+      walls.band(stone, out, d, s0, s1, base, PLINTH, 0.08);
     }
   };
   const cornice = (out: Out, d: number, s: number): void => {
     if (medium) {
-      stone.band(PALE, out, d, -s - 0.3, s + 0.3, H - CORNICE, H, 0.3, true, true);
+      walls.band(stone, out, d, -s - 0.3, s + 0.3, H - CORNICE, H, 0.3, true, true);
     }
   };
 
@@ -427,52 +408,60 @@ function drawShed(
   const archAt = (s: number): number =>
     crown - radius + Math.sqrt(Math.max(0, radius * radius - s * s));
 
-  // Long walls: brick to the eaves, a plinth and cornice, pilasters, arched windows between them.
+  // Long walls: brick to the eaves with the hall windows, a plinth and cornice, pilasters between.
   const bays = Math.max(2, Math.round((2 * L) / BAY));
   const bay = (2 * L) / bays;
   const windowWidth = Math.min(2.6, bay - 2.4);
   for (const out of [LEFT, RIGHT]) {
-    stone.rect(BRICK, out, W, -L, L, base, H);
-    bands(out, W, -L, L);
+    walls.rect(
+      brick(-L, windowWidth > 0.8 ? grid(bay, windowWidth) : undefined),
+      out,
+      W,
+      -L,
+      L,
+      base,
+      H,
+    );
+    plinth(out, W, -L, L);
     cornice(out, W, L);
     for (let k = 0; k <= bays; k++) {
       const s = -L + k * bay;
       if (full) {
-        stone.rect(
-          PIER,
+        walls.band(
+          skin(PIER, 'brick', -L, seed),
           out,
-          W + 0.1,
+          W,
           Math.max(-L, s - 0.4),
           Math.min(L, s + 0.4),
           PLINTH,
           H - CORNICE,
+          0.1,
         );
       }
       if (k < bays && windowWidth > 0.8) {
-        const m = s + bay / 2;
-        window(
-          out,
-          W,
-          m - windowWidth / 2,
-          m + windowWidth / 2,
-          H - CORNICE - 0.5 - windowWidth / 2,
-        );
+        trim(out, W, s + bay / 2, windowWidth);
       }
     }
   }
   // The back: plain brick.
-  stone.rect(BRICK, BACK, L, -W, W, base, H);
-  bands(BACK, L, -W, W);
+  walls.rect(brick(-W), BACK, L, -W, W, base, H);
+  plinth(BACK, L, -W, W);
   cornice(BACK, L, W);
 
   // The front: brick either side of the door and over its arch, the arch in pale stone.
-  stone.rect(BRICK, FRONT, L, -W, -dw, base, H);
-  stone.rect(BRICK, FRONT, L, dw, W, base, H);
+  // Where there is room, a window each side, in a wall piece whose one bay is that room.
+  const side = W - dw - 0.7;
+  const w = Math.min(2.4, side - 2.4);
+  const windowed = side > 4 ? grid(side, w) : undefined;
+  walls.rect(brick(-W, windowed), FRONT, L, -W, -dw - 0.7, base, H);
+  walls.rect(brick(dw + 0.7, windowed), FRONT, L, dw + 0.7, W, base, H);
+  walls.rect(brick(-W), FRONT, L, -dw - 0.7, -dw, base, H);
+  walls.rect(brick(dw + 0.7), FRONT, L, dw, dw + 0.7, base, H);
   const segments = full ? 6 : 4;
   for (let i = 0; i < segments; i++) {
     const s0 = -dw + (2 * dw * i) / segments;
     const s1 = -dw + (2 * dw * (i + 1)) / segments;
-    stone.poly(BRICK, FRONT, L, [
+    walls.poly(brick(-W), FRONT, L, [
       [s0, archAt(s0)],
       [s1, archAt(s1)],
       [s1, H],
@@ -481,7 +470,7 @@ function drawShed(
     if (medium) {
       // The arch's voussoirs, a ring of pale stone round it, standing out.
       const ring = 0.7;
-      stone.poly(PALE, FRONT, L + 0.15, [
+      walls.poly(stone, FRONT, L + 0.15, [
         [s0, archAt(s0)],
         [s1, archAt(s1)],
         [s1 * (1 + ring / dw), archAt(s1) + ring],
@@ -490,28 +479,23 @@ function drawShed(
     }
   }
   if (base < 0) {
-    stone.rect(BRICK, FRONT, L, -dw, dw, base, 0);
+    walls.rect(brick(-W), FRONT, L, -dw, dw, base, 0);
   }
-  bands(FRONT, L, -W, -dw - 0.7);
-  bands(FRONT, L, dw + 0.7, W);
+  plinth(FRONT, L, -W, -dw - 0.7);
+  plinth(FRONT, L, dw + 0.7, W);
   if (full) {
     // Pale stone piers either side of the door, under the arch's ring.
-    stone.band(PALE, FRONT, L, -dw - 0.7, -dw, base, spring, 0.15, true);
-    stone.band(PALE, FRONT, L, dw, dw + 0.7, base, spring, 0.15, true);
+    walls.band(stone, FRONT, L, -dw - 0.7, -dw, base, spring, 0.15, true);
+    walls.band(stone, FRONT, L, dw, dw + 0.7, base, spring, 0.15, true);
+    // The steel frame of the doorway, slim.
+    walls.box(STEEL, L - 0.15, L + 0.1, -dw, -dw + 0.18, 0, spring);
+    walls.box(STEEL, L - 0.15, L + 0.1, dw - 0.18, dw, 0, spring);
   }
   cornice(FRONT, L, W);
-  // Either side of the door, an arched window where there's room.
-  const side = W - dw - 0.7;
-  if (side > 4) {
-    const w = Math.min(2.4, side - 2.4);
+  if (windowed !== undefined) {
     for (const m of [-(dw + 0.7 + side / 2), dw + 0.7 + side / 2]) {
-      window(FRONT, L, m - w / 2, m + w / 2, H - CORNICE - 0.5 - w / 2);
+      trim(FRONT, L, m, w);
     }
-  }
-  if (full) {
-    // The steel frame of the doorway, slim.
-    stone.box(STEEL, L - 0.15, L + 0.1, -dw, -dw + 0.18, 0, spring);
-    stone.box(STEEL, L - 0.15, L + 0.1, dw - 0.18, dw, 0, spring);
   }
   // The one neon strip, over the arch.
   glow.rect(
@@ -527,53 +511,47 @@ function drawShed(
   // In through the door: the bay's walls and ceiling, its floor past the road, its lit back.
   const depth = Math.min(BAY_DEPTH, 2 * L - 1);
   if (medium) {
-    stone.face(INSIDE, [L, -dw, 0], [-depth, 0, 0], [0, 0, crown]);
-    stone.face(INSIDE, [L - depth, dw, 0], [depth, 0, 0], [0, 0, crown]);
-    stone.face(INSIDE, [L - depth, -dw, crown], [0, 2 * dw, 0], [depth, 0, 0]);
+    walls.face(INSIDE, [L, -dw, 0], [-depth, 0, 0], [0, 0, crown]);
+    walls.face(INSIDE, [L - depth, dw, 0], [depth, 0, 0], [0, 0, crown]);
+    walls.face(INSIDE, [L - depth, -dw, crown], [0, 2 * dw, 0], [depth, 0, 0]);
   }
   if (full) {
     if (depth > bare) {
-      stone.face(INSIDE, [L - depth, -dw, 0.05], [depth - bare, 0, 0], [0, 2 * dw, 0]);
+      walls.face(INSIDE, [L - depth, -dw, 0.05], [depth - bare, 0, 0], [0, 2 * dw, 0]);
     }
-    bayLight(door, stone, L, dw, depth, crown);
+    bayLight(door, walls, L, dw, depth, crown, bare, look.mode);
   } else if (medium) {
-    // The bay's back wall, lit as the city leaves it with no bus in the doorway.
-    glow.rect(bayIdle(1), FRONT, L - depth + 0.05, -dw, dw, 0, crown);
+    // The bay's back wall, dark with a few lamps lit as the city leaves them with no bus in the doorway.
+    glow.rect(bayIdle(0.2), FRONT, L - depth + 0.06, -dw, dw, 0, crown);
+    for (const [c0, c1, z0, z1] of BAY_PATCHES) {
+      glow.rect(
+        scaled(BAY_PATCH, DOOR_IDLE),
+        FRONT,
+        L - depth + 0.08,
+        Math.max(c0, -dw),
+        Math.min(c1, dw),
+        z0,
+        z1,
+      );
+    }
+    bayFittings(walls, undefined, L, dw, depth, crown, bare, look.mode, glow);
   } else {
-    glow.rect(bayIdle(0.8), FRONT, L + PROUD, -dw, dw, 0, spring);
+    glow.rect(bayIdle(0.3), FRONT, L + PROUD, -dw, dw, 0, spring);
   }
 
-  // Saw-tooth roof: each tooth rises towards the front and drops through
-  // its glazed north light, the ridges running across the shed.
-  const teeth = Math.max(1, Math.round((2 * L) / TOOTH_LENGTH));
-  const step = (2 * L) / teeth;
-  for (let t = 0; t < teeth; t++) {
-    const a = L - t * step;
-    const b = a - step;
-    stone.face(ROOF, [b, -W, H], [step, 0, TOOTH_RISE], [0, 2 * W, 0]);
-    stone.tri(BRICK, [a, W, H], [b, W, H], [a, W, H + TOOTH_RISE]);
-    stone.tri(BRICK, [b, -W, H], [a, -W, H], [a, -W, H + TOOTH_RISE]);
-    if (t > 0) {
-      // The north light: lit from inside; close up, steel mullions with glass between them.
-      stone.face(ROOF, [a, -W, H], [0, 2 * W, 0], [0, 0, TOOTH_RISE]);
-      const lights = full ? 3 : 1;
-      const width = (2 * W) / lights;
-      for (let i = 0; i < lights; i++) {
-        const c0 = -W + i * width + 0.15;
-        glow.face(NORTH, [a + PROUD, c0, H + 0.15], [0, width - 0.3, 0], [0, 0, TOOTH_RISE - 0.3]);
-      }
-    }
-  }
+  // The saw-tooth, in slate or standing seam (a depot's own pick, the same at every level).
+  const cover = coveringPaint(pickCovering(new Random(look.seed * 53 + 11), ['slate', 'seam']), 1);
+  sawTooth(pens, level, L, W, cover, brick(-L), seed);
 
   // The stepped gable over the front, coped in stone: the depot's name, its district, a clock.
   const gableHalf = (k: number): number => W * (1 - 0.24 * k);
   for (let k = 0; k < 3; k++) {
     const half = gableHalf(k);
     const z0 = H + k * GABLE_STEP;
-    stone.box(BRICK, L - 0.6, L, -half, half, z0, z0 + GABLE_STEP);
+    walls.box(brick(-W), L - 0.6, L, -half, half, z0, z0 + GABLE_STEP);
     if (medium) {
-      stone.box(
-        PALE,
+      walls.box(
+        stone,
         L - 0.7,
         L + 0.1,
         -half - 0.1,
@@ -594,7 +572,7 @@ function drawShed(
   }
   glow.letters(LETTERS, FRONT, L + PROUD, title, titleHeight, titleTop);
   const district = letterable(look.district);
-  if (full && district.length > 0) {
+  if (district.length > 0) {
     const height = Math.min(0.8, ((2 * gableHalf(1) - 1.5) * 7) / textCells(district));
     const mid = H + GABLE_STEP * 1.5;
     glow.letters(LETTERS, FRONT, L + PROUD, district, height, mid + height / 2);
@@ -606,14 +584,22 @@ function drawShed(
 }
 
 /** Furthest off: the brick box, the gable's first step, the roof's glow, the name and door as light. */
-function lowestShed(stone: Pen, glow: Pen, L: number, W: number, base: number, dw: number): void {
+function lowestShed(
+  pens: Pens,
+  L: number,
+  W: number,
+  base: number,
+  dw: number,
+  brick: (u0: number) => Skin,
+): void {
+  const { walls, glow } = pens;
   const H = SHED_HEIGHT;
   for (const out of [LEFT, RIGHT]) {
-    stone.rect(BRICK, out, W, -L, L, base, H);
+    walls.rect(brick(-L), out, W, -L, L, base, H);
   }
-  stone.rect(BRICK, BACK, L, -W, W, base, H);
-  stone.rect(BRICK, FRONT, L, -W, W, base, H);
-  stone.box(BRICK, L - 0.6, L, -W, W, H, H + GABLE_STEP);
+  walls.rect(brick(-W), BACK, L, -W, W, base, H);
+  walls.rect(brick(-W), FRONT, L, -W, W, base, H);
+  walls.box(brick(-W), L - 0.6, L, -W, W, H, H + GABLE_STEP);
   glow.face(ROOF_FAR, [-L, -W, H + TOOTH_RISE / 2], [2 * L, 0, 0], [0, 2 * W, 0]);
   glow.rect(LETTERS_FAR, FRONT, L + PROUD, -W + 1, W - 1, H + 0.3, H + GABLE_STEP - 0.3);
   glow.rect(bayIdle(0.8), FRONT, L + PROUD, -dw, dw, 0, DOOR_HEIGHT);
@@ -624,7 +610,7 @@ function bayIdle(k: number): Vec3 {
   return scaled([BAY_LIGHT[0], BAY_LIGHT[1], BAY_LIGHT[2]], DOOR_IDLE * k);
 }
 
-/** Close up: the bay's lit back wall and lamps, as triangles the city brightens while a bus passes. */
+/** Close up: the bay's dim back wall and lamps, as triangles the city brightens while a bus passes. */
 function bayLight(
   door: Triangles,
   stone: Pen,
@@ -632,27 +618,100 @@ function bayLight(
   dw: number,
   depth: number,
   crown: number,
+  bare: number,
+  mode: 'bus' | 'tram',
 ): void {
   const to = stone.at;
+  const back = L - depth + 0.05;
+  const dim = BAY_LIGHT.map((v) => v * 0.25) as unknown as Rgb;
   plain(
     door,
     to,
-    BAY_LIGHT,
-    [L - depth + 0.05, -dw, 0],
-    [L - depth + 0.05, dw, 0],
-    [L - depth + 0.05, dw, crown],
-    [L - depth + 0.05, -dw, crown],
+    dim,
+    [back + 0.02, -dw, 0],
+    [back + 0.02, dw, 0],
+    [back + 0.02, dw, crown],
+    [back + 0.02, -dw, crown],
   );
-  for (const a of [L - 2.5, L - 8]) {
+  for (const [c0, c1, z0, z1] of BAY_PATCHES) {
+    const [a, b] = [Math.max(c0, -dw), Math.min(c1, dw)];
+    plain(
+      door,
+      to,
+      BAY_LIGHT,
+      [back + 0.03, a, z0],
+      [back + 0.03, b, z0],
+      [back + 0.03, b, z1],
+      [back + 0.03, a, z1],
+    );
+  }
+  for (const a of [L - 2.5, L - 6.5, L - 10.5]) {
     if (a > L - depth) {
       plain(
         door,
         to,
         BAY_LAMP,
-        [a - 0.4, -dw + 0.5, crown - 0.05],
-        [a - 0.4, dw - 0.5, crown - 0.05],
-        [a + 0.4, dw - 0.5, crown - 0.05],
-        [a + 0.4, -dw + 0.5, crown - 0.05],
+        [a - 0.4, -dw + 0.5, crown - 0.5],
+        [a - 0.4, dw - 0.5, crown - 0.5],
+        [a + 0.4, dw - 0.5, crown - 0.5],
+        [a + 0.4, -dw + 0.5, crown - 0.5],
+      );
+    }
+  }
+  bayFittings(stone, door, L, dw, depth, crown, bare, mode);
+}
+
+/**
+ * What stands in the bay: the dark back wall, roof beams and a vehicle parked
+ * along each wall (their windows lit when `door` is given, as it brightens with the bay).
+ */
+function bayFittings(
+  walls: Pen,
+  door: Triangles | undefined,
+  L: number,
+  dw: number,
+  depth: number,
+  crown: number,
+  bare: number,
+  mode: 'bus' | 'tram',
+  glow?: Pen,
+): void {
+  const back = L - depth + 0.05;
+  for (let a = L - 3; a > back + 1; a -= 3.5) {
+    walls.box(INSIDE, a - 0.15, a + 0.15, -dw, dw, crown - 0.5, crown);
+  }
+  walls.face(INSIDE, [back, -dw, 0], [0, 2 * dw, 0], [0, 0, crown]);
+  // Nose to the doorway, clear of the road's bare run; where the road runs to the back wall,
+  // two buses' rears stand at the wall, where it ends.
+  const tail = back + 0.6;
+  const nose = Math.max(Math.min(tail + 10, L - bare - 1.5), tail + 3.2);
+  const high = mode === 'tram' ? 3.6 : 3.1;
+  for (const side of [-1, 1]) {
+    const [c0, c1] = side < 0 ? [-dw + 0.3, -dw + 2.7] : [dw - 2.7, dw - 0.3];
+    walls.box(VEHICLE, tail, nose, c0, c1, 0, high);
+    // Their windscreens, lit: in the city's bay light near, in the glow at standard detail.
+    glow?.rect(scaled(BAY_SCREEN, DOOR_IDLE), FRONT, nose + PROUD, c0 + 0.2, c1 - 0.2, 1.6, 2.6);
+    if (door !== undefined) {
+      const lane = side < 0 ? c1 + 0.01 : c0 - 0.01;
+      const [z0, z1] = [1.3, 2.4];
+      const lit: Rgb = [BAY_LAMP[0] * 0.35, BAY_LAMP[1] * 0.35, BAY_LAMP[2] * 0.35];
+      plain(
+        door,
+        walls.at,
+        lit,
+        [tail + 0.5, lane, z0],
+        [nose - 0.5, lane, z0],
+        [nose - 0.5, lane, z1],
+        [tail + 0.5, lane, z1],
+      );
+      plain(
+        door,
+        walls.at,
+        lit,
+        [nose + 0.01, c0 + 0.2, z0 + 0.3],
+        [nose + 0.01, c1 - 0.2, z0 + 0.3],
+        [nose + 0.01, c1 - 0.2, z1 + 0.2],
+        [nose + 0.01, c0 + 0.2, z1 + 0.2],
       );
     }
   }

@@ -10,7 +10,7 @@ import { installTooltips } from './tooltip.ts';
 import type { Periods } from './service.ts';
 import { stepProfile } from './service.ts';
 import type { ToolName, TrackMode } from './tools.ts';
-import { TOOL_NAMES } from './tools.ts';
+import { TOOL_KEYS } from './tools.ts';
 export { state } from './game-state.ts';
 
 import type { Mode, NeonTransitApi } from './game-state.ts';
@@ -338,15 +338,15 @@ window.addEventListener('keydown', (event) => {
     toggleDebug();
     return;
   }
-  const digit = Number(event.key);
-  const tool = TOOL_NAMES[digit - 1];
+  const tool = TOOL_KEYS[event.key];
   if (tool !== undefined) {
     setTool(tool);
     return;
   }
-  // Esc: a tool's own step back first, then following, then the front panel.
+  // Esc: a tool's own step back first, then following, then the panel opened last.
+  // Backspace: the line tool's last stop, else every panel.
   const toolBusy =
-    tools.tool === 'line' ||
+    tools.tool !== 'select' ||
     tools.inserting !== undefined ||
     tools.pickingFor !== undefined ||
     tools.trackStart !== undefined;
@@ -355,9 +355,15 @@ window.addEventListener('keydown', (event) => {
     showToolState();
     return;
   }
-  const front = desk.front;
-  if (event.key === 'Escape' && !toolBusy && front !== undefined) {
-    desk.close(front);
+  const newest = desk.newest;
+  if (event.key === 'Escape' && !toolBusy && newest !== undefined) {
+    desk.close(newest);
+    showToolState();
+    return;
+  }
+  if (event.key === 'Backspace' && !toolBusy && newest !== undefined) {
+    event.preventDefault();
+    desk.closeAll();
     showToolState();
     return;
   }

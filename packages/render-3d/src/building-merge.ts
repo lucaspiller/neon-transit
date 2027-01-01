@@ -31,13 +31,20 @@ const SLOTS: readonly Slot[] = [
   'positionNode',
 ];
 
+/** A material to merge: an asset's, or one whose nodes are all set on it. */
+export type Mergeable =
+  AssetMaterial | { readonly material: MeshStandardNodeMaterial; readonly nodes?: undefined };
+
 /** A material's node in `slot` as it is now, or the one it was made with. */
-function nodeOf(made: AssetMaterial, slot: Slot): Node | null {
+function nodeOf(made: Mergeable, slot: Slot): Node | null {
   const set = made.material[slot];
   if (set !== null) {
     return set;
   }
   const { nodes } = made;
+  if (nodes === undefined) {
+    return null;
+  }
   return slot === 'colorNode'
     ? nodes.color
     : slot === 'emissiveNode'
@@ -50,15 +57,13 @@ function nodeOf(made: AssetMaterial, slot: Slot): Node | null {
 }
 
 /**
- * One material standing for MERGED of `set`. Its nodes are read from theirs
- * whenever it is built, so the overlay, the light map, hidden lots and the
- * detail tint, which change the materials of `set` by name, reach it too
- * whatever order they come in. Each fragment runs only its own material's
- * nodes. Don't set its nodes.
+ * One material standing for `parts`, each vertex drawn as the one its
+ * `surface` attribute indexes. Its nodes are read from theirs whenever it is
+ * built, so the overlay, the light map, hidden lots and the detail tint,
+ * which change the materials by name, reach it too whatever order they come
+ * in. Each fragment runs only its own material's nodes. Don't set its nodes.
  */
-export function mergedMaterial(
-  set: Readonly<Record<MaterialName, AssetMaterial>>,
-): MeshStandardNodeMaterial {
+export function mergedMaterial(parts: readonly Mergeable[]): MeshStandardNodeMaterial {
   const material = new MeshStandardNodeMaterial();
   material.name = 'merged';
   // All of MERGED that has walls (stone and metal) shares one, and the rest have no heights.
@@ -70,7 +75,7 @@ export function mergedMaterial(
     Object.defineProperty(material, slot, {
       configurable: true,
       get(): Node | null {
-        const now = MERGED.map((name) => nodeOf(set[name], slot));
+        const now = parts.map((part) => nodeOf(part, slot));
         if (now.length === last.length && now.every((n, i) => n === last[i])) {
           return made;
         }

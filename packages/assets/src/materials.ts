@@ -43,10 +43,10 @@ import { LAND_USES } from '@neon-transit/core';
 import type { AssetBuild, MaterialName } from './kit/build.ts';
 import { blade } from './blade-sign.ts';
 import { dressedWall, FRAME, footLight, splitPair } from './facade-dress.ts';
-import { darkGlass, glazingBars, litRoom } from './facade-glass.ts';
+import { darkGlass, glazingBars, hallGlass, litRoom } from './facade-glass.ts';
 import { roofCovering } from './roof-cover.ts';
 import { hash3 } from './material-nodes.ts';
-import { light, srgb, USE_HEX } from './palette.ts';
+import { light, srgb, USE_HEX, useIndex } from './palette.ts';
 
 /** The node graph of a material, kept so debug views can show one part of it. */
 export interface MaterialNodes {
@@ -70,6 +70,7 @@ const WINDOW_LIGHT = 1.6;
 /** Warm windows' light: under the accent colours', so amber never clips to white. */
 const WARM_WINDOW_LIGHT = 1.15;
 const WINDOW_DIM = 0.7;
+const INDUSTRY = useIndex('industry');
 
 /**
  * Albedo lift for building walls, roofs and stonework over the palette's
@@ -206,13 +207,39 @@ function facade(): AssetMaterial {
     tall,
     px,
     roll: hash3(cx.add(401), cy, seed),
+    // A dressed wall of industry is a hall (a depot's): no curtains or lamps.
+    bare: dressed
+      .mul(step(abs(first.sub(INDUSTRY)), 0.5))
+      .mul(step(abs(second.sub(INDUSTRY)), 0.5)),
   };
-  // From a few centimetres a pixel the bars are gone: only a dressed wall's near panes draw them.
+  // A hall (pane.bare) has its own small panes in a steel grid, a few lit warm: worked out only
+  // in a hall's windows, as vec4(light, bars).
+  const hallLook = Fn(() => {
+    const out = vec4(0, 0, 0, 0).toVar();
+    If(pane.bare.mul(inWindow).greaterThan(0), () => {
+      const hall = hallGlass(pane, amber.mul(WARM_WINDOW_LIGHT * 0.6), lit, nightAmount());
+      out.assign(vec4(hall.emissive, hall.bars));
+    });
+    return out;
+  })();
+  // From a few centimetres a pixel the bars are gone: only a dressed wall's near panes draw them
+  // (a hall's settle to their average instead, so they never shimmer).
   const bars = Fn(() => {
     const out = float(0).toVar();
-    If(dressed.mul(inWindow).greaterThan(0).and(px.lessThan(0.07)), () => {
-      out.assign(glazingBars(pane).mul(dressed).mul(inWindow));
-    });
+    If(
+      dressed
+        .mul(inWindow)
+        .greaterThan(0)
+        .and(px.lessThan(0.07).or(pane.bare.greaterThan(0))),
+      () => {
+        If(pane.bare.greaterThan(0), () => {
+          out.assign(hallLook.w);
+        }).Else(() => {
+          out.assign(glazingBars(pane));
+        });
+        out.assign(out.mul(dressed).mul(inWindow));
+      },
+    );
     return out;
   })();
   // Near enough to read, a lamp stands in some lit panes.
@@ -225,11 +252,15 @@ function facade(): AssetMaterial {
   // A pane is lit or dark (lit is 0 or 1): only its own look is worked out, and none on a wall.
   const glassLight = Fn(() => {
     const out = vec3(0, 0, 0).toVar();
-    If(lit.greaterThan(0), () => {
-      out.assign(litRoom(pane, light, seen).mul(lit));
-    }).ElseIf(inWindow.greaterThan(0), () => {
-      out.assign(darkGlass(pane, nightAmount()).mul(inWindow));
-    });
+    If(pane.bare.mul(inWindow).greaterThan(0), () => {
+      out.assign(hallLook.xyz);
+    })
+      .ElseIf(lit.greaterThan(0), () => {
+        out.assign(litRoom(pane, light, seen).mul(lit));
+      })
+      .ElseIf(inWindow.greaterThan(0), () => {
+        out.assign(darkGlass(pane, nightAmount()).mul(inWindow));
+      });
     return out;
   })();
   const emissive = glassLight.mul(float(1).sub(bars)).add(footLight(p, style, ground, seed));
@@ -272,7 +303,7 @@ function roof(): AssetMaterial {
   const p = uv();
   const w = windowParams();
   // A pitched roof's covering rides in windows.x (see roof-cover.ts); flat roofs have none.
-  const cover = roofCovering(vertexColor().mul(ROOF_ALBEDO), p, floor(w.x.add(0.5)), w.y);
+  const cover = roofCovering(vertexColor().mul(ROOF_ALBEDO), p, floor(w.x.add(0.5)), w.y, w.z);
   const puddle = smoothstep(0.25, 0.5, mx_noise_float(vec3(p.x.mul(0.12), p.y.mul(0.12), 1.7))).mul(
     float(1).sub(cover.covered),
   );
@@ -320,7 +351,8 @@ function paving(): AssetMaterial {
   return standard({
     color,
     emissive: vec3(0, 0, 0),
-    roughness: mix(float(0.8), float(0.35), puddle.max(float(1).sub(edge).mul(0.5))),
+    // Puddles stay rough enough not to mirror the sky as a white smear from above.
+    roughness: mix(float(0.8), float(0.55), puddle.max(float(1).sub(edge).mul(0.5))),
     metalness: float(0),
   });
 }

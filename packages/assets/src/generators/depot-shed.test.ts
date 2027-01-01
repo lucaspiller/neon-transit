@@ -43,7 +43,7 @@ describe('the depot shed', () => {
     const fit = { halfLength: 15, halfWidth: 10, doorHalfWidth: 6, roadInside: 10 };
     const shed = buildShed(fit, { x: 100, y: 200, z: 5, ux: 0, uy: 1, base: 4 }, LOOK);
     // No body triangle has its centre in the door opening.
-    const blocking = triangles(full(shed).stone).filter((t) => {
+    const blocking = triangles(full(shed).walls).filter((t) => {
       const cx = t.reduce((s, p) => s + p[0], 0) / 3;
       const cy = t.reduce((s, p) => s + p[1], 0) / 3;
       const cz = t.reduce((s, p) => s + p[2], 0) / 3;
@@ -57,7 +57,7 @@ describe('the depot shed', () => {
     expect(blocking).toEqual([]);
     // The walls reach down to the lowest ground.
     const lowest = Math.min(
-      ...triangles(full(shed).stone)
+      ...triangles(full(shed).walls)
         .flat()
         .map((p) => p[2]),
     );
@@ -67,7 +67,7 @@ describe('the depot shed', () => {
   test('leaves the road bare of its floor where it runs on in through the door', () => {
     const fit = { halfLength: 15, halfWidth: 10, doorHalfWidth: 6, roadInside: 10 };
     const shed = buildShed(fit, { x: 100, y: 200, z: 5, ux: 0, uy: 1, base: 4 }, LOOK);
-    const floor = triangles(full(shed).stone).filter((t) =>
+    const floor = triangles(full(shed).walls).filter((t) =>
       t.every((p) => Math.abs(p[2] - 5.05) < 0.01),
     );
     const over = (x: number, y: number): boolean =>
@@ -112,11 +112,15 @@ describe('the depot shed', () => {
         roadHalf: 6,
         shed: { x: 20, y: 40, ux: 0, uy: -1, halfLength: 30, halfWidth: 18 },
         ground: () => 0,
+        // Paved as the terrain mesh is drawn, the most triangles the paving takes.
+        mesh: { x0: 0, spacing: 3 },
       },
       shed.levels,
     );
-    const near = full(shed).stone.triangleCount + full(shed).glow.triangleCount;
-    const counts = shed.levels.map((l) => l.stone.triangleCount + l.glow.triangleCount);
+    const drawn = (l: ShedParts): number =>
+      l.walls.triangleCount + l.roof.triangleCount + l.glow.triangleCount;
+    const near = drawn(full(shed));
+    const counts = shed.levels.map(drawn);
     expect(near).toBeLessThan(6000);
     // Each level lighter than the one before, the furthest a few hundred triangles.
     for (const [k, n] of counts.slice(1).entries()) {

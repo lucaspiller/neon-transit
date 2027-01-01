@@ -7,7 +7,6 @@ export const TOOL_HINTS: Readonly<Record<ToolName, string>> = {
   select: 'Click a line or stop to see it · V switches map and city',
   stop: 'Click a street to put a stop on it (300) · shift-click a stop to remove it',
   line: 'Click stops in order · Enter or the last again to finish; buses come back round · Esc drops it',
-  close: 'Click a street to close it to cars, shift-click to open it',
   depot: 'Click a big lot on a main street to make it a depot · shift-click a depot to close it',
   track: 'Track · lay: click a lane to lay track along it, one way · shift-click takes it up',
 };

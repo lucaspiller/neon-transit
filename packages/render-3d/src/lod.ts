@@ -121,6 +121,8 @@ export class LodWorkers {
   private local: LayerJobs | undefined;
   /** Jobs a worker threw on, never retried. */
   failed = 0;
+  /** The layers keep their coarsest level and ask for no finer ones (CitySceneOptions.coarsestOnly). */
+  coarsestOnly = false;
 
   /**
    * Takes over `given`, scene workers that already have the city (the ones
@@ -453,7 +455,10 @@ export class LodUnits {
     this.updates++;
     this.units.forEach((unit, u) => {
       const distance = boxDistance(eye, unit.box);
-      unit.level = detailLevel(distance, unit.level, this.options.from);
+      unit.level =
+        this.workers?.coarsestOnly === true
+          ? this.options.from.length - 1
+          : detailLevel(distance, unit.level, this.options.from);
       unit.wanted[unit.level] = this.updates;
       this.show(unit);
       const level = unit.level;
@@ -494,7 +499,7 @@ export class LodUnits {
    */
   async prepare(point: readonly [number, number, number], count: number): Promise<Object3D[]> {
     const workers = this.workers;
-    if (workers === undefined) {
+    if (workers === undefined || workers.coarsestOnly) {
       return [];
     }
     const nearest = this.units

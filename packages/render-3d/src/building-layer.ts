@@ -89,8 +89,8 @@ export class BuildingLayer {
     this.showroom = showroom;
     this.materials = materials;
     this.frontMaterials = frontMaterials;
-    this.merged = mergedMaterial(materials);
-    this.frontMerged = mergedMaterial(frontMaterials);
+    this.merged = mergedMaterial(MERGED.map((name) => materials[name]));
+    this.frontMerged = mergedMaterial(MERGED.map((name) => frontMaterials[name]));
     this.geometryOf = geometryOf;
     this.root.name = 'buildings';
     this.cols = cols;

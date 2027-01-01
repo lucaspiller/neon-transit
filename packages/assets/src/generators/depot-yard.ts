@@ -9,19 +9,18 @@
 import type { LightSpec } from '../kit/build.ts';
 import type { Vec3 } from '../kit/mesh.ts';
 import { srgb } from '../palette.ts';
+import { dressYard, PAVE_LIFT, penAt, slab } from './depot-furniture.ts';
+import type { YardFrame } from './depot-furniture.ts';
 import type { ShedParts } from './depot-shed.ts';
-import { BRICK, PALE, Pen, STEEL, WINDOW } from './depot-shed.ts';
+import { WINDOW } from './depot-shed.ts';
+import { BRICK, PAVING, PIER, skin, STEEL, YARD_BRICK, YARD_STONE } from './depot-skin.ts';
 
-/** How high the concrete lies over the ground: over the terrain's mesh, under nothing else. */
-const CONCRETE_LIFT = 0.15;
-/** The concrete is cut into strips this deep, so it follows the ground. */
-const CONCRETE_CELL = 12;
-/** Further off, coarser. */
-const FAR_CELL = 24;
+/** The paving is cut into squares this wide at each level, so it follows the ground it lies on. */
+const PAVE_CELL = [3, 6, 12, 24] as const;
 const WALL_HEIGHT = 0.9;
 const RAILING = 1.1;
-/** The street wall is built in pieces up to this long, each standing on the ground under it. */
-const WALL_PIECE = 10;
+/** The street wall is built in pieces up to this long, each following the ground under it. */
+const WALL_PIECE = 5;
 /** Metres between the railing's bars, close up. */
 const BAR_GAP = 1.5;
 /** Room left either side of the access road for the gate, metres past its kerbs. */
@@ -30,11 +29,13 @@ const MAST_HEIGHT = 13;
 /** Masts stand at least this far apart. */
 const MAST_SPACING = 20;
 
-const CONCRETE = srgb(0x57534c);
 const FLOOD: Vec3 = srgb(0xffd8a8);
 const LAMP: Vec3 = [1.4, 1.0, 0.55];
 
 type Point = readonly [number, number];
+
+/** The gate piers' brick, in the wall's own skin but a darker tone. */
+const PIER_SKIN = skin(PIER, 'brick', 0, 12);
 
 export interface YardInput {
   /** Each of the depot's lots, as its corners. */
@@ -55,7 +56,12 @@ export interface YardInput {
     readonly halfLength: number;
     readonly halfWidth: number;
   };
+  /** The ground as it is drawn (earthworked to the roads), not the natural terrain. */
   readonly ground: (x: number, y: number) => number;
+  /** The colour of the depot's neon, for its stop pole's sign. */
+  readonly neon?: Vec3;
+  /** The terrain mesh the ground is drawn as: its x origin and vertex spacing (it starts at y 0). */
+  readonly mesh?: { readonly x0: number; readonly spacing: number };
 }
 
 /**
@@ -96,14 +102,14 @@ export function buildYard(input: YardInput, levels: readonly ShedParts[]): Light
   };
   const inLots = (x: number, y: number): boolean => input.lots.some((ring) => inside(ring, x, y));
 
-  // Concrete over every lot, either side of the road, not under the shed.
+  // Paving over every lot, either side of the road, not under the shed.
   for (const ring of input.lots) {
     const ccw = area(ring) > 0 ? ring : [...ring].reverse();
     for (const sign of [1, -1]) {
       const piece = clip(ccw, (x, y) => sign * across(x, y) - roadHalf);
       for (const part of aroundShed(piece)) {
         levels.forEach((parts, level) => {
-          concrete(parts, part, ground, level === 0 ? CONCRETE_CELL : FAR_CELL, road);
+          pave(parts, part, ground, level, road, input.mesh);
         });
       }
     }
@@ -143,7 +149,8 @@ export function buildYard(input: YardInput, levels: readonly ShedParts[]): Light
     for (const [r0, r1] of runs) {
       levels.forEach((parts, level) => {
         // In pieces that step with the ground; low, one piece a run.
-        const pieces = level < 2 ? Math.ceil((r1 - r0) / WALL_PIECE) : 1;
+        const pieces =
+          level < 2 ? Math.ceil((r1 - r0) / (level === 0 ? WALL_PIECE : 2 * WALL_PIECE)) : 1;
         for (let i = 0; i < pieces; i++) {
           const s0 = r0 + ((r1 - r0) * i) / pieces;
           const s1 = r0 + ((r1 - r0) * (i + 1)) / pieces;
@@ -157,12 +164,12 @@ export function buildYard(input: YardInput, levels: readonly ShedParts[]): Light
   for (const [x, y] of gateEnds) {
     const z = ground(x, y);
     levels.forEach((parts, level) => {
-      const pen = penAt(parts.stone, x, y, rx, ry);
+      const pen = penAt(parts.walls, x, y, rx, ry);
       if (level <= 2) {
-        pen.box(BRICK, -0.45, 0.45, -0.45, 0.45, z - 0.3, z + 2.6);
+        pen.box(level <= 1 ? PIER_SKIN : PIER, -0.45, 0.45, -0.45, 0.45, z - 0.3, z + 2.6);
       }
       if (level <= 1) {
-        pen.box(PALE, -0.55, 0.55, -0.55, 0.55, z + 2.6, z + 2.85);
+        pen.box(YARD_STONE, -0.55, 0.55, -0.55, 0.55, z + 2.6, z + 2.85);
       }
       if (level <= 2) {
         penAt(parts.glow, x, y, rx, ry).box(LAMP, -0.18, 0.18, -0.18, 0.18, z + 2.85, z + 3.25);
@@ -172,6 +179,7 @@ export function buildYard(input: YardInput, levels: readonly ShedParts[]): Light
   }
 
   // The gatehouse, beside the road just in from the wall, on whichever side has room.
+  let gatehouse: YardFrame['gatehouse'];
   for (const side of [-1, 1]) {
     const [a0, a1] = [front + 1, front + 4.2];
     const [c0, c1] =
@@ -188,11 +196,12 @@ export function buildYard(input: YardInput, levels: readonly ShedParts[]): Light
     const out = side < 0 ? 0.04 : -0.04;
     const sill = zTop - 2;
     // Gone furthest off.
+    gatehouse = { a0, a1, c0, c1 };
     levels.slice(0, 3).forEach((parts, level) => {
-      const stone = penAt(parts.stone, gate[0], gate[1], rx, ry);
-      stone.box(BRICK, a0, a1, c0, c1, z - 0.3, zTop);
+      const stone = penAt(parts.walls, gate[0], gate[1], rx, ry);
+      stone.box(level <= 1 ? YARD_BRICK : BRICK, a0, a1, c0, c1, z - 0.3, zTop);
       if (level <= 1) {
-        stone.box(PALE, a0 - 0.3, a1 + 0.3, c0 - 0.3, c1 + 0.3, zTop, zTop + 0.25);
+        stone.box(YARD_STONE, a0 - 0.3, a1 + 0.3, c0 - 0.3, c1 + 0.3, zTop, zTop + 0.25);
       }
       // Lit windows onto the road and onto the street.
       const glow = penAt(parts.glow, gate[0], gate[1], rx, ry);
@@ -210,6 +219,35 @@ export function buildYard(input: YardInput, levels: readonly ShedParts[]): Light
     lights.push({ position: [wx, wy, sill + 0.5], color: WINDOW, intensity: 40, range: 6 });
     break;
   }
+
+  // Kerbs, bollards, planters, a bench, a stop pole and lamps.
+  const door = along(
+    input.shed.x + input.shed.ux * input.shed.halfLength,
+    input.shed.y + input.shed.uy * input.shed.halfLength,
+  );
+  dressYard(
+    levels,
+    {
+      gate,
+      road,
+      roadHalf,
+      front,
+      door,
+      ground,
+      clear: (a, c, r) =>
+        Math.abs(c) > roadHalf + 0.3 &&
+        [-r, r].every((da) =>
+          [-r, r].every((dc) => {
+            const x = gate[0] + rx * (a + da) + nx * (c + dc);
+            const y = gate[1] + ry * (a + da) + ny * (c + dc);
+            return inLots(x, y) && !underShed(x, y, 0.6);
+          }),
+        ),
+      ...(gatehouse === undefined ? {} : { gatehouse }),
+      neon: input.neon ?? [1, 0.25, 0.45],
+    },
+    lights,
+  );
 
   // Floodlight masts at the yard's corners, off the road and clear of the shed, far apart.
   const [mx, my] = centroid(input.lots.flat());
@@ -256,7 +294,7 @@ export function buildYard(input: YardInput, levels: readonly ShedParts[]): Light
     const [fx, fy] = [(mx - x) / len, (my - y) / len];
     const top = z + MAST_HEIGHT;
     levels.forEach((parts, level) => {
-      const stone = penAt(parts.stone, x, y, fx, fy);
+      const stone = penAt(parts.walls, x, y, fx, fy);
       if (level <= 2) {
         stone.box(STEEL, -0.18, 0.18, -0.18, 0.18, z - 0.3, top);
       }
@@ -281,14 +319,10 @@ export function buildYard(input: YardInput, levels: readonly ShedParts[]): Light
   return lights;
 }
 
-/** A pen at (x, y) whose along runs (dx, dy), its z the city's. */
-function penAt(mesh: ShedParts['stone'], x: number, y: number, dx: number, dy: number): Pen {
-  return new Pen(mesh, (a, c, z) => [x + dx * a - dy * c, y + dy * a + dx * c, z]);
-}
-
 /**
  * A run of the street wall from `start` along `dir`: brick, a stone coping, railings over it.
- * Medium (level 1) drops the railings; low, the coping too; lowest has no wall.
+ * It follows the ground from one end to the other. Medium (level 1) drops the railings; low,
+ * the coping too; lowest has no wall.
  */
 function wallPiece(
   parts: ShedParts,
@@ -303,62 +337,144 @@ function wallPiece(
   }
   const [x, y] = start;
   const [dx, dy] = dir;
-  const z0 = Math.min(ground(x, y), ground(x + dx * length, y + dy * length));
-  const top = Math.max(ground(x, y), ground(x + dx * length, y + dy * length)) + WALL_HEIGHT;
-  const pen = penAt(parts.stone, x, y, dx, dy);
-  pen.box(BRICK, 0, length, -0.2, 0.2, z0 - 0.3, top);
+  const zA = ground(x, y);
+  const zB = ground(x + dx * length, y + dy * length);
+  const pen = penAt(parts.walls, x, y, dx, dy);
+  // The brick from under the ground to the wall's height, a little longer than the run so runs meet.
+  slab(
+    pen,
+    level <= 1 ? YARD_BRICK : BRICK,
+    [0, length],
+    [-0.2, 0.2],
+    [zA - 0.3, zB - 0.3],
+    WALL_HEIGHT + 0.3,
+  );
   if (level > 1) {
     return;
   }
-  pen.box(PALE, 0, length, -0.25, 0.25, top, top + 0.1);
+  slab(
+    pen,
+    YARD_STONE,
+    [-0.02, length + 0.02],
+    [-0.25, 0.25],
+    [zA + WALL_HEIGHT, zB + WALL_HEIGHT],
+    0.1,
+  );
   if (level > 0) {
     return;
   }
   // The railing: a top rail and bars, each a strip seen from both sides.
-  const rail = top + 0.1;
+  const rise = (zB - zA) / length;
   const strip = (a: number, z: number, wide: number, high: number): void => {
-    pen.face(STEEL, [a - wide / 2, 0, z], [wide, 0, 0], [0, 0, high]);
-    pen.face(STEEL, [a + wide / 2, 0, z], [-wide, 0, 0], [0, 0, high]);
+    const foot = zA + WALL_HEIGHT + 0.1 + z + rise * (a - wide / 2);
+    const dz = rise * wide;
+    pen.face(STEEL, [a - wide / 2, 0, foot], [wide, 0, dz], [0, 0, high]);
+    pen.face(STEEL, [a + wide / 2, 0, foot + dz], [-wide, 0, -dz], [0, 0, high]);
   };
-  strip(length / 2, rail + RAILING - 0.08, length, 0.08);
+  strip(length / 2, RAILING - 0.08, length, 0.08);
   const bars = Math.max(1, Math.round(length / BAR_GAP));
   for (let i = 0; i <= bars; i++) {
-    strip((length * i) / bars, rail, i % 4 === 0 ? 0.1 : 0.04, RAILING - 0.08);
+    strip((length * i) / bars, 0, i % 4 === 0 ? 0.1 : 0.04, RAILING - 0.08);
   }
 }
 
 /**
- * Concrete over a convex piece of lot, in strips `cell` deep along (dx, dy) so it follows the
- * ground: each strip a fan of triangles.
+ * Paving over a convex piece of lot. Near (levels 0 and 1, as far as the terrain is drawn at its finest) it is cut to the terrain mesh's own
+ * triangles (`mesh`: its origin and spacing, each cell split corner to corner as the mesh is),
+ * every corner PAVE_LIFT over the ground there, so it lies a hand over the drawn ground and no
+ * earth shows through. Further off the terrain is coarser than that, so the paving is in squares
+ * of PAVE_CELL[level] aligned with the road and lifted higher. The flagstones' uvs are metres.
  */
-function concrete(
+function pave(
   parts: ShedParts,
   piece: readonly Point[],
   ground: (x: number, y: number) => number,
-  cell: number,
+  level: number,
   dir: Point,
+  mesh: YardInput['mesh'],
 ): void {
-  const lift = cell > CONCRETE_CELL ? CONCRETE_LIFT * 2 : CONCRETE_LIFT;
+  const lift = PAVE_LIFT[level] ?? 0.7;
   const at = ([x, y]: Point): Vec3 => [x, y, ground(x, y) + lift];
-  const along = ([x, y]: Point): number => x * dir[0] + y * dir[1];
-  const spans = piece.map(along);
-  const [lo, hi] = [Math.min(...spans), Math.max(...spans)];
-  const strips = Math.max(1, Math.ceil((hi - lo) / cell));
-  for (let k = 0; k < strips; k++) {
-    const [a0, a1] = [lo + ((hi - lo) * k) / strips, lo + ((hi - lo) * (k + 1)) / strips];
-    const strip = clip(
-      clip(piece, (x, y) => along([x, y]) - a0),
-      (x, y) => a1 - along([x, y]),
-    );
-    const [p0, ...rest] = strip;
-    for (let i = 0; p0 !== undefined && i + 1 < rest.length; i++) {
-      const p1 = rest[i];
-      const p2 = rest[i + 1];
+  const lay = (ring: readonly Point[]): void => {
+    const [p0, ...rest] = ring;
+    for (let k = 0; p0 !== undefined && k + 1 < rest.length; k++) {
+      const p1 = rest[k];
+      const p2 = rest[k + 1];
       if (p1 !== undefined && p2 !== undefined) {
-        parts.stone.tri(at(p0), at(p1), at(p2), { color: CONCRETE }, [p0, p1, p2]);
+        // Near, flagstones from the paving shader; further off a plain colour in the walls'.
+        // Each corner takes the ground's own slope, so a hillside yard shades as one surface and
+        // not as a scatter of triangles.
+        const out = level <= 1 ? parts.paving : parts.walls;
+        for (const p of [p0, p1, p2]) {
+          out.vertex(at(p), slope(ground, p), p, PAVING);
+        }
       }
     }
+  };
+  if (level <= 1 && mesh !== undefined) {
+    const { x0, spacing } = mesh;
+    const [xa, xb] = extent(piece, (x) => x);
+    const [ya, yb] = extent(piece, (_, y) => y);
+    for (let j = Math.floor(ya / spacing); j * spacing < yb; j++) {
+      for (let i = Math.floor((xa - x0) / spacing); x0 + i * spacing < xb; i++) {
+        const [cx, cy] = [x0 + i * spacing, j * spacing];
+        const cell = [
+          (x: number) => x - cx,
+          (x: number) => cx + spacing - x,
+          (_: number, y: number) => y - cy,
+          (_: number, y: number) => cy + spacing - y,
+        ].reduce((ring, keep) => (ring.length < 3 ? ring : clip(ring, keep)), piece as Point[]);
+        if (cell.length < 3) {
+          continue;
+        }
+        // The cell's two triangles, split from its south-west corner to its north-east one.
+        lay(clip(cell, (x, y) => x - cx - (y - cy)));
+        lay(clip(cell, (x, y) => y - cy - (x - cx)));
+      }
+    }
+    return;
   }
+  const cell = PAVE_CELL[level] ?? 24;
+  const along = (x: number, y: number): number => x * dir[0] + y * dir[1];
+  const across = (x: number, y: number): number => -x * dir[1] + y * dir[0];
+  const [l0, l1] = extent(piece, along);
+  const [c0, c1] = extent(piece, across);
+  const rows = Math.max(1, Math.ceil((l1 - l0) / cell));
+  const cols = Math.max(1, Math.ceil((c1 - c0) / cell));
+  for (let i = 0; i < rows; i++) {
+    const [a0, a1] = [l0 + ((l1 - l0) * i) / rows, l0 + ((l1 - l0) * (i + 1)) / rows];
+    const strip = clip(
+      clip(piece, (x, y) => along(x, y) - a0),
+      (x, y) => a1 - along(x, y),
+    );
+    if (strip.length < 3) {
+      continue;
+    }
+    for (let j = 0; j < cols; j++) {
+      const [b0, b1] = [c0 + ((c1 - c0) * j) / cols, c0 + ((c1 - c0) * (j + 1)) / cols];
+      lay(
+        clip(
+          clip(strip, (x, y) => across(x, y) - b0),
+          (x, y) => b1 - across(x, y),
+        ),
+      );
+    }
+  }
+}
+
+/** The unit normal of the ground at a point, from its slope over 4 m either side. */
+function slope(ground: (x: number, y: number) => number, [x, y]: Point): Vec3 {
+  const d = 4;
+  const gx = (ground(x + d, y) - ground(x - d, y)) / (2 * d);
+  const gy = (ground(x, y + d) - ground(x, y - d)) / (2 * d);
+  const n = Math.hypot(gx, gy, 1);
+  return [-gx / n, -gy / n, 1 / n];
+}
+
+/** The least and most of `of` over a ring's corners. */
+function extent(ring: readonly Point[], of: (x: number, y: number) => number): [number, number] {
+  const spans = ring.map(([x, y]) => of(x, y));
+  return [Math.min(...spans), Math.max(...spans)];
 }
 
 /** The part of a convex polygon where `keep` is at least 0 (Sutherland-Hodgman against a line). */

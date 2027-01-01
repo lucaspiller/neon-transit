@@ -6,6 +6,9 @@ import type { RoadBlock, RoadBlockJobs } from './roads.ts';
 import { ROAD_DETAIL, roadBlockJobs } from './roads.ts';
 import type { TerrainChunk, TerrainJobs } from './terrain.ts';
 import type { LodDone, LodJob } from './lod.ts';
+import { LAWN_MASK_SIZE, lawnMask } from './lawn-mask.ts';
+import { placeLamps } from './lamps.ts';
+import { placeTrafficLights } from './traffic-lights/placement.ts';
 import { TERRAIN_STEPS, terrainJobs } from './terrain.ts';
 
 /**
@@ -46,6 +49,7 @@ export type PartDone =
 export interface LayerJobs {
   readonly terrain: TerrainJobs;
   readonly tiles: TileJobs;
+  readonly city: City;
   /** Road blocks at a level of ROAD_DETAIL, set up when first asked for. */
   roads(level: number): RoadBlockJobs;
 }
@@ -57,6 +61,7 @@ export function layerJobs(city: City): LayerJobs {
   return {
     terrain,
     tiles,
+    city,
     roads(level) {
       let jobs = roads.get(level);
       if (jobs === undefined) {
@@ -110,6 +115,16 @@ export function buildLod(layers: LayerJobs, job: LodJob): LodDone {
   if (job.kind === 'terrain') {
     return { kind: 'terrain', chunk: layers.terrain.chunk(job.chunk, job.level) };
   }
+  if (job.kind === 'street') {
+    return {
+      kind: 'street',
+      lamps: placeLamps(layers.city),
+      lights: placeTrafficLights(layers.city, job.track),
+    };
+  }
+  if (job.kind === 'lawns') {
+    return { kind: 'lawns', texels: lawnMask(layers.city, LAWN_MASK_SIZE, job.at) };
+  }
   return { kind: 'road', block: layers.roads(job.level).build(job.i, job.j) };
 }
 
@@ -156,7 +171,8 @@ export type ToSceneWorker =
 export type FromSceneWorker =
   | { readonly count: number; readonly buildings: number }
   | { readonly part: number; readonly done: PartDone }
-  | { readonly lod: LodDone };
+  /** `bytes`: what its arrays hold, for the page's upload budget. */
+  | { readonly lod: LodDone; readonly bytes: number };
 
 /** Worker threads started before the city came, waiting for it, and the queue they'll share. */
 const waiting: Worker[] = [];

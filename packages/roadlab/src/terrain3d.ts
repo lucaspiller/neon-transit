@@ -143,12 +143,13 @@ export function earthworkArea(
   // Looking at them in every cell took the earthworks from 0.47 s to 1.5 s on a city.
   const corners = required(low[0]);
   const rough = new Uint8Array(w * (r1 - r0));
+  const cell = [0, 1, w, w + 1];
   for (let k = 0; k < corners.length; k++) {
     if (near[k] !== 1 || (k + 1) % w === 0 || k + w + 1 >= corners.length) continue;
     let most = -Infinity;
     let least = Infinity;
-    for (const c of [k, k + 1, k + w, k + w + 1]) {
-      const h = required(corners[c]);
+    for (const offset of cell) {
+      const h = required(corners[k + offset]);
       if (h === Infinity) continue;
       most = Math.max(most, h);
       least = Math.min(least, h);
@@ -161,12 +162,12 @@ export function earthworkArea(
       if (near[k] !== 1) continue;
       // Each point beside (i, j) touches these cells: the one north-east of it, then the one
       // south of the east point or west of the north one.
-      const touches = [
-        rough[k] === 1 || (j > r0 && rough[k - w] === 1),
-        rough[k] === 1 || (i > c0 && rough[k - 1] === 1),
-        rough[k] === 1,
-      ];
-      for (const [n, wanted] of touches.entries()) {
+      const here = rough[k] === 1;
+      for (let n = 0; n < 3; n++) {
+        const wanted =
+          here ||
+          (n === 0 && j > r0 && rough[k - w] === 1) ||
+          (n === 1 && i > c0 && rough[k - 1] === 1);
         if (!wanted) continue;
         const [dx, dy] = required(halves[n + 1]);
         required(low[n + 1])[k] = roadAt({

@@ -48,3 +48,5 @@ export type { Timetable, TrainState } from './elevated-path.ts';
 export { Crowd } from './crowd.ts';
 export type { PersonType } from './person-tags.ts';
 export { PERSON_TYPES } from './person-tags.ts';
+export { sceneMemory } from './scene-memory.ts';
+export type { SceneMemoryRow } from './scene-memory.ts';

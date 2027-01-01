@@ -141,7 +141,7 @@ export async function start(): Promise<void> {
     if (!response.ok) {
       throw new Error(`Couldn't load save ${save}: HTTP ${String(response.status)}`);
     }
-    saveTick = await load(await response.text());
+    saveTick = await load(await response.text(), options.mode === 'city');
   }
   const target = options.target(saveTick);
   if (target < saveTick) {

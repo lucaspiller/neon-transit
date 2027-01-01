@@ -5,7 +5,7 @@ import { TEST_MAPS } from '@neon-transit/sim';
 import { cityFits, lotFloor } from './floors.ts';
 import { lotRing } from './fit.ts';
 import { fitGarden } from './gardens.ts';
-import { LAWN_MASK_SIZE, lawnMask } from './lawn-mask.ts';
+import { LAWN_MASK_SIZE, lawnMask, putWindow, texelWindow } from './lawn-mask.ts';
 
 // A test map with houses, homes blocks with and without shops, and a tenement, in a second.
 let city: City;
@@ -57,5 +57,28 @@ describe('gardens', () => {
     const lawn = mask.reduce((n, v) => n + (v > 0 ? 1 : 0), 0);
     expect(lawn).toBeGreaterThan(0);
     expect(lawn).toBeLessThan((LAWN_MASK_SIZE * LAWN_MASK_SIZE) / 2);
+  });
+
+  test("a window of the lawn mask is the whole mask's texels there", () => {
+    const size = 256;
+    const whole = lawnMask(city, size);
+    const at = texelWindow(
+      [city.size * 0.2, city.size * 0.3, city.size * 0.7, city.size * 0.6],
+      city.size,
+      size,
+    );
+    const patched = whole.slice();
+    patched.fill(0);
+    putWindow(patched, size, at, lawnMask(city, size, at));
+    let lawn = 0;
+    for (let j = 0; j < size; j++) {
+      for (let i = 0; i < size; i++) {
+        const inside = i >= at.i && i < at.i + at.w && j >= at.j && j < at.j + at.h;
+        const v = patched[j * size + i] ?? 0;
+        expect(v).toBe(inside ? whole[j * size + i] : 0);
+        lawn += v > 0 ? 1 : 0;
+      }
+    }
+    expect(lawn).toBeGreaterThan(0);
   });
 });

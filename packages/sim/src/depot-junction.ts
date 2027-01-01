@@ -1,5 +1,6 @@
 import type { City } from '@neon-transit/core';
 import {
+  ROAD_TYPE,
   STREET_WIDTH,
   StreetFlag,
   StreetKind,
@@ -12,7 +13,9 @@ import {
   lotRing,
   middle,
 } from '@neon-transit/core';
+import { maxGrade } from '@neon-transit/roadlab/elevation.ts';
 import type { Problem } from '@neon-transit/roadlab/geometry.ts';
+import { roomBeside } from '@neon-transit/roadlab/spacing.ts';
 import { inside } from '@neon-transit/roadlab/math.ts';
 import type { Point } from '@neon-transit/roadlab/math.ts';
 import type { DepotLots, Refused } from './depot-lots.ts';
@@ -72,8 +75,6 @@ export const DEPOT_ROAD_MIN = 22;
 export const DEPOT_JUNCTION_TRIM = 11;
 /** Road Lab wants at least this much street between the ends' junctions. */
 const STREET_BETWEEN = 3.5;
-/** Road Lab wants this much between the pavements of roads that don't meet. */
-const PAVEMENT_GAP = 5;
 /** A lot may come this far (metres) onto a road's pavement before it counts as in the way. */
 const KERB_SLACK = 0.5;
 
@@ -133,7 +134,8 @@ export function depotSpot(
  * runs into the lots. A new city: the old one isn't touched. Refused, with a short reason for
  * the player, where the lots can't hold the road and a shed big enough for `mode`'s vehicles,
  * another lot or street is in the way, or Road Lab's rules break near the new junction.
- * Lays the whole city out again: about a quarter of a second on a full city.
+ * Lays the whole city out again: about a quarter of a second on a full city. The last answer
+ * is kept, so a depot prepared for (see prepareEdit) is not worked out twice.
  */
 export function depotJunction(
   city: City,
@@ -141,6 +143,24 @@ export function depotJunction(
   y: number,
   taken: ReadonlySet<number> = new Set(),
   mode: VehicleMode = 'bus',
+): DepotJunctionResult {
+  const key = `${String(x)},${String(y)},${mode},${[...taken].sort((a, b) => a - b).join()}`;
+  if (lastJunction?.city === city && lastJunction.key === key) {
+    return lastJunction.result;
+  }
+  const result = junctionFor(city, x, y, taken, mode);
+  lastJunction = { city, key, result };
+  return result;
+}
+
+let lastJunction: { city: City; key: string; result: DepotJunctionResult } | undefined;
+
+function junctionFor(
+  city: City,
+  x: number,
+  y: number,
+  taken: ReadonlySet<number>,
+  mode: VehicleMode,
 ): DepotJunctionResult {
   const found = planDepot(city, x, y, taken, mode);
   if ('reason' in found) {
@@ -274,6 +294,11 @@ function planRoad(city: City, chosen: DepotLots, mode: VehicleMode): Plan | Refu
     depth,
   };
   const reach = door + DEPOT_ROAD_INSIDE;
+  // Road Lab's grade limit, on the ground the road would climb from the street to the shed.
+  const rise = heightAt(city, jx + nx * reach, jy + ny * reach) - heightAt(city, jx, jy);
+  if (Math.abs(rise) > maxGrade('street') * reach) {
+    return { reason: "Too steep for the depot's road" };
+  }
   const plan: Plan = { edge, along, length, jx, jy, nx, ny, reach, shed, capacity };
   const reason = crowded(city, plan, lots);
   return reason === undefined ? plan : { reason };
@@ -301,36 +326,52 @@ function crowded(city: City, plan: Plan, depot: readonly number[]): string | und
       return 'Another lot is in the way';
     }
   }
-  // Streets at the split street's ends are the full layout's to judge: their junctions are trimmed back.
+  // The road from u0 to u1 metres along it, against a street from (px, py) to (qx, qy).
+  const apart = (u0: number, u1: number, px: number, py: number, qx: number, qy: number) =>
+    u1 <= u0
+      ? Infinity
+      : segmentDistance(
+          plan.jx + plan.nx * u0,
+          plan.jy + plan.ny * u0,
+          plan.jx + plan.nx * u1,
+          plan.jy + plan.ny * u1,
+          px,
+          py,
+          qx,
+          qy,
+        );
   const ends = [edges.from[plan.edge], edges.to[plan.edge]];
   for (let e = 0; e < edges.from.length; e++) {
-    const a = edges.from[e] ?? 0;
-    const b = edges.to[e] ?? 0;
-    if (e === plan.edge || ends.includes(a) || ends.includes(b)) {
+    if (e === plan.edge) {
       continue;
     }
-    const room = HALF_WIDTH + STREET_WIDTH[(edges.kind[e] ?? 0) as StreetKind] / 2 + PAVEMENT_GAP;
-    const [x0, x1] = [nodes.x[a] ?? 0, nodes.x[b] ?? 0];
-    const [y0, y1] = [nodes.y[a] ?? 0, nodes.y[b] ?? 0];
+    const kind = (edges.kind[e] ?? 0) as StreetKind;
+    const gap = Math.max(roomBeside(ROAD_TYPE[DEPOT_ROAD_KIND]), roomBeside(ROAD_TYPE[kind]));
+    const room = HALF_WIDTH + STREET_WIDTH[kind] / 2 + gap;
+    // From the split street's end when the street meets it there.
+    const flip = ends.includes(edges.to[e]);
+    const a = (flip ? edges.to[e] : edges.from[e]) ?? 0;
+    const b = (flip ? edges.from[e] : edges.to[e]) ?? 0;
+    const [ax, ay, bx, by] = [nodes.x[a] ?? 0, nodes.y[a] ?? 0, nodes.x[b] ?? 0, nodes.y[b] ?? 0];
     // Far apart along either axis: no need to measure.
     if (
-      Math.min(x0, x1) > Math.max(plan.jx, ex) + room ||
-      Math.max(x0, x1) < Math.min(plan.jx, ex) - room ||
-      Math.min(y0, y1) > Math.max(plan.jy, ey) + room ||
-      Math.max(y0, y1) < Math.min(plan.jy, ey) - room
+      Math.min(ax, bx) > Math.max(plan.jx, ex) + room ||
+      Math.max(ax, bx) < Math.min(plan.jx, ex) - room ||
+      Math.min(ay, by) > Math.max(plan.jy, ey) + room ||
+      Math.max(ay, by) < Math.min(plan.jy, ey) - room
     ) {
       continue;
     }
-    const d = segmentDistance(
-      plan.jx,
-      plan.jy,
-      ex,
-      ey,
-      nodes.x[a] ?? 0,
-      nodes.y[a] ?? 0,
-      nodes.x[b] ?? 0,
-      nodes.y[b] ?? 0,
-    );
+    let d = apart(0, plan.reach, ax, ay, bx, by);
+    if (ends.includes(a)) {
+      // Road Lab lets two roads come within their room of each other within that room of
+      // junctions next to each other: here the depot's and the split street's end.
+      const length = Math.hypot(bx - ax, by - ay);
+      const k = Math.min(room / length, 1);
+      const cx = ax + (bx - ax) * k;
+      const cy = ay + (by - ay) * k;
+      d = Math.min(apart(room, plan.reach, ax, ay, bx, by), apart(0, room, cx, cy, bx, by));
+    }
     if (d < room) {
       return 'Another street is in the way';
     }

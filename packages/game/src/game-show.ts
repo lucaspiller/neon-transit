@@ -77,7 +77,8 @@ export function showTransit(output: OutputMessage): void {
 export function plannedDraft(): TransitDraft | undefined {
   const draft = tools.draft();
   const stops = tools.routeStops(state.lastHover, pickRadius());
-  const planner = draftPlanner();
+  // The planner only once there is a line to plan: a new city's takes a quarter of a second.
+  const planner = draft === undefined || stops === undefined ? undefined : draftPlanner();
   if (draft === undefined || stops === undefined || planner === undefined) {
     return draft;
   }

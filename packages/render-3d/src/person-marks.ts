@@ -1,15 +1,12 @@
-import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
-import { MATERIALS, polygon } from '@neon-transit/assets';
+import { polygon } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
 import { heightAt, polygonRange, WATER_SURFACE } from '@neon-transit/core';
-import { abs, attribute, float, floor, sin, step, time, uniform, vec3 } from 'three/tsl';
-import type { Node } from 'three/webgpu';
-import { Color, Group } from 'three/webgpu';
+import { Group } from 'three/webgpu';
 import { fitLot, lotRing } from './fit.ts';
 import type { Footprint } from './marker.ts';
 import { idleFade, Marker } from './marker.ts';
 
-/** Them, and the building they're in when not out: the neon a walker, car, bus or tram is marked in. */
+/** Them, and the building they're in when not out: the colour a walker, car, bus, tram or building is marked in. */
 const HERE_COLOUR = 0x19e6ff;
 /** Where they're going, and a place picked in their panel. */
 const DEST_COLOUR = 0xffb020;
@@ -18,9 +15,8 @@ const PLACE_COLOUR = 0xff40d8;
 const BUILDING_TOP = 18;
 
 /**
- * What PersonMarks shows, lots by index: the citizen (drawn in neon by
- * the agent layer) and where they are now, city space, under a beam; the
- * bus or tram they're riding (drawn in neon by the transit layer); the
+ * What PersonMarks shows, lots by index: the citizen and where they are
+ * now, city space; the bus or tram they're riding; the
  * building they're in when not out, where they're going, and a place
  * picked in their panel.
  */
@@ -36,46 +32,27 @@ export interface PersonMarkState {
 }
 
 /**
- * Marks for the person in the front panel: a neon blue beam over them
- * (and the building they're in glowing it, when they're not out); where
- * they're going glows amber under a beam of light, and a place picked in
- * their panel the same in pink. The glow
- * is in the building materials (each vertex carries its lot, see
- * HiddenLots), so it changes the materials in place: pass the city's
- * building set. The person themselves is the agent layer's (marked).
+ * Marks for the person in the front panel, each a selection marker:
+ * teal on them, their car, ride or the building they're in; amber on
+ * where they're going, pink on a place picked in their panel. Like a
+ * person or car, a building is never recoloured: up close it only gets
+ * the brackets, and every marker fades out when the player goes idle.
  */
 export class PersonMarks {
   readonly root = new Group();
   private city: City;
   /** Where they're going, the place picked, and them. */
   private readonly markers = [DEST_COLOUR, PLACE_COLOUR, HERE_COLOUR].map((c) => new Marker(c));
-  /** Lot + 1 lit in each colour; -1 is none. */
-  private readonly lit = [uniform(-1), uniform(-1), uniform(-1)];
   private readonly footprints = new Map<number, Footprint | undefined>();
   /** When the player last did anything, ms; the marker fades out after MARK_IDLE_MS. */
   private lastInput = performance.now();
   private lastEye: readonly [number, number, number] = [0, 0, 0];
 
-  constructor(city: City, materials: Readonly<Record<MaterialName, AssetMaterial>>) {
+  constructor(city: City) {
     this.city = city;
     this.root.name = 'person-marks';
     for (const marker of this.markers) {
       this.root.add(marker.root);
-    }
-    // The buildings on the marked lots glow, pulsing.
-    const id = floor(attribute('lot', 'float').add(0.5));
-    const pulse = sin(time.mul(3)).mul(0.35).add(0.65);
-    let glow: Node<'vec3'> = vec3(0, 0, 0);
-    [DEST_COLOUR, PLACE_COLOUR, HERE_COLOUR].forEach((colour, k) => {
-      const c = new Color(colour);
-      const on = step(abs(id.sub(this.lit[k] ?? float(-1))), float(0.25));
-      glow = glow.add(vec3(c.r, c.g, c.b).mul(on.mul(pulse).mul(0.9)));
-    });
-    for (const name of MATERIALS) {
-      const { material, nodes } = materials[name];
-      const emissive = (material.emissiveNode ?? nodes.emissive) as Node<'vec3'>;
-      material.emissiveNode = emissive.add(glow);
-      material.needsUpdate = true;
     }
   }
 
@@ -99,14 +76,8 @@ export class PersonMarks {
       this.lastEye = [eye[0], eye[1], eye[2]];
     }
     const fade = idleFade(now, this.lastInput);
-    // A place that is also where they're going glows once, in pink.
+    // A place that is also where they're going is marked once, in pink.
     const dest = state.dest === state.place ? undefined : state.dest;
-    [dest, state.place, state.here].forEach((lot, k) => {
-      const lit = this.lit[k];
-      if (lit !== undefined) {
-        lit.value = lot === undefined ? -1 : lot + 1;
-      }
-    });
     const subject =
       state.subject ?? (state.here === undefined ? undefined : this.footprint(state.here));
     const at = [

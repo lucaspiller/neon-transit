@@ -1,4 +1,4 @@
-import type { MeshStandardNodeMaterial } from 'three/webgpu';
+import type { MeshStandardNodeMaterial, Object3D } from 'three/webgpu';
 import { BufferAttribute, BufferGeometry, Group, Mesh } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import type { RoadBlock } from './roads.ts';
@@ -8,6 +8,7 @@ import type { StreetLight } from './surfaces.ts';
 import { roadMaterial } from './surfaces.ts';
 import type { LodWorkers } from './lod.ts';
 import { DETAIL_TINT, LodUnits } from './lod.ts';
+import { releaseAfterUpload } from './release-arrays.ts';
 
 /**
  * Metres from the camera to a block's nearest point at which each level of
@@ -163,6 +164,8 @@ export class RoadLayer {
       geometry.computeBoundingSphere();
       const mesh = new Mesh(geometry, this.materialOf(coat, level));
       mesh.name = `road-${coat}-${key}-${String(level)}`;
+      // Nothing reads a road's geometry back (picking skips roads; an edit builds new blocks).
+      releaseAfterUpload(mesh);
       group.add(mesh);
     }
     return group;
@@ -176,6 +179,11 @@ export class RoadLayer {
   /** Shows each block at the level for its distance from `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void {
     this.units.update(eye);
+  }
+
+  /** Builds every finer level of the `count` blocks nearest `point` now (see LodUnits.prepare). */
+  async prepare(point: readonly [number, number, number], count: number): Promise<Object3D[]> {
+    return this.units.prepare(point, count);
   }
 
   dispose(): void {

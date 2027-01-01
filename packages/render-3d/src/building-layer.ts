@@ -1,6 +1,6 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { DETAILS, findGenerator, MATERIALS, setFlatBody } from '@neon-transit/assets';
-import type { BufferGeometry, Node } from 'three/webgpu';
+import type { BufferGeometry, Node, Object3D } from 'three/webgpu';
 import { Group, Mesh } from 'three/webgpu';
 import { float, mix, step, uniform, vec3 } from 'three/tsl';
 import type { LightSpec } from '@neon-transit/assets';
@@ -10,6 +10,10 @@ import type { Area } from './city-change.ts';
 import type { PackedMesh, TileMesh } from './pack.ts';
 import type { LodWorkers } from './lod.ts';
 import { DETAIL_TINT, LodUnits } from './lod.ts';
+import { releaseAfterUpload } from './release-arrays.ts';
+
+/** What picking reads of a building mesh on the CPU: kept when the rest is let go after upload. */
+const PICKED: readonly string[] = ['position', 'index', 'lot'];
 
 /**
  * Metres from the camera to a tile's box at which each of DETAILS takes over:
@@ -199,6 +203,8 @@ export class BuildingLayer {
       const mesh = new Mesh(this.geometryOf(packed), set[material].material);
       mesh.name = key;
       mesh.userData[DETAIL_KEY] = level;
+      // Picking reads where the triangles are and their lots (see CityView.pickLot).
+      releaseAfterUpload(mesh, PICKED);
       if (this.showroom !== undefined && !front && level === 0 && SHOWROOM.includes(material)) {
         mesh.userData[SHOWROOM_KEY] = material;
         setFlatBody(mesh);
@@ -264,6 +270,11 @@ export class BuildingLayer {
   /** Shows each tile at the level for its distance from `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void {
     this.units.update(eye);
+  }
+
+  /** Builds every finer level of the `count` tiles nearest `point` now (see LodUnits.prepare). */
+  async prepare(point: readonly [number, number, number], count: number): Promise<Object3D[]> {
+    return this.units.prepare(point, count);
   }
 
   dispose(): void {

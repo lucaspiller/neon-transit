@@ -1,6 +1,6 @@
 import { TICKS_PER_SECOND } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
-import type { SimOutput, TestMapName } from '@neon-transit/sim';
+import type { Command, SimOutput, TestMapName } from '@neon-transit/sim';
 import { generateCity } from '@neon-transit/citygen';
 import {
   decodeSave,
@@ -31,6 +31,55 @@ let last = performance.now();
 let scratch: SimOutput | undefined;
 /** The city the page has: the one a load or populate replied with, or the last one posted. */
 let posted: City | undefined;
+/**
+ * Commands held back, in order, while the first, a city edit (a depot), is prepared in the
+ * frames' spare time (see Simulation.prepare), so traffic keeps moving until it lands.
+ */
+let held: Command[] = [];
+let preparing: { prep: Generator<void, void, void>; until: number } | undefined;
+/** Milliseconds of each frame an edit is prepared in, and the longest it is held. */
+const PREPARE_MS = 8;
+const HOLD_MS = 5000;
+
+/** Runs `prep` on for about `budgetMs`, at least a piece; whether it is done. */
+function prepareFor(prep: Generator<void, void, void>, budgetMs: number): boolean {
+  const until = performance.now() + budgetMs;
+  do {
+    if (prep.next().done === true) {
+      return true;
+    }
+  } while (performance.now() < until);
+  return false;
+}
+
+/**
+ * Applies the held commands, up to a city edit while the game runs, which is prepared for
+ * about `budgetMs` first (all of them at once when `all`); whether any was applied.
+ */
+function release(budgetMs: number, all = false): boolean {
+  const simulation = current();
+  let applied = false;
+  for (let command = held[0]; command !== undefined; command = held[0]) {
+    if (!all && speed > 0 && command.type === 'placeDepot') {
+      preparing ??= { prep: simulation.prepare(command), until: performance.now() + HOLD_MS };
+      if (!prepareFor(preparing.prep, budgetMs) && performance.now() < preparing.until) {
+        return applied;
+      }
+    }
+    preparing = undefined;
+    held.shift();
+    simulation.enqueue({ tick: simulation.tick, command });
+    simulation.applyDue();
+    applied = true;
+  }
+  return applied;
+}
+
+/** Drops the held commands, for a new simulation. */
+function dropHeld(): void {
+  held = [];
+  preparing = undefined;
+}
 
 function post(message: FromWorker, transfer: Transferable[] = []): void {
   self.postMessage(message, { transfer });
@@ -113,6 +162,7 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
     case 'load': {
       const save = decodeSave(message.text);
       sim = new Simulation(save.city, save.sim);
+      dropHeld();
       posted = save.city;
       scratch = undefined;
       speed = 0;
@@ -145,6 +195,7 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
       if (map !== undefined) {
         setUpTestMap(sim, map);
       }
+      dropHeld();
       posted = city;
       scratch = undefined;
       speed = 0;
@@ -153,12 +204,14 @@ function call(message: CallMessage): Calls[CallMessage['type']]['result'] {
     }
     case 'advanceTo': {
       const simulation = current();
+      release(0, true);
       simulation.runUntil(message.tick);
       postOutput();
       return simulation.tick;
     }
     case 'save': {
       const simulation = current();
+      release(0, true);
       return encodeSave({ city: simulation.city, sim: simulation.snapshot() });
     }
     case 'hash':
@@ -176,16 +229,20 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
   const message = event.data;
   switch (message.type) {
     case 'command': {
-      const simulation = current();
-      simulation.enqueue({ tick: simulation.tick, command: message.command });
-      // Applied now, so the player sees it at once, paused or not.
-      simulation.applyDue();
-      postOutput();
+      // Applied now, so the player sees it at once, paused or not; behind a held edit, after it.
+      held.push(message.command);
+      if (release(0)) {
+        postOutput();
+      }
       return;
     }
     case 'setSpeed':
       speed = message.speed;
       owed = 0;
+      // Paused, nothing moves: a held edit may as well land now.
+      if (speed === 0 && held.length > 0 && release(0, true)) {
+        postOutput();
+      }
       return;
     case 'load':
     case 'generate':
@@ -220,12 +277,14 @@ setInterval(() => {
   }
   const rate = TICKS_PER_SECOND * speed;
   owed = Math.min(owed + elapsed * rate, Math.max(rate * MAX_CATCH_UP_SECONDS, 1));
-  if (owed < 1) {
-    return;
-  }
+  const stepped = owed >= 1;
   while (owed >= 1) {
     sim.step();
     owed--;
   }
-  postOutput();
+  // Every frame, stepped or not: a held edit is prepared in the time left.
+  const landed = held.length > 0 && release(PREPARE_MS);
+  if (stepped || landed) {
+    postOutput();
+  }
 }, INTERVAL_MS);

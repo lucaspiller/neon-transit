@@ -131,7 +131,7 @@ Start with a recognisable cab, wheels and working body. Add technology as a dist
 
 - **Car makes.** Four fictional makes, each with a design language you can name from above:
   - **Kroner:** older German saloons. The 320E is in dark red, with twin kidneys and quad round lamps in a dark band, and a visible electric retrofit. The Kroner taxi is a W123-style saloon.
-  - **Vektor:** Eastern European and old VW boxiness, plus the Vektor panel van.
+  - **Vektor:** Eastern European and old VW boxiness, including the Vektor Estate and panel van.
   - **Nordwerk:** Swedish, upright and safe.
   - **Sfera:** a modern, compact, aerodynamic EV.
 

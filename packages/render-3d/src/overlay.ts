@@ -115,7 +115,9 @@ export class CityOverlay {
   private readonly dimAmount = uniform(0);
   private readonly zoneMetres = uniform(1);
   private ribbonEdges: number[] = [];
-  private ribbonColors: BufferAttribute;
+  private ribbonColors = new BufferAttribute(new Float32Array(0), 3);
+  /** The city the ribbons were laid on: they wait till traffic shows (a road layout's work). */
+  private ribbonsFor: City | undefined;
   /** Per zone cell: any lot's centre in it, so empty land and water stay untinted. */
   private built = new Uint8Array(0);
   private builtCols = 0;
@@ -151,15 +153,13 @@ export class CityOverlay {
       .mul(TINT_GLOW);
     this.nodes = { glow, dim: this.dimAmount };
 
-    const ribbons = buildRibbons(city, this.ribbonEdges);
-    this.ribbonColors = ribbons.getAttribute('color') as BufferAttribute;
     const material = new MeshBasicNodeMaterial();
     material.colorNode = attribute('color', 'vec3');
     material.side = DoubleSide;
     material.polygonOffset = true;
     material.polygonOffsetFactor = -2;
     material.polygonOffsetUnits = -4;
-    this.ribbons = new Mesh(ribbons, material);
+    this.ribbons = new Mesh(new BufferGeometry(), material);
     this.ribbons.name = 'traffic-overlay';
     this.ribbons.visible = false;
     this.ribbons.frustumCulled = false;
@@ -175,6 +175,9 @@ export class CityOverlay {
     const zone = overlay === 'demand' || overlay === 'coverage';
     this.zoneAmount.value = zone ? 1 : 0;
     this.dimAmount.value = overlay === 'none' ? 0 : overlay === 'traffic' ? 0.6 : 0.8;
+    if (overlay === 'traffic') {
+      this.layRibbons();
+    }
     this.ribbons.visible = overlay === 'traffic';
     if (this.last !== undefined) {
       this.setSim(this.last);
@@ -202,14 +205,25 @@ export class CityOverlay {
     this.useTexture.needsUpdate = true;
     table.dispose();
     this.builtCols = 0;
-    this.ribbonEdges = [];
-    const ribbons = buildRibbons(city, this.ribbonEdges);
-    this.ribbons.geometry.dispose();
-    this.ribbons.geometry = ribbons;
-    this.ribbonColors = ribbons.getAttribute('color') as BufferAttribute;
+    if (this.current === 'traffic') {
+      this.layRibbons();
+    }
     if (this.last !== undefined) {
       this.setSim(this.last);
     }
+  }
+
+  /** Lays the ribbons on the city, unless they are on it. */
+  private layRibbons(): void {
+    if (this.ribbonsFor === this.city) {
+      return;
+    }
+    this.ribbonsFor = this.city;
+    this.ribbonEdges = [];
+    const ribbons = buildRibbons(this.city, this.ribbonEdges);
+    this.ribbons.geometry.dispose();
+    this.ribbons.geometry = ribbons;
+    this.ribbonColors = ribbons.getAttribute('color') as BufferAttribute;
   }
 
   dispose(): void {

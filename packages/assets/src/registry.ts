@@ -13,6 +13,7 @@ import { ambulance } from './generators/ambulance.ts';
 import { kroner, kronerPaints } from './generators/kroner.ts';
 import { kronerTaxi, kronerTaxiPaints } from './generators/kronerTaxi.ts';
 import { nordwerk, nordwerkPaints } from './generators/nordwerk.ts';
+import { vektorEstate, vektorEstatePaints } from './generators/vektorEstate.ts';
 import { vektor, vektorPaints } from './generators/vektor.ts';
 import { sferaCubo, sferaCuboPaints } from './generators/sferaCubo.ts';
 import { vektorVan, vektorVanPaints } from './generators/vektorVan.ts';
@@ -111,7 +112,11 @@ const CAR_BRANDS: Partial<
 > = {
   hatch: { build: vektor, paints: vektorPaints },
   saloon: { build: kroner, paints: kronerPaints },
-  estate: { build: nordwerk, paints: nordwerkPaints },
+  estate: {
+    build: (detail, seed, paint) =>
+      (((seed % 4) + 4) % 4 >= 2 ? vektorEstate : nordwerk)(detail, seed, paint),
+    paints: () => [...nordwerkPaints(), ...vektorEstatePaints()],
+  },
   pod: { build: sfera, paints: sferaPaints },
   van: { build: vektorVan, paints: vektorVanPaints },
   taxi: { build: kronerTaxi, paints: kronerTaxiPaints },
@@ -389,6 +394,7 @@ export const GENERATORS: readonly AssetGenerator[] = [
       ['vektor', 'Muted family hatchback', vektor],
       ['sferaCubo', 'Sfera Cubo: older boxy city car', sferaCubo],
       ['nordwerk', 'Square Nordic estate', nordwerk],
+      ['vektorEstate', 'Vektor Estate', vektorEstate],
       ['sfera', 'Compact electric hatch', sfera],
       ['vektorVan', 'Vektor panel van', vektorVan],
       ['kroner-taxi', 'City taxi saloon', kronerTaxi],

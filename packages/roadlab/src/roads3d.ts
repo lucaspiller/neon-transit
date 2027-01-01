@@ -211,8 +211,13 @@ const maxTriangles = 2_000_000;
 // halved at the same points as the walls along them.
 function refine(points: Point[], faces: readonly number[][], zone: Zone): number[] {
   // Plain numbers rather than objects and tuples: this runs for every triangle of every road.
-  const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
+  // Pushed, not mapped: map makes a holey array, and V8 boxes each `xs[i] ?? 0` read from one.
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const p of points) {
+    xs.push(p.x);
+    ys.push(p.y);
+  }
   const corners: number[] = []; // Three per triangle, counter-clockwise.
   const twin: number[] = []; // The half-edge across each edge, -1 on the outline.
   const done: number[] = []; // Per triangle, 1 once its edges are short enough.
@@ -441,20 +446,21 @@ export function slab(
         const q = points[k] ?? q0;
         const [qb, qt] = level(q);
         if ((pt - pb >= 1e-3 || qt - qb >= 1e-3) && Math.max(qt - qb, pt - pb) >= least) {
-          positions.push(
-            ...[p.x, pb, p.y, q.x, qb, q.y, q.x, qt, q.y],
-            ...[p.x, pb, p.y, q.x, qt, q.y, p.x, pt, p.y],
-          );
+          positions.push(p.x, pb, p.y, q.x, qb, q.y, q.x, qt, q.y);
+          positions.push(p.x, pb, p.y, q.x, qt, q.y, p.x, pt, p.y);
           for (let n = 0; n < 18; n++) shades.push(shade);
         }
-        [pb, pt] = [qb, qt];
+        pb = qb;
+        pt = qt;
       }
     }
   }
   if (!top) return { positions, shades };
   // Each corner's height once, however many triangles share it.
   const { points, index } = roof(region, zone);
-  const tops = points.map((p) => level(p)[1]);
+  // Pushed, not mapped: V8 boxes each `tops[i] ?? 0` read from a mapped (holey) array.
+  const tops: number[] = [];
+  for (const p of points) tops.push(level(p)[1]);
   for (const i of index) {
     const p = points[i] ?? { x: 0, y: 0 };
     positions.push(p.x, tops[i] ?? 0, p.y);
@@ -552,7 +558,8 @@ export function triangulate(region: PathsD, zone?: Zone): Point[] {
 
 const inside = (p: Point, polygon: PathD): boolean => {
   let hit = false;
-  for (const [i, a] of polygon.entries()) {
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i] ?? p;
     const b = polygon[(i + polygon.length - 1) % polygon.length] ?? a;
     if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) {
       hit = !hit;
@@ -580,7 +587,8 @@ function distanceTo(region: PathsD, reach: number): (p: Point) => number {
     for (const { path, minX, maxX, minY, maxY } of boxes) {
       if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       if (inside(p, path)) rings++;
-      for (const [i, a] of path.entries()) {
+      for (let i = 0; i < path.length; i++) {
+        const a = path[i] ?? p;
         best = Math.min(best, segmentDistance(p, a, path[(i + 1) % path.length] ?? a));
       }
     }
@@ -596,7 +604,8 @@ function distanceToLines(lines: Point[][], reach: number): (p: Point) => number 
     let best = reach;
     for (const { line, minX, maxX, minY, maxY } of boxes) {
       if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
-      for (const [i, a] of line.entries()) {
+      for (let i = 0; i < line.length; i++) {
+        const a = line[i] ?? p;
         best = Math.min(best, segmentDistance(p, a, line[i + 1] ?? a));
       }
     }

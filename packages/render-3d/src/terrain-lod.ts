@@ -1,4 +1,4 @@
-import type { MeshStandardNodeMaterial } from 'three/webgpu';
+import type { MeshStandardNodeMaterial, Object3D } from 'three/webgpu';
 import { BufferAttribute, BufferGeometry, Group, Mesh } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import type { StreetLight } from './surfaces.ts';
@@ -120,6 +120,11 @@ export class TerrainLayer {
   /** Shows each chunk at the level for its distance from `eye`, city space (z up). */
   update(eye: readonly [number, number, number]): void {
     this.units.update(eye);
+  }
+
+  /** Builds every finer level of the `count` chunks nearest `point` now (see LodUnits.prepare). */
+  async prepare(point: readonly [number, number, number], count: number): Promise<Object3D[]> {
+    return this.units.prepare(point, count);
   }
 
   dispose(): void {

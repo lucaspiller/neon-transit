@@ -28,6 +28,7 @@ export {
   clockMatrix,
   clockTurns,
   DOOR_IDLE,
+  SHED_HEIGHT,
   SHED_LEVEL_FROM,
   SHED_LEVELS,
 } from './generators/depot-shed.ts';
@@ -61,6 +62,7 @@ export { kroner } from './generators/kroner.ts';
 export { nordwerk } from './generators/nordwerk.ts';
 export { sferaCubo } from './generators/sferaCubo.ts';
 export { vektor } from './generators/vektor.ts';
+export { vektorEstate } from './generators/vektorEstate.ts';
 export { vektorVan } from './generators/vektorVan.ts';
 export { kronerTaxi } from './generators/kronerTaxi.ts';
 export { recovery } from './generators/recovery.ts';

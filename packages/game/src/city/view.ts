@@ -20,6 +20,7 @@ import type {
   TransitDraft,
   TransitFrame,
   TransitSelection,
+  SceneMemoryRow,
 } from '@neon-transit/render-3d';
 import {
   AgentLayer,
@@ -35,6 +36,7 @@ import {
   PersonMarks,
   rayToGround,
   sameLand,
+  sceneMemory,
   tintBuildings,
   TransitLayer,
 } from '@neon-transit/render-3d';
@@ -120,6 +122,8 @@ export class CityView {
   readonly scene = new Scene();
   readonly camera = new PerspectiveCamera(45, 1, 0.5, 12_000);
   readonly pipeline: RenderPipeline;
+  /** The scene drawn into the post-processing chain, to compile its pipelines ahead. */
+  private readonly scenePass: ReturnType<typeof pass>;
   readonly controls: CityControls;
   readonly glow: SkyGlow;
   readonly carLights = new CarLights();
@@ -201,7 +205,10 @@ export class CityView {
   };
 
   constructor(canvas: HTMLCanvasElement, options: CityViewOptions = {}) {
-    const renderer = new WebGPURenderer({ canvas, antialias: true });
+    // MSAA lives in the scene pass (see `pipeline`). The renderer itself only draws the
+    // pipeline's full-screen quad, where antialias would add a second multisampled colour and
+    // depth buffer the size of the screen (about 80 MB at 1600 by 1000) for nothing.
+    const renderer = new WebGPURenderer({ canvas, antialias: false });
     this.numbers = new NumberLabels(canvas);
     for (const kind of ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const) {
       window.addEventListener(
@@ -251,7 +258,8 @@ export class CityView {
     this.setDaylight(this.daylight);
 
     this.pipeline = new RenderPipeline(renderer);
-    const scenePass = pass(this.scene, this.camera);
+    const scenePass = pass(this.scene, this.camera, { samples: 4 });
+    this.scenePass = scenePass;
     const sceneColor = scenePass.getTextureNode();
     this.sceneColor = sceneColor;
     // TSL's typings build nodes as intersections, which this rule can't follow.
@@ -325,7 +333,7 @@ export class CityView {
     built.paintDetail(materials);
     // Depots stand where a building was.
     const cleared = [new HiddenLots(materials), new HiddenLots(showroom)];
-    const marks = new PersonMarks(city, materials);
+    const marks = new PersonMarks(city);
     overlay.set(this.overlayName);
     const transit = new TransitLayer(city, moving, carLights);
     // Depots stand among the buildings and are lit as they are.
@@ -389,16 +397,14 @@ export class CityView {
   /**
    * Shows `city`, an edit of the one shown (a depot's road; see sameLand), without building
    * the scene again: it rebuilds only what the edit reaches and keeps every material, so no
-   * shader compiles. False, having done nothing, when it isn't such an edit: call setCity.
+   * shader compiles. What moves on the streets goes onto the new ones at once, so traffic and
+   * the depot show while the parts build; the promise is the scene caught up. Undefined, having
+   * done nothing, when it isn't such an edit: call setCity.
    */
-  async editCity(city: City): Promise<boolean> {
+  editCity(city: City): Promise<void> | undefined {
     const current = this.current;
     if (current === undefined || !sameLand(current.city, city)) {
-      return false;
-    }
-    await current.built.editCity(city);
-    if (this.current !== current) {
-      return true;
+      return undefined;
     }
     current.city = city;
     current.agents.setCity(city);
@@ -406,9 +412,10 @@ export class CityView {
     current.transit.setCity(city);
     current.marks.setCity(city);
     this.numbers.setCity(city);
-    // The scene baked its light map again: the depots' lights go back on at the next output.
-    this.depotLightsVersion = -1;
-    return true;
+    return current.built.editCity(city).then(() => {
+      // The scene baked its light map again: the depots' lights go back on at the next output.
+      this.depotLightsVersion = -1;
+    });
   }
 
   /** More day than night. */
@@ -519,21 +526,21 @@ export class CityView {
     this.current?.transit.setDepotOpen(lots);
   }
 
-  /** The front person panel's marks: them (or their bus or tram) in neon under a beam, a beam over where they're going and a place picked. */
+  /** The front person panel's marks: a marker on them (or their car, ride or building), where they're going and a place picked. */
   setPersonMarks(state: PersonMarkState): void {
     if (this.current !== undefined) {
       this.markState = state;
     }
   }
 
-  /** The selection marker: what's selected (a person, their car or ride, a bus, a stop) gets the teal one. */
+  /** The selection marker: what's selected (a person, their car or ride, a bus, a stop, a depot) gets the teal one. */
   private showMarks(now: number): void {
     const current = this.current;
     if (current === undefined) {
       return;
     }
     const state = this.markState;
-    const { bus, stop } = this.selection;
+    const { bus, stop, depot } = this.selection;
     const subject =
       state.vehicle !== undefined
         ? current.transit.footprintOf(state.vehicle, now)
@@ -543,7 +550,9 @@ export class CityView {
             ? current.transit.footprintOf(bus, now)
             : state.citizen === undefined && stop !== undefined && state.here === undefined
               ? current.transit.stopFootprint(stop)
-              : undefined;
+              : state.citizen === undefined && depot !== undefined && state.here === undefined
+                ? current.transit.depotFootprint(depot)
+                : undefined;
     current.marks.set({ ...state, subject }, this.eye());
   }
 
@@ -597,6 +606,11 @@ export class CityView {
 
   private pixelRatio(): number {
     return Math.min(2, window.devicePixelRatio) * this.scale;
+  }
+
+  /** What the scene's parts hold in arrays, for measuring memory (see sceneMemory). */
+  sceneMemory(): SceneMemoryRow[] {
+    return sceneMemory(this.scene);
   }
 
   resize(width: number, height: number): void {
@@ -820,6 +834,40 @@ export class CityView {
   }
 
   /** Draws a frame: the car light map, then the scene. */
+  /**
+   * For the loading screen: compiles the scene's GPU pipelines as it draws them (in the
+   * post-processing pass, so they match), and those of every finer level of a few units in the
+   * middle of the city, built meanwhile on the workers. Without it each new material or level
+   * stalls a frame (60-75 ms, several in a row) the first time the camera comes down. The finer
+   * levels stay as cached levels. They are visible only while their pipelines compile, before
+   * any frame of the city is drawn.
+   */
+  async warmDetail(): Promise<void> {
+    const built = this.current?.built;
+    if (built === undefined) {
+      return;
+    }
+    const preparing = built.prepareDetail();
+    await this.scenePass.compileAsync(this.renderer);
+    const objects = await preparing;
+    const restore: (() => void)[] = [];
+    for (const object of objects) {
+      object.traverse((child) => {
+        const { visible, frustumCulled } = child;
+        child.visible = true;
+        child.frustumCulled = false;
+        restore.push(() => {
+          child.visible = visible;
+          child.frustumCulled = frustumCulled;
+        });
+      });
+    }
+    await this.scenePass.compileAsync(this.renderer);
+    for (const undo of restore) {
+      undo();
+    }
+  }
+
   render(): void {
     this.updateDetail();
     this.elevated?.update(this.trainTime ?? performance.now() / 1000);

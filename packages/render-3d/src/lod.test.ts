@@ -85,9 +85,87 @@ describe('LodWorkers', () => {
     units.replace(0, [0, 0, 0, 1, 1, 1], [undefined, edited]);
     expect(coarse.parent).toBeNull();
     expect(edited.visible).toBe(true);
-    worker.onmessage?.({ data: { lod: { kind: 'terrain', chunk: {} } } });
-    // The old city's fine level isn't made; the edit's job went next.
-    expect(made).toEqual([]);
+    worker.onmessage?.({ data: { lod: { kind: 'terrain', chunk: {} }, bytes: 0 } });
+    // The edit's job went next; the old city's fine level isn't made once let in.
     expect(worker.sent.at(-1)).toEqual({ lod: { kind: 'terrain', chunk: 0, level: 1 } });
+    workers.dispatch();
+    expect(made).toEqual([]);
+  });
+
+  test('levels that come back are let in nearest first, a few megabytes a frame', () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    const pool = [new FakeWorker(), new FakeWorker(), new FakeWorker()];
+    const workers = new LodWorkers({} as City, pool as unknown as Worker[], 3);
+    const made: number[] = [];
+    const units = new LodUnits(
+      new Object3D(),
+      {
+        from: [0, 1000],
+        make: (u) => {
+          made.push(u);
+          return new Object3D();
+        },
+      },
+      workers,
+    );
+    for (const x of [0, 200, 400]) {
+      units.add([x, 0, 0, x + 1, 1, 1], [undefined, new Object3D()], () => ({
+        kind: 'terrain',
+        chunk: x,
+        level: 0,
+      }));
+    }
+    units.update([0, 0, 0]);
+    workers.dispatch();
+    // Back farthest first, each 5 MB: held till the next frame, then the nearest alone.
+    const reply = (worker: FakeWorker | undefined): void => {
+      worker?.onmessage?.({ data: { lod: { kind: 'terrain', chunk: {} }, bytes: 5_000_000 } });
+    };
+    const byChunk = (chunk: number): FakeWorker | undefined =>
+      pool.find((w) => JSON.stringify(w.sent.at(-1)).includes(`"chunk":${String(chunk)},`));
+    reply(byChunk(400));
+    reply(byChunk(200));
+    reply(byChunk(0));
+    expect(made).toEqual([]);
+    expect(workers.settled).toBe(false);
+    workers.dispatch();
+    expect(made).toEqual([0]);
+    workers.dispatch();
+    expect(made).toEqual([0, 1]);
+    workers.dispatch();
+    expect(made).toEqual([0, 1, 2]);
+    expect(workers.settled).toBe(true);
+  });
+
+  test("prepare builds the nearest units' missing levels at once, and keeps them", async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    const worker = new FakeWorker();
+    const workers = new LodWorkers({} as City, [worker as unknown as Worker], 1);
+    const units = new LodUnits(
+      new Object3D(),
+      { from: [0, 100, 400], make: () => new Object3D() },
+      workers,
+    );
+    for (const x of [0, 1000]) {
+      units.add([x, 0, 0, x + 1, 1, 1], [undefined, undefined, new Object3D()], (level) => ({
+        kind: 'terrain',
+        chunk: x,
+        level,
+      }));
+    }
+    const preparing = units.prepare([0, 0, 0], 1);
+    // The nearest unit's two finer levels, one after another on the one worker.
+    for (let level = 0; level < 2; level++) {
+      expect(worker.sent.at(-1)).toEqual({ lod: { kind: 'terrain', chunk: 0, level } });
+      worker.onmessage?.({ data: { lod: { kind: 'terrain', chunk: {} }, bytes: 0 } });
+    }
+    const made = await preparing;
+    expect(made).toHaveLength(2);
+    expect(made.every((object) => !object.visible && object.parent !== null)).toBe(true);
+    expect(worker.sent).toHaveLength(2);
+    // Built already: the camera coming near asks for nothing.
+    units.update([0, 0, 0]);
+    workers.dispatch();
+    expect(worker.sent).toHaveLength(2);
   });
 });

@@ -18,7 +18,7 @@ import {
   speedButtons,
 } from './game-dom.ts';
 import { call, send } from './game-worker.ts';
-import { showAgents } from './game-show.ts';
+import { showAgents, showToolState } from './game-show.ts';
 import { cityOverlay } from './game-url.ts';
 
 export function resize(): void {
@@ -29,12 +29,15 @@ export function resize(): void {
 
 /**
  * Where the 3D camera starts: looking north-ish at what the map has in the
- * middle of the screen, from far enough out to see about as much.
+ * middle of the screen, from far enough out to see about as much. Without a
+ * map (the game opens in the city), where the map would open: on the focus,
+ * or on the whole city.
  */
 export function poseFromMap(city: City): { eye: CityPoint; target: CityPoint } {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const centre = state.view?.screenToWorld(w / 2, h / 2) ?? { x: city.size / 2, y: city.size / 2 };
+  const centre = state.view?.screenToWorld(w / 2, h / 2) ??
+    state.focus ?? { x: city.size / 2, y: city.size / 2 };
   const left = state.view?.screenToWorld(0, h / 2) ?? { x: 0, y: 0 };
   // With view= in the URL, as close as it says (the movement viewer's clips).
   const span =
@@ -90,9 +93,10 @@ export async function buildCity3d(city: City): Promise<void> {
 
 export async function buildOn(view3d: CityView, city: City): Promise<void> {
   view3d.setOverlay(cityOverlay(state.overlay));
-  // A city the simulation edited (a depot's road) patches the scene shown, materials and all.
-  const edited = state.keepPose && (await view3d.editCity(city));
-  if (!edited) {
+  // A city the simulation edited (a depot's road) patches the scene shown, materials and all;
+  // its outputs are shown on it meanwhile.
+  const patching = state.keepPose ? view3d.editCity(city) : undefined;
+  if (patching === undefined) {
     await view3d.setCity(city);
   }
   state.city3dFor = city;
@@ -107,8 +111,11 @@ export async function buildOn(view3d: CityView, city: City): Promise<void> {
     const pose = poseFromMap(city);
     view3d.look(pose.eye, pose.target);
   }
-  if (!edited) {
+  if (patching === undefined) {
+    await view3d.warmDetail();
     await view3d.renderer.compileAsync(view3d.scene, view3d.camera);
+  } else {
+    await patching;
   }
   if (state.lastOutput !== undefined) {
     showAgents(state.lastOutput);
@@ -121,6 +128,11 @@ export async function setMode(next: Mode): Promise<void> {
   }
   if (next === 'city' && state.currentCity !== undefined && state.city3dFor !== state.currentCity) {
     await buildCity3d(state.currentCity);
+  }
+  if (next === 'map' && state.view === undefined && state.currentCity !== undefined) {
+    showMap(state.currentCity);
+    // The draft, selection and open lots the tools set while there was no map.
+    showToolState();
   }
   state.mode = next;
   canvas.hidden = state.mode !== 'map';
@@ -172,8 +184,12 @@ export function draftPlanner(): DraftPlanner | undefined {
   return state.planner;
 }
 
-/** Builds a map view for the worker's new city. */
-export function show(city: City, generateMs: number | null): void {
+/**
+ * Shows the worker's new city: its map view in the map. In the city, or with `in3d` (the game
+ * opens in the city once loaded), the map is left till it is first switched to (setMode): it
+ * costs a third of a second of street layers and its WebGL context's memory.
+ */
+export function show(city: City, generateMs: number | null, in3d = false): void {
   state.citySummary = {
     seed: city.seed,
     generator: city.generator,
@@ -188,6 +204,17 @@ export function show(city: City, generateMs: number | null): void {
   state.streets = new StreetIndex(city);
   state.planner = undefined;
   state.view?.dispose();
+  state.view = undefined;
+  if (state.mode === 'map' && !in3d) {
+    showMap(city);
+  }
+  if (state.mode === 'city') {
+    void setMode('city').catch(reportError);
+  }
+}
+
+/** Builds the map view of `city`. */
+function showMap(city: City): void {
   state.view = createMapView(canvas, city);
   state.view.setOverlay(state.overlay ?? 'landuse');
   state.view.setFocus(state.focus);
@@ -195,9 +222,6 @@ export function show(city: City, generateMs: number | null): void {
     state.view.setSim(state.lastOutput);
   }
   resize();
-  if (state.mode === 'city') {
-    void setMode('city').catch(reportError);
-  }
 }
 
 /**
@@ -218,11 +242,11 @@ export function replaceCity(city: City): void {
   show(city, state.citySummary?.generateMs ?? null);
 }
 
-/** Loads save text into the worker and shows its city. */
-export async function load(text: string): Promise<number> {
+/** Loads save text into the worker and shows its city; `in3d` as `generate` takes it. */
+export async function load(text: string, in3d = false): Promise<number> {
   state.keepPose = false;
   const loaded = await call('load', { text });
-  show(loaded.city, null);
+  show(loaded.city, null, in3d);
   return loaded.tick;
 }
 
@@ -241,7 +265,7 @@ export async function generate(
   const populating = call('populate', { population });
   const { city, generateMs } = await generating;
   const built = in3d ? buildCity3d(city) : undefined;
-  show(city, generateMs);
+  show(city, generateMs, in3d);
   const { tick: populated } = await populating;
   // Failures surface where start-up switches to the city and waits for it.
   built?.catch(() => undefined);

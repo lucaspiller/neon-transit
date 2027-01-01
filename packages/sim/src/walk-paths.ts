@@ -1,4 +1,4 @@
-import type { StreetKind } from '@neon-transit/core';
+import type { City, StreetKind } from '@neon-transit/core';
 import { nearestOnPavement, pathBetween, sharedWalking } from './sim-shared.ts';
 import type { DrawPath, Walking } from './sim-shared.ts';
 import { PAVEMENT_CENTRE, PortableMath, StreetFlag } from '@neon-transit/core';
@@ -9,6 +9,33 @@ import type { NearTree } from './walk-routes.ts';
 import { WalkTrees, nearDist, nearNext, walkState } from './walk-routes.ts';
 import { Walkways } from './walkways.ts';
 import type { Simulation } from './simulation.ts';
+import type { RoadNetwork } from './network.ts';
+
+/**
+ * Pavements, crossings and walking trees by the city's streets: a city with only its lots
+ * changed (see removeLots) keeps its streets, and RoadNetwork gives it the same network, so it
+ * walks the same. That lets the trees for an edit be built before it lands (see prepareEdit).
+ */
+const sharedWays = new WeakMap<
+  City['edges'],
+  { readonly nodes: City['nodes']; readonly ways: Walkways; readonly trees: WalkTrees }
+>();
+
+/** The walking of `city`, whose network is `network`: shared by every simulation of it. */
+export function walkingFor(city: City, network: RoadNetwork): Walking {
+  let walking = sharedWalking.get(city);
+  if (walking === undefined) {
+    let paths = sharedWays.get(city.edges);
+    if (paths?.nodes !== city.nodes) {
+      const ways = new Walkways(city, network.lanes);
+      paths = { nodes: city.nodes, ways, trees: new WalkTrees(network, ways) };
+      sharedWays.set(city.edges, paths);
+    }
+    walking = { ways: paths.ways, trees: paths.trees, nearLots: new Map() };
+    sharedWalking.set(city, walking);
+  }
+  return walking;
+}
 
 /** Where walkers are drawn on the pavements, and where they step on and off the kerb and the buses: the path geometry movement and drawing share. */
 export class WalkPaths {
@@ -46,12 +73,7 @@ export class WalkPaths {
   walking(): Walking {
     let walking = this.walkingCache;
     if (walking === undefined) {
-      walking = sharedWalking.get(this.w.city);
-      if (walking === undefined) {
-        const ways = new Walkways(this.w.city, this.w.network.lanes);
-        walking = { ways, trees: new WalkTrees(this.w.network, ways), nearLots: new Map() };
-        sharedWalking.set(this.w.city, walking);
-      }
+      walking = walkingFor(this.w.city, this.w.network);
       this.walkingCache = walking;
     }
     return walking;

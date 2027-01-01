@@ -48,18 +48,12 @@ export type ToWorker =
   /** 0 pauses. */
   | { type: 'setSpeed'; speed: number };
 
-/** What stepping the sim cost over the last second, for the debug panel. */
-export interface SimLoad {
-  /** Milliseconds of each real second spent stepping: near 1000, the worker can't keep up. */
-  readonly msPerSecond: number;
-  /** Milliseconds one tick took, on average. */
-  readonly msPerTick: number;
-  /** The speed the clock actually ran at: below the chosen speed, the sim is falling behind. */
-  readonly speed: number;
-}
-
 /** The sim's output, copied so the page owns it; agent arrays hold exactly agentCount. */
-export type OutputMessage = { type: 'output'; load: SimLoad } & SimOutput;
+export type OutputMessage = {
+  type: 'output';
+  /** Milliseconds the sim's last tick took, for the debug panel. */
+  tickMs: number;
+} & SimOutput;
 
 export type FromWorker =
   | OutputMessage

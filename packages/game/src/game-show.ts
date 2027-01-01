@@ -265,14 +265,8 @@ export async function nextFrame(): Promise<void> {
   });
 }
 
-/** The debug panel's rows for the sim worker: what stepping costs, and the speed it reaches. */
+/** The debug panel's row for the sim worker: what its last tick took. */
 function simRows(): [string, string][] {
-  const load = state.lastOutput?.load;
-  if (load === undefined) {
-    return [];
-  }
-  return [
-    ['sim', `${load.msPerSecond.toFixed(0)} ms a second · ${load.msPerTick.toFixed(2)} ms a tick`],
-    ['sim speed', `${load.speed.toFixed(1)}× of ${String(state.speed)}×`],
-  ];
+  const output = state.lastOutput;
+  return output === undefined ? [] : [['sim', `${output.tickMs.toFixed(2)} ms a tick`]];
 }

@@ -251,14 +251,15 @@ function decisionPoints(city: City): DecisionPoint[] {
  * 0 to 1: how near (x, y) is to a decision point and how squarely the lot's front
  * (its outward normal `nx`, `ny`) looks at it, the pull of the strongest. A lot
  * beside a square with its back to it counts for little: a landmark sign there
- * would be seen by nobody looking at the square.
+ * would be seen by nobody looking at the square. Without a normal, nearness alone
+ * (for the ad plan, whose posters are on side walls).
  */
 function focusAt(
   points: readonly DecisionPoint[],
   x: number,
   y: number,
-  nx: number,
-  ny: number,
+  nx?: number,
+  ny?: number,
 ): number {
   let best = 0;
   for (const p of points) {
@@ -268,7 +269,10 @@ function focusAt(
       continue;
     }
     const k = d <= DECISION_NEAR ? 1 : 1 - (d - DECISION_NEAR) / (DECISION_REACH - DECISION_NEAR);
-    const dot = away < 1 ? 1 : (nx * (p.x - x) + ny * (p.y - y)) / away;
+    const dot =
+      away < 1 || nx === undefined || ny === undefined
+        ? 1
+        : (nx * (p.x - x) + ny * (p.y - y)) / away;
     best = Math.max(best, p.weight * k * (0.2 + 0.8 * Math.max(0, dot)));
   }
   return best;

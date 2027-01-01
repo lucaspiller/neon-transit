@@ -180,6 +180,7 @@ export function showAgents(output: OutputMessage): void {
       heading: output.agentHeading,
       signal: output.agentSignal,
       look: output.agentLook,
+      tick: output.tick,
     },
     performance.now(),
   );

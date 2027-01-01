@@ -156,6 +156,9 @@ export interface Glide {
   inShed: number;
   /** How far its doors are open, 0 shut to 1, eased towards `hazard`. */
   open: number;
+  /** A bus's body on its springs (suspension.ts), and the update it last swayed in. */
+  sway: Float32Array;
+  swayedAt: number;
   /** Its detail level, an index into TRANSIT_DETAILS. */
   level?: number;
 }

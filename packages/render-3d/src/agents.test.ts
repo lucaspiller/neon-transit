@@ -66,16 +66,19 @@ describe('AgentLayer', () => {
     ] as const) {
       layer.setFrame({ ...frame(0, 0, 0), look: Int32Array.of(look) }, 0);
       layer.update(0);
+      // Without finishes a car's paint, metal, glass and rubber are one mesh (see carParts).
       const mesh = layer.root.getObjectByName(
-        `car-${String(look)}-standard-paint`,
+        `car-${String(look)}-standard-merged`,
       ) as InstancedMesh;
       expect(mesh.visible).toBe(true);
       expect(mesh.count).toBe(1);
       const expected = model('standard', look + 1, [1, 1, 1]).parts.get('paint');
       expect(expected).toBeDefined();
-      expect(Array.from(mesh.geometry.getAttribute('position').array)).toEqual(
-        Array.from(new Float32Array(expected?.positions ?? [])),
-      );
+      const positions = mesh.geometry.getAttribute('position').array;
+      const surface = mesh.geometry.getAttribute('surface').array;
+      // Paint is surface 0.
+      const paint = Array.from(positions).filter((_, k) => surface[Math.floor(k / 3)] === 0);
+      expect(paint).toEqual(Array.from(new Float32Array(expected?.positions ?? [])));
     }
     layer.dispose();
   });

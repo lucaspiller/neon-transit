@@ -11,7 +11,6 @@ import {
   carModelPaints,
   findGenerator,
   setCarBody,
-  toGeometry,
   VEHICLE_DETAILS,
 } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
@@ -30,6 +29,7 @@ import { Walkers } from './walkers.ts';
 import type { Footprint } from './marker.ts';
 import { measuredPitch, pitchOf } from './grade.ts';
 import { carFinishPaint, carGlow, carPaint } from './agents-paint.ts';
+import { carMerged, carParts, partMaterial } from './car-merge.ts';
 
 /** What an agent is; the same values as the sim's AgentKind. */
 export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4, parkedCar: 5 } as const;
@@ -177,6 +177,8 @@ export class AgentLayer {
   private dayOn = false;
   private readonly perVariant: number;
   private readonly owned: { dispose(): void }[] = [];
+  /** Cars' parts drawn as one where they have no finish (see carParts). */
+  private readonly merged: MeshStandardNodeMaterial;
   /** Meshes of the nearest levels, with their plain material and the car finish's. */
   private readonly finishSwaps: {
     mesh: InstancedMesh;
@@ -247,6 +249,7 @@ export class AgentLayer {
     this.perVariant = Math.ceil((capacity / CAR_MODELS.length) * 1.5) + 64;
     const glow = carGlow(this.clock);
     const paint = carPaint(materials.paint, carLights?.light, this.tint);
+    this.merged = carMerged(paint, materials);
     const finish =
       finishes === undefined
         ? undefined
@@ -274,7 +277,7 @@ export class AgentLayer {
         this.carSize.push([max[0] - min[0], max[1] - min[1], max[2] - min[2]]);
       }
     });
-    this.owned.push(glow, paint, ...(finish === undefined ? [] : [finish.paint]));
+    this.owned.push(glow, paint, this.merged, ...(finish === undefined ? [] : [finish.paint]));
     this.carFinish = finishes?.levels ?? 0;
 
     this.walkers = new Walkers(materials.paint, carLights?.light, this.tint, capacity);
@@ -355,18 +358,14 @@ export class AgentLayer {
     // Paint, and w 1 for the marked car.
     const colors = new InstancedBufferAttribute(new Float32Array(this.perVariant * 4), 4);
     const signals = new InstancedBufferAttribute(new Float32Array(this.perVariant * 3), 3);
-    for (const [name, mesh] of build.parts) {
-      if (mesh.vertexCount === 0) {
-        continue;
-      }
-      const geometry = toGeometry(mesh);
+    for (const [name, geometry] of carParts(build.parts, finishing?.finish === undefined)) {
       this.owned.push(geometry);
       if (name === 'glow') {
         geometry.setAttribute('carSignal', signals);
-      } else if (name === 'paint') {
+      } else if (name === 'paint' || name === 'merged') {
         geometry.setAttribute('carPaint', colors);
       }
-      const material = name === 'glow' ? glow : name === 'paint' ? paint : materials[name].material;
+      const material = partMaterial(name, { glow, paint, merged: this.merged }, materials);
       const instanced = new InstancedMesh(geometry, material, this.perVariant);
       if (shared === undefined) {
         // Static usage on purpose: three re-uploads a DynamicDrawUsage buffer
@@ -381,7 +380,7 @@ export class AgentLayer {
       instanced.frustumCulled = false;
       instanced.name = `car-${String(v)}-${detail}-${name}`;
       const finish = finishing?.finish;
-      if (finish !== undefined && name !== 'glow') {
+      if (finish !== undefined && name !== 'glow' && name !== 'merged') {
         // The finish bends its reflections about this model's body.
         setCarBody(instanced, build);
         this.finishSwaps.push({

@@ -6,13 +6,13 @@ import type { DepotJunction } from './depot-junction.ts';
 import { depotJunction } from './depot-junction.ts';
 import { decodeSave, encodeSave } from './save.ts';
 import { AgentKind, Simulation } from './simulation.ts';
-import { setUpTestMap, TEST_MAPS, testMapOptions } from './test-maps.ts';
+import { setUpTestMap, TEST_MAP_POPULATION, TEST_MAPS, testMapOptions } from './test-maps.ts';
 import type { TestMapName } from './test-maps.ts';
 
 /** A busy morning on a test map, with its stops, lines and buses. */
 function morning(name: TestMapName, hour = 8): Simulation {
   const sim = setUpTestMap(
-    new Simulation(TEST_MAPS[name](), undefined, testMapOptions(undefined, name)),
+    new Simulation(TEST_MAPS[name](), undefined, testMapOptions(TEST_MAP_POPULATION, name)),
     name,
   );
   sim.runUntil(hour * TICKS_PER_HOUR);
@@ -76,7 +76,7 @@ function moved(
   return result;
 }
 
-const maps: TestMapName[] = ['grid', 'stops'];
+const maps: TestMapName[] = ['grid', 'townLines'];
 
 describe.each(maps)('editing the city of %s under way', (name) => {
   // The map as set up: its depots already cut their streets.

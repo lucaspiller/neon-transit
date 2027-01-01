@@ -240,14 +240,53 @@ function crosses(a: Point, b: Point, p: Point, q: Point): boolean {
  * A small town, 1.3 km square, for trying things the full city is too slow for: building
  * lines and placing depots, and screenshots. 7 by 5 blocks of 150 m filled with touching lots,
  * houses in the west and north, a park, a mixed ring, downtown round the avenue and the
- * boulevard, and industrial yards north-east of it, on gently rising ground. Almost every street
- * has room for a bus depot; the yards (north of the north street east of the boulevard, and the
- * industrial blocks) take tram depots. Starts empty: TOWN_LINES is a starter network.
+ * boulevard, and industrial yards north-east of it, on ground rising to the north-east, with a
+ * hill in the south-west corner. Almost every street has room for a bus depot; the yards (north
+ * of the north street east of the boulevard, and the industrial blocks) take tram depots. Starts empty: TOWN_LINES is a starter network.
  */
 export function town(): City {
   const { nodes, edges } = townStreets();
   const city = tinyCity(nodes, edges, townLots(nodes, edges), SIZE);
-  return { ...city, terrain: { samples: 2, heights: Float32Array.of(10, 14, 18, 22) } };
+  // Rising gently to the north and east, and a hill in the south-west corner, about 26 m over
+  // 650 m: slopes for depots, stops and junctions on a grade.
+  const heights = Float32Array.of(40, 12, 14, 14, 16, 18, 18, 20, 22);
+  return { ...city, terrain: { samples: 3, heights } };
+}
+
+/**
+ * Commands linking tram track along `path`, a closed loop of the town's street corners (the
+ * last back to the first), in the lanes trams take: on the boulevard the middle two, on a street
+ * the one lane each way.
+ */
+export function townTrack(path: readonly (readonly [number, number])[]): Command[] {
+  const { nodes, edges } = townStreets();
+  const node = (x: number, y: number): number => {
+    const n = nodes.findIndex(([nx, ny]) => nx === x && ny === y);
+    if (n < 0) {
+      throw new Error(`no node at ${String(x)}, ${String(y)}`);
+    }
+    return n;
+  };
+  // Road Lab's lanes from the right-hand kerb: forward ones in the right half.
+  const legs = path.slice(1).map((b, k) => {
+    const a = path[k] ?? b;
+    const from = node(...a);
+    const to = node(...b);
+    const road = edges.findIndex(
+      (e) => (e.from === from && e.to === to) || (e.from === to && e.to === from),
+    );
+    const forward = edges[road]?.from === from;
+    const boulevard = edges[road]?.kind === Kind.boulevard;
+    return { road, forward, lane: boulevard ? (forward ? 3 : 2) : forward ? 1 : 0 };
+  });
+  return legs.map((a, k): Command => {
+    const b = legs[(k + 1) % legs.length] ?? a;
+    return {
+      type: 'linkTrack',
+      from: { road: a.road, lane: a.lane, t: a.forward ? 1 : 0 },
+      to: { road: b.road, lane: b.lane, t: b.forward ? 0 : 1 },
+    };
+  });
 }
 
 /**
@@ -257,37 +296,6 @@ export function town(): City {
  * Applied to `townLines` (TEST_MAP_SETUP); `town` is the same map with nothing built.
  */
 export function townLines(): Command[] {
-  const { nodes, edges } = townStreets();
-  const node = (x: number, y: number): number => {
-    const n = nodes.findIndex(([nx, ny]) => nx === x && ny === y);
-    if (n < 0) {
-      throw new Error(`no node at ${String(x)}, ${String(y)}`);
-    }
-    return n;
-  };
-  // Road Lab's lanes from the right-hand kerb: forward ones in the right half. On the
-  // boulevard trams take the middle two; on a street, the one lane each way.
-  const link = (path: readonly Point[]): Command[] => {
-    const legs = path.slice(1).map((b, k) => {
-      const a = path[k] ?? b;
-      const from = node(...a);
-      const to = node(...b);
-      const road = edges.findIndex(
-        (e) => (e.from === from && e.to === to) || (e.from === to && e.to === from),
-      );
-      const forward = edges[road]?.from === from;
-      const boulevard = edges[road]?.kind === Kind.boulevard;
-      return { road, forward, lane: boulevard ? (forward ? 3 : 2) : forward ? 1 : 0 };
-    });
-    return legs.map((a, k): Command => {
-      const b = legs[(k + 1) % legs.length] ?? a;
-      return {
-        type: 'linkTrack',
-        from: { road: a.road, lane: a.lane, t: a.forward ? 1 : 0 },
-        to: { road: b.road, lane: b.lane, t: b.forward ? 0 : 1 },
-      };
-    });
-  };
   const b = BOULEVARD_X;
   // North up the boulevard from y = 250, round the block east of its north end, south down it
   // to the bottom, round the block west of its south end, back to the start.
@@ -312,7 +320,7 @@ export function townLines(): Command[] {
   const southbound = [625, 475, 325, 175];
   const busWest = [175, 325, 475, 625];
   return [
-    ...link(loop),
+    ...townTrack(loop),
     // Stops 0-6: the tram's, up the boulevard and back down it.
     ...northbound.map((y): Command => ({ type: 'placeStop', x: b, y, side: 1 })),
     ...southbound.map((y): Command => ({ type: 'placeStop', x: b, y, side: -1 })),

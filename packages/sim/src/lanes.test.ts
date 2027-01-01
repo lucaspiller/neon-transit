@@ -89,7 +89,7 @@ describe('street lanes', () => {
 
 describe('heights on a hill', () => {
   test('a car through a junction keeps to the road under it, without steps', () => {
-    const city = TEST_MAPS.stops();
+    const city = TEST_MAPS.town();
     const lanes = streetLanes(city);
     const { network, layout } = cityRoads(city);
     const m = city.edges.from.length;

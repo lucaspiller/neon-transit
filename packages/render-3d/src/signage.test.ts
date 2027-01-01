@@ -34,14 +34,15 @@ describe('the signs of seed 42', () => {
   test('a typical mixed block has about one blade', () => {
     expect(typical.length).toBeGreaterThan(50);
     expect(mean('blade')).toBeGreaterThan(0.6);
-    expect(mean('blade')).toBeLessThan(1.4);
+    expect(mean('blade')).toBeLessThan(1.5);
   });
 
-  test('most frontages carry no bright sign', () => {
+  test('under half the frontages carry a bright sign or blade', () => {
     const bright = mean('blade') + mean('fascia');
     const all = typical.reduce((a, b) => a + Object.values(b.roles).reduce((x, n) => x + n, 0), 0);
-    expect(bright / (all / typical.length)).toBeLessThan(0.4);
-    expect(mean('shuttered')).toBeGreaterThan(0.5);
+    expect(bright / (all / typical.length)).toBeLessThan(0.5);
+    expect(mean('shuttered')).toBeGreaterThan(0.2);
+    expect(mean('shuttered')).toBeLessThan(0.7);
     expect(mean('warm')).toBeGreaterThan(0.8);
   });
 

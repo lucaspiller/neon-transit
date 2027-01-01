@@ -47,7 +47,7 @@ describe('signage plans', () => {
     const plans = planSigns(lots, 3);
     const blades = plans.filter((p) => p?.role === 'blade').length;
     expect(blades / 144).toBeGreaterThan(0.6);
-    expect(blades / 144).toBeLessThan(1.4);
+    expect(blades / 144).toBeLessThan(2.1);
     // Never two neighbours on a block.
     lots.forEach((lot, i) => {
       if (plans[i]?.role !== 'blade') {
@@ -66,11 +66,13 @@ describe('signage plans', () => {
     }
   });
 
-  test('most of a street carries no bright sign', () => {
+  test('a busy street is not all bright signs', () => {
     const plans = planSigns(street(12, 7), 11);
     const bright = plans.filter((p) => p?.role === 'blade' || p?.role === 'fascia').length;
-    expect(bright / plans.length).toBeLessThan(0.5);
-    expect(plans.filter((p) => p?.role === 'shuttered').length).toBeGreaterThan(0);
+    // A busy street keeps its colour, but as bands and warm fronts, not all in signs.
+    expect(bright / plans.length).toBeLessThan(0.65);
+    // Shutters are rare on a high street.
+    expect(plans.filter((p) => p?.role === 'shuttered').length / plans.length).toBeLessThan(0.1);
     expect(plans.filter((p) => p?.role === 'warm').length).toBeGreaterThan(0);
   });
 

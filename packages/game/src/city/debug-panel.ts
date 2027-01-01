@@ -1,7 +1,6 @@
 import { VEHICLE_DETAILS } from '@neon-transit/assets';
 import type { CityView } from './view.ts';
 import { ANTIALIAS, ANTIALIAS_LABELS } from './antialias.ts';
-import { bloomScale, setBloomScale } from './day-grade.ts';
 
 /** How often the numbers change, milliseconds: often enough to follow, slow enough to read. */
 const REFRESH_MS = 250;
@@ -35,14 +34,6 @@ const TOGGLES: readonly Toggle[] = [
     get: (view) => view.bloom,
     set: (view, on) => {
       view.setBloom(on);
-    },
-  },
-  {
-    // Bloom from a quarter-size image instead of a half: cheaper, and a little softer.
-    label: 'Quarter-res bloom',
-    get: () => bloomScale() < 0.5,
-    set: (_view, on) => {
-      setBloomScale(on ? 0.25 : 0.5);
     },
   },
   {

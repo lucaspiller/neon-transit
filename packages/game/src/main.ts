@@ -346,7 +346,7 @@ window.addEventListener('keydown', (event) => {
   }
   // Esc: a tool's own step back first, then following, then the front panel.
   const toolBusy =
-    tools.tool === 'line' ||
+    tools.tool !== 'select' ||
     tools.inserting !== undefined ||
     tools.pickingFor !== undefined ||
     tools.trackStart !== undefined;

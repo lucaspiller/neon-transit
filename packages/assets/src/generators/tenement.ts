@@ -10,6 +10,7 @@ import type { MaterialName } from '../kit/build.ts';
 import { rollFrontStyle, streetFront } from './facade-detail.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
+import { soloPlan } from '../signage.ts';
 import { slopePanels } from '../roofs.ts';
 import { ROOF_KINDS } from '../roof-cover.ts';
 import type { RoofKind } from '../roof-cover.ts';
@@ -77,6 +78,7 @@ export function tenement(input: BuildingInput): AssetBuild {
   const roofColors = quarter.pick(ROOF_COLORS);
   const plasters = quarter.pick(PLASTERS);
   const neon = quarterNeon(input);
+  const signs = input.signs ?? soloPlan(input.retail, input.seed);
   const solarShare = quarter.pick([0, 0.1, 0.25]);
   const tall = quarter.int(-1, 1);
 
@@ -137,11 +139,14 @@ export function tenement(input: BuildingInput): AssetBuild {
       : allBut(lot.length, -1)
     : allBut(lot.length, front);
   b.add('stone', walls(lot, 0, ground, rustic, { edges: groundEdges }));
+  // Where a shopless building's lit door is, as a share along the front.
+  let doorAt: number | undefined;
   if (!input.retail) {
     b.add('facade', walls(lot, 0, ground, groundWindows, { edges: [front], vBase: 0 }));
     const door = light(random.pick([0xffd9a8, 0xffc890]), random.range(0.35, 0.55));
     const t = random.pick([0.2, 0.5, 0.8]);
     if (edgeLength(lot, front) > 4 && showsGlow(1.3, 2.4)) {
+      doorAt = t;
       b.add('glow', box(1.3, 0.06, 2.4, { color: door }), edgeFrame(lot, front, t, 0, 0.03));
       // A canopy over it with a downlight, and the number.
       if (homes) {
@@ -175,7 +180,15 @@ export function tenement(input: BuildingInput): AssetBuild {
     const shopW = Math.max(2, width - random.range(1, 1.8));
     const signColor = light(random.pick(neon), 1);
     b.include(
-      shopfront(random, shopW, ground - 0.25, signColor, detail),
+      shopfront(
+        random,
+        shopW,
+        ground - 0.25,
+        signColor,
+        detail,
+        signs.role,
+        Math.min(wallTop - ground - 1, 7),
+      ),
       edgeFrame(lot, front, 0.5, 0),
     );
     // Piers either side of the shop and a back wall behind the glass.
@@ -384,13 +397,28 @@ export function tenement(input: BuildingInput): AssetBuild {
     }
   }
 
-  // A blade sign on the street side, high up, on about half of them.
+  // Blades are the street plan's (signage.ts): a shop's own is part of its
+  // shopfront, by the door. Here a bar or club without a shop gets one by its
+  // lit door. The old roll is still drawn, and thrown away, so the rest of the
+  // building's randomness stays where it was.
   if (random.chance(input.retail ? 0.95 : 0.45)) {
-    const t = random.pick([0.12, 0.88]);
-    const height = Math.min(wallTop - ground - 1, random.range(6, 10));
+    random.pick([0.12, 0.88]);
+    random.range(6, 10);
+    random.pick(neon);
+    random.range(0.6, 1.1);
+    random.range(4, 7);
+    random.seed();
+  }
+  if (!input.retail && signs.role === 'blade' && doorAt !== undefined) {
+    const sign = new Random(input.seed * 19 + 3);
+    const toward = doorAt < 0.5 ? -1 : 1;
     b.include(
-      bladeSign(random, height, light(random.pick(neon), 1)),
-      edgeFrame(lot, front, t, ground + 0.8),
+      bladeSign(
+        sign,
+        Math.min(wallTop - ground - 2, sign.range(3.5, 6.5)),
+        light(sign.pick(neon), 1),
+      ),
+      edgeFrame(lot, front, doorAt + (toward * 0.9) / edgeLength(lot, front), ground - 1),
     );
   }
 

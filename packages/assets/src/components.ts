@@ -13,7 +13,8 @@ import { box, cylinder, extrude, lathe, tube } from './kit/shapes.ts';
 import { LOW_CONTRAST, shows, showsGlow, showsLine } from './kit/detail.ts';
 import { circle } from './kit/polygon.ts';
 import { HEX, light, scale, srgb } from './palette.ts';
-import type { Random } from './random.ts';
+import { Random } from './random.ts';
+import type { SignRole } from './signage.ts';
 
 const METAL: Paint = { color: srgb(HEX.metal) };
 const RUBBER: Paint = { color: srgb(HEX.rubber) };
@@ -171,6 +172,15 @@ const GOODS = [0x3a2418, 0x1e2a3a, 0x40301c, 0x2a1e2e, 0x1c2a22, 0x4a3a2a];
  * warm room a metre deep, lit by a lamp line and pendants, with a display in
  * the window: goods on a counter, clothes on a rail, or a café bar. `random`
  * is the building's stream, drawn as it always was; `detail` gives the rest.
+ *
+ * `role` is what the street plan says this frontage does at night (see
+ * signage.ts): a `fascia` shop is open under a lit fascia, a `warm` one is a
+ * glowing room under an awning with a dim fascia, a `quiet` one is a dimmer
+ * room and fascia, a `shuttered` one is closed, dark above the shutter but
+ * for a small security light, and a `blade` one is a lit fascia and a blade
+ * sign by the door, up to `bladeMax` metres tall. The building's stream is
+ * drawn the same whatever the role, so it changes the look, not the rest of
+ * the building.
  */
 export function shopfront(
   random: Random,
@@ -178,10 +188,14 @@ export function shopfront(
   height: number,
   signColor: Vec3,
   detail: Random,
+  role: SignRole = 'fascia',
+  bladeMax = 0,
 ): AssetBuild {
   const b = new AssetBuilder();
   const wasOpen = random.chance(0.75);
-  const open = wasOpen || detail.chance(0.6);
+  const rolledOpen = wasOpen || detail.chance(0.6);
+  // The plan decides: open unless it is shuttered.
+  const open = role !== 'shuttered' && role !== 'none';
   // Shops open before draw from the building's stream as they did; newly open ones from detail.
   const room0 = wasOpen ? random : detail;
   const fasciaH = Math.min(0.7, height * 0.18);
@@ -215,23 +229,29 @@ export function shopfront(
     b.add('metal', box(0.18, 0.3, height - fasciaH, METAL), place(-width / 2 + 0.09, 0.15, 0));
     b.add('metal', box(0.18, 0.3, height - fasciaH, METAL), place(width / 2 - 0.09, 0.15, 0));
   }
+  // The room's light: amber in most, drawn from the building's stream as
+  // ever, for any shop that was open before or is now, so the stream is the
+  // same whatever the plan says.
+  const drawn = rolledOpen || open;
+  const tint = drawn ? room0.range(0.25, 0.5) : 0;
+  const warm = light(
+    drawn ? room0.pick([0xffb060, 0xffc480, 0xffa85a]) : 0xffb060,
+    drawn ? room0.range(1.0, 1.3) : 1,
+  );
+  // Drawn from the old stream as ever; they are now the dark shelf uprights.
+  const shelves = drawn ? 1 + room0.int(0, 2) : 0;
+  const units: [number, number, number][] = [];
+  for (let i = 0; i < shelves; i++) {
+    const w = room0.range(0.6, 1.4);
+    const x = room0.range(-width / 2 + 0.3 + w / 2, width / 2 - 0.3 - w / 2);
+    const h = room0.range(0.6, openingH * 0.7);
+    units.push([w, x, h]);
+  }
   if (open) {
-    // The room's light: amber in most, drawn from the building's stream as ever.
-    const tint = room0.range(0.25, 0.5);
-    const warm = light(room0.pick([0xffb060, 0xffc480, 0xffa85a]), room0.range(1.0, 1.3));
-    // Drawn from the old stream as ever; they are now the dark shelf uprights.
-    const shelves = 1 + room0.int(0, 2);
-    const units: [number, number, number][] = [];
-    for (let i = 0; i < shelves; i++) {
-      const w = room0.range(0.6, 1.4);
-      const x = room0.range(-width / 2 + 0.3 + w / 2, width / 2 - 0.3 - w / 2);
-      const h = room0.range(0.6, openingH * 0.7);
-      units.push([w, x, h]);
-    }
     // Everything else, rolled whole before anything is drawn. Some shops are
     // a cool white pharmacy or a dim bar instead of an amber room.
     const moodRoll = detail.float();
-    const mood =
+    const rolledMood =
       kind === 'cafe'
         ? moodRoll < 0.45
           ? 'dim'
@@ -241,9 +261,15 @@ export function shopfront(
           : moodRoll > 0.88
             ? 'dim'
             : 'warm';
+    // A warm front is an amber room; a quiet one is a dim bar; a pharmacy is
+    // cool white only where the street lets it be bright.
+    const mood =
+      role === 'warm' ? 'warm' : role === 'quiet' && rolledMood === 'cool' ? 'dim' : rolledMood;
+    // A low-key room gives a little less light than a bright one.
+    const gain = role === 'quiet' ? 0.7 : 1;
     const coolTone = light(detail.pick([0xc4ecec, 0xd0e8f8, 0xbce8d8]), detail.range(0.6, 0.75));
     const dimTone = light(detail.pick([0xff7a34, 0xff6a40, 0xe8603a]), detail.range(0.35, 0.5));
-    const base = mood === 'cool' ? coolTone : mood === 'dim' ? dimTone : warm;
+    const base = scale(mood === 'cool' ? coolTone : mood === 'dim' ? dimTone : warm, gain);
     const signShare = mood === 'cool' ? 0.1 : 0.3;
     const fill: Vec3 = [
       base[0] * (1 - tint) + signColor[0] * tint * signShare,
@@ -532,32 +558,61 @@ export function shopfront(
     b.add('stone', box(width, 0.3, fasciaH, METAL), place(0, 0.15, fasciaZ));
   }
   const signW = width * random.range(0.55, 0.9);
-  const signStrength = random.range(3.5, 6);
-  const signPaintFace = signPaint(scale(signColor, signStrength), fasciaH * 0.55, random.seed());
-  // The sign lights the street at every level, drawn or not, so the light
-  // stays put as finer tiles arrive.
-  b.light(
-    faceLight(
-      [0, 0.34, fasciaZ + fasciaH * 0.5],
-      [0, 1, 0],
-      signW,
-      fasciaH * 0.7,
-      signColor,
-      signStrength,
-    ),
-  );
-  if (showsGlow(signW, fasciaH * 0.7)) {
+  const rolledStrength = random.range(3.5, 6);
+  // The street plan sets how bright the fascia is: full where it is the block's
+  // lit sign, a faint band on a warm front, low on a quiet one, and none on a
+  // shuttered shop, whose board stays dark.
+  const signStrength =
+    role === 'warm'
+      ? rolledStrength * 0.16
+      : role === 'quiet'
+        ? rolledStrength * 0.3
+        : rolledStrength;
+  const signSeed = random.seed();
+  const signPaintFace = signPaint(scale(signColor, signStrength), fasciaH * 0.55, signSeed);
+  if (open) {
+    // The sign lights the street at every level, drawn or not, so the light
+    // stays put as finer tiles arrive.
+    b.light(
+      faceLight(
+        [0, 0.34, fasciaZ + fasciaH * 0.5],
+        [0, 1, 0],
+        signW,
+        fasciaH * 0.7,
+        signColor,
+        signStrength,
+      ),
+    );
+    if (showsGlow(signW, fasciaH * 0.7)) {
+      b.add(
+        'sign',
+        box(signW, 0.04, fasciaH * 0.7, signPaintFace),
+        place(0, 0.32, fasciaZ + fasciaH * 0.15),
+      );
+    }
+  } else if (showsGlow(0.3, 0.1)) {
+    // Shut: the board is dark and one small light over the door keeps watch.
     b.add(
-      'sign',
-      box(signW, 0.04, fasciaH * 0.7, signPaintFace),
-      place(0, 0.32, fasciaZ + fasciaH * 0.15),
+      'glow',
+      box(0.3, 0.1, 0.07, { color: light(0xffc890, 0.9) }),
+      place(doorX, 0.2, fasciaZ - 0.14),
+    );
+  }
+  // A blade sign by the door: the block's one, on the shop's own entrance side.
+  if (role === 'blade' && bladeMax > 2.5) {
+    const sign = new Random(signSeed * 61 + 7);
+    const tall = Math.min(bladeMax, sign.range(3.5, 7));
+    const side = doorX < 0 ? -1 : 1;
+    b.include(
+      bladeSign(sign, tall, signColor),
+      place(hasDoor ? side * (width / 2 + 0.02) : 0, 0.3, fasciaZ + fasciaH * 0.4),
     );
   }
   // An awning on most open shops: cloth on a frame under the fascia, sloping
   // to the street, with a valance along its front edge.
   const oldAwning = random.chance(0.35);
   const oldDepth = oldAwning ? random.range(0.9, 1.4) : 0;
-  const awning = oldAwning || (open && detail.chance(0.4));
+  const awning = oldAwning || (open && detail.chance(0.4)) || (open && role === 'warm');
   const depth = oldAwning ? oldDepth : detail.range(1, 1.5);
   const cloth: Paint = { color: scale(srgb(detail.pick(AWNINGS)), detail.range(0.9, 1.4)) };
   if (awning) {

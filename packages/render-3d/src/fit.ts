@@ -1,5 +1,13 @@
-import type { AssetBuild, BuildingInput, Detail, Polygon, Vec2 } from '@neon-transit/assets';
-import { atDetail } from '@neon-transit/assets';
+import type {
+  AssetBuild,
+  BuildingInput,
+  Detail,
+  Polygon,
+  SignLot,
+  SignPlan,
+  Vec2,
+} from '@neon-transit/assets';
+import { atDetail, planSigns } from '@neon-transit/assets';
 import { house, midrise, polygon, shed, tenement, terminal, tower } from '@neon-transit/assets';
 import type { City, LandUse } from '@neon-transit/core';
 import {
@@ -168,6 +176,49 @@ export function quarterSeed(city: City, x: number, y: number): number {
   return ((h ^ (h >>> 15)) >>> 0) % 1_000_000;
 }
 
+const signPlans = new WeakMap<City, readonly (SignPlan | undefined)[]>();
+
+/**
+ * Every lot's sign plan, made once per city from all its lots at once, so a
+ * block's signs have a rhythm (one blade, a few warm fronts, a shuttered one)
+ * and a street's character comes from the lots around it. See signage.ts.
+ */
+export function signPlanOf(city: City, lot: number): SignPlan | undefined {
+  let plans = signPlans.get(city);
+  if (plans === undefined) {
+    const count = city.lots.density.length;
+    const lots: (SignLot | undefined)[] = [];
+    for (let i = 0; i < count; i++) {
+      const use = dominantUse(city.lots, i);
+      if (use === undefined || city.blocks.kind[city.lots.block[i] ?? -1] === BlockKind.park) {
+        lots.push(undefined);
+        continue;
+      }
+      const [x, y] = polygon.centroid(lotRing(city, i));
+      lots.push({
+        block: city.lots.block[i] ?? 0,
+        x,
+        y,
+        retail: use === 'retail' || (city.lots.uses.retail[i] ?? 0) > 0,
+        use,
+        retailCapacity: city.lots.uses.retail[i] ?? 0,
+        leisureCapacity: city.lots.uses.leisure[i] ?? 0,
+        density: city.lots.density[i] ?? 0,
+        accessibility: city.lots.accessibility[i] ?? 0,
+      });
+    }
+    plans = planSigns(lots, city.seed);
+    signPlans.set(city, plans);
+  }
+  return plans[lot];
+}
+
+/** The plan as a field of a building's input, or nothing. */
+function signsOf(city: City, lot: number): { signs?: SignPlan } {
+  const signs = signPlanOf(city, lot);
+  return signs === undefined ? {} : { signs };
+}
+
 /** Smallest footprint, m², worth a building. */
 const MIN_FOOTPRINT = 20;
 
@@ -242,6 +293,7 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
       seed: lotSeed(city, lot),
       open: openEdges(city, lot, ring, front),
       quarter: quarterSeed(city, cx, cy),
+      ...signsOf(city, lot),
     },
   };
 }

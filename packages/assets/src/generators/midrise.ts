@@ -18,6 +18,7 @@ import { shows, showsGlow, showsLine } from '../kit/detail.ts';
 import { box, cap, cylinder, extrude, lathe, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
+import { shopRoles, soloPlan } from '../signage.ts';
 import { wallLook } from './house-trim.ts';
 import type { RoofSpot } from '../roofs.ts';
 import { condenserBank, ROOF_TONES, roofTone, solarArray } from '../roofs.ts';
@@ -227,10 +228,19 @@ export function midrise(input: BuildingInput): AssetBuild {
     const width = edgeLength(lot, front);
     const shops = Math.max(1, Math.round(width / random.range(6, 9)));
     const shopW = width / shops;
+    const roles = shopRoles(input.signs ?? soloPlan(true, input.seed), shops, input.seed);
     for (let i = 0; i < shops; i++) {
       const color = light(random.pick(quarterNeon(input)), 1);
       b.include(
-        shopfront(random, shopW - 0.6, ground - 0.2, color, detail),
+        shopfront(
+          random,
+          shopW - 0.6,
+          ground - 0.2,
+          color,
+          detail,
+          roles[i],
+          Math.min(6.5, ground + floorH),
+        ),
         edgeFrame(lot, front, (i + 0.5) / shops, 0),
       );
       if (recessed) {

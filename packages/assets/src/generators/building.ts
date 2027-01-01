@@ -19,6 +19,7 @@ import { atDetail, shows } from '../kit/detail.ts';
 import { cap, walls } from '../kit/shapes.ts';
 import { usePair } from '../palette.ts';
 import { Random } from '../random.ts';
+import type { SignPlan } from '../signage.ts';
 
 /**
  * What a fitted building generator gets: the lot it stands on and what's in
@@ -49,6 +50,12 @@ export interface BuildingInput {
    * quarter when unset.
    */
   readonly quarter?: number;
+  /**
+   * What its shopfronts and signs do, planned with its block's neighbours
+   * (see signage.ts). A building on its own (a contact sheet) gets a plan
+   * from its seed when unset.
+   */
+  readonly signs?: SignPlan;
 }
 
 /**

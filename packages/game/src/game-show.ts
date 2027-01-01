@@ -276,5 +276,5 @@ function simRows(): [string, string][] {
     return [];
   }
   const busy = (output.tickMs * TICKS_PER_SECOND * state.speed) / 10;
-  return [['sim', `${output.tickMs.toFixed(2)} ms a tick · ${busy.toFixed(0)}% busy`]];
+  return [['sim', `${output.tickMs.toFixed(2)} ms (${busy.toFixed(0)}%)`]];
 }

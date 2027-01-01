@@ -3,8 +3,8 @@ import { empty } from './demo.ts';
 import { draw, drawTrams } from './draw.ts';
 import type { Coat } from './draw.ts';
 import { layout } from './geometry.ts';
-import { dot, length, point, required, stations, sub } from './math.ts';
-import { addRoad, removeRoad } from './network.ts';
+import { dot, inside, length, normal, offset, point, required, stations, sub } from './math.ts';
+import { addRoad, removeRoad, types } from './network.ts';
 import { railDirections } from './rail.ts';
 import {
   joinTram,
@@ -82,6 +82,64 @@ describe('tram track', () => {
     expect(draw(merged, result).map(({ id }) => id)).toEqual(
       expect.arrayContaining(['street-rails', 'street-railheads']),
     );
+  });
+
+  it('turns a wide junction corner on the asphalt, and refuses a hairpin round an acute one', () => {
+    // Six-lane roads west, east and north of node 1, and one 30 degrees off the east road.
+    const west = addRoad(empty, p(-80, 0), p(0, 0), 'sixLane');
+    const east = addRoad(west, { ...p(0, 0), node: 1 }, p(80, 0), 'sixLane');
+    const graph = addRoad(east, { ...p(0, 0), node: 1 }, p(0, 80), 'sixLane');
+    const geometry = layout(graph);
+    const asphalt = [0, 2].map((road) => required(geometry.streets[road]).asphalt);
+    const junction = required(geometry.junctions.find(({ node }) => node === 1)).asphalt;
+    const lanes = types.sixLane.lanes;
+    let turns = 0;
+    for (let a = 0; a < lanes; a++) {
+      for (let b = 0; b < lanes; b++) {
+        let link;
+        try {
+          link = planTramLink(
+            graph,
+            geometry,
+            { road: 0, lane: a, t: 1 },
+            { road: 2, lane: b, t: 0 },
+          );
+        } catch {
+          continue;
+        }
+        turns++;
+        for (const row of trackConnection(graph, geometry, link).rows) {
+          for (const across of [-0.7, 0.7]) {
+            const rail = offset(row.p, normal(row.dir), across);
+            expect([...asphalt, junction].some((poly) => inside(rail, poly))).toBe(true);
+          }
+        }
+      }
+    }
+    expect(turns).toBeGreaterThan(0);
+
+    const sharp = addRoad(
+      graph,
+      { ...p(0, 0), node: 1 },
+      { p: point(80 * Math.cos(Math.PI / 6), 80 * Math.sin(Math.PI / 6)) },
+      'sixLane',
+    );
+    const sharpLayout = layout(sharp);
+    const hairpins = [0, 1, 2, 3, 4, 5].flatMap((a) =>
+      [0, 1, 2, 3, 4, 5].map(
+        (b) => () =>
+          planTramLink(sharp, sharpLayout, { road: 1, lane: a, t: 1 }, { road: 3, lane: b, t: 0 }),
+      ),
+    );
+    const refused = hairpins.filter((plan) => {
+      try {
+        plan();
+        return false;
+      } catch (error) {
+        return /too tight to stay on the road/.test((error as Error).message);
+      }
+    });
+    expect(refused.length).toBeGreaterThan(0);
   });
 
   it('rejects two incoming or two outgoing lanes and orders a valid link by traffic', () => {

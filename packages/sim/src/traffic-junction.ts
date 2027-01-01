@@ -222,9 +222,15 @@ export class Junctions {
         // Through before it gets there.
         continue;
       }
-      if ((this.w.flags[t] ?? 0) & 4) {
+      const tram = ((this.w.flags[s] ?? 0) & 4) !== 0;
+      const theirTram = ((this.w.flags[t] ?? 0) & 4) !== 0;
+      if (theirTram && !tram) {
         // A tram goes first, whoever gets there first.
         hold = Math.min(hold, sIn);
+        continue;
+      }
+      if (tram && !theirTram) {
+        // Short of its way still: the car waits for the tram.
         continue;
       }
       if (etaThem < etaMe || (etaThem === etaMe && t < s)) {
@@ -263,10 +269,17 @@ export class Junctions {
     const lane = this.w.lane[s] ?? -1;
     const leave = this.w.fromLane[s] ?? -1;
     const along = this.w.along[s] ?? 0;
-    if (from < 0 || from === d || lane < 0 || leave < 0 || along - (this.w.back[s] ?? 0) >= 0) {
+    if (from < 0 || from === d || along - (this.w.back[s] ?? 0) >= 0) {
       return null;
     }
-    // Trams too (on a street's lanes): they never give way here, but others wait for them.
+    // A tram on its rails, on its own track or a street's lanes: others wait for it.
+    const rails = this.w.fromPath[s] ?? null;
+    if (rails !== null) {
+      return rails.length > 0 ? { path: rails, p: rails.length + along } : null;
+    }
+    if (lane < 0 || leave < 0) {
+      return null;
+    }
     const path = this.w.lanes.connectorByRank(from, leave, d, lane);
     return path.length > 0 ? { path, p: path.length + along } : null;
   }

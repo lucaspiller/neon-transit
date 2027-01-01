@@ -112,6 +112,8 @@ export class LaneBooks {
     this.w.nextLane[s] = p.nextLane;
     this.w.connector[s] = p.connector;
     this.w.fromConnector[s] = p.fromConnector;
+    this.w.path[s] = p.path;
+    this.w.fromPath[s] = p.fromPath;
     let mask: number;
     let want: number;
     if (p.fixed || p.next < 0) {
@@ -306,7 +308,9 @@ export class LaneBooks {
       }
       if ((w.lane[s] ?? -1) === NO_LANE) {
         w.loose.push(s);
-      } else if (junctions.pathOf(s) !== null) {
+      }
+      // A tram on its own track is in the junction too, on its rails: cars in there give way to it.
+      if (junctions.pathOf(s) !== null) {
         const node = w.net.head[w.from[s] ?? 0] ?? 0;
         let list = w.inJunction[node];
         if (list === undefined) {

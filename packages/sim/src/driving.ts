@@ -133,6 +133,8 @@ export class Driving {
     spec.nextLane = PICK_LANE;
     spec.connector = 0;
     spec.fromConnector = 0;
+    spec.path = null;
+    spec.fromPath = null;
     spec.mask = this.w.plans.mask[c] ?? 0;
     spec.nextMask = this.w.plans.want[c] ?? 0;
     spec.stop = goal > 0 ? goal : Infinity;

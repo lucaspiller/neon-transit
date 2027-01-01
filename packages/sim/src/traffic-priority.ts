@@ -142,9 +142,11 @@ export class Priority {
     const tram = (this.w.kind[s] ?? 0) === VehicleKind.tram;
     // Those in the junction already: only if they'll be where its way crosses theirs when it gets there.
     const path =
-      (this.w.flags[s] ?? 0) & 4 || leave < 0 || enter < 0
-        ? null
-        : lanes.connectorByRank(d, leave, n, enter);
+      (this.w.flags[s] ?? 0) & 4
+        ? (this.w.path[s] ?? null)
+        : leave < 0 || enter < 0
+          ? null
+          : lanes.connectorByRank(d, leave, n, enter);
     if (path !== null && this.w.junctions.blockedOn(s, node, path, p) < Infinity) {
       return true;
     }

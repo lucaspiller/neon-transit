@@ -1,7 +1,7 @@
-import type { Node } from 'three/webgpu';
+import type { Node, TextureNode } from 'three/webgpu';
 import { uniform } from 'three/tsl';
-import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { NOON_ELEVATION } from '@neon-transit/render-3d';
+import { quarterBloom } from './quarter-bloom.ts';
 
 /** The tone mapping's exposure gain under a shining sun at the morning's height, and what noon keeps of it. */
 const SUN_EXPOSURE = 0.14;
@@ -60,26 +60,12 @@ export function setBloomLowSun(lowSun: number): void {
   bloomLevel.value = BLOOM_THRESHOLD + (BLOOM_THRESHOLD_LOW_SUN - BLOOM_THRESHOLD) * lowSun;
 }
 
-/** The bloom passes dayBloom made last, for the debug panel's scale switch. */
-let glow: ReturnType<typeof bloom> | undefined;
-
-/** The scene colour with the bloom added. ?bloomscale=0.25 starts it at a quarter of the screen. */
-export function dayBloom(sceneColor: Node<'vec4'>): Node<'vec4'> {
-  glow = bloom(sceneColor, 0.7, 0.45, bloomLevel);
-  const quarter = new URLSearchParams(location.search).get('bloomscale');
-  setBloomScale(quarter === '0.25' ? 0.25 : 0.5);
+/** The scene colour with the bloom added, worked at a quarter of the screen (quarter-bloom.ts). */
+export function dayBloom(sceneColor: TextureNode): Node<'vec4'> {
+  const glow = quarterBloom(sceneColor, 0.7, 0.45, bloomLevel);
   // TSL's typings build nodes as intersections, which this rule can't follow.
   // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
   return sceneColor.add(glow);
-}
-
-/** The bloom's start, a fraction of the screen: three's 0.5, or 0.25 (cheaper, a little softer). */
-export function bloomScale(): number {
-  return glow?.getResolutionScale() ?? 0.5;
-}
-
-export function setBloomScale(scale: number): void {
-  glow?.setResolutionScale(scale);
 }
 
 /**

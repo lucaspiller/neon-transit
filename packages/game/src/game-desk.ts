@@ -2,7 +2,7 @@ import './style.css';
 import { buildingMiddle, fitLot } from '@neon-transit/render-3d';
 import type { OutputMessage } from './protocol.ts';
 import type { BuildingDetail, CitizenDetail, Command } from '@neon-transit/sim';
-import { AgentKind, Phase } from '@neon-transit/sim';
+import { AgentKind, depotSpot, Phase } from '@neon-transit/sim';
 import type { Rider } from './fleet.ts';
 import { fleetIndex, fleetOf, linesOf } from './fleet.ts';
 import { ConfirmBox } from './confirm-box.ts';
@@ -597,9 +597,25 @@ export function lotUnder(px: number, py: number, hit: CursorHit): number | undef
 export function clickTool(hit: ToolHit, shift: boolean, at: Point): void {
   const before = tools.selection;
   const commands = tools.click(hit, shift, pickRadius());
+  if (commands.some((c) => c.type === 'placeDepot') && depotWillPlace(hit)) {
+    // The depot goes where it was clicked: the tool is done, back to looking.
+    tools.setTool('select');
+    state.view?.setDepotGhost(undefined);
+    state.city3d?.setDepotGhost(undefined);
+  }
   openPicked(before, at);
   sendOrAsk(commands, { ...at, w: 0, h: 0 });
   showToolState();
+}
+
+/** Whether a Depot tool click at `hit` places one: there's room there and the money for it. */
+function depotWillPlace(hit: ToolHit): boolean {
+  const city = state.currentCity;
+  if (city === undefined) {
+    return false;
+  }
+  const spot = depotSpot(city, hit.x, hit.y, tools.depotLots(), tools.vehicle);
+  return !('reason' in spot) && (state.lastOutput?.economy.money ?? 0) >= spot.cost;
 }
 
 /** Sends `commands`, first asking (by `anchor`, on screen) when they take something away. */

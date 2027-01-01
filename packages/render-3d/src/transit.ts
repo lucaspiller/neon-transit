@@ -83,6 +83,9 @@ import {
   routeMaterial,
 } from './transit-draw.ts';
 
+/** A draw key no ghost or lot list matches, so the next one redraws, even a hide. */
+const STALE = '\0stale';
+
 /**
  * The player's bus network in 3D: a glowing ribbon per line along the
  * streets it drives, a shelter on the kerb of every stop with a ring on the
@@ -359,8 +362,9 @@ export class TransitLayer {
   setCity(city: City): void {
     this.city = city;
     this.version = -1;
-    this.ghostKey = undefined;
-    this.openKey = undefined;
+    // Not undefined: that reads as "nothing drawn" and a hide would leave the old rings up.
+    this.ghostKey = STALE;
+    this.openKey = STALE;
     if (this.last !== undefined) {
       this.set(this.last, performance.now());
     }

@@ -15,6 +15,7 @@ export type { RoutePoint } from './lane-route.ts';
 
 import type { Asphalt } from './lane-curves.ts';
 import { TURN_BUS, cubic, line, offRoad, sampled } from './lane-curves.ts';
+import { nextTurnMemo, ringKey, turnKey } from './turn-memo.ts';
 import { lerp, snap } from './lane-route.ts';
 
 /**
@@ -152,6 +153,10 @@ export class StreetLanes {
   readonly partings: (Map<number, number> | undefined)[] = [];
   /** Road Lab's asphalt (streets, junctions, bends, transitions) in city space, for keeping turns on it. */
   private readonly asphalt: Asphalt[];
+  /** Per asphalt ring, its part of a turn's key, worked out when first wanted. */
+  private readonly ringKeys: (string | undefined)[] = [];
+  /** Turns already fitted, here or in the city before an edit (see TurnMemo). */
+  private readonly memo = nextTurnMemo();
 
   constructor(city: City) {
     this.joins = new Connectors(this);
@@ -796,9 +801,36 @@ export class StreetLanes {
     const minY = Math.min(a.y, b.y, my) - pad;
     const maxY = Math.max(a.y, b.y, my) + pad;
     const asphalt = this.asphalt.length > 0;
-    const near = this.asphalt.filter(
-      (q) => q.maxX >= minX && q.minX <= maxX && q.maxY >= minY && q.minY <= maxY,
+    const near: Asphalt[] = [];
+    const rings: string[] = [];
+    for (let i = 0; i < this.asphalt.length; i++) {
+      const q = this.asphalt[i];
+      if (q !== undefined && q.maxX >= minX && q.minX <= maxX && q.maxY >= minY && q.minY <= maxY) {
+        near.push(q);
+        const key = this.ringKeys[i] ?? ringKey(q.xs, q.ys);
+        this.ringKeys[i] = key;
+        rings.push(key);
+      }
+    }
+    return this.memo.path(turnKey(a, b, waiting, keep, rings, asphalt), () =>
+      this.fitTurn(a, b, waiting, keep, { most, near, asphalt, build }),
     );
+  }
+
+  /** The widest arc (`build` of a tangent, at most `most` metres) that keeps a bus on the asphalt. */
+  private fitTurn(
+    a: LanePlace,
+    b: LanePlace,
+    waiting: readonly LanePlace[],
+    keep: { readonly a: number; readonly b: number },
+    fit: {
+      most: number;
+      near: readonly Asphalt[];
+      asphalt: boolean;
+      build: (tangent: number) => ((f: number) => [number, number])[];
+    },
+  ): { x: Float64Array; y: Float64Array; s: Float64Array } {
+    const { most, near, asphalt, build } = fit;
     // From the widest arc, tighter until a bus keeps to the asphalt and clear of waiting cars; else the least bad.
     const step = Math.max(TURN_FIT_STEP, most / TURN_FIT_TRIES);
     let best = most;

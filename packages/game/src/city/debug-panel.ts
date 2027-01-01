@@ -37,6 +37,14 @@ const TOGGLES: readonly Toggle[] = [
     },
   },
   {
+    // Lamps, signs and car lights mirrored in the wet road at night; off, the roads stay matt.
+    label: 'Road reflections',
+    get: (view) => view.reflections,
+    set: (view, on) => {
+      view.setReflections(on);
+    },
+  },
+  {
     label: 'Fog',
     get: (view) => view.fog,
     set: (view, on) => {

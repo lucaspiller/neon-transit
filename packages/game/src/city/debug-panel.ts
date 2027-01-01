@@ -1,5 +1,6 @@
 import { VEHICLE_DETAILS } from '@neon-transit/assets';
 import type { CityView } from './view.ts';
+import { ANTIALIAS, ANTIALIAS_LABELS } from './antialias.ts';
 
 /** How often the numbers change, milliseconds: often enough to follow, slow enough to read. */
 const REFRESH_MS = 250;
@@ -75,6 +76,7 @@ export class DebugPanel {
   private readonly boxes: HTMLInputElement[] = [];
   private readonly stats: HTMLElement;
   private readonly scaleButtons: HTMLButtonElement[] = [];
+  private readonly antialiasButtons: HTMLButtonElement[] = [];
   /** 0 night to 1 day, dusk and dawn between: for judging the transition, not tied to the clock. */
   private readonly daylight: HTMLInputElement;
   private readonly daylightValue: HTMLElement;
@@ -186,6 +188,23 @@ export class DebugPanel {
       scales.append(button);
     }
     root.append(scales);
+    const antialias = document.createElement('div');
+    antialias.className = 'row';
+    const antialiasLabel = document.createElement('span');
+    antialiasLabel.textContent = 'Antialias';
+    antialias.append(antialiasLabel);
+    for (const mode of ANTIALIAS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = ANTIALIAS_LABELS[mode];
+      button.addEventListener('click', () => {
+        this.view?.setAntialias(mode);
+        button.blur();
+      });
+      this.antialiasButtons.push(button);
+      antialias.append(button);
+    }
+    root.append(antialias);
     this.stats = document.createElement('div');
     this.stats.className = 'stats';
     root.append(this.stats, hint);
@@ -236,6 +255,9 @@ export class DebugPanel {
     }
     SCALES.forEach((scale, i) => {
       this.scaleButtons[i]?.classList.toggle('active', view.renderScale === scale);
+    });
+    ANTIALIAS.forEach((mode, i) => {
+      this.antialiasButtons[i]?.classList.toggle('active', view.antialias === mode);
     });
     const ms = this.frames === 0 ? 0 : this.frameMs / this.frames;
     this.frames = 0;

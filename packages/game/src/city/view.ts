@@ -58,6 +58,8 @@ import {
 } from 'three/webgpu';
 import type { BufferGeometry, Node, Object3D } from 'three/webgpu';
 import { pass } from 'three/tsl';
+import type { Antialias } from './antialias.ts';
+import { antialiased, parseAntialias, sceneSamples } from './antialias.ts';
 import { CityControls } from './controls.ts';
 import { NumberLabels } from './numbers.ts';
 
@@ -175,6 +177,9 @@ export class CityView {
   /** Car levels the showroom finish covers when on: ?carfinish=, 3 by default. */
   private finishLevels = 3;
   private bloomOn: boolean;
+  private antialiasMode: Antialias;
+  /** The pipeline's output per bloom and antialias, built once each. */
+  private readonly outputs = new Map<string, { node: Node<'vec4'>; transformed: boolean }>();
   private fogOn: boolean;
   /** Road wetness 0 to 1, or undefined for wet by night and dry by day. */
   private wetness: number | undefined;
@@ -244,6 +249,8 @@ export class CityView {
     this.seeThroughOn = options.seeThrough ?? params.get('solid') === '0';
     // Debug: ?bloom=0, ?fog=0, ?scale=0.75 (render smaller and scale up).
     this.bloomOn = params.get('bloom') !== '0';
+    // Debug: ?aa=msaa|smaa|fxaa|off (see antialias.ts).
+    this.antialiasMode = parseAntialias(params.get('aa'));
     this.fogOn = params.get('fog') !== '0';
     this.scale = clampScale(Number(params.get('scale') ?? '1'));
     // Wet roads: ?wet=0..1, ?reflect=0, ?movinglights=0; ?signs=off|spill|reflect for the sign light.
@@ -258,7 +265,9 @@ export class CityView {
     this.setDaylight(this.daylight);
 
     this.pipeline = new RenderPipeline(renderer);
-    const scenePass = pass(this.scene, this.camera, { samples: 4 });
+    const scenePass = pass(this.scene, this.camera, {
+      samples: sceneSamples(this.antialiasMode),
+    });
     this.scenePass = scenePass;
     const sceneColor = scenePass.getTextureNode();
     this.sceneColor = sceneColor;
@@ -573,7 +582,29 @@ export class CityView {
   /** The glow round bright lights; off skips its passes outright. */
   setBloom(on: boolean): void {
     this.bloomOn = on;
-    this.pipeline.outputNode = on ? this.bloomed : this.sceneColor;
+    this.updateOutput();
+  }
+
+  get antialias(): Antialias {
+    return this.antialiasMode;
+  }
+
+  /** How edges are smoothed (see antialias.ts): a debug switch, for comparing cost and look. */
+  setAntialias(mode: Antialias): void {
+    this.antialiasMode = mode;
+    this.scenePass.options.samples = sceneSamples(mode);
+    this.updateOutput();
+  }
+
+  private updateOutput(): void {
+    const key = `${String(this.bloomOn)} ${this.antialiasMode}`;
+    let output = this.outputs.get(key);
+    if (output === undefined) {
+      output = antialiased(this.bloomOn ? this.bloomed : this.sceneColor, this.antialiasMode);
+      this.outputs.set(key, output);
+    }
+    this.pipeline.outputNode = output.node;
+    this.pipeline.outputColorTransform = output.transformed;
     this.pipeline.needsUpdate = true;
   }
 

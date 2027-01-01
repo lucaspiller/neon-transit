@@ -218,7 +218,7 @@ function lotAt(lots: readonly (SignLot | undefined)[], index: number): SignLot {
 /** Blades per frontage, by street: about one in a typical block of seven. */
 const BLADE_RATE: Readonly<Record<StreetCharacter, number>> = {
   nightlife: 0.4,
-  high: 0.26,
+  high: 0.3,
   local: 0.15,
   homes: 0.03,
   offices: 0.04,
@@ -233,9 +233,9 @@ const BLADE_RATE: Readonly<Record<StreetCharacter, number>> = {
 const SHOP_SHARES: Readonly<
   Record<StreetCharacter, readonly [fascia: number, warm: number, quiet: number, shut: number]>
 > = {
-  nightlife: [0.46, 0.34, 0.2, 0],
-  high: [0.42, 0.36, 0.2, 0.02],
-  local: [0.3, 0.38, 0.24, 0.08],
+  nightlife: [0.56, 0.3, 0.14, 0],
+  high: [0.52, 0.3, 0.16, 0.02],
+  local: [0.36, 0.36, 0.2, 0.08],
   homes: [0.08, 0.3, 0.44, 0.18],
   offices: [0.1, 0.28, 0.4, 0.22],
   works: [0.0, 0.1, 0.3, 0.6],

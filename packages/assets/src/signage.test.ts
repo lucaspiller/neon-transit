@@ -70,7 +70,7 @@ describe('signage plans', () => {
     const plans = planSigns(street(12, 7), 11);
     const bright = plans.filter((p) => p?.role === 'blade' || p?.role === 'fascia').length;
     // A busy street keeps its colour, but as bands and warm fronts, not all in signs.
-    expect(bright / plans.length).toBeLessThan(0.65);
+    expect(bright / plans.length).toBeLessThan(0.8);
     // Shutters are rare on a high street.
     expect(plans.filter((p) => p?.role === 'shuttered').length / plans.length).toBeLessThan(0.1);
     expect(plans.filter((p) => p?.role === 'warm').length).toBeGreaterThan(0);

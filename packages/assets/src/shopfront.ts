@@ -12,7 +12,7 @@ import { HEX, light, scale, srgb } from './palette.ts';
 import { Random } from './random.ts';
 import type { AssetBuild } from './kit/build.ts';
 import type { SignRole } from './signage.ts';
-import { METAL, bladeSign, faceLight, rotateX, signPaint } from './components.ts';
+import { SIGN_LIT_SHARE, METAL, bladeSign, faceLight, rotateX, signPaint } from './components.ts';
 
 /** A flat face `w` by `h` looking out along +y, base at z = 0: lit rooms and glass seen only from the street. */
 function pane(w: number, h: number, paint: Paint): MeshData {
@@ -515,9 +515,9 @@ export function shopfront(
   // shuttered shop, whose board stays dark.
   const signStrength =
     role === 'warm'
-      ? rolledStrength * 0.16
+      ? rolledStrength * 0.4
       : role === 'quiet'
-        ? rolledStrength * 0.3
+        ? rolledStrength * 0.5
         : rolledStrength;
   const signSeed = random.seed();
   const signPaintFace = signPaint(scale(signColor, signStrength), fasciaH * 0.55, signSeed);
@@ -532,6 +532,7 @@ export function shopfront(
         fasciaH * 0.7,
         signColor,
         signStrength,
+        banded ? 0.55 : SIGN_LIT_SHARE,
       ),
     );
     if (showsGlow(signW, fasciaH * 0.7)) {
@@ -545,9 +546,9 @@ export function shopfront(
     // from above a run of them is one band of colour.
     if (banded && showsGlow(width, 0.08)) {
       const tube: Paint = { color: capped(scale(signColor, signStrength * 0.9), 5) };
-      for (const z of [fasciaZ + 0.02, fasciaZ + fasciaH - 0.1]) {
-        b.add('glow', box(width - 0.1, 0.06, 0.1, tube), place(0, 0.3, z));
-      }
+      b.add('glow', box(width - 0.1, 0.06, 0.1, tube), place(0, 0.3, fasciaZ + 0.02));
+      // The top is a deep cap, lit on its upper face, so a run of fascias shows from above.
+      b.add('glow', box(width - 0.1, 0.44, 0.06, tube), place(0, 0.2, fasciaZ + fasciaH));
     }
   } else if (showsGlow(0.3, 0.1)) {
     // Shut: the board is dark and one small light over the door keeps watch.

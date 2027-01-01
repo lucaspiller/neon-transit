@@ -7,10 +7,10 @@ midrise    1900
 tower      13
 shed       361
 terminal   1
-triangles  3258340
-draws      1091
+triangles  3267864
+draws      635
 tiles      84
 lamps      3803
-pools      15810
+pools      19216
 cars       13967
 walkers    6033

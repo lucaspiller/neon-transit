@@ -1,8 +1,7 @@
 import type { FrontageInput, Vec2 } from '@neon-transit/assets';
 import { FRONTAGE_STEP, frontageFlight, hasForecourt, polygon } from '@neon-transit/assets';
 import type { City } from '@neon-transit/core';
-import { polygonCount, STREET_WIDTH } from '@neon-transit/core';
-import type { StreetKind } from '@neon-transit/core';
+import { polygonCount, streetWidth } from '@neon-transit/core';
 import type { FittedLot } from './fit.ts';
 import { lotRing } from './fit.ts';
 import {
@@ -140,7 +139,7 @@ export function frontLayout(city: City, fit: FittedLot): FrontLayout | undefined
   const ly = along.x;
   const offset = (dx - at.x) * lx + (dy - at.y) * ly;
   const side = offset >= 0 ? 1 : -1;
-  const out = STREET_WIDTH[(city.edges.kind[e] ?? 0) as StreetKind] / 2 - TUCK;
+  const out = streetWidth(city.edges.kind[e] ?? 0, city.edges.flags[e] ?? 0) / 2 - TUCK;
   // Square to the street, so the pavement's back runs straight across the frame.
   const length = Math.abs(offset) - out;
   if (length < SHORTEST || length > LONGEST) {

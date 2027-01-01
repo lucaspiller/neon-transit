@@ -10,8 +10,8 @@ import { seconds } from './sim-shared.ts';
 import { alongLeg, legLength } from './legs.ts';
 import { heightAt, SEA_LEVEL, TICKS_PER_SECOND } from '@neon-transit/core';
 import { TRAM_BODY, WALK_SPEED } from './tuning.ts';
-import type { City, StreetKind } from '@neon-transit/core';
-import { PAVEMENT_CENTRE, surfaceAt, SECONDS_PER_TICK, PortableMath } from '@neon-transit/core';
+import type { City } from '@neon-transit/core';
+import { pavementCentreOf, surfaceAt, SECONDS_PER_TICK, PortableMath } from '@neon-transit/core';
 import type { VehiclePlace } from './bus-network.ts';
 import type { BusNetwork } from './bus-network.ts';
 import { type Drawn, Doorways } from './boarding.ts';
@@ -889,7 +889,8 @@ export class OutputBuilder {
     const ux = dx / len;
     const uy = dy / len;
     // (uy, -ux) is right of a → b, and a stop's side is 1 on the right kerb: the road is back the other way.
-    const centre = PAVEMENT_CENTRE[(this.host.city.edges.kind[stop.edge] ?? 0) as StreetKind];
+    const { kind, flags } = this.host.city.edges;
+    const centre = pavementCentreOf(kind[stop.edge] ?? 0, flags[stop.edge] ?? 0);
     const at = stop.t * len;
     // Beside where a bus or tram stands, back from the stop the way it comes (-u on the right
     // kerb, +u on the left), and clear of the junctions at either end.

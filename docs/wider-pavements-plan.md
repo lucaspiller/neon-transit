@@ -1,6 +1,32 @@
 # Wider pavements: investigation and plan
 
-Status: plan only, nothing changed in code.
+Status: built. "As built" below is what shipped; the rest is the plan as first written, kept for
+its measurements and reasoning.
+
+## As built
+
+| Street kind (`StreetKind`) | Before | Now                                              |
+| -------------------------- | ------ | ------------------------------------------------ |
+| lane ("residential")       | 1.8 m  | 1.8 m                                            |
+| street                     | 1.8 m  | 2.2 m; 1.8 m in the old town, or if it won't fit |
+| avenue                     | 1.8 m  | 3 m                                              |
+| boulevard                  | 1.8 m  | 3.5 m                                            |
+| sixLane                    | 1.8 m  | 3.5 m                                            |
+| oneWay, slip               | 1.8 m  | 1.8 m                                            |
+
+- Road Lab: `verge(type)` is a table (`packages/roadlab/src/network.ts`), 1.8 m by default. The
+  narrow street is its own road type, `oldStreet` (the same as `street` but for the pavement), so
+  layout, spacing and memo keys follow the type with nothing else to invalidate.
+- Core: `StreetFlag.oldPavement` on an edge; `roadType(kind, flags)` maps a street with it to
+  `oldStreet`. `streetWidth` and `pavementCentreOf` take the flags; every per-edge caller in sim,
+  render and citygen uses them.
+- Citygen: `markOldPavements` (`growth.ts`) flags every street whose middle is in the old town (the
+  same test that picks the winding style). In `fit.ts`, "Roads overlap" and "Roads too close" first
+  narrow a street's pavement before straightening or removing anything, and "Change road type"
+  carries the flag round a bend. Avenues and boulevards through the old town keep their new widths.
+- Saves: version 17. Loading an older save flags every street, so it draws and walks as before.
+- On seeds 42, 7 and 125 every old-town street is narrow, and the fit fallback narrows only 2 to
+  4 km of streets elsewhere.
 
 ## The ask
 

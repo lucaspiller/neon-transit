@@ -2,7 +2,6 @@ import { atDistance, length, mul, offset, required, stations, sub } from './math
 import type { Curve, Point } from './math.ts';
 import { verge } from './network.ts';
 import type { CornerPlan, NodePiece, NodePlan, Shape } from './memo.ts';
-import { sidewalk } from './geometry.ts';
 import { checkWidth, sweep } from './geometry-sweep.ts';
 
 // An arm as the surfaces at a node see it: its road's shape and its trim once streets are cut.
@@ -36,11 +35,10 @@ export function edge(arm: Reach, from: number, to: number, width: number): Point
 
 export function corner(c: CornerPlan, arms: Reach[], outer: boolean): Point[] {
   // The kerb, or the back of the pavement.
-  const extra = outer ? sidewalk : 0;
   const armA = required(arms[c.a]);
   const armB = required(arms[c.b]);
-  const widthA = armA.half + extra;
-  const widthB = -(armB.half + extra);
+  const widthA = armA.half + (outer ? verge(armA.shape.type) : 0);
+  const widthB = -(armB.half + (outer ? verge(armB.shape.type) : 0));
   const a = at(armA, c.from, widthA);
   const b = at(armB, c.to, widthB);
   const handle = outer ? c.outerHandle : c.handle;

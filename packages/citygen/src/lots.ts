@@ -1,5 +1,5 @@
 import type { City, RngState } from '@neon-transit/core';
-import { STREET_WIDTH, StreetKind, fromRoadLab, nextRange } from '@neon-transit/core';
+import { streetWidth, StreetKind, fromRoadLab, nextRange } from '@neon-transit/core';
 import type { Layout } from '@neon-transit/roadlab/geometry.ts';
 import type { Face } from './blocks.ts';
 import type { Fields } from './fields.ts';
@@ -116,7 +116,7 @@ class Obstacles {
 
 /** Half the street's full width: centre line to the back of the pavement. */
 function halfWidth(edges: City['edges'], e: number): number {
-  return STREET_WIDTH[(edges.kind[e] ?? 0) as StreetKind] / 2;
+  return streetWidth(edges.kind[e] ?? 0, edges.flags[e] ?? 0) / 2;
 }
 
 /** Twice the signed area of triangle abc in `ring`'s vertices; positive when CCW. */

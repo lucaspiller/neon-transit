@@ -220,7 +220,12 @@ function checkReferences(city: City, report: Report): void {
       bad(`node ${String(n)} at (${fmt(x)}, ${fmt(y)}) is outside the city`, x, y);
     }
   }
-  const knownFlags = StreetFlag.bridge | StreetFlag.path | StreetFlag.narrow | StreetFlag.depot;
+  const knownFlags =
+    StreetFlag.bridge |
+    StreetFlag.path |
+    StreetFlag.narrow |
+    StreetFlag.depot |
+    StreetFlag.oldPavement;
   for (let e = 0; e < edges.from.length; e++) {
     const a = edges.from[e] ?? -1;
     const b = edges.to[e] ?? -1;

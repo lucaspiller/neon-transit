@@ -42,11 +42,25 @@ export const StreetKind = {
 } as const;
 export type StreetKind = (typeof StreetKind)[keyof typeof StreetKind];
 export const STREET_KIND_NAMES = ['lane', 'street', 'avenue', 'boulevard', 'sixLane'] as const;
-/** The Road Lab road type of each street kind. */
+/**
+ * The Road Lab road type of each street kind. A street's kind gives its carriageway, the same for
+ * every street of that kind; `roadType` gives its pavement too.
+ */
 export const ROAD_TYPE: Readonly<Record<StreetKind, RoadType>> = STREET_KIND_NAMES;
 
-/** Width in metres by kind, kerb to kerb plus the pavements either side. */
+/**
+ * The Road Lab road type of a street of this kind and StreetFlag bits: a street with
+ * `oldPavement` is an old street, a narrower pavement on the same carriageway.
+ */
+export function roadType(kind: number, flags: number): RoadType {
+  if ((flags & StreetFlag.path) !== 0) return 'path';
+  if (kind === StreetKind.street && (flags & StreetFlag.oldPavement) !== 0) return 'oldStreet';
+  return ROAD_TYPE[kind as StreetKind];
+}
+
+/** Width in metres, kerb to kerb plus the pavements either side. */
 const fullWidth = (type: RoadType): number => 2 * (types[type].half + verge(type));
+/** Width in metres by kind, at the pavement streets of that kind have outside the old town. */
 export const STREET_WIDTH: Readonly<Record<StreetKind, number>> = {
   0: fullWidth('lane'),
   1: fullWidth('street'),
@@ -54,6 +68,12 @@ export const STREET_WIDTH: Readonly<Record<StreetKind, number>> = {
   3: fullWidth('boulevard'),
   4: fullWidth('sixLane'),
 };
+/** Width in metres of a street of this kind and StreetFlag bits, kerb to kerb plus its pavements. */
+export function streetWidth(kind: number, flags: number): number {
+  return (flags & StreetFlag.path) !== 0
+    ? STREET_WIDTH[kind as StreetKind]
+    : fullWidth(roadType(kind, flags));
+}
 
 /** Metres from a street's centre line to its kerb, by kind: half the carriageway. */
 export const KERB_HALF: Readonly<Record<StreetKind, number>> = {
@@ -75,6 +95,12 @@ export const PAVEMENT_CENTRE: Readonly<Record<StreetKind, number>> = {
 function pavementCentre(type: RoadType): number {
   return types[type].half + verge(type) / 2;
 }
+/** PAVEMENT_CENTRE for a street of this kind and StreetFlag bits. */
+export function pavementCentreOf(kind: number, flags: number): number {
+  return (flags & StreetFlag.path) !== 0
+    ? PAVEMENT_CENTRE[kind as StreetKind]
+    : pavementCentre(roadType(kind, flags));
+}
 
 /** Bit flags in StreetEdges.flags. */
 export const StreetFlag = {
@@ -92,6 +118,12 @@ export const StreetFlag = {
    * drive it, but there is no kerb parking on it, no lot fronts it and cars never head for it.
    */
   depot: 8,
+  /**
+   * The narrow pavement of the old town (Road Lab's old street): on a street, 1.8 m instead of
+   * 2.2 m behind each kerb. Other kinds keep their own pavement. Set on streets grown in the old
+   * town and on streets that had no room for the wider one.
+   */
+  oldPavement: 16,
 } as const;
 
 export interface StreetEdges {

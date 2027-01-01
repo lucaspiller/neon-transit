@@ -9,8 +9,7 @@ import type {
   TransitView,
   VehiclePlace,
 } from './transit-shared.ts';
-import type { StreetKind } from '@neon-transit/core';
-import { PAVEMENT_CENTRE, PortableMath, stopDirected } from '@neon-transit/core';
+import { pavementCentreOf, PortableMath, stopDirected } from '@neon-transit/core';
 import type { BusTrip, LineState } from './transit.ts';
 import { BusMode, PLANNED_DWELL, busLanes, legSeconds, pathStarts } from './transit.ts';
 import { targetHeadway } from './depots.ts';
@@ -45,8 +44,8 @@ export class TransitOutputs {
       const a = net.tail[2 * s.edge] ?? 0;
       const b = net.head[2 * s.edge] ?? 0;
       const za = z[a] ?? 0;
-      const out =
-        s.side * PAVEMENT_CENTRE[(this.w.host.city.edges.kind[s.edge] ?? 0) as StreetKind];
+      const { kind, flags } = this.w.host.city.edges;
+      const out = s.side * pavementCentreOf(kind[s.edge] ?? 0, flags[s.edge] ?? 0);
       return {
         id: s.id,
         x,

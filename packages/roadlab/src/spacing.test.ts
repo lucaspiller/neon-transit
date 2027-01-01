@@ -35,10 +35,11 @@ describe('room between roads', () => {
   });
 
   it('wants more room beside wider roads', () => {
-    // A six lane road reaches 12.3 m and wants 9 m beside it: 33.6 m between centrelines.
+    // A six lane road reaches 14 m and wants 9 m beside it: 37 m between centrelines.
     expect(tooClose(pair('street', 30))).toHaveLength(0);
     expect(tooClose(pair('sixLane', 30))).toHaveLength(1);
-    expect(tooClose(pair('sixLane', 35))).toHaveLength(0);
+    expect(tooClose(pair('sixLane', 35))).toHaveLength(1);
+    expect(tooClose(pair('sixLane', 38))).toHaveLength(0);
   });
 
   it('opens the arms of a junction', () => {

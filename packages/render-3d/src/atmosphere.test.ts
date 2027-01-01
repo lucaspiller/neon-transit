@@ -1,6 +1,6 @@
 import { Color, Scene } from 'three/webgpu';
 import { describe, expect, test } from 'vitest';
-import { addSkyGlow } from './atmosphere.ts';
+import { addSkyGlow, lowSunHaze } from './atmosphere.ts';
 
 /** A light's colour times its intensity: what it adds to the scene. */
 function shines(color: number, intensity: number): number[] {
@@ -8,6 +8,11 @@ function shines(color: number, intensity: number): number[] {
 }
 
 describe('sky glow', () => {
+  test('low-sun haze is unchanged in the morning and reduced by one third in the afternoon', () => {
+    expect(lowSunHaze(1, false)).toBeCloseTo(0.28);
+    expect(lowSunHaze(1, true)).toBeCloseTo((0.28 * 2) / 3);
+    expect(lowSunHaze(0, true)).toBe(0);
+  });
   test('weather changes leave the scene fog and sky graphs in place', () => {
     const scene = new Scene();
     const glow = addSkyGlow(scene);

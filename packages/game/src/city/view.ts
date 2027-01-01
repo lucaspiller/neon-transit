@@ -504,12 +504,14 @@ export class CityView {
     const strength = sunStrength(t);
     this.sunShines = strength;
     let lowSun = 0;
+    let afternoon = false;
     if (t >= 0.5) {
       // An hour that doesn't fit this daylight (a slider moved on) is no longer the clock's.
       const hour =
         this.sunHour !== undefined && Math.abs(daylightAtHour(this.sunHour) - t) < 0.02
           ? this.sunHour
           : hourOfDaylight(t);
+      afternoon = hour >= 12;
       const sun = sunAt(hour);
       sunColor(sun.elevation, this.key.color);
       this.key.intensity = sunIntensity(sun.elevation, strength);
@@ -525,7 +527,7 @@ export class CityView {
       this.key.position.copy(MOON_FROM);
     }
     if (this.weather !== 'clear') this.key.intensity *= 0.3;
-    this.glow.setLowSun(lowSun * strength);
+    this.glow.setLowSun(lowSun * strength, afternoon);
     setBloomLowSun(lowSun * strength);
     this.bounce.intensity = BOUNCE_INTENSITY * bounceShare(t, strength);
     // The city's light follows the sun once it is up: a morning or an afternoon with the sun

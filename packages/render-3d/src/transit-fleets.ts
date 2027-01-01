@@ -1,4 +1,5 @@
 import type { MeshData } from '@neon-transit/assets';
+import { SECONDS_PER_TICK } from '@neon-transit/core';
 import {
   bus,
   busHazards,
@@ -13,6 +14,7 @@ import type { BufferGeometry } from 'three/webgpu';
 import { InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
 import { carLightGeometry } from './carlight.ts';
 import { measuredPitch } from './grade.ts';
+import { BUS_SWAY, SWAY_STRIDE, swayMeasure, swayRest } from './suspension.ts';
 import { STREET_LIFT } from './streets.ts';
 import { DoorSet } from './vehicle-doors.ts';
 import type { Fleet } from './transit-parts.ts';
@@ -44,6 +46,8 @@ function farDetail(level: number): FarDetail | undefined {
 /** The buses and tram cars: their meshes, hazards and where each one is this frame. */
 export class Fleets {
   private readonly w: TransitLayer;
+  /** The sim tick of the last output, to measure how buses speed up and turn in sim time. */
+  private lastTick: number | undefined;
 
   constructor(w: TransitLayer) {
     this.w = w;
@@ -262,6 +266,11 @@ export class Fleets {
     this.w.frameTime = now;
     this.w.frameNumber++;
     const stamp = this.w.frameNumber;
+    const simSeconds =
+      frame.tick !== undefined && this.lastTick !== undefined
+        ? (frame.tick - this.lastTick) * SECONDS_PER_TICK
+        : this.w.frameGap / 1000;
+    this.lastTick = frame.tick;
 
     const perLine = new Map<number, number>();
     const tram = (i: number): boolean => frame.busTram?.[i] === 1 && frame.tramCars !== undefined;
@@ -343,6 +352,10 @@ export class Fleets {
         g.fp = lerp(g.fp, g.tp, alpha);
         // A bus standing at a stop keeps facing the way it was.
         const moved = Math.hypot(x - g.tx, y - g.ty) > 0.05;
+        if (cars === undefined) {
+          const turn = moved ? angleTo(g.th, h) : 0;
+          swayMeasure(BUS_SWAY, g.sway, 0, Math.hypot(x - g.tx, y - g.ty), turn, simSeconds);
+        }
         Object.assign(g, {
           tx: x,
           ty: y,
@@ -358,6 +371,8 @@ export class Fleets {
           Object.assign(g, { gx: x, gy: y, gz: z });
         }
       } else {
+        const sway = new Float32Array(SWAY_STRIDE);
+        swayRest(sway, 0);
         this.w.glides.set(id, {
           fx: x,
           fy: y,
@@ -378,6 +393,8 @@ export class Fleets {
           inShed,
           ...(cars !== undefined && { cf: cars, ct: cars }),
           open: hazard ? 1 : 0,
+          sway,
+          swayedAt: -1,
         });
       }
     }

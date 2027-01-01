@@ -121,9 +121,12 @@ export class RouteBuild {
     this.zone = end;
   }
 
-  /** Builds its share of the zones when they are split into `parts`. */
-  runShare(parts: number): void {
-    this.run(Math.ceil(this.zones.count / parts));
+  /**
+   * Builds its share of the zones left over the `ticks` left for it. A build begun again part
+   * way (a save loaded, a city edited) catches up over those ticks rather than all at the end.
+   */
+  runShare(ticks: number): void {
+    this.run(Math.ceil((this.zones.count - this.zone) / Math.max(1, ticks)));
   }
 
   /** Builds the zones left and the transit part; the table. */

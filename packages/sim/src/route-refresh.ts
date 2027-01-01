@@ -43,7 +43,7 @@ export class RouteRefresh {
     if (tick === this.nextTick - ROUTE_SPREAD_TICKS) {
       this.building = this.begin(capture());
     }
-    this.building?.runShare(ROUTE_SPREAD_TICKS);
+    this.building?.runShare(this.nextTick - tick);
     return undefined;
   }
 

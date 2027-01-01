@@ -1,7 +1,7 @@
-import type { Node } from 'three/webgpu';
+import type { Node, TextureNode } from 'three/webgpu';
 import { uniform } from 'three/tsl';
-import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { NOON_ELEVATION } from '@neon-transit/render-3d';
+import { quarterBloom } from './quarter-bloom.ts';
 
 /** The tone mapping's exposure gain under a shining sun at the morning's height, and what noon keeps of it. */
 const SUN_EXPOSURE = 0.14;
@@ -60,13 +60,9 @@ export function setBloomLowSun(lowSun: number): void {
   bloomLevel.value = BLOOM_THRESHOLD + (BLOOM_THRESHOLD_LOW_SUN - BLOOM_THRESHOLD) * lowSun;
 }
 
-/**
- * The scene colour with the bloom added. The glow starts from a quarter of the screen instead of
- * three's half: cheaper by about half a millisecond at 5K, and it looks the same.
- */
-export function dayBloom(sceneColor: Node<'vec4'>): Node<'vec4'> {
-  const glow = bloom(sceneColor, 0.7, 0.45, bloomLevel);
-  glow.setResolutionScale(0.25);
+/** The scene colour with the bloom added, worked at a quarter of the screen (quarter-bloom.ts). */
+export function dayBloom(sceneColor: TextureNode): Node<'vec4'> {
+  const glow = quarterBloom(sceneColor, 0.7, 0.45, bloomLevel);
   // TSL's typings build nodes as intersections, which this rule can't follow.
   // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
   return sceneColor.add(glow);

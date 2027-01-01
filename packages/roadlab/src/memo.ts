@@ -121,13 +121,17 @@ export interface LayoutMemo {
   grid: Map<number, Piece[]>;
   /** What the spacing check found beside each road shape. */
   readonly spacing: SpacingMemo;
+  /** For quiet layouts only, which leave the checks out (see LayoutOptions.quiet). */
+  readonly quiet: boolean;
 }
 
 /** How many layouts back a memo keeps what was used: enough for a drag back and forth. */
 export const KEEP = 3;
 
-export function layoutMemo(): LayoutMemo {
+/** An empty memo; a quiet one is for quiet layouts only, the rest for layouts that check. */
+export function layoutMemo(quiet = false): LayoutMemo {
   return {
+    quiet,
     round: 0,
     shapes: new Map(),
     plans: new Map(),

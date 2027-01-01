@@ -216,6 +216,8 @@ export interface CityRoads {
  * same network as the one before, so its check costs about what the edit touched.
  */
 const checked = layoutMemo();
+/** The quiet layouts' memo: a city edit lays out again only what it changed. */
+const drawn = layoutMemo(true);
 
 const cache = new WeakMap<
   City['edges'],
@@ -244,7 +246,7 @@ export function cityRoads(city: City): CityRoads {
     let found: Problem[] | undefined;
     roads = {
       network,
-      layout: layout(network, { quiet: true }),
+      layout: layout(network, { quiet: true, memo: drawn }),
       get problems(): readonly Problem[] {
         if (found === undefined) {
           found = [];

@@ -187,6 +187,7 @@ export function checkQuiet(start: Network, steps: number, seed: number): number 
   const rand = random(seed);
   let graph = start;
   let done = 0;
+  const memo = layoutMemo(true);
   for (let attempt = 0; done < steps && attempt < steps * 4; attempt++) {
     if (attempt > 0) {
       try {
@@ -198,7 +199,9 @@ export function checkQuiet(start: Network, steps: number, seed: number): number 
     const full = laidOut(graph);
     let quiet: Outcome;
     try {
-      quiet = { layout: layout(graph, { quiet: true }), problems: [] };
+      // Every other one from the memo kept over the edits, so both ways are checked.
+      const options = done % 2 === 0 ? { quiet: true, memo } : { quiet: true };
+      quiet = { layout: layout(graph, options), problems: [] };
     } catch (error) {
       quiet = { error: (error as Error).message };
     }

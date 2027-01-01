@@ -96,8 +96,9 @@ export interface LayoutOptions {
   // Results kept from earlier layouts of much the same network, to skip work that repeats.
   memo?: LayoutMemo;
   // Leaves out the checks that only find rule breaks, for a caller that never reads them (the
-  // scene workers). The layout is the same; it can't take `problems` or a memo, since a memo
-  // filled without the checks would hand a later layout an answer with some left out.
+  // scene workers). The layout is the same; it can't take `problems`, and only a quiet memo
+  // (layoutMemo(true)), since a memo filled without the checks would hand a layout that checks
+  // an answer with some left out.
   quiet?: boolean;
 }
 type Fail = (
@@ -176,11 +177,14 @@ const unlink = (list: Piece[], piece: Piece): void => {
  */
 export function layout(graph: Network, options: LayoutOptions = {}): Layout {
   const quiet = options.quiet === true;
-  if (quiet && (options.problems !== undefined || options.memo !== undefined)) {
-    throw new Error('A quiet layout takes neither problems nor a memo');
+  if (quiet && options.problems !== undefined) {
+    throw new Error('A quiet layout takes no problems');
+  }
+  if (options.memo !== undefined && options.memo.quiet !== quiet) {
+    throw new Error('A quiet layout takes only a quiet memo, and a quiet memo only quiet layouts');
   }
   const fail: Fail = quiet ? () => undefined : failer(options.problems);
-  const memo = options.memo ?? layoutMemo();
+  const memo = options.memo ?? layoutMemo(quiet);
   const round = ++memo.round;
   if (!quiet) checkArms(graph, fail);
   const roadCount = graph.roads.length;

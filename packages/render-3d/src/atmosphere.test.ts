@@ -8,6 +8,19 @@ function shines(color: number, intensity: number): number[] {
 }
 
 describe('sky glow', () => {
+  test('weather changes leave the scene fog and sky graphs in place', () => {
+    const scene = new Scene();
+    const glow = addSkyGlow(scene);
+    const fog = scene.fogNode;
+    const sky = scene.backgroundNode;
+    for (const weather of ['overcast', 'mist', 'rain', 'clear'] as const) {
+      glow.setWeather(weather);
+      glow.setDaylight(0.5);
+      expect(scene.fogNode).toBe(fog);
+      expect(scene.backgroundNode).toBe(sky);
+    }
+  });
+
   test('one fill light is the night fill at 0 and the sunny sky light at 1, never hidden', () => {
     const glow = addSkyGlow(new Scene());
     glow.setDaylight(0);

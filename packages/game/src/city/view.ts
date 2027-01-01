@@ -199,7 +199,7 @@ export class CityView {
   /** Canvas pixels per device pixel, up to 1: below 1 renders smaller and scales up. */
   private scale: number;
   /** The scene's fog, kept while it's turned off. */
-  private fogNode: Scene['fogNode'];
+  private readonly fogNode: Scene['fogNode'];
   private weather: Weather = 'clear';
   private weatherEffect: ReturnType<typeof debugWeather> | undefined;
   private readonly sceneColor: Node<'vec4'>;
@@ -534,7 +534,6 @@ export class CityView {
     const light = cityLight(t, strength);
     carReflectionLevel.value = 0.3 + 0.7 * light;
     this.glow.setDaylight(light);
-    this.weatherEffect?.setDaylight(light);
     // The warm horizon belongs to a sun that has set: while it shines the far haze stays cool.
     this.glow.setTwilight(twilightAmount(t, strength));
     this.current?.built.setDaylight(light);
@@ -865,13 +864,11 @@ export class CityView {
   /** Opt-in shot weather; wetness remains a separate control. */
   setWeather(weather: Weather): void {
     if (weather !== 'clear' || this.weatherEffect !== undefined) {
-      this.scene.fogNode = this.fogNode;
       this.weatherEffect ??= debugWeather(this.scene, this.camera);
       this.weatherEffect.set(weather);
-      this.fogNode = this.scene.fogNode;
-      if (!this.fogOn) this.scene.fogNode = null;
     }
     this.weather = weather;
+    this.glow.setWeather(weather);
     this.setDaylight(this.daylight);
   }
 

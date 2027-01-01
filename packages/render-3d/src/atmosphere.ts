@@ -9,10 +9,14 @@
  * no shader rebuild.
  */
 import { lowSun as lowSunShared } from './low-sun.ts';
+import { weatherCloud } from './weather.ts';
+import type { Weather } from './weather.ts';
 import { Color, HemisphereLight } from 'three/webgpu';
 import type { Node, Scene } from 'three/webgpu';
 import {
   abs,
+  Fn,
+  If,
   cameraPosition,
   exp,
   float,
@@ -22,6 +26,7 @@ import {
   positionWorld,
   positionWorldDirection,
   select,
+  sin,
   smoothstep,
   uniform,
   vec3,
@@ -107,6 +112,8 @@ export interface SkyGlow {
   setLowSun(amount: number): void;
   /** 0 to 1: the warm band low in the sky while the sun is near the horizon. */
   setTwilight(amount: number): void;
+  /** Opt-in weather changes uniforms only; it never replaces the fog graph. */
+  setWeather(weather: Weather): void;
   /**
    * The scene's fog worked out by hand, for a material that turns the scene's off (`fog = false`)
    * to thin it with `thin` (1 is the scene's own, 0 none): it takes the colour a fragment would
@@ -131,10 +138,13 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const lowWarm = uniform(new Color());
   const haze = uniform(0);
   const lowShare = uniform(0);
+  const weatherMode = uniform(0);
+  const cloud = uniform(new Color());
   let lowSun = 0;
   const fold = (glow: number, daylight: number): void => {
     const t = Math.min(1, Math.max(0, (daylight - FULL_DAY_FROM) / (FULL_DAY_TO - FULL_DAY_FROM)));
     const sunny = t * t * (3 - 2 * t);
+    weatherCloud(cloud.value, daylight);
     zenith.value.copy(ZENITH).multiplyScalar(glow);
     horizon.value.copy(HORIZON).multiplyScalar(glow);
     dayHorizon.value
@@ -158,7 +168,12 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
     return sky.add(vec3Of(TWILIGHT_HORIZON).mul(band));
   };
 
-  scene.backgroundNode = skyAt(positionWorldDirection.y);
+  const background = Fn(() => {
+    const result = skyAt(positionWorldDirection.y).toVar();
+    If(weatherMode.greaterThan(0), () => result.assign(mix(result, cloud, 0.65)));
+    return result;
+  });
+  scene.backgroundNode = background();
 
   // Fog takes the sky colour in the direction of the fragment, so far
   // buildings dissolve into the exact sky behind them.
@@ -173,9 +188,28 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const rise = b.sub(a);
   const level = abs(rise).lessThan(1);
   const mean = select(level, ea, ea.sub(eb).mul(FOG_SCALE_HEIGHT).div(rise));
-  const depth = mean.mul(FOG_GROUND).add(FOG_THIN).mul(distance).mul(haze);
+  const clearDepth = mean.mul(FOG_GROUND).add(FOG_THIN).mul(distance).mul(haze);
+  const depth = Fn(() => {
+    const result = clearDepth.toVar();
+    If(weatherMode.greaterThan(0), () => {
+      result.assign(distance.mul(0.00028));
+      If(weatherMode.equal(2), () => {
+        const ground = exp(max(positionWorld.y, 0).div(-80));
+        const patch = sin(positionWorld.x.mul(0.005))
+          .mul(sin(positionWorld.z.mul(0.004)))
+          .mul(0.35)
+          .add(0.65);
+        result.assign(distance.mul(ground.mul(patch).mul(0.0015).add(0.00012)));
+      });
+    });
+    return result;
+  })();
   const low = smoothstep(LOW_WARM_TOP, 0, positionWorld.y).mul(lowShare);
-  const haze2 = mix(skyAt(toFragment.normalize().y), lowWarm, low);
+  const haze2 = Fn(() => {
+    const result = mix(skyAt(toFragment.normalize().y), lowWarm, low).toVar();
+    If(weatherMode.greaterThan(0), () => result.assign(cloud));
+    return result;
+  })();
   scene.fogNode = fog(haze2, float(1).sub(exp(depth.negate())));
 
   // Two hemisphere lights add up to one with the sum of their colours, so the colours carry the
@@ -230,6 +264,9 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
       lowSunShared.value = lowSun;
       fold(shown * NIGHT_LEVEL, daylight);
       update();
+    },
+    setWeather(weather) {
+      weatherMode.value = weather === 'clear' ? 0 : weather === 'mist' ? 2 : 1;
     },
     setTwilight(amount) {
       twilight.value = amount;

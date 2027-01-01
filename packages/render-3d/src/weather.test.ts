@@ -28,7 +28,7 @@ describe('debug weather', () => {
     const sky = scene.backgroundNode;
     const weather = debugWeather(scene, camera);
     weather.set('mist');
-    expect(scene.fogNode).not.toBe(fog);
+    expect(scene.fogNode).toBe(fog);
     weather.set('rain');
     expect(camera.children).toHaveLength(1);
     const streaks = camera.children[0];

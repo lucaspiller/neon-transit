@@ -6,8 +6,7 @@ import {
   LineBasicMaterial,
   LineSegments,
 } from 'three/webgpu';
-import type { Camera, Node, Scene } from 'three/webgpu';
-import { cameraPosition, exp, float, fog, max, mix, positionWorld, sin, uniform } from 'three/tsl';
+import type { Camera, Scene } from 'three/webgpu';
 
 export type Weather = 'clear' | 'overcast' | 'mist' | 'rain';
 
@@ -19,42 +18,15 @@ export function weatherCloud(color: Color, daylight: number): void {
   color.copy(NIGHT_CLOUD).lerp(DAY_CLOUD, Math.min(1, Math.max(0, daylight)));
 }
 
-/** Weather swaps the fog graph only when requested: clear has no weather shader or rain draw. */
+/** Only rain has geometry. Fog and sky use the atmosphere’s shared graph. */
 export function debugWeather(
   scene: Scene,
   camera: Camera,
 ): {
   set(weather: Weather): void;
-  setDaylight(daylight: number): void;
   update(seconds: number): void;
   dispose(): void;
 } {
-  const clearFog = scene.fogNode;
-  const clearSky = scene.backgroundNode;
-  const cloud = uniform(new Color());
-  weatherCloud(cloud.value, 0);
-  const distance = positionWorld.sub(cameraPosition).length();
-  const ground = exp(max(positionWorld.y, 0).div(-80));
-  // Broad, overlapping patches rather than a repeating high-frequency fog texture.
-  const patch = sin(positionWorld.x.mul(0.005))
-    .mul(sin(positionWorld.z.mul(0.004)))
-    .mul(0.35)
-    .add(0.65);
-  const fogFor = (mist: boolean) =>
-    fog(
-      cloud,
-      float(1).sub(
-        exp(
-          distance.mul(mist ? ground.mul(patch).mul(0.0015).add(0.00012) : float(0.00028)).negate(),
-        ),
-      ),
-    );
-  const cloudFog = fogFor(false);
-  const mistFog = fogFor(true);
-  const cloudySky =
-    clearSky === null || clearSky === undefined
-      ? clearSky
-      : mix(clearSky as Node<'vec3'>, cloud, 0.65);
   let attachedCamera = false;
   let rain: LineSegments | undefined;
   let weather: Weather = 'clear';
@@ -71,8 +43,6 @@ export function debugWeather(
     set(next) {
       if (next === weather) return;
       weather = next;
-      scene.fogNode = next === 'clear' ? clearFog : next === 'mist' ? mistFog : cloudFog;
-      scene.backgroundNode = next === 'clear' ? clearSky : cloudySky;
       if (next !== 'rain') {
         removeRain();
       } else if (rain === undefined) {
@@ -103,9 +73,6 @@ export function debugWeather(
         }
       }
     },
-    setDaylight(daylight) {
-      weatherCloud(cloud.value, daylight);
-    },
     update(seconds) {
       if (rain === undefined) return;
       const positions = rain.geometry.getAttribute('position') as BufferAttribute;
@@ -118,8 +85,6 @@ export function debugWeather(
     },
     dispose() {
       removeRain();
-      scene.fogNode = clearFog;
-      scene.backgroundNode = clearSky;
     },
   };
 }

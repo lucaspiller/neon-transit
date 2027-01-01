@@ -343,7 +343,8 @@ window.addEventListener('keydown', (event) => {
     setTool(tool);
     return;
   }
-  // Esc: a tool's own step back first, then following, then the front panel.
+  // Esc: a tool's own step back first, then following, then the panel opened last.
+  // Backspace: the line tool's last stop, else every panel.
   const toolBusy =
     tools.tool !== 'select' ||
     tools.inserting !== undefined ||
@@ -354,9 +355,15 @@ window.addEventListener('keydown', (event) => {
     showToolState();
     return;
   }
-  const front = desk.front;
-  if (event.key === 'Escape' && !toolBusy && front !== undefined) {
-    desk.close(front);
+  const newest = desk.newest;
+  if (event.key === 'Escape' && !toolBusy && newest !== undefined) {
+    desk.close(newest);
+    showToolState();
+    return;
+  }
+  if (event.key === 'Backspace' && !toolBusy && newest !== undefined) {
+    event.preventDefault();
+    desk.closeAll();
     showToolState();
     return;
   }

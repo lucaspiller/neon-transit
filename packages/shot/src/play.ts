@@ -26,7 +26,7 @@ export const PLAY_USAGE =
  *   click 1980 662 [shift]    a click with the tool at a map point, metres
  *   click bus 0               a click on the first bus out on its line, wherever it is by now
  *   tap 800 600 [shift]       a real mouse click at a screen point, CSS pixels
- *   key Enter                 Enter, Escape, Backspace, or 1-4 for the tools
+ *   key Enter                 Enter, Escape, Backspace, or 1-3, 5, 6 for the tools
  *   press #depot-buy [3]      clicks a page button, optionally several times
  *   press #panel-line-0 [data-act=openBus]   a selector may have spaces
  *   hover #line-remove        rests the mouse on it until its tooltip shows

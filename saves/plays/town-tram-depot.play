@@ -1,0 +1,13 @@
+# A tram depot on a street with no track lays the street's track with it:
+#   yarn shot play --map town saves/plays/town-tram-depot.play
+mode map
+view 775,860,260
+press button[data-menu=tram]
+press .build-menu[data-menu=tram] [data-tool=depot]
+point 775 890
+shot ghost
+click 775 890
+shot placed
+mode city
+look 700,760,120 775,880,0
+shot city

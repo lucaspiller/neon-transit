@@ -187,7 +187,10 @@ export function showDepotGhost(hit: CursorHit | undefined): void {
   } else {
     const afford = (state.lastOutput?.economy.money ?? 0) >= found.cost;
     const holds = `${String(found.capacity)} ${tools.vehicle === 'tram' ? 'trams' : 'buses'}`;
-    hintText.textContent = `Depot here: holds ${holds} · ${money(found.cost)}${afford ? '' : ' (more than you have)'}`;
+    const bare =
+      tools.vehicle === 'tram' &&
+      !(state.lastOutput?.transit.track.lanes ?? []).some((l) => l.road === found.site.edge);
+    hintText.textContent = `Depot here: holds ${holds} · ${money(found.cost)}${bare ? " and the street's track" : ''}${afford ? '' : ' (more than you have)'}`;
   }
 }
 

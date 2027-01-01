@@ -95,8 +95,6 @@ describe('tram track', () => {
     const sim = new Simulation(square(), undefined, { population: 0 });
     run(sim, [...STOPS, { type: 'createLine', stops: [0, 1], mode: 'tram' }]);
     expect(sim.output().transit.lines).toEqual([]);
-    run(sim, [{ type: 'placeDepot', x: 300, y: 140, mode: 'tram' }]);
-    expect(sim.output().transit.depots).toEqual([]);
     run(sim, [...LOOP, { type: 'createLine', stops: [0, 1], mode: 'tram' }]);
     expect(sim.output().transit.lines[0]?.mode).toBe('tram');
     expect(sim.output().transit.lines[0]?.depot).toBe(-1);
@@ -105,6 +103,31 @@ describe('tram track', () => {
     // Its road has track of its own, linked to the street's.
     const road = sim.output().transit.depots[0]?.road;
     expect(sim.output().transit.track.lanes.filter((l) => l.road === road)).toHaveLength(2);
+  });
+
+  test('a tram depot on a street with no track lays its middle lane each way, and charges for it', () => {
+    const sim = new Simulation(square(), undefined, { population: 0 });
+    const money = sim.output().economy.money;
+    run(sim, [{ type: 'placeDepot', x: 300, y: 140, mode: 'tram' }]);
+    const { depots, track } = sim.output().transit;
+    expect(depots).toHaveLength(1);
+    const road = depots[0]?.road;
+    // The avenue's middle two (lanes 1 and 2 of 4), split in two by the junction, and the road's two.
+    expect(
+      track.lanes
+        .filter((l) => l.road !== road)
+        .map((l) => l.lane)
+        .sort((a, b) => a - b),
+    ).toEqual([1, 1, 2, 2]);
+    expect(track.lanes.filter((l) => l.road === road)).toHaveLength(2);
+    // Dearer than the same depot where the track is laid already.
+    const laid = new Simulation(square(), undefined, { population: 0 });
+    run(laid, [...LOOP]);
+    const before = laid.output().economy.money;
+    run(laid, [{ type: 'placeDepot', x: 300, y: 140, mode: 'tram' }]);
+    expect(money - sim.output().economy.money).toBeGreaterThan(
+      before - laid.output().economy.money,
+    );
   });
 
   test("a bus depot won't do for a tram line", () => {

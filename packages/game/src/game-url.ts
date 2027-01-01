@@ -42,6 +42,11 @@ export function isOverlay(value: string): value is MapOverlay {
   return (MAP_OVERLAYS as readonly string[]).includes(value);
 }
 
+/** The city the game opens without ?seed= or ?save=. */
+const DEFAULT_SEED = 42;
+/** When a fresh city opens: people are already out, and the morning rush is still to come. */
+const START_TIME = parseTimeOfDay('04:00') ?? 0;
+
 export function urlOptions(): UrlOptions {
   const params = new URLSearchParams(window.location.search);
   const tickParam = params.get('tick');
@@ -78,18 +83,25 @@ export function urlOptions(): UrlOptions {
     throw new Error(`population=${String(populationParam)} must be a whole number`);
   }
   const crowd = population === undefined ? {} : { population };
-  let source: UrlOptions['source'] = { save: saveParam ?? 'demo.json' };
-  if (saveParam === null && seedParam !== null) {
-    const seed = Number(seedParam);
-    if (!/^\d+$/.test(seedParam) || seed > 0xffffffff) {
-      throw new Error(`seed=${seedParam} must be a whole number below 2^32`);
-    }
-    source = { seed, ...crowd };
-  }
   // A small hand-built map for watching traffic (TEST_MAPS in the sim).
   const mapParam = params.get('map');
+  let source: UrlOptions['source'];
   if (mapParam !== null) {
     source = { seed: 1, map: mapParam, ...crowd };
+  } else if (saveParam !== null) {
+    source = { save: saveParam };
+  } else {
+    // A fresh city, seed 42 without one.
+    const seedText = seedParam ?? String(DEFAULT_SEED);
+    const seed = Number(seedText);
+    if (!/^\d+$/.test(seedText) || seed > 0xffffffff) {
+      throw new Error(`seed=${seedText} must be a whole number below 2^32`);
+    }
+    source = { seed, ...crowd };
+    // It starts at 04:00, run there behind the loading screen, so the streets aren't empty.
+    if (tickParam === null && timeParam === null) {
+      target = (saveTick) => nextTickAtTimeOfDay(saveTick, START_TIME);
+    }
   }
   const viewParam = params.get('view');
   let focus: UrlOptions['focus'];

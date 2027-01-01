@@ -2,11 +2,10 @@ import { describe, expect, test } from 'vitest';
 import { cityRoads } from '@neon-transit/core';
 import { draw } from '@neon-transit/roadlab/draw.ts';
 import { coatRegion, triangulate } from '@neon-transit/roadlab/roads3d.ts';
-import { decodeSave } from '@neon-transit/sim';
 import { roadKey } from '@neon-transit/roadlab/elevation.ts';
 import { types } from '@neon-transit/roadlab/network.ts';
 import { roadChunks, roadNormals } from './roads.ts';
-import demo from '../../../saves/demo.json' with { type: 'json' };
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
 
 /** Normal of corner `v`, rounded so tests compare plainly. */
 const normalAt = (normals: Float32Array, v: number): number[] =>
@@ -43,8 +42,8 @@ describe('roadNormals', () => {
 describe('road tops', () => {
   // Cut into chunks, pavement outlines touch themselves and asphalt holes touch the outline
   // where a chunk ends; earcut once laid pavement over the asphalt there (53 tops on seed 42).
-  test("every chunk's tops cover exactly their outline in the demo save (seed 42)", () => {
-    const { city } = decodeSave(JSON.stringify(demo));
+  test("every chunk's tops cover exactly their outline in city 42", () => {
+    const city = testCity(42);
     const { network, layout } = cityRoads(city);
     const wrong: string[] = [];
     for (const [chunk, keys] of roadChunks(city, layout).entries()) {
@@ -85,7 +84,7 @@ describe('road tops', () => {
   // pavement across its end, where the asphalt cut rounded away from the pavement's edge: a 9 cm
   // fin at kerb height that read as a dark line across the road (966 street ends on seed 42).
   test('no pavement across the carriageway at a street end drawn alone (seed 42)', () => {
-    const { city } = decodeSave(JSON.stringify(demo));
+    const city = testCity(42);
     const { network, layout } = cityRoads(city);
     const wrong: number[] = [];
     for (const [i, road] of network.roads.entries()) {

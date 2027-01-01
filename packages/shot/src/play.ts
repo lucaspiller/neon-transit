@@ -22,7 +22,7 @@ export const PLAY_USAGE =
  * through its tools, so they exercise the same path a click does:
  *
  *   # comment               a # then a space; #id stays a selector
- *   tool line                 select | stop | line | close | depot
+ *   tool line                 select | stop | line | depot | track
  *   click 1980 662 [shift]    a click with the tool at a map point, metres
  *   click bus 0               a click on the first bus out on its line, wherever it is by now
  *   tap 800 600 [shift]       a real mouse click at a screen point, CSS pixels
@@ -85,7 +85,7 @@ export type PlayStep =
   | { readonly kind: 'profile'; readonly start: false; readonly name: string | undefined }
   | { readonly kind: 'memory'; readonly name: string | undefined };
 
-const TOOLS = ['select', 'stop', 'line', 'close', 'depot'];
+const TOOLS = ['select', 'stop', 'line', 'depot', 'track'];
 const DURATION = /^(\d+(?:\.\d+)?)(h|m|s)$/;
 const GAME_SECONDS = { h: 3600, m: 60, s: 1 } as const;
 

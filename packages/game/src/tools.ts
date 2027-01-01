@@ -21,7 +21,6 @@ import { insertAt } from './panels.ts';
  *   again, the first again or Enter finishes it. Buses call at the stops in
  *   order and come back round to the first, so stops for the way back go on
  *   the other kerb. Backspace takes the last stop off, Escape drops it.
- * - close: click a street to close it to cars, shift-click to open it.
  * - depot: click to turn the eligible lot nearest the click, and the lots beside it, into a depot
  *   (the sim picks them, see depotLots); click a depot to look at it,
  *   shift-click one to close it. Armed by pickDepot, a click on a depot
@@ -35,15 +34,16 @@ import { insertAt } from './panels.ts';
  * The Line and Depot tools make bus lines and depots, or tram ones with
  * `vehicle` set to 'tram'.
  */
-export type ToolName = 'select' | 'stop' | 'line' | 'close' | 'depot' | 'track';
-export const TOOL_NAMES: readonly ToolName[] = [
-  'select',
-  'stop',
-  'line',
-  'close',
-  'depot',
-  'track',
-];
+export type ToolName = 'select' | 'stop' | 'line' | 'depot' | 'track';
+export const TOOL_NAMES: readonly ToolName[] = ['select', 'stop', 'line', 'depot', 'track'];
+/** The number keys; 4 was the Close tool's and stays free until the keys are reworked. */
+export const TOOL_KEYS: Readonly<Partial<Record<string, ToolName>>> = {
+  '1': 'select',
+  '2': 'stop',
+  '3': 'line',
+  '5': 'depot',
+  '6': 'track',
+};
 
 /** The Track tool's two steps, as in Road Lab. */
 export type TrackMode = 'lay' | 'link';
@@ -295,10 +295,6 @@ export class Tools {
           return [];
         }
         return [{ type: 'placeStop', x: hit.street.x, y: hit.street.y, side: hit.street.side }];
-      case 'close': {
-        const { x, y } = hit.street ?? hit;
-        return [{ type: 'closeStreet', x, y, closed: !shift }];
-      }
       case 'line':
         return this.lineClick(hit, nearKerb);
       case 'track':

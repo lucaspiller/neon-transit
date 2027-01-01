@@ -121,10 +121,15 @@ export function pathBetween(path: DrawPath, t0: number, t1: number, leg: number[
 
 /** The share of the way along drawn path `path` nearest (x, y), short of its first crossing. */
 export function nearestOnPavement(path: DrawPath, x: number, y: number): number {
+  return nearestOnPath(path, x, y, false);
+}
+
+/** The share of the way along drawn path `path` nearest (x, y), over its crossings too unless `crossings` is false. */
+export function nearestOnPath(path: DrawPath, x: number, y: number, crossings = true): number {
   const total = path.at[path.at.length - 1] ?? 0;
   let best = Infinity;
   let u = 0;
-  for (let k = 1; k < path.at.length && (path.cross[k] ?? -1) < 0; k++) {
+  for (let k = 1; k < path.at.length && (crossings || (path.cross[k] ?? -1) < 0); k++) {
     const x0 = path.x[k - 1] ?? 0;
     const y0 = path.y[k - 1] ?? 0;
     const dx = (path.x[k] ?? x0) - x0;

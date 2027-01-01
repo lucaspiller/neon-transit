@@ -60,6 +60,7 @@ export { ambulance } from './generators/ambulance.ts';
 export { kroner } from './generators/kroner.ts';
 export { nordwerk } from './generators/nordwerk.ts';
 export { vektor } from './generators/vektor.ts';
+export { vektorEstate } from './generators/vektorEstate.ts';
 export { vektorVan } from './generators/vektorVan.ts';
 export { kronerTaxi } from './generators/kronerTaxi.ts';
 export { recovery } from './generators/recovery.ts';

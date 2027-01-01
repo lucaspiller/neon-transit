@@ -44,6 +44,8 @@ const MARK_GAP = 3;
 /** Bracket line width, metres; how far out from the footprint. */
 const BRACKET_LINE = 0.14;
 const BRACKET_PAD = 1.5;
+/** Metres the brackets float over the ground, clear of kerbs, pavements and street clutter. */
+const BRACKET_LIFT = 0.4;
 
 const smooth = (a: number, b: number, v: number): number => {
   const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
@@ -147,7 +149,7 @@ function writeBrackets(out: Float32Array, at: Footprint, line: number, out2: num
   const hl = at.length / 2 + BRACKET_PAD + out2;
   const hw = at.width / 2 + BRACKET_PAD + out2;
   const arm = Math.min(2.5, 0.3 * Math.min(at.length, at.width) + 0.6) + out2;
-  const z = at.z + 0.06;
+  const z = at.z + BRACKET_LIFT;
   let o = 0;
   const put = (u: number, v: number): void => {
     out[o++] = at.x + u * c - v * s;

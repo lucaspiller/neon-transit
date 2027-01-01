@@ -333,7 +333,7 @@ export class CityView {
     built.paintDetail(materials);
     // Depots stand where a building was.
     const cleared = [new HiddenLots(materials), new HiddenLots(showroom)];
-    const marks = new PersonMarks(city, materials);
+    const marks = new PersonMarks(city);
     overlay.set(this.overlayName);
     const transit = new TransitLayer(city, moving, carLights);
     // Depots stand among the buildings and are lit as they are.
@@ -526,7 +526,7 @@ export class CityView {
     this.current?.transit.setDepotOpen(lots);
   }
 
-  /** The front person panel's marks: them (or their bus or tram) in neon under a beam, a beam over where they're going and a place picked. */
+  /** The front person panel's marks: a marker on them (or their car, ride or building), where they're going and a place picked. */
   setPersonMarks(state: PersonMarkState): void {
     if (this.current !== undefined) {
       this.markState = state;

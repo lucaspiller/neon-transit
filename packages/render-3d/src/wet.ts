@@ -98,7 +98,7 @@ const FRONT_SLACK = 1.5;
  */
 export const SECTORS = 8;
 /** Static sources per cell and slice, a whole number of texels. */
-export const VIEW_SLOTS = 12;
+export const VIEW_SLOTS = 8;
 /**
  * How far round, radians, a source may lie off the line a pixel looks along and still show
  * there: a rough lobe, and generous; and the metres within which a source shows every way.
@@ -726,15 +726,14 @@ export class WetRoads {
           .mul(SECTORS)
           .add(sector)
           .mul(VIEW_SLOTS / 4);
-        // The whole list read up front, three texels at once rather than one by one in the loop.
+        // The whole list read up front, both texels at once rather than one by one in the loop.
         const s0 = textureLoad(cellTexture, ivec2(first, cy)).toVar();
         const s1 = textureLoad(cellTexture, ivec2(first.add(1), cy)).toVar();
-        const s2 = textureLoad(cellTexture, ivec2(first.add(2), cy)).toVar();
         // One copy of the lobe in a loop, not inlined per slot. Slots are best first, so the
         // first empty one ends the list.
         Loop(VIEW_SLOTS, ({ i }) => {
           const j = i.mod(4);
-          const word = select(i.lessThan(4), s0, select(i.lessThan(8), s1, s2));
+          const word = select(i.lessThan(4), s0, s1);
           const index = select(
             j.equal(0),
             word.x,

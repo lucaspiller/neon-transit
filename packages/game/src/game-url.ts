@@ -6,7 +6,7 @@ import { CITY_OVERLAYS, startSceneWorkers } from '@neon-transit/render-3d';
 import type { MapOverlay } from '@neon-transit/render-map';
 import { MAP_OVERLAYS } from '@neon-transit/render-map';
 import type { Mode } from './game-state.ts';
-import { MODES, SLOW_SPEEDS, SPEEDS, state } from './game-state.ts';
+import { MODES, SLOW_SPEEDS, state } from './game-state.ts';
 import { hud } from './game-dom.ts';
 import { call } from './game-worker.ts';
 import { nextFrame } from './game-show.ts';
@@ -53,8 +53,11 @@ export function urlOptions(): UrlOptions {
   const timeParam = params.get('time');
   const speedParam = params.get('speed') ?? '1';
   const speedValue = Number(speedParam);
-  if (!SPEEDS.includes(speedValue) && !SLOW_SPEEDS.includes(speedValue)) {
-    throw new Error(`speed=${speedParam} must be one of ${[...SLOW_SPEEDS, ...SPEEDS].join(', ')}`);
+  // Any whole number, for testing (?speed=100); the buttons offer only SPEEDS (game-state.ts).
+  if (!(Number.isInteger(speedValue) && speedValue >= 0) && !SLOW_SPEEDS.includes(speedValue)) {
+    throw new Error(
+      `speed=${speedParam} must be a whole number or one of ${SLOW_SPEEDS.join(', ')}`,
+    );
   }
   let target = (saveTick: number): number => saveTick;
   if (tickParam !== null) {

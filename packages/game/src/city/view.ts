@@ -239,6 +239,10 @@ export class CityView {
     if (Number.isFinite(daylight)) {
       this.daylight = daylight;
     }
+    // Asked for a time of day: hold it rather than follow the cycle.
+    if (params.has('night') || Number.isFinite(daylight)) {
+      this.autoDaylight = false;
+    }
     const moon = Number(params.get('moon') ?? 'NaN');
     this.moon = Number.isFinite(moon) ? moon : 1;
     this.seeThroughOn = options.seeThrough ?? params.get('solid') === '0';
@@ -431,6 +435,19 @@ export class CityView {
   /** 0 night to 1 day. */
   get daylightAmount(): number {
     return this.daylight;
+  }
+
+  /**
+   * Whether the day-night cycle sets the daylight (followClock). Off, the daylight holds where
+   * it was left, or where setDaylight puts it: the debug panel's slider.
+   */
+  autoDaylight = true;
+
+  /** The day-night cycle's daylight, 0 night to 1 day: shown unless autoDaylight is off. */
+  followClock(amount: number): void {
+    if (this.autoDaylight) {
+      this.setDaylight(amount);
+    }
   }
 
   /**

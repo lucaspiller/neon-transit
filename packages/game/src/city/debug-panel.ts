@@ -78,6 +78,8 @@ export class DebugPanel {
   /** 0 night to 1 day, dusk and dawn between: for judging the transition, not tied to the clock. */
   private readonly daylight: HTMLInputElement;
   private readonly daylightValue: HTMLElement;
+  /** The day-night cycle sets the daylight; unchecked, the slider does. */
+  private readonly autoDaylight: HTMLInputElement;
   private view: CityView | undefined;
   /** Draw at most 60 frames a second (the game loop reads this); on unless switched off here. */
   limitFps = true;
@@ -104,6 +106,22 @@ export class DebugPanel {
     hint.className = 'hint';
     hint.textContent = '` shows and hides this';
     root.append(title);
+    const auto = document.createElement('label');
+    auto.className = 'row';
+    this.autoDaylight = document.createElement('input');
+    this.autoDaylight.type = 'checkbox';
+    this.autoDaylight.checked = true;
+    this.autoDaylight.addEventListener('change', () => {
+      if (this.view !== undefined) {
+        this.view.autoDaylight = this.autoDaylight.checked;
+      }
+      this.daylight.disabled = this.autoDaylight.checked;
+      this.autoDaylight.blur();
+    });
+    const autoText = document.createElement('span');
+    autoText.textContent = 'Automatic day – night';
+    auto.append(this.autoDaylight, autoText);
+    root.append(auto);
     const daylight = document.createElement('label');
     daylight.className = 'row';
     const daylightText = document.createElement('span');
@@ -113,6 +131,8 @@ export class DebugPanel {
     this.daylight.min = '0';
     this.daylight.max = '1';
     this.daylight.step = '0.01';
+    // It shows the cycle's daylight while that runs, and moves it only once that's switched off.
+    this.daylight.disabled = true;
     this.daylightValue = document.createElement('span');
     this.daylight.addEventListener('input', () => {
       this.view?.setDaylight(Number(this.daylight.value));
@@ -227,6 +247,8 @@ export class DebugPanel {
         box.checked = toggle.get(view);
       }
     });
+    this.autoDaylight.checked = view.autoDaylight;
+    this.daylight.disabled = view.autoDaylight;
     if (document.activeElement !== this.daylight) {
       this.daylight.value = String(view.daylightAmount);
       this.daylightValue.textContent = view.daylightAmount.toFixed(2);

@@ -597,9 +597,11 @@ async function start(): Promise<void> {
       view3d.carLights.enabled = on;
     },
     setDay: (on) => {
+      view3d.autoDaylight = false;
       view3d.setDay(on);
     },
     setDaylight: (amount) => {
+      view3d.autoDaylight = false;
       view3d.setDaylight(amount);
     },
     setSeeThrough: (on) => {
@@ -699,6 +701,7 @@ async function start(): Promise<void> {
       if (view !== undefined) {
         void show(view).catch(reportError);
       } else if (event.key === 'n') {
+        view3d.autoDaylight = false;
         view3d.setDay(!view3d.day);
         hud(built.stats, 'live');
       } else if (event.key === 'b') {

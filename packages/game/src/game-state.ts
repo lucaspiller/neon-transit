@@ -4,7 +4,7 @@ import type { AgentStats, SceneMemoryRow } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import type { CityPoint, CityView } from './city/view.ts';
 import type { OutputMessage } from './protocol.ts';
-import type { Command, TrackPick, VehicleMode } from '@neon-transit/sim';
+import type { Command, TrackPick, TrackStep, VehicleMode } from '@neon-transit/sim';
 import type { DraftPlanner } from './draft-route.ts';
 import type { PanelRef, Selected } from './desk.ts';
 import type { ToolName } from './tools.ts';
@@ -89,6 +89,8 @@ export interface NeonTransitApi {
   click(px: number, py: number, shift?: boolean): void;
   /** Clicks with the current tool at a map point, metres, snapping to a street as the cursor does. */
   clickWorld(x: number, y: number, shift?: boolean): void;
+  /** Where a map point (metres) is in the page, CSS pixels from its top left: for a real mouse. */
+  screenOf(x: number, y: number): { x: number; y: number };
   /** Presses a key for the tools (Enter, Escape, Backspace). */
   key(key: string): void;
   /** Sends sim commands straight to the worker. */
@@ -128,6 +130,8 @@ export interface CursorHit {
   readonly street: { edge: number; t: number; x: number; y: number; side: 1 | -1 } | null;
   /** The Track tool's: the track lane under the point. */
   readonly track?: TrackPick | null;
+  /** The Track tool's: what a click there does (see trackStep). */
+  readonly trackStep?: TrackStep | null;
 }
 
 /** Pause, 1×, 4× and 10×: at 10× a 45-minute day takes 4.5 minutes, if the sim keeps up. */

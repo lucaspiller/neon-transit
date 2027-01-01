@@ -8,21 +8,25 @@ export const TOOL_HINTS: Readonly<Record<ToolName, string>> = {
   stop: 'Click a street to put a stop on it (300) · shift-click a stop to remove it',
   line: 'Click stops in order · Enter or the last again to finish; buses come back round · Esc drops it',
   depot: 'Click a big lot on a main street to make it a depot · shift-click a depot to close it',
-  track: 'Track · lay: click a lane to lay track along it, one way · shift-click takes it up',
+  track:
+    'Track: click a lane to lay it, one way; the next lane links on through the junction · click laid track to pick it · shift-click takes it up',
 };
 
-/** The Track tool's hint, step by step as in Road Lab. */
+/** What a Track tool click under the cursor would do, set as it moves (see showTrackGhost). */
+export const trackHover: { text: string | undefined } = { text: undefined };
+
+/** The Track tool's hint: what a click under the cursor does, else what's picked, if anything. */
 export function trackHint(): string {
-  if (tools.trackMode === 'lay') {
-    return TOOL_HINTS.track;
+  if (trackHover.text !== undefined) {
+    return trackHover.text;
   }
   const start = tools.trackStart;
   if (start === undefined) {
-    return 'Track · link, step 1 of 2: click a lane where it runs into a junction';
+    return TOOL_HINTS.track;
   }
   const way =
     state.currentCity === undefined ? 1 : trackDirection(state.currentCity, start.road, start.lane);
-  return `Track · link, step 2 of 2: click the lane to turn onto (from street ${String(start.road)}, ${way > 0 ? 'with' : 'against'} it) · Esc drops it`;
+  return `Track · street ${String(start.road)} (${way > 0 ? 'with' : 'against'} it) picked: click a lane across its junction to lay and link it · Esc lets go`;
 }
 
 /** The Line and Depot tools' hint for trams. */

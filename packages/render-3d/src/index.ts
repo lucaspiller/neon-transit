@@ -24,6 +24,7 @@ export { CITY_OVERLAYS, CityOverlay, tintBuildings } from './overlay.ts';
 export type {
   DepotGhost,
   StopGhost,
+  TrackGhost,
   TransitDraft,
   TransitFrame,
   TransitRoute,

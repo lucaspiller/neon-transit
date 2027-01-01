@@ -2,7 +2,13 @@ import { cityRoads, fromRoadLab, ROAD_TYPE, stopDirected, toRoadLab } from '@neo
 import type { City, StreetKind } from '@neon-transit/core';
 import { laneOffset, travelDirection, types } from '@neon-transit/roadlab/network.ts';
 import { priorities } from '@neon-transit/roadlab/priority.ts';
-import { pickTrack, trackConnection } from '@neon-transit/roadlab/tram.ts';
+import {
+  joinTram,
+  laneTrack,
+  pickTrack,
+  planTramLink,
+  trackConnection,
+} from '@neon-transit/roadlab/tram.ts';
 import type { Connector } from './lanes.ts';
 import { railKey, streetLanes } from './lanes.ts';
 import type { RoadType, TramLane, TramLink } from '@neon-transit/roadlab/network.ts';
@@ -59,6 +65,64 @@ export function trackPickAt(city: City, x: number, y: number): TrackPick | undef
   return hit === undefined || hit.lane === null
     ? undefined
     : { road: hit.road, lane: hit.lane, t: hit.t };
+}
+
+/** What a Track tool click on a lane does, with the lane picked before it (see trackStep). */
+export interface TrackStep {
+  /**
+   * link: lays the lane if it isn't and links the picked one to it; lay: lays it, unlinked;
+   * pick: it is laid already and there's nothing to link, so the click picks it.
+   */
+  readonly kind: 'link' | 'lay' | 'pick';
+  /** The lane clicked, along its travel, city metres. */
+  readonly lane: readonly { x: number; y: number }[];
+  /** link: the curve through the junction, city metres. */
+  readonly curve?: readonly { x: number; y: number }[];
+  /** Why the picked lane won't link to this one, when they meet at a junction. */
+  readonly why?: string;
+}
+
+/** A track lane along its travel, city metres: where a ghost of it goes. */
+export function trackLaneLine(city: City, lane: TramLane): { x: number; y: number }[] {
+  const { network, layout } = cityRoads(city);
+  return laneTrack(network, layout, lane).map((row) => fromRoadLab(row.p));
+}
+
+/**
+ * What a Track tool click at `at` does with `from` picked before it (the lane laid or picked
+ * last): links the two through their junction when Road Lab can, laying `at` if it isn't;
+ * otherwise lays `at`, or picks it if it's laid. The game shows it as a ghost before the click.
+ */
+export function trackStep(
+  city: City,
+  track: TrackState,
+  from: TrackPick | undefined,
+  at: TrackPick,
+): TrackStep {
+  const { network, layout } = cityRoads(city);
+  const lane = laneTrack(network, layout, at).map((row) => fromRoadLab(row.p));
+  const laid = track.lanes.some((l) => l.road === at.road && l.lane === at.lane);
+  const fallback = laid ? ('pick' as const) : ('lay' as const);
+  if (from === undefined || from.road === at.road) {
+    return { kind: fallback, lane };
+  }
+  const a = network.roads[from.road];
+  const b = network.roads[at.road];
+  if (a === undefined || b === undefined || ![a.a, a.b].some((n) => n === b.a || n === b.b)) {
+    return { kind: fallback, lane };
+  }
+  const graph = { ...network, tramLanes: [...track.lanes], tramLinks: [...track.links] };
+  try {
+    const link = planTramLink(graph, layout, from, at);
+    if (joinTram(graph, link).tramLinks.length === graph.tramLinks.length) {
+      return { kind: fallback, lane, why: 'Already linked' };
+    }
+    const curve = trackConnection(graph, layout, link).rows.map((row) => fromRoadLab(row.p));
+    return { kind: 'link', lane, curve };
+  } catch (error) {
+    const why = error instanceof Error ? error.message : "Those tracks can't be linked";
+    return { kind: fallback, lane, why };
+  }
 }
 
 /** Which way a track lane runs along its street: 1 from → to, -1 back. */

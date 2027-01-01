@@ -11,6 +11,7 @@ import type {
   CityOverlayName,
   CityScene,
   DepotGhost,
+  TrackGhost,
   ElevatedLine,
   Skyline,
   OverlayState,
@@ -602,6 +603,11 @@ export class CityView {
   /** The lot the Depot tool would take under the cursor, if any. */
   setDepotGhost(ghost: DepotGhost | undefined): void {
     this.current?.transit.setDepotGhost(ghost);
+  }
+
+  /** The Track tool's ghost: the picked lane and what a click would lay or link, if any. */
+  setTrackGhost(ghost: TrackGhost | undefined): void {
+    this.current?.transit.setTrackGhost(ghost);
   }
 
   /** The lots a depot could go on, lit faintly while the Depot tool is out; undefined hides them. */

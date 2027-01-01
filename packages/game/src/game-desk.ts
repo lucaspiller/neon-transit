@@ -33,7 +33,7 @@ import {
 } from './game-state.ts';
 import { call } from './game-worker.ts';
 import { depotLabel, sendCommands, showToolState } from './game-show.ts';
-import { pick } from './game-cursor.ts';
+import { pick, refreshTrackGhost } from './game-cursor.ts';
 
 export const desk = new Desk(panelAct, showToolState, frontChanged, panelClosed);
 
@@ -570,6 +570,7 @@ export function setTool(tool: ToolName): void {
   }
   tools.setTool(tool);
   showToolState();
+  refreshTrackGhost();
 }
 
 /** Metres that count as "on" a stop or line under the cursor. */
@@ -610,6 +611,7 @@ export function clickTool(hit: ToolHit, shift: boolean, at: Point): void {
   openPicked(before, at);
   sendOrAsk(commands, { ...at, w: 0, h: 0 });
   showToolState();
+  refreshTrackGhost();
 }
 
 /** Whether a Depot tool click at `hit` places one: there's room there and the money for it. */

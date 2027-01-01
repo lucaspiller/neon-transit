@@ -4,7 +4,13 @@ import { KERB_HALF, cityRoads, lotsOutline } from '@neon-transit/core';
 import { linkTrack, visibleLaneTrack } from '@neon-transit/roadlab/tram.ts';
 import type { Mesh, Vector3 } from 'three';
 import { BufferAttribute, BufferGeometry, Group, Points, ShaderMaterial } from 'three';
-import type { MapDepotGhost, MapDraft, MapSelection, MapTransitState } from './map-view.ts';
+import type {
+  MapDepotGhost,
+  MapDraft,
+  MapSelection,
+  MapTrackGhost,
+  MapTransitState,
+} from './map-view.ts';
 import { rgb, setUniform } from './map-style.ts';
 import type { Segment } from './map-streets.ts';
 import { TRACK_COLOUR, createSegments } from './map-streets.ts';
@@ -41,6 +47,7 @@ export function createTransit(city: City): {
   setSelection: (selection: MapSelection) => void;
   setDepotGhost: (ghost: MapDepotGhost | undefined) => void;
   setDepotOpen: (lots: readonly number[] | undefined) => void;
+  setTrackGhost: (ghost: MapTrackGhost | undefined) => void;
   resize: (metresPerPixel: number, pixelRatio: number) => void;
   dispose: () => void;
 } {
@@ -52,6 +59,9 @@ export function createTransit(city: City): {
   let ghostKey: string | undefined;
   /** The lots a depot could go on, outlined faintly while the Depot tool is out, and which they are. */
   let depotOpen: Mesh<BufferGeometry, ShaderMaterial> | undefined;
+  /** The Track tool's ghost, and what it shows. */
+  let trackGhost: Mesh<BufferGeometry, ShaderMaterial> | undefined;
+  let trackGhostKey: string | undefined;
   let openKey: string | undefined;
   let version = -1;
   let selectedLine: number | undefined;
@@ -195,6 +205,9 @@ export function createTransit(city: City): {
     }
     if (depotGhost !== undefined) {
       depotGhost.renderOrder = 100 + n++;
+    }
+    if (trackGhost !== undefined) {
+      trackGhost.renderOrder = 100 + n++;
     }
     if (draft !== undefined) {
       draft.renderOrder = 100 + n++;
@@ -517,6 +530,49 @@ export function createTransit(city: City): {
       group.add(depotGhost);
       order();
     },
+    setTrackGhost(ghost) {
+      const key = ghost === undefined ? undefined : JSON.stringify(ghost);
+      if (key === trackGhostKey) {
+        return;
+      }
+      trackGhostKey = key;
+      if (trackGhost !== undefined) {
+        group.remove(trackGhost);
+        trackGhost.geometry.dispose();
+        trackGhost.material.dispose();
+        trackGhost = undefined;
+      }
+      if (ghost === undefined) {
+        return;
+      }
+      const segments: Segment[] = [];
+      for (const line of ghost.lines) {
+        const color = rgb(line.colour);
+        for (let i = 1; i < line.points.length; i++) {
+          const a = line.points[i - 1] ?? { x: 0, y: 0 };
+          const b = line.points[i] ?? a;
+          segments.push({
+            ax: a.x,
+            ay: a.y,
+            bx: b.x,
+            by: b.y,
+            width: 2.5,
+            minPixels: 3,
+            color,
+            dashed: false,
+          });
+        }
+      }
+      trackGhost = createSegments(segments, {
+        profile: 'solid',
+        widthScale: 1,
+        opacity: 0.95,
+        cap: 1,
+      });
+      setUniform(trackGhost.material, 'metresPerPixel', scale.metresPerPixel);
+      group.add(trackGhost);
+      order();
+    },
     setDepotOpen(lots) {
       const key = lots?.join(',');
       if (key === openKey) {
@@ -547,7 +603,7 @@ export function createTransit(city: City): {
       for (const mesh of [...routes, ...depotLines, ...(draft === undefined ? [] : [draft])]) {
         setUniform(mesh.material, 'metresPerPixel', metresPerPixel);
       }
-      for (const mesh of [depotGhost, depotOpen]) {
+      for (const mesh of [depotGhost, depotOpen, trackGhost]) {
         if (mesh !== undefined) {
           setUniform(mesh.material, 'metresPerPixel', metresPerPixel);
         }
@@ -564,6 +620,7 @@ export function createTransit(city: City): {
         ...(draft === undefined ? [] : [draft]),
         ...(depotGhost === undefined ? [] : [depotGhost]),
         ...(depotOpen === undefined ? [] : [depotOpen]),
+        ...(trackGhost === undefined ? [] : [trackGhost]),
       ]) {
         mesh.geometry.dispose();
         mesh.material.dispose();

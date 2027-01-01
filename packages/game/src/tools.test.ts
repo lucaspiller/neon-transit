@@ -281,3 +281,36 @@ describe('the panels’ modes', () => {
     expect(tools.selection.line).toBe(0);
   });
 });
+
+describe('the track tool', () => {
+  const lane = { x: 0, y: 0 };
+  const onLane = (road: number, kind: 'link' | 'lay' | 'pick'): ToolHit => ({
+    ...at(0),
+    track: { road, lane: 3, t: 0.5 },
+    trackStep: { kind, lane: [lane, lane] },
+  });
+
+  test('lays a lane, then links the next one on from it, and picks laid track to link from', () => {
+    const tools = new Tools();
+    tools.setTool('track');
+    expect(tools.click(onLane(0, 'lay'), false, 10)).toEqual([
+      { type: 'layTrack', road: 0, lane: 3 },
+    ]);
+    expect(tools.click(onLane(1, 'link'), false, 10)).toEqual([
+      {
+        type: 'linkTrack',
+        from: { road: 0, lane: 3, t: 0.5 },
+        to: { road: 1, lane: 3, t: 0.5 },
+      },
+    ]);
+    // Laid track picks, and costs nothing: the next click links on from it.
+    expect(tools.click(onLane(4, 'pick'), false, 10)).toEqual([]);
+    expect(tools.trackStart).toEqual({ road: 4, lane: 3, t: 0.5 });
+    tools.key('Escape');
+    expect(tools.trackStart).toBeUndefined();
+    // Shift-click takes a lane up.
+    expect(tools.click(onLane(4, 'pick'), true, 10)).toEqual([
+      { type: 'removeTrack', road: 4, lane: 3 },
+    ]);
+  });
+});

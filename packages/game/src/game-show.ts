@@ -111,11 +111,7 @@ export function showToolState(): void {
     menu.hidden = menu.dataset['menu'] !== state.buildMenu;
   }
   for (const button of toolButtons) {
-    const mode = button.dataset['trackMode'];
-    button.classList.toggle(
-      'active',
-      button.dataset['tool'] === tools.tool && (mode === undefined || mode === tools.trackMode),
-    );
+    button.classList.toggle('active', button.dataset['tool'] === tools.tool);
   }
   hintText.textContent =
     tools.tool === 'track'

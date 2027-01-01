@@ -1,12 +1,13 @@
 import './style.css';
 import { STREET_KIND_NAMES, stopSide } from '@neon-transit/core';
 import type { StopGhost } from '@neon-transit/render-3d';
-import type { TrackPick } from '@neon-transit/sim';
-import { DEPOT_NO_ROOM, depotSpot, trackPickAt } from '@neon-transit/sim';
+import type { TrackGhost } from '@neon-transit/render-3d';
+import type { TrackPick, TrackStep } from '@neon-transit/sim';
+import { DEPOT_NO_ROOM, depotSpot, trackLaneLine, trackPickAt, trackStep } from '@neon-transit/sim';
 import type { CursorHit } from './game-state.ts';
 import { SNAP_RADIUS, state, tools } from './game-state.ts';
 import { cursorTag, cursorText, hintText } from './game-dom.ts';
-import { TOOL_HINTS } from './game-hints.ts';
+import { TOOL_HINTS, trackHint, trackHover } from './game-hints.ts';
 import { pickRadius, useTool } from './game-desk.ts';
 import { depotLabel, money, plannedDraft, showDepotOpen } from './game-show.ts';
 
@@ -21,7 +22,18 @@ export function pick(px: number, py: number): CursorHit | undefined {
   if (point === undefined) {
     return undefined;
   }
-  return { ...point, street: snap(point.x, point.y), track: trackAt(point.x, point.y) };
+  const track = trackAt(point.x, point.y);
+  return { ...point, street: snap(point.x, point.y), track, trackStep: stepAt(track) };
+}
+
+/** With the Track tool over a lane: what a click there does, from the lane picked last. */
+export function stepAt(track: TrackPick | null): TrackStep | null {
+  const city = state.currentCity;
+  if (track === null || city === undefined) {
+    return null;
+  }
+  const laid = state.lastOutput?.transit.track ?? { lanes: [], links: [] };
+  return trackStep(city, laid, tools.trackStart, track);
 }
 
 /** With the Track tool: the lane under (x, y). Others don't pay for the pick. */
@@ -134,6 +146,7 @@ export function hover(target: HTMLCanvasElement, event: MouseEvent): void {
   state.lastHover = hit;
   showCursor(hit, event);
   showDepotGhost(hit);
+  showTrackGhost(hit);
   if (state.mode === 'city') {
     state.city3d?.setGhost(stopGhost(hit));
     if (tools.tool === 'line') {
@@ -176,6 +189,75 @@ export function showDepotGhost(hit: CursorHit | undefined): void {
     const holds = `${String(found.capacity)} ${tools.vehicle === 'tram' ? 'trams' : 'buses'}`;
     hintText.textContent = `Depot here: holds ${holds} · ${money(found.cost)}${afford ? '' : ' (more than you have)'}`;
   }
+}
+
+/** Works out the Track tool's ghost again where the cursor last was: after a click, or once laid track shows. */
+export function refreshTrackGhost(): void {
+  const hit = state.lastHover;
+  if (tools.tool !== 'track') {
+    showTrackGhost(undefined);
+    return;
+  }
+  const again = hit === undefined ? undefined : { ...hit, trackStep: stepAt(hit.track ?? null) };
+  state.lastHover = again;
+  showTrackGhost(again);
+}
+
+/** The Track tool's ghost colours: the picked lane, a link that will be made, a lane laid unlinked, one that won't link, laid track to pick. */
+export const TRACK_GHOST = {
+  picked: 0xff40d8,
+  link: 0x3dff8a,
+  lay: 0xffd400,
+  unlinked: 0xff7a30,
+  pick: 0xf4f8ff,
+} as const;
+
+/**
+ * With the Track tool: the picked lane, and what a click would do under the cursor, as a ghost
+ * (a green curve where it will link), with the hint saying so or why it won't link.
+ */
+export function showTrackGhost(hit: CursorHit | undefined): void {
+  const city = state.currentCity;
+  if (tools.tool !== 'track' || city === undefined) {
+    trackHover.text = undefined;
+    state.view?.setTrackGhost(undefined);
+    state.city3d?.setTrackGhost(undefined);
+    return;
+  }
+  const lines: TrackGhost['lines'][number][] = [];
+  const start = tools.trackStart;
+  if (start !== undefined) {
+    lines.push({ points: trackLaneLine(city, start), colour: TRACK_GHOST.picked });
+  }
+  const step = hit?.trackStep ?? null;
+  let hint: string | undefined;
+  if (step !== null) {
+    const same =
+      start !== undefined && hit?.track?.road === start.road && hit.track.lane === start.lane;
+    if (step.kind === 'link') {
+      lines.push({ points: step.lane, colour: TRACK_GHOST.link });
+      lines.push({ points: step.curve ?? [], colour: TRACK_GHOST.link });
+      hint = 'Track · click to lay and link it through the junction';
+    } else if (step.kind === 'lay') {
+      const unlinked = step.why !== undefined;
+      lines.push({ points: step.lane, colour: unlinked ? TRACK_GHOST.unlinked : TRACK_GHOST.lay });
+      hint = unlinked
+        ? `Track · won't link: ${step.why ?? ''} · click lays it unlinked`
+        : 'Track · click to lay this lane, one way';
+    } else if (!same) {
+      lines.push({ points: step.lane, colour: TRACK_GHOST.pick });
+      hint =
+        step.why === undefined
+          ? 'Track · click to pick this track and link on from it'
+          : `Track · won't link: ${step.why} · click picks it`;
+    }
+  }
+  trackHover.text = hint;
+  hintText.textContent = trackHint();
+  const ghost = lines.length === 0 ? undefined : { lines };
+  state.view?.setTrackGhost(ghost);
+  state.city3d?.setTrackGhost(ghost);
+  state.dirty = true;
 }
 
 /** With the Stop or Line tool over a street: the stop a click would place, on the kerb the cursor is nearer. */

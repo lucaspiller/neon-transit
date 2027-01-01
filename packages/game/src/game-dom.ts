@@ -59,7 +59,7 @@ export const menuButtons = [...document.querySelectorAll<HTMLButtonElement>('#to
 /** The build menus over the dock, one per vehicle (data-menu). */
 export const buildMenus = [...document.querySelectorAll<HTMLDivElement>('.build-menu')];
 
-/** The tools in the build menus: data-tool, and data-track-mode for the track ones. */
+/** The tools in the build menus, by data-tool. */
 export const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('.build-menu button')];
 
 export const moneyText = element('#money', HTMLDivElement);

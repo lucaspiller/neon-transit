@@ -5,6 +5,7 @@ import type { Command } from './commands.ts';
 import type { SimOptions } from './simulation.ts';
 import { Simulation } from './simulation.ts';
 import { tinyCity } from './test-city.ts';
+import { town, townLines } from './town-map.ts';
 
 /**
  * Small hand-built maps for watching and testing traffic: open one in the
@@ -354,6 +355,16 @@ export const TEST_MAPS = {
     const terrain = { samples: 2, heights: Float32Array.of(10, 10, 22, 22) };
     return { ...tinyCity(nodes, edges, lots, 650), terrain };
   },
+
+  /**
+   * A small town, 1.3 km square, for building lines, placing depots and quick screenshots:
+   * 7 by 5 blocks filled with lots: houses, a park, downtown and industrial yards, with room for a bus
+   * depot on almost every street and for tram depots in the yards (see town-map.ts). Starts
+   * empty; `townLines` is the same town with a bus line and a tram loop running.
+   */
+  town,
+  /** The town with TOWN_LINES built: a bus line along the avenue and a tram loop down the boulevard. */
+  townLines: town,
 } as const satisfies Record<string, () => City>;
 
 /**
@@ -422,6 +433,7 @@ const STOPS_LOOP = [0, 1, 2, 3, 4, 5];
  * game does so when it opens one).
  */
 export const TEST_MAP_SETUP: Partial<Record<TestMapName, readonly Command[]>> = {
+  townLines: townLines(),
   stops: [
     // Tram track round the square, in the kerb lane, with a stop on the north and the south street.
     ...STOPS_LOOP.map((e, k): Command => ({
@@ -481,13 +493,16 @@ export const TEST_MAP_WALK_COST = 2.75;
 
 /**
  * Simulation options for a test map: TEST_MAP_POPULATION people (or
- * `population`) who can all drive and mostly do. The corridor is for
- * transit, so its people weigh walking as everyone does, can drive or not
+ * `population`) who can all drive and mostly do. The corridor and the town
+ * are for transit, so their people weigh walking as everyone does, can drive or not
  * by their home's density as in a generated city, and there are more of them.
  */
 export function testMapOptions(population?: number, map?: TestMapName): SimOptions {
   if (map === 'corridor') {
     return { population: population ?? CORRIDOR_POPULATION };
+  }
+  if (map === 'town' || map === 'townLines') {
+    return { population: population ?? TOWN_POPULATION };
   }
   return {
     population: population ?? TEST_MAP_POPULATION,
@@ -498,6 +513,9 @@ export function testMapOptions(population?: number, map?: TestMapName): SimOptio
 
 /** People on the corridor map unless the URL says otherwise. */
 export const CORRIDOR_POPULATION = 6000;
+
+/** People in the town unless the URL says otherwise. */
+export const TOWN_POPULATION = 8000;
 
 /** A bus line along the avenue and the north street, its depot by the avenue. */
 const BUS: Command[] = [

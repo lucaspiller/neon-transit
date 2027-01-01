@@ -143,6 +143,11 @@ export interface CitySceneOptions {
    * full detail (CityScene.showroomBuildings). Not lit by the lamps: the reflection is its light.
    */
   readonly showroom?: Readonly<Record<MaterialName, AssetMaterial>>;
+  /**
+   * Every layer stays at the coarsest level it loads with: no finer levels built, near the camera
+   * or for prepareDetail. For scripted checks of tools and layout, where the look doesn't matter.
+   */
+  readonly coarsestOnly?: boolean;
 }
 
 /**
@@ -236,6 +241,7 @@ export async function createCityScene(
   // Each layer's finer levels, built on demand near the camera.
   // The threads that built the parts build the finer levels too.
   const workers = new LodWorkers(city, built);
+  workers.coarsestOnly = options.coarsestOnly === true;
   owned.push(workers);
   const terrain = new TerrainLayer(parts.terrain, lit, workers);
   root.add(terrain.root);

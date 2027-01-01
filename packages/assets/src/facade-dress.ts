@@ -239,12 +239,12 @@ export function dressedWall(
         const dirt = flatNoise(vec2(x.mul(1.7), y.mul(3)), 4.4)
           .mul(0.5)
           .add(0.5);
-        splash.assign(foot.mul(dirt.mul(0.18).add(0.1)));
+        splash.assign(foot.mul(dirt.mul(0.08).add(0.04)));
       });
       body.assign(
         look.mul(
           float(1)
-            .sub(run.mul(render.mul(0.1).add(0.12)))
+            .sub(run.mul(render.mul(0.04).add(0.06)))
             .sub(splash),
         ),
       );

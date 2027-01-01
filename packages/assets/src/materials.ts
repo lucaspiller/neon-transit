@@ -263,11 +263,11 @@ function facade(): AssetMaterial {
   const emissive = glassLight.mul(float(1).sub(bars)).add(footLight(p, style, ground, seed));
 
   const base = vertexColor().mul(WALL_ALBEDO);
-  const groundDarken = mix(float(0.55), float(1), smoothstep(0, 3, p.y));
+  const groundDarken = mix(float(0.78), float(1), smoothstep(0, 3, p.y));
   const wall = dressedWall(base, p, style, floorHeight, ground)
     .mul(stains(0.15))
     .mul(groundDarken)
-    .mul(float(1).sub(sillStreak.mul(0.35)));
+    .mul(float(1).sub(sillStreak.mul(0.14)));
   const glass = vec3(0.012, 0.014, 0.02);
   // The reveal is darkest where it meets the glass.
   const inner = max(dx.sub(halfW).mul(bay), dy.sub(halfH).mul(floorHeight));

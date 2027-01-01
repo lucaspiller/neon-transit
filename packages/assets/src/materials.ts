@@ -40,6 +40,7 @@ import { LAND_USES } from '@neon-transit/core';
 import type { AssetBuild, MaterialName } from './kit/build.ts';
 import { blade } from './blade-sign.ts';
 import { flatNoise } from './flat-noise.ts';
+import { litCheaplyAtNight } from './night-lighting.ts';
 import { dressedWall, FRAME, footLight, splitPair } from './facade-dress.ts';
 import { darkGlass, glazingBars, hallGlass, litRoom } from './facade-glass.ts';
 import { roofCovering } from './roof-cover.ts';
@@ -434,7 +435,7 @@ function cabin(): AssetMaterial {
 }
 
 function standard(nodes: MaterialNodes): AssetMaterial {
-  const material = new MeshStandardNodeMaterial();
+  const material = litCheaplyAtNight(new MeshStandardNodeMaterial());
   material.colorNode = nodes.color;
   material.emissiveNode = nodes.emissive;
   material.roughnessNode = nodes.roughness;

@@ -1,4 +1,9 @@
-import { MATERIALS, carReflectionLevel, createMaterials } from '@neon-transit/assets';
+import {
+  MATERIALS,
+  carReflectionLevel,
+  createMaterials,
+  setNightLighting,
+} from '@neon-transit/assets';
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import {
   NIGHT_AVENUE_APPROACHES,
@@ -498,6 +503,7 @@ export class CityView {
     // for a lower daylight in the evening, where dusk is.
     const strength = sunStrength(t);
     this.sunShines = strength;
+    setNightLighting(t);
     let lowSun = 0;
     if (t >= 0.5) {
       // An hour that doesn't fit this daylight (a slider moved on) is no longer the clock's.

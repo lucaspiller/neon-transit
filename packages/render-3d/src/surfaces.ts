@@ -14,7 +14,7 @@ import {
   vec2,
   vec3,
 } from 'three/tsl';
-import { MATERIALS, srgb, flatNoise } from '@neon-transit/assets';
+import { MATERIALS, flatNoise, litCheaplyAtNight, srgb } from '@neon-transit/assets';
 import { grassSurface, lowSunGreen } from './grass-look.ts';
 import { WetRoads } from './wet.ts';
 import { lampOn } from './lamp-switch.ts';
@@ -137,7 +137,7 @@ export function groundMaterial(
   lit: StreetLight,
   tint?: { readonly color: readonly [number, number, number]; readonly on: UniformNode<'float'> },
 ): MeshStandardNodeMaterial {
-  const material = new MeshStandardNodeMaterial();
+  const material = litCheaplyAtNight(new MeshStandardNodeMaterial());
   const patch = groundNoise(0.02, 1.7).mul(0.5).add(0.5);
   const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
   const bare = earthSurface(lit.day);
@@ -219,7 +219,7 @@ export function roadMaterial(
   coat: string,
   tint?: { readonly color: readonly [number, number, number]; readonly on: UniformNode<'float'> },
 ): MeshStandardNodeMaterial {
-  const material = new MeshStandardNodeMaterial();
+  const material = litCheaplyAtNight(new MeshStandardNodeMaterial());
   const colors = COATS[coat] ?? COATS['pavement'] ?? { night: 0, day: 0 };
   const shade = attribute('shade', 'float');
   const holds = WET_COATS[coat] ?? 0;

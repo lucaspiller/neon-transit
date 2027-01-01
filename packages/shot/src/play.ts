@@ -38,6 +38,8 @@ export const PLAY_USAGE =
  *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
  *   mode map | city
  *   look 1590,1370,20 1630,1396,8   (city mode) camera eye and target, city metres, z up
+ *   lookbus 0 30,-35,80       (city mode) camera that far from the first bus out on its line (dx,dy,dz,
+ *                             metres, z up from the ground there), looking at it; redo it per shot to follow
  *   shot [name]               a screenshot, and a line of the state; in the city, once the
  *                             finer levels of detail the camera wants are in (up to 30 s), so
  *                             no sleep is needed before it
@@ -79,6 +81,11 @@ export type PlayStep =
       readonly kind: 'look';
       readonly eye: readonly [number, number, number];
       readonly target: readonly [number, number, number];
+    }
+  | {
+      readonly kind: 'lookBus';
+      readonly bus: number;
+      readonly offset: readonly [number, number, number];
     }
   | { readonly kind: 'shot'; readonly name: string | undefined }
   | { readonly kind: 'profile'; readonly start: true; readonly trace: boolean }
@@ -215,6 +222,15 @@ export function parsePlayScript(text: string, file: string): PlayStep[] {
           return fail('look needs an eye and a target, each x,y,z in metres');
         }
         steps.push({ kind: 'look', eye, target });
+        return;
+      }
+      case 'lookbus': {
+        const [dx, dy, dz] = (args[1] ?? '').split(',').map(Number);
+        const bus = Number(args[0]);
+        if (!(bus >= 0) || dx === undefined || dy === undefined || dz === undefined) {
+          return fail('lookbus needs a bus number and dx,dy,dz in metres');
+        }
+        steps.push({ kind: 'lookBus', bus, offset: [dx, dy, dz] });
         return;
       }
       case 'mode':
@@ -428,6 +444,19 @@ export async function play(args: string[]): Promise<void> {
               `neonTransit.look(${JSON.stringify(step.eye)}, ${JSON.stringify(step.target)})`,
             );
             break;
+          case 'lookBus': {
+            const buses: { x: number; y: number; mode: number }[] =
+              await page.evaluate('neonTransit.buses');
+            const bus = buses.filter((b) => b.mode === 2)[step.bus];
+            if (bus === undefined) {
+              throw new Error(`lookbus ${String(step.bus)}: no such bus out on a line`);
+            }
+            const [dx, dy, dz] = step.offset;
+            await page.evaluate(
+              `neonTransit.look([${String(bus.x + dx)}, ${String(bus.y + dy)}, ${String(dz)}], [${String(bus.x)}, ${String(bus.y)}, 2])`,
+            );
+            break;
+          }
           case 'mode':
             await page.evaluate(`neonTransit.setMode(${JSON.stringify(step.mode)})`);
             break;

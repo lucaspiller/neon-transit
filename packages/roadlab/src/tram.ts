@@ -161,8 +161,10 @@ export interface TrackConnection {
 export const trackBendRadius = 10;
 const atTrackEnd = (t: number): boolean => t === 0 || t === 1;
 
-// A tangent fillet handles unequal approaches (e.g. a short portal at a fixed rail end).
-function trackFillet(a: Station, b: Station): Station[] | undefined {
+// A tangent fillet handles unequal approaches (e.g. a short portal at a fixed rail end): straight
+// runs, then an arc. `share` of the widest arc that fits between the two approaches, but no
+// tighter than a tram can take.
+function trackFillet(a: Station, b: Station, share = 1): Station[] | undefined {
   const det = cross(a.dir, b.dir);
   if (Math.abs(det) < 1e-4) {
     return undefined;
@@ -170,17 +172,21 @@ function trackFillet(a: Station, b: Station): Station[] | undefined {
   const delta = sub(b.p, a.p);
   const approach = cross(delta, b.dir) / det;
   const departure = cross(a.dir, delta) / det;
-  const trim = Math.min(approach, departure);
   const turn = PortableMath.atan2(Math.abs(det), dot(a.dir, b.dir));
-  const radius = trim / PortableMath.tan(turn / 2);
-  if (radius < trackBendRadius) {
+  const widest = Math.min(approach, departure) / PortableMath.tan(turn / 2);
+  if (widest < trackBendRadius) {
     return undefined;
   }
+  const r = Math.max(trackBendRadius, widest * share);
+  if (share < 1 && r >= widest) {
+    return undefined;
+  }
+  const trim = r * PortableMath.tan(turn / 2);
   const before = approach - trim;
   const after = departure - trim;
   const start = add(a.p, mul(a.dir, before));
   const end = sub(b.p, mul(b.dir, after));
-  const h = ((4 * radius) / 3) * PortableMath.tan(turn / 4);
+  const h = ((4 * r) / 3) * PortableMath.tan(turn / 4);
   const curve: Curve = [start, add(start, mul(a.dir, h)), sub(end, mul(b.dir, h)), end];
   if (!hasBendRadius(curve, trackBendRadius)) {
     return undefined;
@@ -194,6 +200,49 @@ function trackFillet(a: Station, b: Station): Station[] | undefined {
   }
   const endS = required(rows.at(-1)).s;
   return rows.map((row) => ({ ...row, t: row.s / endS }));
+}
+
+// Shares of the widest fillet tried after it, narrower each time; 0 is the tightest bend.
+const filletSteps = [0.8, 0.64, 0.5, 0.4, 0.32, 0.25, 0.2, 0.16, 0.12, 0.08, 0];
+const halfGauge = 0.7175;
+
+// The asphalt a link between two lanes may run on: both streets and the node they meet at.
+function linkSurface(graph: Network, layout: Layout, link: TramLink): Point[][] | undefined {
+  if (link.a.lane === null || link.b.lane === null) {
+    return undefined;
+  }
+  const a = required(graph.roads[link.a.road]);
+  const b = required(graph.roads[link.b.road]);
+  const node = [a.a, a.b].find((n) => n === b.a || n === b.b);
+  if (node === undefined) {
+    return undefined;
+  }
+  return [
+    required(layout.streets[link.a.road]).asphalt,
+    required(layout.streets[link.b.road]).asphalt,
+    ...[...layout.junctions, ...layout.transitions, ...layout.bends]
+      .filter((piece) => piece.node === node)
+      .map((piece) => piece.asphalt),
+  ];
+}
+
+// Rail points (every half metre, on either rail) a planned turn may put over the kerb: a tight
+// turn from a kerb lane clips the corner a little, a hairpin sweeps across the pavement.
+const offRoadAllowance = 8;
+
+// How many rail points of `rows` fall off the asphalt.
+function offSurface(rows: readonly Station[], surface: Point[][]): number {
+  let off = 0;
+  for (const row of rows) {
+    const side = normal(row.dir);
+    for (const across of [-halfGauge, halfGauge]) {
+      const p = add(row.p, mul(side, across));
+      if (!surface.some((poly) => inside(p, poly))) {
+        off++;
+      }
+    }
+  }
+  return off;
 }
 
 export function trackConnection(graph: Network, layout: Layout, link: TramLink): TrackConnection {
@@ -232,6 +281,7 @@ export function trackConnection(graph: Network, layout: Layout, link: TramLink):
         ),
     };
   };
+  const surface = linkSurface(graph, layout, link);
   const [aSign, bSign] = link.railSigns ?? [1, 1];
   const from = attachment(link.a, aSign, true);
   const to = attachment(link.b, bSign, false);
@@ -246,16 +296,34 @@ export function trackConnection(graph: Network, layout: Layout, link: TramLink):
       const a = from.at(shift);
       const b = to.at(setback - shift);
       const distance = length(sub(b.p, a.p));
+      const candidates: Station[][] = [];
       for (const scale of [0.42, 1 / 3, 0.5, 0.6]) {
         const h = distance * scale;
         const curve: Curve = [a.p, add(a.p, mul(a.dir, h)), sub(b.p, mul(b.dir, h)), b.p];
         if (hasBendRadius(curve, trackBendRadius)) {
-          return { a, b, rows: stations(curve, 0.5) };
+          candidates.push(stations(curve, 0.5));
+          if (surface === undefined) break;
         }
       }
-      const fillet = trackFillet(a, b);
-      if (fillet !== undefined) {
-        return { a, b, rows: fillet };
+      const widest = candidates.length > 0 && surface === undefined ? undefined : trackFillet(a, b);
+      if (widest !== undefined) {
+        candidates.push(widest);
+      }
+      // A corner tighter than the curve cuts across the pavement: turn tighter, later, instead.
+      if (surface !== undefined && widest !== undefined) {
+        for (const share of filletSteps) {
+          const rows = trackFillet(a, b, share);
+          if (rows !== undefined) candidates.push(rows);
+        }
+      }
+      let best: { rows: Station[]; off: number } | undefined;
+      for (const rows of candidates) {
+        const off = surface === undefined ? 0 : offSurface(rows, surface);
+        if (best === undefined || off < best.off) best = { rows, off };
+        if (off === 0) break;
+      }
+      if (best !== undefined) {
+        return { a, b, rows: best.rows };
       }
     }
   }
@@ -442,7 +510,13 @@ export function planTramLink(
     throw new Error('Connect a tram lane entering the junction to one leaving it.');
   }
   const link = incoming(first) ? { a: first, b: second } : { a: second, b: first };
-  trackConnection(graph, layout, link);
+  const { rows } = trackConnection(graph, layout, link);
+  const surface = linkSurface(graph, layout, link);
+  if (surface !== undefined && offSurface(rows, surface) > offRoadAllowance) {
+    throw new Error(
+      'This turn is too tight to stay on the road. Try lanes that turn less sharply.',
+    );
+  }
   return link;
 }
 

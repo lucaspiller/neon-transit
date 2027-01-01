@@ -8,6 +8,9 @@ import { Space } from './parking.ts';
 import { Simulation } from './simulation.ts';
 import { TEST_MAPS, testMapOptions } from './test-maps.ts';
 import { CAR_BODY } from './tuning.ts';
+import { TICKS_PER_HOUR } from '@neon-transit/core';
+import { Held } from './traffic-shared.ts';
+import type { Traffic } from './traffic.ts';
 
 // Ways traffic used to lock up for good, a test each: on the grid test map where it shows there.
 // On it, edge 7 is the 1.5 m stub from junction 9 to node 12: directed 14 goes 9 to 12, 15 comes back.
@@ -131,4 +134,56 @@ describe('jams clear', () => {
       expect(count).toBeLessThanOrEqual(inside.driving.freeSpaces(aim));
     }
   });
+});
+
+describe('bends', () => {
+  test('a car standing at the line before a bend has no room to pull further round it', () => {
+    // A bend is no junction: a driver pulls round it up to the queue, or up to the junction
+    // after, rather than waiting at the line for the street beyond to clear. On short links either
+    // side of a bend they used to, holding up everyone behind (and, inside a junction, across).
+    const sim = new Simulation(TEST_MAPS.grid(), undefined, testMapOptions());
+    const w = (sim as unknown as { traffic: Traffic }).traffic;
+    const lanes = w.lanes;
+    let held = 0;
+    let free = 0;
+    const run = w.run.bind(w);
+    w.run = (): void => {
+      run();
+      for (let s = 0; s < w.count; s++) {
+        const d = w.edge[s] ?? 0;
+        const n = w.next[s] ?? -1;
+        if (w.outHeld[s] !== Held.noRoom || (w.along[s] ?? 0) < 0 || (w.speed[s] ?? 0) > 0.1) {
+          continue;
+        }
+        if (n < 0 || w.junctions.bendInto(n) < 0) continue;
+        held++;
+        // How far its front could go: to the back of whoever stands last on n, less a gap, or
+        // n's line, whichever is nearer; in n's emptiest lane.
+        let reach = -Infinity;
+        for (let r = 0; r < lanes.lanes(n); r++) {
+          const key = lanes.key(n, r);
+          let to = lanes.laneLength(n);
+          if (w.ahead.isTouched(key)) {
+            const e = w.ahead.endOf(key) - 1;
+            const l = w.entrySlot[e] ?? 0;
+            // Pulling away: it goes next tick.
+            if ((w.speed[l] ?? 0) > 0.1) continue;
+            to = Math.min(to, (w.entryPos[e] ?? 0) - (w.back[l] ?? 0) - 1.5);
+          }
+          reach = Math.max(reach, to);
+        }
+        const further =
+          lanes.laneLength(d) -
+          (w.along[s] ?? 0) -
+          (w.front[s] ?? 0) +
+          (lanes.laneFromNode[d ^ 1] ?? 0) +
+          (lanes.laneFromNode[n] ?? 0) +
+          reach;
+        if (further > 5) free++;
+      }
+    };
+    sim.runUntil(Math.round(8.5 * TICKS_PER_HOUR));
+    expect(held).toBeGreaterThan(100);
+    expect(free).toBe(0);
+  }, 60_000);
 });

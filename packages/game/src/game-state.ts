@@ -130,7 +130,8 @@ export interface CursorHit {
   readonly track?: TrackPick | null;
 }
 
-export const SPEEDS = [0, 1, 2, 4];
+/** Pause, 1×, 4× and 10×: at 10× a 45-minute day takes 4.5 minutes, if the sim keeps up. */
+export const SPEEDS = [0, 1, 4, 10];
 
 /** Slow motion, from the URL only (the movement viewer uses it). */
 export const SLOW_SPEEDS = [0.25, 0.5];

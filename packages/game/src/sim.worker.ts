@@ -29,6 +29,8 @@ let speed = 0;
 let owed = 0;
 let last = performance.now();
 let scratch: SimOutput | undefined;
+/** Milliseconds the last tick took, sent with each output. */
+let tickMs = 0;
 /** The city the page has: the one a load or populate replied with, or the last one posted. */
 let posted: City | undefined;
 /**
@@ -105,6 +107,7 @@ function postOutput(): void {
   const message: FromWorker = {
     ...output,
     type: 'output',
+    tickMs,
     agentX: output.agentX.slice(0, n),
     agentY: output.agentY.slice(0, n),
     agentKind: output.agentKind.slice(0, n),
@@ -279,7 +282,9 @@ setInterval(() => {
   owed = Math.min(owed + elapsed * rate, Math.max(rate * MAX_CATCH_UP_SECONDS, 1));
   const stepped = owed >= 1;
   while (owed >= 1) {
+    const began = performance.now();
     sim.step();
+    tickMs = performance.now() - began;
     owed--;
   }
   // Every frame, stepped or not: a held edit is prepared in the time left.

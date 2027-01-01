@@ -15,13 +15,7 @@ import { attribute, uniform } from 'three/tsl';
 import { MeshBatch } from './pack.ts';
 import { packedGeometry } from './packed-geometry.ts';
 import { STREET_LIFT, surfaceAt } from './streets.ts';
-import {
-  DEPOT_COLOUR,
-  DEPOT_GHOST,
-  DEPOT_OPEN_DIM,
-  ROUTE_STEP,
-  STOP_MARKED,
-} from './transit-parts.ts';
+import { DEPOT_COLOUR, DEPOT_GHOST, DEPOT_OPEN_DIM, ROUTE_STEP } from './transit-parts.ts';
 import { drawnGround, drawnMesh } from './terrain.ts';
 import { RibbonWriter, ground as naturalGround, trianglesGeometry } from './transit-draw.ts';
 import type { DepotGhost, FrameDepot, TransitFrame, TransitLayer } from './transit.ts';
@@ -88,8 +82,8 @@ export class DepotPieces {
 
   /**
    * Each depot: a garage on its lots with its bay door on its access
-   * road, the road running on in through it; the picked one's lots
-   * ringed pink.
+   * road, the road running on in through it. The picked one gets the
+   * selection marker (see TransitLayer.depotFootprint), not a ring.
    */
   buildDepots(frame: TransitFrame): void {
     this.clearDepots();
@@ -101,10 +95,6 @@ export class DepotPieces {
     const lights: LightSpec[] = [];
     const colours = new Map(frame.transit.lines.map((line) => [line.id, line.colour]));
     for (const depot of list) {
-      // Only the picked depot is ringed: the yard's wall marks the others' lots.
-      if (depot.id === this.w.selection.depot) {
-        this.lotBand(out, depot.lots, 0.6, srgb(STOP_MARKED));
-      }
       // The shed's neon is its first home line's colour.
       const home = depot.lines?.find((line) => colours.has(line));
       const neon = srgb(home === undefined ? DEPOT_COLOUR : (colours.get(home) ?? DEPOT_COLOUR));

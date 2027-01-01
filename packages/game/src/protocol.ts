@@ -49,7 +49,11 @@ export type ToWorker =
   | { type: 'setSpeed'; speed: number };
 
 /** The sim's output, copied so the page owns it; agent arrays hold exactly agentCount. */
-export type OutputMessage = { type: 'output' } & SimOutput;
+export type OutputMessage = {
+  type: 'output';
+  /** Milliseconds the sim's last tick took, for the debug panel. */
+  tickMs: number;
+} & SimOutput;
 
 export type FromWorker =
   | OutputMessage

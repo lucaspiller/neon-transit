@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import type { City } from '@neon-transit/core';
 import { cityRoads } from '@neon-transit/core';
-import { decodeSave, RoadNetwork, stopBuildOut } from '@neon-transit/sim';
+import { RoadNetwork, stopBuildOut } from '@neon-transit/sim';
 import { types } from '@neon-transit/roadlab/network.ts';
-import demo from '../../../saves/demo.json' with { type: 'json' };
+import { testCity } from '@neon-transit/citygen/test-cities.ts';
 import type { BuildOut } from './build-outs.ts';
 import { buildOutMeshes, SINK } from './build-outs.ts';
 import { generateCity } from '@neon-transit/citygen';
@@ -264,13 +264,13 @@ function checkIslands(city: City): { outs: number; problems: string[] } {
 
 describe('build-outs', () => {
   test('islands at tram stops on a boulevard stand on its planted middle, clear of crossings', () => {
-    const { outs, problems } = checkIslands(decodeSave(JSON.stringify(demo)).city);
+    const { outs, problems } = checkIslands(testCity(42));
     expect(outs).toBeGreaterThan(10);
     expect(firstOf(problems)).toEqual([]);
   }, 300_000);
 
   test('at every kerb a stop could take, sit on their street at its height, clear of junctions, crossings and other roads', () => {
-    expectClean(decodeSave(JSON.stringify(demo)).city);
+    expectClean(testCity(42));
   }, 300_000);
 
   // BUILD_OUT_SEEDS=1-20 yarn vitest run build-outs: the same over generated cities.

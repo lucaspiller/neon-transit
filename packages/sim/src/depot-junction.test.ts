@@ -382,6 +382,41 @@ describe('depotOpenSpots', () => {
     }
   });
 
+  test('leaves out lots where a side street closes in on the road', () => {
+    // A street from the far corner slants back over the yard: too near the road for Road Lab.
+    const sideStreet = (end: number) =>
+      tinyCity(
+        [
+          [100, 100],
+          [300, 100],
+          [end, 200],
+        ],
+        [
+          { from: 0, to: 1, kind: StreetKind.street },
+          { from: 1, to: 2, kind: StreetKind.street },
+        ],
+        [{ x: 240, y: 124, front: 0, uses: { industry: 5 }, side: 44 }],
+      );
+    const close = sideStreet(200);
+    expect(depotSpot(close, 240, 124)).toEqual({ reason: 'Another street is in the way' });
+    expect(depotJunction(close, 240, 124)).toHaveProperty('reason');
+    expect(depotOpenSpots(close)).toEqual([]);
+    // Slanting less, it leaves the road its room.
+    const clear = sideStreet(240);
+    expect(depotJunction(clear, 240, 124)).not.toHaveProperty('reason');
+    expect(depotOpenSpots(clear)).toEqual([0]);
+  });
+
+  test('leaves out lots on ground too steep for the road', () => {
+    // The ground climbs 30% away from the street, past Road Lab's 20% for a street.
+    const city = street(200, [yard(100)]);
+    const climb = city.size * 0.3;
+    city.terrain.heights.set([10, 10, 10 + climb, 10 + climb]);
+    expect(depotOpenLots(city)).toEqual([0]);
+    expect(depotOpenSpots(city)).toEqual([]);
+    expect(depotSpot(city, 200, 124)).toEqual({ reason: "Too steep for the depot's road" });
+  });
+
   test('leaves out lots a too-shallow row would refuse', () => {
     // 40 m wide, so the cheap check lights it, but only 30 m deep (see the depotJunction test).
     const city = street(200, [yard(100)]);

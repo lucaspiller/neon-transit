@@ -10,7 +10,14 @@ import type {
   ShedClock,
   Vec3,
 } from '@neon-transit/assets';
-import { boundsOf, busStop, createMaterials, DOOR_IDLE, srgb } from '@neon-transit/assets';
+import {
+  boundsOf,
+  busStop,
+  createMaterials,
+  DOOR_IDLE,
+  SHED_HEIGHT,
+  srgb,
+} from '@neon-transit/assets';
 import type { Footprint } from './marker.ts';
 import type { City } from '@neon-transit/core';
 import { routeLine, streetLanes } from '@neon-transit/sim';
@@ -75,6 +82,9 @@ import {
   neonShell,
   routeMaterial,
 } from './transit-draw.ts';
+
+/** A draw key no ghost or lot list matches, so the next one redraws, even a hide. */
+const STALE = '\0stale';
 
 /**
  * The player's bus network in 3D: a glowing ribbon per line along the
@@ -352,8 +362,9 @@ export class TransitLayer {
   setCity(city: City): void {
     this.city = city;
     this.version = -1;
-    this.ghostKey = undefined;
-    this.openKey = undefined;
+    // Not undefined: that reads as "nothing drawn" and a hide would leave the old rings up.
+    this.ghostKey = STALE;
+    this.openKey = STALE;
     if (this.last !== undefined) {
       this.set(this.last, performance.now());
     }
@@ -517,6 +528,24 @@ export class TransitLayer {
       length: max[0] - min[0],
       width: max[1] - min[1],
       height: max[2] - min[2],
+    };
+  }
+
+  /** A depot's shed as a footprint, for the teal marker a picked building gets. */
+  depotFootprint(id: number): Footprint | undefined {
+    const depot = this.last?.transit.depots?.find((d) => d.id === id);
+    if (depot === undefined) {
+      return undefined;
+    }
+    const { x, y, dx, dy, width, depth } = depot.shed;
+    return {
+      x,
+      y,
+      z: ground(this.city, x, y),
+      h: Math.atan2(dy, dx),
+      length: depth,
+      width,
+      height: SHED_HEIGHT,
     };
   }
 

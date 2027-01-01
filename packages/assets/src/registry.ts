@@ -13,7 +13,9 @@ import { ambulance } from './generators/ambulance.ts';
 import { kroner, kronerPaints } from './generators/kroner.ts';
 import { kronerTaxi, kronerTaxiPaints } from './generators/kronerTaxi.ts';
 import { nordwerk, nordwerkPaints } from './generators/nordwerk.ts';
+import { vektorEstate, vektorEstatePaints } from './generators/vektorEstate.ts';
 import { vektor, vektorPaints } from './generators/vektor.ts';
+import { sferaCubo, sferaCuboPaints } from './generators/sferaCubo.ts';
 import { vektorVan, vektorVanPaints } from './generators/vektorVan.ts';
 import { recovery } from './generators/recovery.ts';
 import { refuse } from './generators/refuse.ts';
@@ -97,6 +99,8 @@ function treeBuild(seed: number, options?: GenerateOptions): AssetBuild {
  * car. With `paint`, the body is that colour (the city paints white and
  * tints each car); without, the model's own seeded colour.
  */
+export type CityCarType = CarType | 'sferaCubo';
+
 const CAR_BRANDS: Partial<
   Record<
     CarType,
@@ -108,29 +112,39 @@ const CAR_BRANDS: Partial<
 > = {
   hatch: { build: vektor, paints: vektorPaints },
   saloon: { build: kroner, paints: kronerPaints },
-  estate: { build: nordwerk, paints: nordwerkPaints },
+  estate: {
+    build: (detail, seed, paint) =>
+      (((seed % 4) + 4) % 4 >= 2 ? vektorEstate : nordwerk)(detail, seed, paint),
+    paints: () => [...nordwerkPaints(), ...vektorEstatePaints()],
+  },
   pod: { build: sfera, paints: sferaPaints },
   van: { build: vektorVan, paints: vektorVanPaints },
   taxi: { build: kronerTaxi, paints: kronerTaxiPaints },
 };
 
 export function carModel(
-  type: CarType,
+  type: CityCarType,
   detail: VehicleDetail,
   seed: number,
   paint?: Vec3,
 ): AssetBuild {
+  if (type === 'sferaCubo') return sferaCubo(detail, seed, paint);
   const brand = CAR_BRANDS[type];
   if (brand === undefined) {
     // The plain car has no ultra: high is its nearest.
     const plain = detail === 'ultra' ? 'high' : detail;
-    return car(seed, { type, detail: plain, ...(paint === undefined ? {} : { paint }) });
+    return car(seed, {
+      type,
+      detail: plain,
+      ...(paint === undefined ? {} : { paint }),
+    });
   }
   return brand.build(detail, seed, paint);
 }
 
 /** The body colours the city tints a type's cars, linear RGB. */
-export function carModelPaints(type: CarType): readonly Vec3[] {
+export function carModelPaints(type: CityCarType): readonly Vec3[] {
+  if (type === 'sferaCubo') return sferaCuboPaints();
   const brand = CAR_BRANDS[type];
   if (brand === undefined) {
     return carPaints(type);
@@ -141,7 +155,9 @@ export function carModelPaints(type: CarType): readonly Vec3[] {
 /** A car of the asked-for body type and detail level, else the seed's type at the city's detail. */
 function carBuild(seed: number, options?: GenerateOptions): AssetBuild {
   const type =
-    CAR_TYPES.find((t) => t === options?.variant) ?? CAR_TYPES[seed % CAR_TYPES.length] ?? 'hatch';
+    [...CAR_TYPES, 'sferaCubo' as const].find((t) => t === options?.variant) ??
+    CAR_TYPES[seed % CAR_TYPES.length] ??
+    'hatch';
   return carModel(type, vehicleDetail(options), seed);
 }
 
@@ -362,7 +378,7 @@ export const GENERATORS: readonly AssetGenerator[] = [
     kind: 'kit',
     summary: 'City car: hatch, saloon, estate, van, taxi or pod',
     front: 50,
-    variants: CAR_TYPES,
+    variants: [...CAR_TYPES, 'sferaCubo'],
     // Every level, as the buses and trucks have them: ultra under 20 m.
     details: VEHICLE_DETAILS,
     detail: 'standard',
@@ -376,7 +392,9 @@ export const GENERATORS: readonly AssetGenerator[] = [
       ['ambulance', 'Ambulance', ambulance],
       ['kroner', 'Burgundy executive saloon', kroner],
       ['vektor', 'Muted family hatchback', vektor],
+      ['sferaCubo', 'Sfera Cubo: older boxy city car', sferaCubo],
       ['nordwerk', 'Square Nordic estate', nordwerk],
+      ['vektorEstate', 'Vektor Estate', vektorEstate],
       ['sfera', 'Compact electric hatch', sfera],
       ['vektorVan', 'Vektor panel van', vektorVan],
       ['kroner-taxi', 'City taxi saloon', kronerTaxi],

@@ -58,6 +58,8 @@ import {
 } from 'three/webgpu';
 import type { BufferGeometry, Node, Object3D } from 'three/webgpu';
 import { pass } from 'three/tsl';
+import type { Antialias } from './antialias.ts';
+import { antialiased, parseAntialias, sceneSamples } from './antialias.ts';
 import { CityControls } from './controls.ts';
 import { NumberLabels } from './numbers.ts';
 
@@ -175,6 +177,9 @@ export class CityView {
   /** Car levels the showroom finish covers when on: ?carfinish=, 3 by default. */
   private finishLevels = 3;
   private bloomOn: boolean;
+  private antialiasMode: Antialias;
+  /** The pipeline's output per bloom and antialias, built once each. */
+  private readonly outputs = new Map<string, { node: Node<'vec4'>; transformed: boolean }>();
   private fogOn: boolean;
   /** Road wetness 0 to 1, or undefined for wet by night and dry by day. */
   private wetness: number | undefined;
@@ -239,11 +244,17 @@ export class CityView {
     if (Number.isFinite(daylight)) {
       this.daylight = daylight;
     }
+    // Asked for a time of day: hold it rather than follow the cycle.
+    if (params.has('night') || Number.isFinite(daylight)) {
+      this.autoDaylight = false;
+    }
     const moon = Number(params.get('moon') ?? 'NaN');
     this.moon = Number.isFinite(moon) ? moon : 1;
     this.seeThroughOn = options.seeThrough ?? params.get('solid') === '0';
     // Debug: ?bloom=0, ?fog=0, ?scale=0.75 (render smaller and scale up).
     this.bloomOn = params.get('bloom') !== '0';
+    // Debug: ?aa=msaa|smaa|fxaa|off (see antialias.ts).
+    this.antialiasMode = parseAntialias(params.get('aa'));
     this.fogOn = params.get('fog') !== '0';
     this.scale = clampScale(Number(params.get('scale') ?? '1'));
     // Wet roads: ?wet=0..1, ?reflect=0, ?movinglights=0; ?signs=off|spill|reflect for the sign light.
@@ -258,7 +269,9 @@ export class CityView {
     this.setDaylight(this.daylight);
 
     this.pipeline = new RenderPipeline(renderer);
-    const scenePass = pass(this.scene, this.camera, { samples: 4 });
+    const scenePass = pass(this.scene, this.camera, {
+      samples: sceneSamples(this.antialiasMode),
+    });
     this.scenePass = scenePass;
     const sceneColor = scenePass.getTextureNode();
     this.sceneColor = sceneColor;
@@ -333,7 +346,7 @@ export class CityView {
     built.paintDetail(materials);
     // Depots stand where a building was.
     const cleared = [new HiddenLots(materials), new HiddenLots(showroom)];
-    const marks = new PersonMarks(city, materials);
+    const marks = new PersonMarks(city);
     overlay.set(this.overlayName);
     const transit = new TransitLayer(city, moving, carLights);
     // Depots stand among the buildings and are lit as they are.
@@ -434,6 +447,19 @@ export class CityView {
   }
 
   /**
+   * Whether the day-night cycle sets the daylight (followClock). Off, the daylight holds where
+   * it was left, or where setDaylight puts it: the debug panel's slider.
+   */
+  autoDaylight = true;
+
+  /** The day-night cycle's daylight, 0 night to 1 day: shown unless autoDaylight is off. */
+  followClock(amount: number): void {
+    if (this.autoDaylight) {
+      this.setDaylight(amount);
+    }
+  }
+
+  /**
    * 0 the night with its lamps, car lights and glow, 1 daylight; in between, dusk or dawn. Only
    * uniforms and light colours change, so it costs no shader rebuild, however often it's set.
    */
@@ -526,21 +552,21 @@ export class CityView {
     this.current?.transit.setDepotOpen(lots);
   }
 
-  /** The front person panel's marks: them (or their bus or tram) in neon under a beam, a beam over where they're going and a place picked. */
+  /** The front person panel's marks: a marker on them (or their car, ride or building), where they're going and a place picked. */
   setPersonMarks(state: PersonMarkState): void {
     if (this.current !== undefined) {
       this.markState = state;
     }
   }
 
-  /** The selection marker: what's selected (a person, their car or ride, a bus, a stop) gets the teal one. */
+  /** The selection marker: what's selected (a person, their car or ride, a bus, a stop, a depot) gets the teal one. */
   private showMarks(now: number): void {
     const current = this.current;
     if (current === undefined) {
       return;
     }
     const state = this.markState;
-    const { bus, stop } = this.selection;
+    const { bus, stop, depot } = this.selection;
     const subject =
       state.vehicle !== undefined
         ? current.transit.footprintOf(state.vehicle, now)
@@ -550,7 +576,9 @@ export class CityView {
             ? current.transit.footprintOf(bus, now)
             : state.citizen === undefined && stop !== undefined && state.here === undefined
               ? current.transit.stopFootprint(stop)
-              : undefined;
+              : state.citizen === undefined && depot !== undefined && state.here === undefined
+                ? current.transit.depotFootprint(depot)
+                : undefined;
     current.marks.set({ ...state, subject }, this.eye());
   }
 
@@ -571,7 +599,29 @@ export class CityView {
   /** The glow round bright lights; off skips its passes outright. */
   setBloom(on: boolean): void {
     this.bloomOn = on;
-    this.pipeline.outputNode = on ? this.bloomed : this.sceneColor;
+    this.updateOutput();
+  }
+
+  get antialias(): Antialias {
+    return this.antialiasMode;
+  }
+
+  /** How edges are smoothed (see antialias.ts): a debug switch, for comparing cost and look. */
+  setAntialias(mode: Antialias): void {
+    this.antialiasMode = mode;
+    this.scenePass.options.samples = sceneSamples(mode);
+    this.updateOutput();
+  }
+
+  private updateOutput(): void {
+    const key = `${String(this.bloomOn)} ${this.antialiasMode}`;
+    let output = this.outputs.get(key);
+    if (output === undefined) {
+      output = antialiased(this.bloomOn ? this.bloomed : this.sceneColor, this.antialiasMode);
+      this.outputs.set(key, output);
+    }
+    this.pipeline.outputNode = output.node;
+    this.pipeline.outputColorTransform = output.transformed;
     this.pipeline.needsUpdate = true;
   }
 

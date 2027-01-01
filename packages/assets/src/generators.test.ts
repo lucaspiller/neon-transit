@@ -2,7 +2,9 @@ import { describe, expect, test } from 'vitest';
 import type { AssetBuild } from './kit/build.ts';
 import { triangleCount } from './kit/build.ts';
 import type { AssetGenerator } from './registry.ts';
-import { detailsOf, GENERATORS } from './registry.ts';
+import { carModel, detailsOf, findGenerator, GENERATORS, VEHICLE_DETAILS } from './registry.ts';
+import { nordwerk } from './generators/nordwerk.ts';
+import { vektorEstate } from './generators/vektorEstate.ts';
 import { boundsOf, hashBuild } from './summary.ts';
 import { solidTube } from './generators/vehicle-tube.ts';
 
@@ -151,11 +153,21 @@ const BUDGET: Record<string, number> = {
   'sfera-high': 500,
   'sfera-low': 60,
   'sfera-lowest': 40,
+  sferaCubo: 300,
+  'sferaCubo-ultra': 2001,
+  'sferaCubo-high': 450,
+  'sferaCubo-low': 60,
+  'sferaCubo-lowest': 40,
   vektor: 240,
   'vektor-ultra': 2001,
   'vektor-high': 500,
   'vektor-low': 60,
   'vektor-lowest': 40,
+  vektorEstate: 300,
+  'vektorEstate-ultra': 2200,
+  'vektorEstate-high': 1500,
+  'vektorEstate-low': 60,
+  'vektorEstate-lowest': 40,
   nordwerk: 240,
   'nordwerk-ultra': 2001,
   'nordwerk-high': 500,
@@ -200,8 +212,10 @@ const HEIGHT: Record<string, [number, number]> = {
   commuterMiddle: [4.2, 4.8],
   car: [1.3, 2.1],
   kroner: [1.1, 2.1],
+  sferaCubo: [1.1, 2.1],
   vektor: [1.1, 2.1],
   nordwerk: [1.1, 2.1],
+  vektorEstate: [1.1, 2.1],
   sfera: [1.1, 2.1],
   // About 1.97 m; the ultra ladder rack reaches 2.07.
   vektorVan: [1.1, 2.1],
@@ -271,6 +285,24 @@ describe.each(LEVELS)('%s', (name, generate, generator: AssetGenerator) => {
       }
     }
   });
+});
+
+test('city estate variants retain their model at every detail level', () => {
+  for (const detail of VEHICLE_DETAILS) {
+    expect(hashBuild(carModel('estate', detail, 5))).toBe(hashBuild(nordwerk(detail, 5)));
+    expect(hashBuild(carModel('estate', detail, 11))).toBe(hashBuild(vektorEstate(detail, 11)));
+  }
+});
+
+test('default car seeds reach both estates', () => {
+  const generator = findGenerator('car');
+  if (generator === undefined) throw new Error('Missing car generator');
+  for (const [seed, model] of [
+    [2, vektorEstate],
+    [8, nordwerk],
+  ] as const) {
+    expect(hashBuild(generator.generate(seed))).toBe(hashBuild(model('standard', seed)));
+  }
 });
 
 test('vehicle tube triangles face their outward normals', () => {
@@ -404,4 +436,16 @@ test('generator output is pinned, so an accidental change shows up', () => {
     LEVELS.map(([name, generate]) => [name, hashBuild(generate(1))]),
   );
   expect(pinned).toMatchSnapshot();
+});
+
+test('Sfera Cubo is selectable as a city car with separate paint and glass', () => {
+  const cityCar = GENERATORS.find((g) => g.name === 'car');
+  expect(cityCar?.variants).toContain('sferaCubo');
+  if (!cityCar) throw new Error('Missing city car generator');
+  for (const detail of ['ultra', 'high', 'standard', 'low', 'lowest']) {
+    const build = cityCar.generate(1, { variant: 'sferaCubo', detail });
+    expect(build.parts.get('paint')?.vertexCount).toBeGreaterThan(0);
+    expect(build.parts.get('glass')?.vertexCount).toBeGreaterThan(0);
+    expect(build.parts.get('glow')?.vertexCount).toBeGreaterThan(0);
+  }
 });

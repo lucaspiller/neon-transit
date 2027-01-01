@@ -296,7 +296,13 @@ export async function play(args: string[]): Promise<void> {
   const { width, height } = parseSize(values.size);
 
   const result = await withGamePage(
-    { saveText, params: values.night ? { hud: '1', night: '1' } : { hud: '1' }, width, height },
+    {
+      saveText,
+      // night=0 holds the daylight; without it the daylight follows the sim's clock, dark at 04:00.
+      params: { hud: '1', night: values.night ? '1' : '0' },
+      width,
+      height,
+    },
     async (game) => {
       const { page } = game;
       const lines: string[] = [];

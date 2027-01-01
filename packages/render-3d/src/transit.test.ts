@@ -151,3 +151,19 @@ describe('bus detail levels', () => {
     layer.dispose();
   });
 });
+
+describe('depot tool rings', () => {
+  test('lit lots and the ghost still hide after the city was edited under them', () => {
+    const layer = new TransitLayer(city, createMaterials());
+    const named = (name: string) => layer.root.getObjectByName(name);
+    layer.setDepotOpen([0, 1]);
+    layer.setDepotGhost({ lots: [0] });
+    expect(named('depot-open')).toBeDefined();
+    layer.setCity(city);
+    layer.setDepotOpen(undefined);
+    layer.setDepotGhost(undefined);
+    expect(named('depot-open')).toBeUndefined();
+    expect(named('depot-ghost')).toBeUndefined();
+    layer.dispose();
+  });
+});

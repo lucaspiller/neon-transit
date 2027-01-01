@@ -10,6 +10,7 @@ The depot's review sheets, into shots/port/depots/ (run from the repo root):
 
 `before` is a worktree of the commit to compare against, with its node_modules. Needs Pillow.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 OUT = Path("shots/port/depots")
+# A fresh seed 42 (`yarn new-save shots/port/depots/seed42.json --seed 42`): the play's clicks are on it.
+SAVE = os.environ.get("DEPOT_SAVE", "shots/port/depots/seed42.json")
 TILE = (800, 500)
 
 
@@ -61,7 +64,7 @@ def city(before, rerun=True):
         for night in (False, True):
             target = directory.with_name(directory.name + ("-night" if night else ""))
             target.mkdir(parents=True, exist_ok=True)
-            args = ["yarn", "shot", "play", "saves/demo.json", play, "--out", str((here / target).resolve())]
+            args = ["yarn", "shot", "play", SAVE, play, "--out", str((here / target).resolve())]
             subprocess.run(args + (["--night"] if night else []), cwd=checkout, check=True, capture_output=True)
     names = sorted(p.name for p in after_dir.glob("*.png"))
     tile = (800, 500)

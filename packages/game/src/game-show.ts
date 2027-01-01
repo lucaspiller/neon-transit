@@ -1,6 +1,6 @@
 import './style.css';
 import type { TransitDraft } from '@neon-transit/render-3d';
-import { SECONDS_PER_TICK } from '@neon-transit/core';
+import { daylightAt, SECONDS_PER_TICK, TICKS_PER_SECOND } from '@neon-transit/core';
 import type { OutputMessage } from './protocol.ts';
 import type { City } from '@neon-transit/core';
 import type { Command, DepotView } from '@neon-transit/sim';
@@ -149,6 +149,8 @@ const trackShown: { built: unknown; version: number } = { built: undefined, vers
 
 /** Hands the sim's moving things to the 3D view. */
 export function showAgents(output: OutputMessage): void {
+  // The day-night cycle, unless the debug panel holds the daylight.
+  state.city3d?.followClock(daylightAt(output.tick));
   const agents = state.city3d?.agents;
   // While the 3D city is rebuilt for an edit, the old one stays up: the same place, so the
   // crowd keeps moving on it. Track and signals go by street and wait for the new one.
@@ -246,7 +248,7 @@ export function frame(now: number): void {
   showPersonMarks();
   if (state.mode === 'city') {
     state.city3d?.frame(performance.now(), dt);
-    debugPanel.update(state.city3d, now);
+    debugPanel.update(state.city3d, now, simRows);
     showMark();
   } else if (state.dirty && state.view !== undefined) {
     state.view.render();
@@ -261,4 +263,18 @@ export async function nextFrame(): Promise<void> {
       resolve();
     });
   });
+}
+
+/**
+ * The debug panel's row for the sim worker: what its last tick (one step, TICKS_PER_SECOND of
+ * them a second at 1×) took, and the share of each real second that costs at this speed. Near
+ * 100%, the worker can't keep up and the clock runs slower than the speed asked for.
+ */
+function simRows(): [string, string][] {
+  const output = state.lastOutput;
+  if (output === undefined) {
+    return [];
+  }
+  const busy = (output.tickMs * TICKS_PER_SECOND * state.speed) / 10;
+  return [['sim', `${output.tickMs.toFixed(2)} ms (${busy.toFixed(0)}%)`]];
 }

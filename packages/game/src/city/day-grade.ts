@@ -1,3 +1,6 @@
+import type { Node } from 'three/webgpu';
+import { uniform } from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { NOON_ELEVATION } from '@neon-transit/render-3d';
 
 /** The tone mapping's exposure gain under a shining sun at the morning's height, and what noon keeps of it. */
@@ -41,4 +44,53 @@ export function dayExposure(base: number, sunShines: number, noonEase: number): 
 /** The warm bounce light's share, 0 to 1, at this daylight and sun strength: by day it is capped. */
 export function bounceShare(daylight: number, strength: number): number {
   return Math.min(1 - smooth(daylight), 1 + (DAY_BOUNCE_SHARE - 1) * strength);
+}
+
+/**
+ * The bloom's threshold: 0.85 as tuned. A low sun lights a wall so bright that it glares, and the
+ * halo reads as a flare on a tower's sunlit face, so as the sun drops the threshold goes up to where
+ * only lamps and signs bloom. `lowSun` is 0 at night and at the morning's height and above.
+ */
+const BLOOM_THRESHOLD = 0.85;
+const BLOOM_THRESHOLD_LOW_SUN = 2.5;
+const bloomLevel = uniform(BLOOM_THRESHOLD);
+
+/** Sets how low the sun is (0 to 1) for the bloom's threshold. */
+export function setBloomLowSun(lowSun: number): void {
+  bloomLevel.value = BLOOM_THRESHOLD + (BLOOM_THRESHOLD_LOW_SUN - BLOOM_THRESHOLD) * lowSun;
+}
+
+/** The scene colour with the bloom added. */
+export function dayBloom(sceneColor: Node<'vec4'>): Node<'vec4'> {
+  // TSL's typings build nodes as intersections, which this rule can't follow.
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
+  return sceneColor.add(bloom(sceneColor, 0.7, 0.45, bloomLevel));
+}
+
+/**
+ * Daylight to light level: day is about this many times brighter than night, and through dusk the
+ * light falls by the same factor in each step, as it does outside. So the sky, haze, fill and
+ * the street's day colours (all driven by the light level) darken steadily instead of holding
+ * bright till the very end.
+ */
+const DAY_OVER_NIGHT = 12;
+/** Daylight where the sunset's warm band in the sky is strongest, and how far either side it lasts. */
+const TWILIGHT_AT = 0.52;
+const TWILIGHT_SPAN = 0.22;
+
+/** How much day the city shows once the sun is fully up, whatever the eased level of the clock's ramp. */
+const SUNLIT = 0.97;
+
+function lightLevel(daylight: number): number {
+  return (DAY_OVER_NIGHT ** daylight - 1) / (DAY_OVER_NIGHT - 1);
+}
+
+/** The city's light level at this daylight and sun strength: it follows the sun once it is up. */
+export function cityLight(daylight: number, strength: number): number {
+  return Math.max(lightLevel(daylight), SUNLIT * strength);
+}
+
+/** The sunset's warm band in the sky, 0 to 1: it belongs to a sun that has set, so it fades as the sun shines. */
+export function twilightAmount(daylight: number, strength: number): number {
+  return smooth(Math.max(0, 1 - Math.abs(daylight - TWILIGHT_AT) / TWILIGHT_SPAN)) * (1 - strength);
 }

@@ -47,7 +47,6 @@ import {
   tintBuildings,
   TransitLayer,
 } from '@neon-transit/render-3d';
-import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import {
   ACESFilmicToneMapping,
   Color,
@@ -69,7 +68,16 @@ import { pass } from 'three/tsl';
 import type { Antialias } from './antialias.ts';
 import { antialiased, parseAntialias, sceneSamples } from './antialias.ts';
 import { CityControls } from './controls.ts';
-import { bounceShare, dayExposure, dayGrade, smooth } from './day-grade.ts';
+import {
+  bounceShare,
+  cityLight,
+  dayBloom,
+  dayExposure,
+  dayGrade,
+  setBloomLowSun,
+  smooth,
+  twilightAmount,
+} from './day-grade.ts';
 import { NumberLabels } from './numbers.ts';
 
 export type CityPoint = readonly [number, number, number];
@@ -96,24 +104,6 @@ const MOON_FROM = new Vector3(-1, 2, -1.5);
 const BOUNCE_COLOR = new Color(0xff9a3c);
 const BOUNCE_INTENSITY = 0.35;
 const BOUNCE_FROM = new Vector3(0.4, -0.6, 1);
-
-/**
- * Daylight to light level: day is about this many times brighter than night, and through dusk the
- * light falls by the same factor in each step, as it does outside. So the sky, haze, fill and
- * the street's day colours (all driven by the light level) darken steadily instead of holding
- * bright till the very end.
- */
-const DAY_OVER_NIGHT = 12;
-/** Daylight where the sunset's warm band in the sky is strongest, and how far either side it lasts. */
-const TWILIGHT_AT = 0.52;
-const TWILIGHT_SPAN = 0.22;
-
-/** How much day the city shows once the sun is fully up, whatever the eased level of the clock's ramp. */
-const SUNLIT = 0.97;
-
-function lightLevel(daylight: number): number {
-  return (DAY_OVER_NIGHT ** daylight - 1) / (DAY_OVER_NIGHT - 1);
-}
 
 /**
  * The city in 3D, by night or by day: renderer, sky, lights, bloom, the city builder
@@ -299,9 +289,7 @@ export class CityView {
     this.scenePass = scenePass;
     const sceneColor = scenePass.getTextureNode();
     this.sceneColor = sceneColor;
-    // TSL's typings build nodes as intersections, which this rule can't follow.
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
-    this.bloomed = sceneColor.add(bloom(sceneColor, 0.7, 0.45, 0.85));
+    this.bloomed = dayBloom(sceneColor);
     this.setBloom(this.bloomOn);
     this.setFog(this.fogOn);
 
@@ -530,17 +518,16 @@ export class CityView {
       this.key.position.copy(MOON_FROM);
     }
     this.glow.setLowSun(lowSun * strength);
+    setBloomLowSun(lowSun * strength);
     this.bounce.intensity = BOUNCE_INTENSITY * bounceShare(t, strength);
     // The city's light follows the sun once it is up: a morning or an afternoon with the sun
     // shining is day, with the lamps and windows fading out, not dusk. Below that it is the eased
     // level the night's and twilight's looks are tuned to.
-    const light = Math.max(lightLevel(t), SUNLIT * strength);
+    const light = cityLight(t, strength);
     carReflectionLevel.value = 0.3 + 0.7 * light;
     this.glow.setDaylight(light);
     // The warm horizon belongs to a sun that has set: while it shines the far haze stays cool.
-    this.glow.setTwilight(
-      smooth(Math.max(0, 1 - Math.abs(t - TWILIGHT_AT) / TWILIGHT_SPAN)) * (1 - strength),
-    );
+    this.glow.setTwilight(twilightAmount(t, strength));
     this.current?.built.setDaylight(light);
     this.elevated?.setDaylight(light);
     this.skyline?.setDay(this.day);

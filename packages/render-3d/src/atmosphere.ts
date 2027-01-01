@@ -8,6 +8,7 @@
  * One strength drives all three. It's a uniform, so changing it live costs
  * no shader rebuild.
  */
+import { lowSun as lowSunShared } from './low-sun.ts';
 import { Color, HemisphereLight } from 'three/webgpu';
 import type { Node, Scene } from 'three/webgpu';
 import {
@@ -206,6 +207,7 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
     },
     setLowSun(amount) {
       lowSun = Math.min(1, Math.max(0, amount));
+      lowSunShared.value = lowSun;
       update();
     },
     setTwilight(amount) {

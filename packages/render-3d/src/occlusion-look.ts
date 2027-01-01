@@ -1,7 +1,9 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { OCC_RANGE } from '@neon-transit/assets';
 import type { Node } from 'three/webgpu';
+import type { Material, Object3D } from 'three/webgpu';
 import { attribute, float, mix, smoothstep, step } from 'three/tsl';
+import { knobs } from './perf-knobs.ts';
 
 /**
  * How the baked wall heights (`occ`, see bakeOcclusion) darken the sky fill:
@@ -42,6 +44,24 @@ export function occludeBuildings(
 ): void {
   const node = occlusionNode(day);
   for (const name of WITH_OCC) {
-    materials[name].material.aoNode = node;
+    const { material } = materials[name];
+    // Kept on the material for the debug panel's AO switch.
+    material.userData['occlusion'] = node;
+    material.aoNode = knobs.ao ? node : null;
   }
+}
+
+/** Debug: the buildings' AO on or off, their shaders rebuilt. */
+export function setAo(root: Object3D, on: boolean): void {
+  knobs.ao = on;
+  root.traverse((object) => {
+    const { material } = object as { material?: Material | Material[] };
+    for (const one of [material ?? []].flat()) {
+      const node = one.userData['occlusion'] as Node<'float'> | undefined;
+      if (node !== undefined && 'aoNode' in one) {
+        one.aoNode = on ? node : null;
+        one.needsUpdate = true;
+      }
+    }
+  });
 }

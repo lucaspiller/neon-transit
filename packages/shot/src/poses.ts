@@ -4,7 +4,7 @@
 // sheet. --compare serves another checkout too, shoots the same poses there at
 // the same time, and puts before (the other checkout) above and after (this one)
 // below, a column a pose. poseLooking() writes a street-level pose for a script.
-import { readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { loadavg } from 'node:os';
 import { join } from 'node:path';
 import type { City } from '@neon-transit/core';
@@ -191,6 +191,10 @@ export interface PosesRun {
   /** Frames to time per pose (cityPage.measureSync), after `warmup` unrecorded ones. */
   readonly measure?: number;
   readonly warmup?: number;
+  /** Settings of the debug panel to time on and off in one page (cityPage.measureAB), per pose. */
+  readonly ab?: readonly string[];
+  /** Blocks of 30 frames, a pair each, per setting. */
+  readonly abPairs?: number;
   /** Steps a camera path for each pose, this many frames per segment (poses with a `path` use it; others a pan and a zoom). */
   readonly motion?: number;
   /** Settings to record beside the numbers (flags of the run). */
@@ -251,6 +255,15 @@ async function shootAll(
           run.measure === undefined || run.measure < 1
             ? undefined
             : await measurePose(page, run.measure, run.warmup ?? 10);
+        for (const setting of run.ab ?? []) {
+          const ab = await page.evaluate<unknown>(
+            `cityPage.measureAB(${JSON.stringify(setting)}, ${String(run.abPairs ?? 10)}, 30, 8)`,
+          );
+          await appendFile(
+            join(run.out, 'ab.jsonl'),
+            `${JSON.stringify({ pose: pose.name, ab })}\n`,
+          );
+        }
         const path =
           pose.path ?? (run.motion === undefined ? undefined : defaultPath(pose, run.motion));
         const motion =

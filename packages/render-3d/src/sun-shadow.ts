@@ -1,16 +1,10 @@
 import type { DirectionalLight, LightShadow, PerspectiveCamera } from 'three/webgpu';
 import type { Node } from 'three/webgpu';
 import { OrthographicCamera, Vector3 } from 'three/webgpu';
-import {
-  Fn,
-  PCFShadowFilter,
-  cameraPosition,
-  float,
-  mix,
-  positionWorld,
-  smoothstep,
-  uniform,
-} from 'three/tsl';
+import { Fn, cameraPosition, float, mix, positionWorld, smoothstep, uniform } from 'three/tsl';
+import type { Object3D } from 'three/webgpu';
+import { knobs, rebuildMaterials, shadowFilter } from './perf-knobs.ts';
+import type { ShadowMode } from './perf-knobs.ts';
 import { fitShadow } from './sun.ts';
 
 /**
@@ -18,11 +12,12 @@ import { fitShadow } from './sun.ts';
  * within the near levels of detail, which are the only meshes that cast (see `castsShadow`). It
  * fades out with distance from the camera over the last stretch of its reach, so nothing pops where
  * a level of detail changes, and is skipped outright when the camera is too high to see any.
- * The light's `castShadow` stays on: turning it on or off rebuilds every shader. Where there is no
- * shadow its intensity is 0, which multiplies nothing.
+ * The light's `castShadow` stays on: turning it on or off rebuilds every shader (the debug panel's
+ * shadows switch does, to measure what the shadow costs). Where there is no shadow its intensity is
+ * 0, which multiplies nothing.
  */
 
-/** Shadow map texels a side. */
+/** Shadow map texels a side, as shipped (the debug panel can halve it). */
 export const SHADOW_MAP_SIZE = 4096;
 /** Metres from the camera to where the shadow has faded out, and where it starts to. */
 export const SHADOW_REACH = 400;
@@ -38,8 +33,8 @@ interface FilterInputs {
   readonly depthLayer: unknown;
 }
 
-/** three's PCF filter, typed as it is called: with the filter's inputs object. */
-const pcf = PCFShadowFilter as unknown as (inputs: FilterInputs) => Node<'float'>;
+/** The filter for the tap count switched on when a shader is built: three's PCF, as shipped. */
+const pcf = (inputs: FilterInputs): Node<'float'> => shadowFilter(knobs.taps)(inputs);
 
 /** PCF, faded to no shadow between SHADOW_FADE_FROM and SHADOW_REACH metres from the camera. */
 const fadedFilter = (Fn as unknown as (body: (inputs: FilterInputs) => Node<'float'>) => Node)(
@@ -74,13 +69,16 @@ export class SunShadow {
   private readonly shadow: LightShadow;
   private readonly light: DirectionalLight;
   private readonly look = new Vector3();
+  /** The one in use, for the debug panel's switches. */
+  static current: SunShadow | undefined;
 
   constructor(light: DirectionalLight) {
     this.light = light;
     this.shadow = light.shadow;
-    light.castShadow = true;
+    light.castShadow = knobs.shadows !== 'off';
+    SunShadow.current = this;
     const { shadow } = this;
-    shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    shadow.mapSize.set(knobs.map, knobs.map);
     // Normal offset does most of the work against acne; the depth bias only a little.
     shadow.bias = -0.0002;
     shadow.normalBias = 0.25;
@@ -110,9 +108,9 @@ export class SunShadow {
    */
   update(camera: PerspectiveCamera, groundY: number, strength: number): void {
     const box =
-      strength > 0
+      strength > 0 && knobs.shadows === 'on'
         ? fitShadow(camera, this.look, {
-            mapSize: SHADOW_MAP_SIZE,
+            mapSize: knobs.map,
             reach: SHADOW_REACH,
             groundY,
             casterTop: CASTER_TOP,
@@ -139,4 +137,28 @@ export class SunShadow {
     this.shadow.autoUpdate = true;
     shadowOn.value = strength;
   }
+
+  /** Debug: the shadow map's side now, its texture made again on the next draw. */
+  setMapSize(size: number): void {
+    knobs.map = size;
+    this.shadow.mapSize.set(size, size);
+    this.shadow.dispose();
+    this.shadow.map = null;
+  }
+
+  /** Debug: whether the shadow pass draws, and whether the light casts at all (shaders rebuilt). */
+  setMode(mode: ShadowMode, scene: Object3D): void {
+    knobs.shadows = mode;
+    const casts = mode !== 'off';
+    if (this.light.castShadow !== casts) {
+      this.light.castShadow = casts;
+      rebuildMaterials(scene);
+    }
+  }
+}
+
+/** Debug: the shadow filter's taps, shaders rebuilt. */
+export function setShadowTaps(scene: Object3D, taps: number): void {
+  knobs.taps = taps;
+  rebuildMaterials(scene);
 }

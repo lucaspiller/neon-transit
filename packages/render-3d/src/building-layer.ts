@@ -16,6 +16,7 @@ import type { Area } from './city-change.ts';
 import type { PackedMesh, TileMesh } from './pack.ts';
 import type { LodWorkers } from './lod.ts';
 import { DETAIL_TINT, LodUnits } from './lod.ts';
+import { markCaster } from './perf-knobs.ts';
 import { releaseAfterUpload } from './release-arrays.ts';
 import { MERGED, mergedMaterial, mergeMeshes } from './building-merge.ts';
 
@@ -230,6 +231,7 @@ export class BuildingLayer {
       if (mesh.castShadow) {
         mesh.material.shadowSide = DoubleSide;
       }
+      markCaster(mesh, name === 'merged' ? 'merged' : 'buildings');
       // Picking reads where the triangles are and their lots (see CityView.pickLot).
       releaseAfterUpload(mesh, PICKED);
       group.add(mesh);

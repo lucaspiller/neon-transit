@@ -12,6 +12,7 @@ import {
 import { woodsAt } from './surroundings-cover.ts';
 import type { Landscape } from './surroundings-field.ts';
 import { hash2, smoothstep } from './surroundings-noise.ts';
+import { markCaster } from './perf-knobs.ts';
 
 /**
  * The forest round the city, from the shared tree library, drawn in the city's own material for
@@ -193,6 +194,7 @@ export function createForest(
     mesh.name = `forest-${key}`;
     // The near trees cast onto the ground about them; the far forest is beyond the shadow map.
     mesh.castShadow = detail === 'low';
+    markCaster(mesh, 'forest');
     root.add(mesh);
     owned.push(geometry, mesh);
     triangles += (proto.positions.length / 9) * count;

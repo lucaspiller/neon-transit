@@ -60,4 +60,14 @@ export {
   sunStrength,
   NOON_ELEVATION,
 } from './sun.ts';
-export { SunShadow } from './sun-shadow.ts';
+export { SunShadow, setShadowTaps } from './sun-shadow.ts';
+export { setAo } from './occlusion-look.ts';
+export type { CasterKind, ShadowMode } from './perf-knobs.ts';
+export {
+  CASTER_KINDS,
+  PCF_TAPS,
+  SHADOW_MAPS,
+  SHADOW_MODES,
+  knobs,
+  setCaster,
+} from './perf-knobs.ts';

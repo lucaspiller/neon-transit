@@ -34,6 +34,7 @@ import {
 } from './transit-parts.ts';
 import { angleTo, dropFleet, lerp } from './transit-draw.ts';
 import type { TransitFrame, TransitLayer } from './transit.ts';
+import { markCaster } from './perf-knobs.ts';
 
 /** Low and lowest: plain builds with no doors that open. */
 type FarDetail = 'low' | 'lowest';
@@ -104,6 +105,7 @@ export class Fleets {
       instanced.frustumCulled = false;
       // Near buses cast the sun's shadow; far ones keep their blob.
       instanced.castShadow = far === undefined;
+      markCaster(instanced, 'fleets');
       instanced.receiveShadow = far === undefined;
       instanced.name = `${tag}-${name}`;
       meshes.push(instanced);
@@ -211,6 +213,7 @@ export class Fleets {
         instanced.count = 0;
         instanced.frustumCulled = false;
         instanced.castShadow = far === undefined;
+        markCaster(instanced, 'fleets');
         instanced.receiveShadow = far === undefined;
         instanced.name = `tram-${detail}-${String(line)}-${end}-${name}`;
         meshes.push(instanced);

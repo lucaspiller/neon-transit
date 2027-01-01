@@ -12,6 +12,8 @@ import type { BufferGeometry } from 'three/webgpu';
 import { Frustum, GPUTimer, InstancedMesh, Matrix4, Mesh } from 'three/webgpu';
 import { CityView, ground } from './view.ts';
 import { DebugPanel } from './debug-panel.ts';
+import type { AbTiming } from './measure-ab.ts';
+import { measureAB as measureAb } from './measure-ab.ts';
 import '../style.css';
 
 /** Named camera positions, so shots of different cities frame the same way. */
@@ -106,6 +108,8 @@ interface CityPageApi {
    * is CPU plus GPU per frame and moves with load. measure() is pinned to vsync.
    */
   measureSync(frames: number, warmup?: number): Promise<SyncTiming>;
+  /** Debug: flips one setting of the debug panel block by block, in one page (measure-ab.ts). */
+  measureAB(setting: string, pairs: number, frames: number, skip: number): Promise<AbTiming>;
   /**
    * One frame of a camera path: points the camera, draws (levels of detail
    * are picked as in play, not settled), waits for the GPU, then for a
@@ -572,23 +576,41 @@ function culledDraws(): { drawCalls: number; triangles: number; shadowCasters: n
   return { drawCalls, triangles, shadowCasters };
 }
 
+let frameCount = 0;
+
+/** One frame drawn and waited for, the camera nudged so it isn't a repeat. */
+async function syncFrame(): Promise<{ cpuMs: number; totalMs: number }> {
+  camera.rotation.y += frameCount++ % 2 === 0 ? 1e-4 : -1e-4;
+  const before = performance.now();
+  moveTraffic(before);
+  // The scene pass renders once per node frame, and the renderer's own loop only
+  // starts a new one on requestAnimationFrame: without this most frames draw nothing.
+  renderer.updateFrame();
+  view3d.render();
+  const submitted = performance.now();
+  await gpuIdle();
+  return { cpuMs: submitted - before, totalMs: performance.now() - before };
+}
+
+async function measureAB(
+  setting: string,
+  pairs: number,
+  frames: number,
+  skip: number,
+): Promise<AbTiming> {
+  await gpuIdle();
+  return measureAb(setting, pairs, frames, skip, view3d, syncFrame);
+}
+
 async function measureSync(frames: number, warmup = 10): Promise<SyncTiming> {
   const cpuMs: number[] = [];
   const totalMs: number[] = [];
   await gpuIdle();
   for (let i = -warmup; i < frames; i++) {
-    camera.rotation.y += i % 2 === 0 ? 1e-4 : -1e-4;
-    const before = performance.now();
-    moveTraffic(before);
-    // The scene pass renders once per node frame, and the renderer's own loop only
-    // starts a new one on requestAnimationFrame: without this most frames draw nothing.
-    renderer.updateFrame();
-    view3d.render();
-    const submitted = performance.now();
-    await gpuIdle();
+    const timed = await syncFrame();
     if (i >= 0) {
-      cpuMs.push(submitted - before);
-      totalMs.push(performance.now() - before);
+      cpuMs.push(timed.cpuMs);
+      totalMs.push(timed.totalMs);
     }
   }
   const { render } = renderer.info;
@@ -720,6 +742,7 @@ async function start(): Promise<void> {
     eye: () => view3d.eye(),
     measure,
     measureSync,
+    measureAB,
     step,
     setHour: (hour) => {
       view3d.autoDaylight = false;

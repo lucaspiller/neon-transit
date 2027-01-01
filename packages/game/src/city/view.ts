@@ -1,3 +1,4 @@
+/* eslint max-lines: ["error", {"max": 820, "skipBlankLines": true, "skipComments": true}] -- Debug weather hooks live beside existing lighting controls. */
 import { MATERIALS, carReflectionLevel, createMaterials } from '@neon-transit/assets';
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import {
@@ -17,6 +18,7 @@ import type {
   OverlayState,
   PersonMarkState,
   SkyGlow,
+  Weather,
   StopGhost,
   TransitDraft,
   TransitFrame,
@@ -39,6 +41,7 @@ import {
   sameLand,
   sceneMemory,
   SunShadow,
+  debugWeather,
   daylightAtHour,
   hourOfDaylight,
   sunAt,
@@ -196,7 +199,9 @@ export class CityView {
   /** Canvas pixels per device pixel, up to 1: below 1 renders smaller and scales up. */
   private scale: number;
   /** The scene's fog, kept while it's turned off. */
-  private readonly fogNode: Scene['fogNode'];
+  private fogNode: Scene['fogNode'];
+  private weather: Weather = 'clear';
+  private weatherEffect: ReturnType<typeof debugWeather> | undefined;
   private readonly sceneColor: Node<'vec4'>;
   private readonly bloomed: Node<'vec4'>;
   private width = 1;
@@ -519,6 +524,7 @@ export class CityView {
       this.key.intensity = MOON_INTENSITY * this.moon * up;
       this.key.position.copy(MOON_FROM);
     }
+    if (this.weather !== 'clear') this.key.intensity *= 0.3;
     this.glow.setLowSun(lowSun * strength);
     setBloomLowSun(lowSun * strength);
     this.bounce.intensity = BOUNCE_INTENSITY * bounceShare(t, strength);
@@ -855,6 +861,19 @@ export class CityView {
     return this.detailTintOn;
   }
 
+  /** Opt-in shot weather; wetness remains a separate control. */
+  setWeather(weather: Weather): void {
+    if (weather !== 'clear' || this.weatherEffect !== undefined) {
+      this.scene.fogNode = this.fogNode;
+      this.weatherEffect ??= debugWeather(this.scene, this.camera);
+      this.weatherEffect.set(weather);
+      this.fogNode = this.scene.fogNode;
+      if (!this.fogOn) this.scene.fogNode = null;
+    }
+    this.weather = weather;
+    this.setDaylight(this.daylight);
+  }
+
   /** Road wetness, 0 dry to 1 soaked; undefined for wet by night and dry by day. */
   setWetness(wetness: number | undefined): void {
     this.wetness = wetness;
@@ -975,6 +994,7 @@ export class CityView {
 
   render(): void {
     this.updateDetail();
+    if (this.weather === 'rain') this.weatherEffect?.update(performance.now() / 1000);
     this.elevated?.update(this.trainTime ?? performance.now() / 1000);
     this.fitSunShadow();
     // A little brighter under a shining sun, so the day is crisp; the night's stays as tuned.

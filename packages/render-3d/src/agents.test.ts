@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest';
-import { createMaterials } from '@neon-transit/assets';
+import { createMaterials, sferaCubo, vektorEstate } from '@neon-transit/assets';
 import { TEST_MAPS } from '@neon-transit/sim';
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import type { InterleavedBufferAttribute, Mesh } from 'three/webgpu';
+import type { InstancedMesh, InterleavedBufferAttribute, Mesh } from 'three/webgpu';
 import { AgentKind, AgentLayer } from './agents.ts';
 import type { PersonType } from './person.ts';
 import { walkerType, walksDog } from './walkers.ts';
@@ -57,6 +57,29 @@ function frame(x: number, y: number, heading: number, kind: number = AgentKind.c
 }
 
 describe('AgentLayer', () => {
+  test('traffic draws Sfera Cubo and Vektor Estate from the actual car batches', () => {
+    const layer = new AgentLayer(city, createMaterials(), 64);
+    // These looks select slots 3 and 10; slot seeds are the slot number plus one.
+    for (const [look, model] of [
+      [3, sferaCubo],
+      [10, vektorEstate],
+    ] as const) {
+      layer.setFrame({ ...frame(0, 0, 0), look: Int32Array.of(look) }, 0);
+      layer.update(0);
+      const mesh = layer.root.getObjectByName(
+        `car-${String(look)}-standard-paint`,
+      ) as InstancedMesh;
+      expect(mesh.visible).toBe(true);
+      expect(mesh.count).toBe(1);
+      const expected = model('standard', look + 1, [1, 1, 1]).parts.get('paint');
+      expect(expected).toBeDefined();
+      expect(Array.from(mesh.geometry.getAttribute('position').array)).toEqual(
+        Array.from(new Float32Array(expected?.positions ?? [])),
+      );
+    }
+    layer.dispose();
+  });
+
   test('a car turning between outputs curves through the corner, facing along the curve', () => {
     const layer = new AgentLayer(city, createMaterials(), 64);
     // East along y = 0, then the next output is 10 m north of a corner at (10, 0).

@@ -34,7 +34,9 @@ export class Junctions {
    * to wait on (the link between two halves of a big junction) counts as part
    * of the junction: then it's whether there's room on the street after it,
    * as far as the route is known (`depth` into the streets after `next`; -1
-   * for none known). A bend is no junction: no one crosses it, so s may stand
+   * for none known). Once s has waited long enough, the end of its way
+   * through the junction that no one else's way comes near counts as room
+   * too (see freeEnd). A bend is no junction: no one crosses it, so s may stand
    * in it, its back out over the bend and the street or short link (`before`
    * metres of it clear of the junction behind) it came from.
    */
@@ -55,9 +57,11 @@ export class Junctions {
     const bend = this.bendInto(n);
     const lanes = this.w.lanes;
     const extra =
-      bend < 0
-        ? 0
-        : before + (lanes.laneFromNode[bend ^ 1] ?? 0) + (lanes.laneFromNode[n] ?? 0);
+      bend >= 0
+        ? before + (lanes.laneFromNode[bend ^ 1] ?? 0) + (lanes.laneFromNode[n] ?? 0)
+        : pushy && depth <= 0
+          ? this.freeEnd(n, enter)
+          : 0;
     const clear = pushy || bend >= 0 ? 0 : Math.max(0, this.w.crossings.clearAfter(n));
     const length = lanes.laneLength(n) + (this.w.front[s] ?? 0) + extra;
     // Straight from its own street round a bend, its back can stay where it is: it goes when it
@@ -112,6 +116,56 @@ export class Junctions {
     }
     const tail = (this.w.entryPos[last] ?? 0) - (this.w.back[l] ?? 0) + extra;
     return Math.min(tail, length) - entering - clear >= want;
+  }
+
+  /** Per lane key, freeEnd's answer (NaN until asked). */
+  private ends = new Float64Array(0);
+
+  /**
+   * Metres at the end of every way through n's tail junction into lane `enter`
+   * of n that no way into another lane comes near: a car that has waited long
+   * enough may stand there, its back out of the lane, and hold no one up.
+   */
+  freeEnd(n: number, enter: number): number {
+    const lanes = this.w.lanes;
+    const key = lanes.key(n, enter);
+    if (this.ends.length <= key) {
+      const grown = new Float64Array(Math.max(key + 1, this.ends.length * 2)).fill(NaN);
+      grown.set(this.ends);
+      this.ends = grown;
+    }
+    const kept = this.ends[key] ?? NaN;
+    if (!Number.isNaN(kept)) {
+      return kept;
+    }
+    const net = this.w.net;
+    const node = net.tail[n] ?? 0;
+    const into: Connector[] = [];
+    const others: Connector[] = [];
+    for (let i = net.inStart[node] ?? 0; i < (net.inStart[node + 1] ?? 0); i++) {
+      const d = net.inEdges[i] ?? 0;
+      for (let j = net.outStart[node] ?? 0; j < (net.outStart[node + 1] ?? 0); j++) {
+        const o = net.outEdges[j] ?? 0;
+        const links = lanes.links(d, o);
+        for (let k = 0; k < links.length; k += 2) {
+          const to = links[k + 1] ?? 0;
+          const path = lanes.connectorByRank(d, links[k] ?? 0, o, to);
+          if (path.length > 0) {
+            (o === n && to === enter ? into : others).push(path);
+          }
+        }
+      }
+    }
+    let free = into.length > 0 ? Infinity : 0;
+    for (const path of into) {
+      let end = 0;
+      for (const other of others) {
+        end = Math.max(end, lanes.conflict(path, other)?.[1] ?? 0);
+      }
+      free = Math.min(free, path.length - end);
+    }
+    this.ends[key] = free;
+    return free;
   }
 
   /**

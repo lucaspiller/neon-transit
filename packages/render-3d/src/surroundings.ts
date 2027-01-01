@@ -9,6 +9,7 @@ import {
 } from 'three/webgpu';
 import { attribute, float, mix, positionWorld, smoothstep, uniform } from 'three/tsl';
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
+import { litCheaplyAtNight } from '@neon-transit/assets';
 import { grassSurface } from './grass-look.ts';
 import { earthSurface } from './surfaces.ts';
 import { createLandscape } from './surroundings-field.ts';
@@ -56,7 +57,7 @@ export function createSurroundings(
   const seed = city.seed & 0xffff;
   const size = city.size;
 
-  const material = new MeshStandardNodeMaterial();
+  const material = litCheaplyAtNight(new MeshStandardNodeMaterial());
   material.side = DoubleSide;
   const day = uniform(0);
   const grass = grassSurface(attribute('color', 'vec3'), day);

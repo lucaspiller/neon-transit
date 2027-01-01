@@ -1,5 +1,10 @@
 /* eslint max-lines: ["error", {"max": 820, "skipBlankLines": true, "skipComments": true}] -- Debug weather hooks live beside existing lighting controls. */
-import { MATERIALS, carReflectionLevel, createMaterials } from '@neon-transit/assets';
+import {
+  MATERIALS,
+  carReflectionLevel,
+  createMaterials,
+  setNightLighting,
+} from '@neon-transit/assets';
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import {
   NIGHT_AVENUE_APPROACHES,
@@ -503,6 +508,7 @@ export class CityView {
     // for a lower daylight in the evening, where dusk is.
     const strength = sunStrength(t);
     this.sunShines = strength;
+    setNightLighting(t);
     let lowSun = 0;
     let afternoon = false;
     if (t >= 0.5) {

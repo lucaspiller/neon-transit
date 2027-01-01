@@ -1,4 +1,5 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
+import { litCheaplyAtNight } from '@neon-transit/assets';
 import type { Node } from 'three/webgpu';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { attribute, float, Fn, If, vec3 } from 'three/tsl';
@@ -64,7 +65,7 @@ function nodeOf(made: Mergeable, slot: Slot): Node | null {
  * in. Each fragment runs only its own material's nodes. Don't set its nodes.
  */
 export function mergedMaterial(parts: readonly Mergeable[]): MeshStandardNodeMaterial {
-  const material = new MeshStandardNodeMaterial();
+  const material = litCheaplyAtNight(new MeshStandardNodeMaterial());
   material.name = 'merged';
   const which = attribute<'float'>('surface', 'float');
   for (const slot of SLOTS) {

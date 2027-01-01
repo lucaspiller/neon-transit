@@ -45,6 +45,9 @@ const FULL_DAY_FROM = 0.6;
 const FULL_DAY_TO = 0.9;
 const SUN_HORIZON = new Color(0xc6d8ec);
 const SUN_HAZE = 0.2;
+/** Cool, low-lying mist in the softer light of a low sun (dawn and dusk). */
+const LOW_SUN_HORIZON = new Color(0xc3cfda);
+const LOW_SUN_HAZE = 0.28;
 /** Hemisphere fill: cool grey from the sky, a dimmer bounce off the streets. */
 const FILL_SKY = new Color(0x7480a0);
 const FILL_GROUND = new Color(0x2a2e3a);
@@ -128,18 +131,22 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const lowWarm = uniform(new Color());
   const haze = uniform(0);
   const lowShare = uniform(0);
+  let lowSun = 0;
   const fold = (glow: number, daylight: number): void => {
     const t = Math.min(1, Math.max(0, (daylight - FULL_DAY_FROM) / (FULL_DAY_TO - FULL_DAY_FROM)));
     const sunny = t * t * (3 - 2 * t);
     zenith.value.copy(ZENITH).multiplyScalar(glow);
     horizon.value.copy(HORIZON).multiplyScalar(glow);
-    dayHorizon.value.copy(DAY_HORIZON).lerp(SUN_HORIZON, sunny);
+    dayHorizon.value
+      .copy(DAY_HORIZON)
+      .lerp(SUN_HORIZON, sunny)
+      .lerp(LOW_SUN_HORIZON, lowSun * sunny);
     lowWarm.value.copy(LOW_WARM).multiplyScalar(glow);
     // The haze keeps near its daytime thinness till it's nearly dark: lit by a bright dusk sky, the
     // night's thick haze would wash the city out.
     const dayHaze = DAY_HAZE + (SUN_HAZE - DAY_HAZE) * sunny;
     const k = daylight ** 0.35;
-    haze.value = Math.sqrt(glow) * (1 - k) + dayHaze * k;
+    haze.value = Math.sqrt(glow) * (1 - k) + (dayHaze + LOW_SUN_HAZE * lowSun * sunny) * k;
     lowShare.value = LOW_WARM_SHARE * (1 - daylight);
   };
   const skyAt = (up: Node<'float'>): Node<'vec3'> => {
@@ -177,7 +184,6 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   fill.intensity = 1;
   let shown = strength;
   let daylight = 0;
-  let lowSun = 0;
   const update = (): void => {
     const night = FILL_INTENSITY * NIGHT_LEVEL * shown * (1 - daylight);
     const t = Math.min(1, Math.max(0, (daylight - FULL_DAY_FROM) / (FULL_DAY_TO - FULL_DAY_FROM)));
@@ -222,6 +228,7 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
     setLowSun(amount) {
       lowSun = Math.min(1, Math.max(0, amount));
       lowSunShared.value = lowSun;
+      fold(shown * NIGHT_LEVEL, daylight);
       update();
     },
     setTwilight(amount) {

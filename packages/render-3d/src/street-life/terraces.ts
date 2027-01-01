@@ -4,12 +4,12 @@ import {
   cityRoads,
   fromRoadLab,
   polygonCount,
-  ROAD_TYPE,
+  roadType,
   StreetFlag,
   toRoadLab,
 } from '@neon-transit/core';
 import { roadField } from '@neon-transit/roadlab/elevation.ts';
-import { types } from '@neon-transit/roadlab/network.ts';
+import { types, verge } from '@neon-transit/roadlab/network.ts';
 import type { FittedLot } from '../fit.ts';
 import { fitLot } from '../fit.ts';
 import type { FittedFrontage } from '../frontage.ts';
@@ -74,8 +74,6 @@ const BARE_FORECOURT = 2.5;
 const LEAST_FORECOURT = 3.6;
 /** Only forecourts shorter than this are paved across (see the frontage generator). */
 const PAVED_LENGTH = 14;
-/** Pavements are 1.8 m wide behind the kerb (Road Lab's verge). */
-const VERGE = 1.8;
 /** A pavement table's middle stands this far out from the wall. */
 const WALL_OUT = 0.5;
 /** And at least this far behind the kerb: its chairs and a 0.9 m walkway. */
@@ -155,6 +153,8 @@ class Front {
   private framed: FittedFrontage | null | undefined;
   private readonly rows: readonly { p: { x: number; y: number }; s: number }[];
   private readonly half: number;
+  /** The front street's pavement width behind the kerb. */
+  private readonly verge: number;
   private readonly field: ReturnType<typeof roadField> | undefined;
 
   constructor(world: World, fit: FittedLot, fields: Map<number, ReturnType<typeof roadField>>) {
@@ -172,7 +172,9 @@ class Front {
     this.edge = city.lots.frontEdge[fit.lot] ?? -1;
     const { network, layout } = cityRoads(city);
     this.rows = layout.streets[this.edge]?.rows ?? [];
-    this.half = this.edge < 0 ? 0 : types[ROAD_TYPE[(city.edges.kind[this.edge] ?? 0) as 0]].half;
+    const type = roadType(city.edges.kind[this.edge] ?? 0, city.edges.flags[this.edge] ?? 0);
+    this.half = this.edge < 0 ? 0 : types[type].half;
+    this.verge = this.edge < 0 ? 0 : verge(type);
     let field = fields.get(this.edge);
     if (field === undefined && this.rows.length > 1) {
       field = roadField(network, layout, this.edge);
@@ -185,7 +187,7 @@ class Front {
       near === undefined
         ? 0
         : ((near.x - this.mx) * this.nx + (near.y - this.my) * this.ny) / (near.d || 1);
-    this.length = near === undefined ? Infinity : near.d - this.half - VERGE;
+    this.length = near === undefined ? Infinity : near.d - this.half - this.verge;
     this.onStreet =
       near !== undefined &&
       toward >= MOST_SKEW &&

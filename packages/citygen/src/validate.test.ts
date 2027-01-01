@@ -324,21 +324,21 @@ describe('validateCity', () => {
     expect(checks(SQUARE, 'lot-touches-street')).toEqual([]);
     const setBack = { ...SQUARE, lots: [{ ring: rect(70, 62, 90, 82), front: 0 }] };
     expect(checks(setBack, 'lot-touches-street')).toEqual([
-      'lot-touches-street: lot 0 is 4.2 m from the pavement of its front edge 0',
+      'lot-touches-street: lot 0 is 3.8 m from the pavement of its front edge 0',
     ]);
     const intruding = { ...SQUARE, lots: [{ ring: rect(60, 55, 80, 75), front: 0 }] };
     expect(checks(intruding, 'lot-touches-street')).toEqual([
-      'lot-touches-street: lot 0 reaches 2.8 m onto edge 0',
+      'lot-touches-street: lot 0 reaches 3.2 m onto edge 0',
     ]);
     // Fronts the south street but pokes into the west one.
     const side = { ...SQUARE, lots: [{ ring: rect(56, 59, 75, 78), front: 0 }] };
     expect(checks(side, 'lot-touches-street')).toEqual([
-      'lot-touches-street: lot 0 reaches 1.8 m onto edge 3',
+      'lot-touches-street: lot 0 reaches 2.2 m onto edge 3',
     ]);
     // A square corner across the rounded kerb where the streets meet.
     const corner = { ...SQUARE, lots: [{ ring: rect(56, 56, 75, 75), front: 0 }] };
     expect(checks(corner, 'lot-touches-street')).toEqual([
-      'lot-touches-street: lot 0 reaches 3.6 m onto the junction at node 0',
+      'lot-touches-street: lot 0 reaches 4.1 m onto the junction at node 0',
     ]);
   });
 

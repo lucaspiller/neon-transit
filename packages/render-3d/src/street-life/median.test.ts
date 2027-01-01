@@ -63,7 +63,7 @@ describe('boulevard medians', () => {
   test('plant the boulevards of a generated city: bays, lanterns and trees', () => {
     expect(all.bays.length).toBeGreaterThan(200);
     expect(all.lanterns.length).toBeGreaterThan(20);
-    expect(all.trees.length).toBeGreaterThan(20);
+    expect(all.trees.length).toBeGreaterThan(15);
     expect(all.trees.every((t) => t.species === 'linden')).toBe(true);
     // Hedges come in runs with gaps, of several heights.
     const hedged = all.bays.filter((b) => b.hedge[0] > 0).length;

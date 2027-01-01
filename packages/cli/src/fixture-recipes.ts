@@ -239,7 +239,8 @@ export function buildFixture(recipe: Recipe, generated?: City): BuiltFixture {
     sim.enqueue(command);
   }
   sim.runUntil(recipeEndTick(recipe.hours));
-  const save: Save = { city, sim: sim.snapshot() };
+  // The sim's city: placing a depot adds its road, and the snapshot refers to it.
+  const save: Save = { city: sim.city, sim: sim.snapshot() };
   return {
     save,
     text: encodeSave(save),

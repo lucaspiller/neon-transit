@@ -10,11 +10,11 @@ import { validateCity } from './validate.ts';
  * along with the goldens (see AGENTS.md).
  */
 export const PINNED: Readonly<Record<number, string>> = {
-  7: '8577baaa',
-  42: '1f73888f',
-  48: '16bf0251',
-  125: 'd823facb',
-  186: '7332d914',
+  7: '0361813a',
+  42: 'b4e8ffad',
+  48: '4a2e9b8c',
+  125: '27d45f23',
+  186: '7c041b33',
 };
 
 /** Seeds the global setup already generates, in fresh worker threads: checked from there. */

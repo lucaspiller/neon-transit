@@ -1,6 +1,5 @@
-import type { City, StreetKind } from '@neon-transit/core';
-import { ROAD_TYPE } from '@neon-transit/core';
-import { types, verge } from '@neon-transit/roadlab/network.ts';
+import type { City } from '@neon-transit/core';
+import { streetWidth } from '@neon-transit/core';
 
 /**
  * Street heights and widths for things placed on the streets (agents, stops,
@@ -13,8 +12,7 @@ export const STREET_LIFT = 0.06;
 
 /** Half the street's full width: centre line to the outer edge of the pavement. */
 export function halfWidth(city: City, edge: number): number {
-  const type = ROAD_TYPE[(city.edges.kind[edge] ?? 0) as StreetKind];
-  return types[type].half + verge(type);
+  return streetWidth(city.edges.kind[edge] ?? 0, city.edges.flags[edge] ?? 0) / 2;
 }
 
 export { surfaceAt } from '@neon-transit/core';

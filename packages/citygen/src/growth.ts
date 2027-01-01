@@ -55,6 +55,49 @@ const REFILL_GAP = 120;
 /** How far away the street a new one starts from may be, metres. */
 const REFILL_REACH = 400;
 
+/** How far the old town's winding streets reach from its centre, metres. */
+const OLD_TOWN_REACH = 560;
+
+/**
+ * The centre whose streets a point takes, by distance, the old core reaching 1.4 times as far
+ * as the rest; and the distance to it.
+ */
+function nearestCentre(centres: readonly Centre[], x: number, y: number): [number, number] {
+  let best = 0;
+  let bestD = Infinity;
+  centres.forEach((c, i) => {
+    const d = Math.hypot(x - c.x, y - c.y) / (i === 0 ? 1.4 : 1);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  });
+  return [best, bestD];
+}
+
+/** True where the streets grow as an old town's: winding and short, on narrow pavements. */
+export function inOldTown(centres: readonly Centre[], x: number, y: number): boolean {
+  const [best, d] = nearestCentre(centres, x, y);
+  return centres[best]?.style === CentreStyle.medieval && d < OLD_TOWN_REACH;
+}
+
+/**
+ * Old-town streets keep the old, narrower pavement (StreetFlag.oldPavement): every street whose
+ * middle is in the old town. Where a street runs on out of it round a bend, fitting carries the
+ * flag on along it (see fitRoadLab).
+ */
+export function markOldPavements(g: Graph, centres: readonly Centre[]): void {
+  for (let e = 0; e < g.edgeCount; e++) {
+    const a = g.a[e] ?? 0;
+    const b = g.b[e] ?? 0;
+    const x = ((g.x[a] ?? 0) + (g.x[b] ?? 0)) / 2;
+    const y = ((g.y[a] ?? 0) + (g.y[b] ?? 0)) / 2;
+    if (g.alive[e] === true && inOldTown(centres, x, y)) {
+      g.flags[e] = (g.flags[e] ?? 0) | StreetFlag.oldPavement;
+    }
+  }
+}
+
 export function growStreets(
   rng: RngState,
   g: Graph,
@@ -64,18 +107,10 @@ export function growStreets(
 ): void {
   const grids = centres.map(() => nextRange(rng, 0, Math.PI / 2));
   const styleAt = (x: number, y: number): Style => {
-    let best = 0;
-    let bestD = Infinity;
-    centres.forEach((c, i) => {
-      const d = Math.hypot(x - c.x, y - c.y) / (i === 0 ? 1.4 : 1);
-      if (d < bestD) {
-        bestD = d;
-        best = i;
-      }
-    });
+    const [best, bestD] = nearestCentre(centres, x, y);
     const c = centres[best];
     const dens = density(x, y);
-    if (c?.style === CentreStyle.medieval && bestD < 560) {
+    if (c?.style === CentreStyle.medieval && bestD < OLD_TOWN_REACH) {
       return { step: [26, 48], wander: 0.32, branch: 0.4, grid: undefined };
     }
     if (c?.style === CentreStyle.quarter) {

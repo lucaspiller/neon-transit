@@ -17,7 +17,7 @@ import type { RoadType } from './network.ts';
 import { mixHash } from './memo.ts';
 import type { CornerPlan, NodePlan, Shape } from './memo.ts';
 import type { Arm } from './geometry.ts';
-import { radius, roadBendRadius, sidewalk, tau } from './geometry.ts';
+import { radius, roadBendRadius, tau } from './geometry.ts';
 import { checkWidth, nextSerial } from './geometry-sweep.ts';
 
 export function sameCurve(a: Curve, b: Curve): boolean {
@@ -167,7 +167,9 @@ export function planNode(
       from = Math.max(2, cross(diff, b.dir) / sin + advance);
       to = Math.max(2, cross(diff, a.dir) / sin + advance);
       handle = ((4 * radius) / 3) * PortableMath.tan((Math.PI - gap) / 4);
-      outerHandle = (handle * (radius - sidewalk)) / radius;
+      // The back of the pavement rounds about the kerb's centre, by the two pavements' mean width.
+      const pavement = (verge(a.type) + verge(b.type)) / 2;
+      outerHandle = (handle * Math.max(0, radius - pavement)) / radius;
     }
     a.trim = Math.max(a.trim, from);
     b.trim = Math.max(b.trim, to);

@@ -3,7 +3,6 @@ import type { Point, Station } from './math.ts';
 import { types, verge } from './network.ts';
 import type { RoadType } from './network.ts';
 import type { Street, Surface } from './geometry.ts';
-import { sidewalk } from './geometry.ts';
 
 export function ring(a: Point[], b: Point[]): Point[] {
   const out = a.slice();
@@ -85,7 +84,8 @@ export function bounds(poly: Point[]): [number, number, number, number] {
   return [l, t, r, b];
 }
 
-export function crossing(road: Street, rail: Street, roadHalf: number): Point[] {
+// `roadReach`: the road's centreline to the back of its pavement.
+export function crossing(road: Street, rail: Street, roadReach: number): Point[] {
   const hits: Point[] = [];
   const trackHalf = types.rail.half + verge('rail');
   for (const [i, a] of road.rows.entries()) {
@@ -122,7 +122,7 @@ export function crossing(road: Street, rail: Street, roadHalf: number): Point[] 
       if (
         sin < 0.5 - 1e-8 ||
         !hasRoom(road, a.s + (b.s - a.s) * t, trackHalf) ||
-        !hasRoom(rail, c.s + (d.s - c.s) * u, roadHalf + sidewalk)
+        !hasRoom(rail, c.s + (d.s - c.s) * u, roadReach)
       ) {
         throw new Error('Cross at 30° or more and extend both lines beyond the crossing.');
       }

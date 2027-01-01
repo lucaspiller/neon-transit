@@ -1,7 +1,7 @@
-import type { City, StreetKind } from '@neon-transit/core';
+import type { City } from '@neon-transit/core';
 import {
   cityRoads,
-  PAVEMENT_CENTRE,
+  pavementCentreOf,
   StreetFlag,
   surfaceAt,
   PortableMath,
@@ -472,7 +472,7 @@ export class Walkways {
   private pavement(e: number): number {
     return this.isPath(e)
       ? pathWidth / 4
-      : PAVEMENT_CENTRE[(this.city.edges.kind[e] ?? 0) as StreetKind];
+      : pavementCentreOf(this.city.edges.kind[e] ?? 0, this.city.edges.flags[e] ?? 0);
   }
 
   private isPath(e: number): boolean {

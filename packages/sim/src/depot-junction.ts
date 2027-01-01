@@ -1,6 +1,8 @@
 import type { City } from '@neon-transit/core';
 import {
   ROAD_TYPE,
+  roadType,
+  streetWidth,
   STREET_WIDTH,
   StreetFlag,
   StreetKind,
@@ -345,9 +347,10 @@ function crowded(city: City, plan: Plan, depot: readonly number[]): string | und
     if (e === plan.edge) {
       continue;
     }
-    const kind = (edges.kind[e] ?? 0) as StreetKind;
-    const gap = Math.max(roomBeside(ROAD_TYPE[DEPOT_ROAD_KIND]), roomBeside(ROAD_TYPE[kind]));
-    const room = HALF_WIDTH + STREET_WIDTH[kind] / 2 + gap;
+    const kind = edges.kind[e] ?? 0;
+    const flags = edges.flags[e] ?? 0;
+    const gap = Math.max(roomBeside(ROAD_TYPE[DEPOT_ROAD_KIND]), roomBeside(roadType(kind, flags)));
+    const room = HALF_WIDTH + streetWidth(kind, flags) / 2 + gap;
     // From the split street's end when the street meets it there.
     const flip = ends.includes(edges.to[e]);
     const a = (flip ? edges.to[e] : edges.from[e]) ?? 0;

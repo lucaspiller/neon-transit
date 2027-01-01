@@ -25,7 +25,6 @@ import { curveHash, makeShape, planNode, sameCurve } from './geometry-plan.ts';
 import type { Reach } from './geometry-node.ts';
 import { makeNodePiece } from './geometry-node.ts';
 
-export const sidewalk = verge('street');
 export const radius = 4;
 export const tau = 2 * Math.PI;
 const insideBendRoom = (type: RoadType): number =>
@@ -653,7 +652,8 @@ export function layout(graph: Network, options: LayoutOptions = {}): Layout {
         const track = streets[rail];
         const street = streets[road];
         if (track !== undefined && street !== undefined) {
-          const hits = crossing(street, track, types[required(graph.roads[road]).type].half);
+          const type = required(graph.roads[road]).type;
+          const hits = crossing(street, track, types[type].half + verge(type));
           if (hits.length > 0) {
             crossings.push(...hits.map((p) => ({ road, rail, p })));
             continue;

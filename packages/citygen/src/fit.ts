@@ -141,9 +141,15 @@ function fix(
 ): boolean {
   const { message } = problem;
   if (message.startsWith('Change road type')) {
+    // The wider kind, and the narrow pavement if either has it: an old-town street's pavement
+    // runs on along the street round the bend.
     const kind = Math.max(...edges.map((e) => g.kind[e] ?? 0));
+    const old = edges.some((e) => ((g.flags[e] ?? 0) & StreetFlag.oldPavement) !== 0);
     for (const e of edges) {
       g.kind[e] = kind;
+      if (old) {
+        g.flags[e] = (g.flags[e] ?? 0) | StreetFlag.oldPavement;
+      }
     }
     return edges.length > 0;
   }
@@ -254,8 +260,33 @@ function dissolve(g: Graph, f: Fields, n: number): boolean {
 }
 
 /**
- * Two street surfaces overlap. A wide street narrows a step first; failing that the less important
- * street goes, if the network stays joined without it.
+ * Streets that can still step down to the old town's narrower pavement do, to make room before
+ * anything is reshaped or removed. True when one did.
+ */
+function narrowPavements(
+  g: Graph,
+  edges: readonly number[],
+  keep: (e: number) => boolean,
+): boolean {
+  let narrowed = false;
+  for (const e of edges) {
+    const flags = g.flags[e] ?? 0;
+    if (
+      !keep(e) &&
+      g.kind[e] === StreetKind.street &&
+      (flags & (StreetFlag.oldPavement | StreetFlag.path)) === 0
+    ) {
+      g.flags[e] = flags | StreetFlag.oldPavement;
+      narrowed = true;
+    }
+  }
+  return narrowed;
+}
+
+/**
+ * Two street surfaces overlap. Streets first take the narrower pavement; failing that a bend
+ * straightens, and failing that the less important street goes, if the network stays joined
+ * without it.
  */
 function untangle(
   g: Graph,
@@ -265,6 +296,9 @@ function untangle(
   keep: (e: number) => boolean,
   lastResort = false,
 ): boolean {
+  if (narrowPavements(g, edges, keep)) {
+    return true;
+  }
   // A bend or junction surface: try straightening a bend node first.
   for (const n of problem.nodes) {
     if (g.degree(n) === 2 && dissolve(g, f, n)) {
@@ -310,8 +344,8 @@ function untangle(
 }
 
 /**
- * Two streets too close together, beside each other or as a narrow wedge at a junction. Only the
- * lesser one it may change gives way, so a main road never gives way to a side street (nor the
+ * Two streets too close together, beside each other or as a narrow wedge at a junction. Streets
+ * first take the narrower pavement. Then only the lesser one it may change gives way, so a main road never gives way to a side street (nor the
  * airport loop to anything): it loses a dead end, straightens a bend at one end, or goes, if the
  * network stays joined without it.
  */
@@ -321,6 +355,9 @@ function separate(
   edges: readonly number[],
   keep: (e: number) => boolean,
 ): boolean {
+  if (narrowPavements(g, edges, keep)) {
+    return true;
+  }
   const free = edges.filter((e) => !keep(e));
   const least = Math.min(...free.map((e) => g.kind[e] ?? 0));
   const candidates = free

@@ -1,0 +1,26 @@
+# Builds a bus line on the town the way a player would, with no save to go stale:
+#   yarn shot play --map town saves/plays/town-line.play
+# Up the west avenue from the houses on one kerb, back down on the other, a depot
+# on the lots beside it, buses bought, then the morning run on.
+view 650,475,1300
+until 06:30
+tool line
+click 405 175
+click 405 475
+click 405 775
+click 395 775
+click 395 475
+click 395 175
+shot drawn
+key Enter
+tool depot
+click 445 330
+shot depot-placed
+press #depot-buy 4
+press #depot-close
+tool select
+wait 90m
+shot running
+mode city
+look 300,250,180 420,480,0
+shot city

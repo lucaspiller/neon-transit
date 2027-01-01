@@ -223,6 +223,22 @@ describe('the panels’ modes', () => {
     expect(tools.selection).toEqual({ line: undefined });
   });
 
+  test('Escape drops a tool back to looking, a line being drawn first', () => {
+    const tools = new Tools();
+    tools.update(network([stop(0, 0), stop(1, 200)], []));
+    tools.setTool('stop');
+    tools.key('Escape');
+    expect(tools.tool).toBe('select');
+    tools.setTool('line');
+    tools.click(at(0), false, 10);
+    expect(tools.draft()).toBeDefined();
+    tools.key('Escape');
+    expect(tools.tool).toBe('line');
+    expect(tools.draft()).toBeUndefined();
+    tools.key('Escape');
+    expect(tools.tool).toBe('select');
+  });
+
   test('a click on a bus selects it over the line it runs on; Escape steps back to the line', () => {
     const tools = new Tools();
     tools.update(network([stop(0, 0), stop(1, 200)], [line(2, [0, 1])]));

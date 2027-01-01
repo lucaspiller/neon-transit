@@ -1,4 +1,4 @@
-// yarn shot play <save> <script> [--size WxH] [--out <dir>]
+// yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>] [--night]
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -8,24 +8,25 @@ import {
   parseTimeOfDay,
   TICKS_PER_HOUR,
 } from '@neon-transit/core';
-import { displayPath, parseSize, REPO_ROOT, resolveFromCaller } from './args.ts';
+import { displayPath, parseSeed, parseSize, REPO_ROOT, resolveFromCaller } from './args.ts';
 import { withGamePage } from './harness.ts';
 import type { ProfileResult } from './profile.ts';
 import { profileSummary, startProfile } from './profile.ts';
 import { measureMemory } from './memory.ts';
 
-export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [--out <dir>]';
+export const PLAY_USAGE =
+  'usage: yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>] [--night]';
 
 /**
  * One line of a play script. Scripts play the game page as a person would,
  * through its tools, so they exercise the same path a click does:
  *
  *   # comment               a # then a space; #id stays a selector
- *   tool line                 select | stop | line | close | depot
+ *   tool line                 select | stop | line | depot | track
  *   click 1980 662 [shift]    a click with the tool at a map point, metres
  *   click bus 0               a click on the first bus out on its line, wherever it is by now
  *   tap 800 600 [shift]       a real mouse click at a screen point, CSS pixels
- *   key Enter                 Enter, Escape, Backspace, or 1-4 for the tools
+ *   key Enter                 Enter, Escape, Backspace, or 1-3, 5, 6 for the tools
  *   press #depot-buy [3]      clicks a page button, optionally several times
  *   press #panel-line-0 [data-act=openBus]   a selector may have spaces
  *   hover #line-remove        rests the mouse on it until its tooltip shows
@@ -37,7 +38,12 @@ export const PLAY_USAGE = 'usage: yarn shot play <save> <script> [--size WxH] [-
  *   view 1500,1500,2000       map centre and span in metres; `view all` for the city
  *   mode map | city
  *   look 1590,1370,20 1630,1396,8   (city mode) camera eye and target, city metres, z up
- *   shot [name]               a screenshot, and a line of the state
+ *   shot [name]               a screenshot, and a line of the state; in the city, once the
+ *                             finer levels of detail the camera wants are in (up to 30 s), so
+ *                             no sleep is needed before it
+ *
+ * The 3D city draws only each layer's coarsest level (?detail=coarse), which loads at once and is
+ * enough to check tools, panels and layout; --detail full draws it as a player sees it, for the look.
  *   profile start [trace]     starts a CPU profile of the page's main thread (not its workers);
  *                             with trace, a Chrome trace too (all threads, native work as well)
  *   profile stop [name]       ends it: <out>/<script>-<name>.cpuprofile (and .trace.json), for
@@ -79,7 +85,7 @@ export type PlayStep =
   | { readonly kind: 'profile'; readonly start: false; readonly name: string | undefined }
   | { readonly kind: 'memory'; readonly name: string | undefined };
 
-const TOOLS = ['select', 'stop', 'line', 'close', 'depot'];
+const TOOLS = ['select', 'stop', 'line', 'depot', 'track'];
 const DURATION = /^(\d+(?:\.\d+)?)(h|m|s)$/;
 const GAME_SECONDS = { h: 3600, m: 60, s: 1 } as const;
 
@@ -267,22 +273,50 @@ export async function play(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { size: { type: 'string', default: '1600x1000' }, out: { type: 'string' } },
+    options: {
+      size: { type: 'string', default: '1600x1000' },
+      out: { type: 'string' },
+      night: { type: 'boolean', default: false },
+      map: { type: 'string' },
+      seed: { type: 'string' },
+      detail: { type: 'string', default: 'coarse' },
+    },
   });
-  const [saveArg, scriptArg, ...extra] = positionals;
-  if (saveArg === undefined || scriptArg === undefined || extra.length > 0) {
+  if (values.detail !== 'coarse' && values.detail !== 'full') {
+    throw new Error(`Bad --detail "${values.detail}" (expected coarse or full)`);
+  }
+  const detail = values.detail === 'coarse' ? { detail: 'coarse' } : {};
+  // A test map (TEST_MAPS, e.g. town) or a fresh generated city instead of a save: no file to go stale.
+  const generated = values.map !== undefined || values.seed !== undefined;
+  const [saveArg, scriptArg, ...extra] = generated ? [undefined, ...positionals] : positionals;
+  if (
+    scriptArg === undefined ||
+    extra.length > 0 ||
+    (values.map !== undefined && values.seed !== undefined) ||
+    (!generated && saveArg === undefined)
+  ) {
     throw new Error(PLAY_USAGE);
   }
-  const savePath = resolveFromCaller(saveArg);
+  const savePath = saveArg === undefined ? undefined : resolveFromCaller(saveArg);
   const scriptPath = resolveFromCaller(scriptArg);
   const [saveText, scriptText] = await Promise.all([
-    readFile(savePath, 'utf8').catch(() => {
-      throw new Error(`Can't read save ${displayPath(savePath)}`);
-    }),
+    savePath === undefined
+      ? undefined
+      : readFile(savePath, 'utf8').catch(() => {
+          throw new Error(`Can't read save ${displayPath(savePath)}`);
+        }),
     readFile(scriptPath, 'utf8').catch(() => {
       throw new Error(`Can't read script ${displayPath(scriptPath)}`);
     }),
   ]);
+  // night=0 holds the daylight; without it the daylight follows the sim's clock, dark at 04:00.
+  const params = { hud: '1', night: values.night ? '1' : '0', ...detail };
+  const source =
+    saveText !== undefined
+      ? { saveText, params }
+      : values.map !== undefined
+        ? { seed: 1, params: { ...params, map: values.map } }
+        : { seed: parseSeed(values.seed ?? ''), params };
   const scriptName = basename(scriptPath, extname(scriptPath));
   const steps = parsePlayScript(scriptText, displayPath(scriptPath));
   const outDir =
@@ -291,7 +325,7 @@ export async function play(args: string[]): Promise<void> {
   const { width, height } = parseSize(values.size);
 
   const result = await withGamePage(
-    { saveText, params: { hud: '1' }, width, height },
+    { ...source, width, height },
     async (game) => {
       const { page } = game;
       const lines: string[] = [];
@@ -426,6 +460,18 @@ export async function play(args: string[]): Promise<void> {
               `${scriptName}-${step.name ?? String(shots).padStart(2, '0')}.png`,
             );
             await settle();
+            // The finer levels the camera wants, built on workers (none at --detail coarse): till the
+            // terrain is in, the coarse ground lies over a depot's cut yard and road.
+            await page
+              .waitForFunction(
+                'neonTransit.mode !== "city" || neonTransit.detailSettled',
+                undefined,
+                {
+                  timeout: 30_000,
+                  polling: 'raf',
+                },
+              )
+              .catch(() => lines.push('detail   still building after 30 s; shot taken anyway'));
             await page.screenshot({ path });
             const s = await state();
             lines.push(
@@ -444,7 +490,11 @@ export async function play(args: string[]): Promise<void> {
   );
 
   const out = [
-    `save     ${displayPath(savePath)}`,
+    savePath !== undefined
+      ? `save     ${displayPath(savePath)}`
+      : values.map !== undefined
+        ? `map      ${values.map}`
+        : `seed     ${values.seed ?? ''}`,
     `script   ${displayPath(scriptPath)} (${String(steps.length)} steps)`,
     ...result.lines,
     `clock    ${result.end.clock}`,

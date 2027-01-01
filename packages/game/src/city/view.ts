@@ -325,6 +325,8 @@ export class CityView {
     const built = await createCityScene(city, materials, carLights?.light, {
       signSpill: this.signSpill,
       showroom,
+      // ?detail=coarse: the coarsest level only (yarn shot play's default), so scripted shots load fast.
+      coarsestOnly: new URLSearchParams(window.location.search).get('detail') === 'coarse',
       ...(carLights === undefined ? {} : { highlights: carLights.highlights }),
     });
     // The overlays tint buildings, so moving things and stops get their own set.
@@ -856,7 +858,9 @@ export class CityView {
         return;
       }
       const geometry = object.geometry as BufferGeometry;
-      const vertices = geometry.index?.count ?? geometry.getAttribute('position').count;
+      const all = geometry.index?.count ?? geometry.getAttribute('position').count;
+      // A mesh may draw a range of shared buffers (a road block's share of its far block).
+      const vertices = Math.min(all, geometry.drawRange.count);
       const instances = object instanceof InstancedMesh ? object.count : 1;
       triangles += (vertices / 3) * instances;
     });
@@ -898,6 +902,10 @@ export class CityView {
     const preparing = built.prepareDetail();
     await this.scenePass.compileAsync(this.renderer);
     const objects = await preparing;
+    // ?detail=coarse: no finer levels, nothing more to compile.
+    if (objects.length === 0) {
+      return;
+    }
     const restore: (() => void)[] = [];
     for (const object of objects) {
       object.traverse((child) => {

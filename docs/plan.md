@@ -336,7 +336,7 @@ Lamp light is baked. Every lamp's pool, and every building's own lights (shed do
 
 ```
 yarn shot city --seed 1 --view all                 # overview, district, street and river on one sheet
-yarn shot city saves/demo.json --view street
+yarn shot city --map town --view overview         # the small town: seconds, not minutes
 yarn shot city --seed 1 --view all --size 2880x1800 --scale 2   # Retina cost
 ```
 
@@ -382,7 +382,7 @@ yarn shot city --seed 1 --view street --traffic 20000 --frames 0
 
 ### Buses (G3, as built)
 
-**Tools.** Look, Stop, Line and Close, on keys 1 to 4. Stop places a stop on the street under the cursor (§300), on the kerb you click, and shift-click removes one. Line clicks stops in order, and clicking a bare street places a stop there first. Clicking the last or first stop again, or Enter, finishes the line. Backspace drops the last stop and Esc drops the whole draft. Close is G2's street closing. The tool logic is a pure class (`Tools` in `packages/game/src/tools.ts`), tested without a browser. It turns clicks into sim commands, and the worker applies them at once even while paused.
+**Tools.** Look, Stop, Line, Depot and Track, on keys 1, 2, 3, 5 and 6 (4 was Close, which went: the sim's `closeStreet` stays, for tests and recipes). Look has no button: Esc drops any other tool back to it. With Look, Esc closes the panel opened last (clicking one to bring it forward doesn't change that), then the one before it, and Backspace closes them all. Stop places a stop on the street under the cursor (§300), on the kerb you click, and shift-click removes one. Line clicks stops in order, and clicking a bare street places a stop there first. Clicking the last or first stop again, or Enter, finishes the line. Backspace drops the last stop and Esc drops the whole draft. The tool logic is a pure class (`Tools` in `packages/game/src/tools.ts`), tested without a browser. It turns clicks into sim commands, and the worker applies them at once even while paused.
 
 **Stops and routes.** A stop stands on one kerb (`side` 1 is right of the street's from → to, -1 left; `stopSide` in core works it out from a click). Buses drive on the right, so a stop is served only by buses driving its directed edge: `StopView.dir` is 2·edge on the right kerb and 2·edge+1 on the left. The other kerb at the same spot is free for a stop the other way. `x, y` stay on the centre line and `kerbX, kerbY` say where the pole stands.
 
@@ -414,7 +414,7 @@ Every line is a loop: it calls at its stops in order, then drives from the last 
 **Scripts.**
 
 - `yarn replay one-line --days 5` plays `saves/fixtures/one-line.recipe.json` (7 stops down the demo city, 5 more coming back on the other kerb, 6 buses) and prints a row a day: trips by mode, boardings, stranded, fares, running costs and money. Use `--every 2` for 2-hour rows. On 2026-12-28, with sided stops, the line carried about 860 boardings a day, about 2% of trips, with an 11.6-minute round trip. It earned about §1,700 in fares against §1,440 running costs, and stranded 80 to 115 a day (about 30 before stops had sides).
-- `yarn shot play saves/demo.json saves/plays/first-line.play` builds the same line through the line tool and the panel buttons, then screenshots named moments into `shots/play/`. The step list is at the top of `packages/shot/src/play.ts`.
+- `yarn new-save saves/demo.json` (seed 42; saves aren't in git, so make it fresh), then `yarn shot play saves/demo.json saves/plays/first-line.play` builds the same line through the line tool and the panel buttons, then screenshots named moments into `shots/play/`. The step list is at the top of `packages/shot/src/play.ts`.
 - Recipes accept every sim command: closeStreet, placeStop, removeStop, createLine, editLine, removeLine, setLineHeadway, setLineFare, setLineDepot, placeDepot, removeDepot, buyBuses, sellBuses, setServiceProfile, sendBusToDepot, sellBus, layTrack, linkTrack and removeTrack.
 
 On the M3 Pro, 20,000 agents (14,021 cars and 5,979 walkers) add about 0.2 ms of CPU and 0.3 ms of GPU to a district-view frame, and it stays at 60 fps. `yarn golden` adds `asset-car` and `city3d-traffic`, which is the street preset with the same 20,000 agents, captured without the glide so it's stable.

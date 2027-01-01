@@ -31,7 +31,7 @@ type Float = Node<'float'>;
 type Vec3Node = Node<'vec3'>;
 
 /** The wall styles a generator can ask for. */
-export const WALL_STYLES = { plain: 0, brick: 1, render: 2 } as const;
+export const WALL_STYLES = { plain: 0, brick: 1, render: 2, stone: 3 } as const;
 export type WallStyle = keyof typeof WALL_STYLES;
 
 /** The style and the land-use pair a windows.w holds. */
@@ -154,6 +154,49 @@ function renderWork(base: Vec3Node, x: Float, y: Float, px: Float): Vec3Node {
   return base.mul(float(1).add(broad).add(finer).add(grain));
 }
 
+/** The derivatives dressed stone needs, taken where every pixel of a quad runs: see dressedWall. */
+interface AshlarGrid {
+  readonly cy: Float;
+  readonly course: Float;
+  readonly along: Float;
+  readonly aaX: Float;
+  readonly aaY: Float;
+}
+
+function ashlarGrid(x: Float, y: Float): AshlarGrid {
+  const cy = y.div(0.32).toVar();
+  const course = floor(cy).toVar();
+  const along = x.div(0.7).add(course.mul(0.41)).toVar();
+  return {
+    cy,
+    course,
+    along,
+    aaX: fwidth(along).mul(0.7).toVar(),
+    aaY: fwidth(cy).mul(0.7).toVar(),
+  };
+}
+
+/**
+ * Dressed stone: courses 32 cm high, blocks about 70 cm long, each a shade apart, fine joints,
+ * a little pitting. Call it in a shader function: it only works out the blocks where they show.
+ */
+function ashlarWork(base: Vec3Node, grid: AshlarGrid, x: Float, y: Float, px: Float): Vec3Node {
+  const { cy, course, along, aaX, aaY } = grid;
+  const detail = fade(px, 0.01, 0.06).toVar();
+  const out = vec3(base).toVar();
+  If(detail.greaterThan(0), () => {
+    const id = floor(along).mul(13.1).add(course.mul(97.3));
+    const joints = max(joint(fract(cy), 0.014, aaY), joint(fract(along), 0.01, aaX));
+    const tone = hash(id).mul(0.16).add(0.92);
+    const pitting = mx_noise_float(vec3(x.mul(11), y.mul(11), hash(id).mul(9)))
+      .mul(0.05)
+      .add(1);
+    const face = base.mul(tone).mul(mix(float(1), pitting, fade(px, 0.01, 0.05)));
+    out.assign(mix(base, mix(face, face.mul(0.55), joints), detail));
+  });
+  return out;
+}
+
 /**
  * A wall's colour in a dressed style: `base` is the lifted vertex colour.
  * Each style works out only its own look, and fine detail only where a pixel
@@ -173,16 +216,22 @@ export function dressedWall(
     const y = wall.y.toVar();
     const brick = step(0.5, style).mul(step(style, 1.5)).toVar();
     const render = step(1.5, style).mul(step(style, 2.5)).toVar();
+    const stone = step(2.5, style).toVar();
     const px = metresAPixel(wall).toVar();
     const grid = brickGrid(x, y);
+    const blocks = ashlarGrid(x, y);
     const body = vec3(b).toVar();
-    If(brick.add(render).greaterThan(0), () => {
+    If(brick.add(render).add(stone).greaterThan(0), () => {
       const look = vec3(0, 0, 0).toVar();
       If(render.greaterThan(0), () => {
         look.assign(renderWork(b, x, y, px));
-      }).Else(() => {
-        look.assign(brickWork(b, grid, x, y, px));
-      });
+      })
+        .ElseIf(stone.greaterThan(0), () => {
+          look.assign(ashlarWork(b, blocks, x, y, px));
+        })
+        .Else(() => {
+          look.assign(brickWork(b, grid, x, y, px));
+        });
       // Weather on either: rain runs down in streaks, and the foot is dirty with splash.
       const run = smoothstep(0.35, 0.9, mx_noise_float(vec3(x.mul(5.5), y.mul(0.45), 9.1)));
       const foot = fade(y.sub(ground), 0, 1.4).toVar();

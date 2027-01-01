@@ -1,5 +1,11 @@
 import type { City, StreetKind } from '@neon-transit/core';
-import { nearestOnPavement, pathBetween, sharedWalking } from './sim-shared.ts';
+import {
+  nearestOnPath,
+  nearestOnPavement,
+  pathBetween,
+  pathPoint,
+  sharedWalking,
+} from './sim-shared.ts';
 import type { DrawPath, Walking } from './sim-shared.ts';
 import { PAVEMENT_CENTRE, PortableMath, StreetFlag } from '@neon-transit/core';
 import { CitizenFlag, Mode, Phase } from './citizens.ts';
@@ -176,6 +182,41 @@ export class WalkPaths {
       memo.path[c] = path;
     }
     return path;
+  }
+
+  /**
+   * Where walkers on street `road`, or on one meeting it at either end, are drawn: along their
+   * pavement and round the node at its head to the next. The cut street's pieces, and the ways
+   * round its ends, are drawn along different paths (a shorter pavement, the new junction's
+   * corners and crossings), so the same share of the way along isn't the same place.
+   */
+  walkersOn(road: number): { c: number; x: number; y: number }[] {
+    const ctz = this.w.citizens;
+    const { from, to } = this.w.city.edges;
+    const ends = [from[road], to[road]];
+    const found: { c: number; x: number; y: number }[] = [];
+    for (let c = 0; c < ctz.count; c++) {
+      const e = ctz.edge[c] ?? -1;
+      const onFoot = ctz.phase[c] === Phase.walk && ((ctz.flags[c] ?? 0) & CitizenFlag.byCar) === 0;
+      if (e < 0 || !onFoot || (e >> 1 !== road && !ends.includes(this.w.network.head[e]))) {
+        continue;
+      }
+      const share = Math.min((ctz.along[c] ?? 0) / Math.max(this.w.network.lengthOf(e), 1e-9), 1);
+      found.push({ c, ...pathPoint(this.drawPath(c, e), share) });
+    }
+    return found;
+  }
+
+  /** Walkers back where walkersOn found them drawn, as near as their path now goes. */
+  putBack(walkers: readonly { c: number; x: number; y: number }[]): void {
+    const ctz = this.w.citizens;
+    for (const { c, x, y } of walkers) {
+      const e = ctz.edge[c] ?? -1;
+      if (e >= 0 && ctz.phase[c] === Phase.walk) {
+        const share = nearestOnPath(this.drawPath(c, e), x, y);
+        ctz.along[c] = share * this.w.network.lengthOf(e);
+      }
+    }
   }
 
   /**

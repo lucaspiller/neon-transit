@@ -79,7 +79,7 @@ describe('changedArea', () => {
   test.each([
     ['grid', 180, 180],
     ['grid', 500, 300],
-    ['stops', 260, 460],
+    ['town', 445, 330],
   ] as const)('covers every part a depot on %s at %d,%d changes', (map, x, y) => {
     const before = TEST_MAPS[map]();
     const made = depotJunction(before, x, y);

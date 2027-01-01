@@ -26,7 +26,7 @@ export interface Footprint {
 
 /** Distance bands, metres from the camera: brackets out to MARK_FAR, the beam from MARK_CLOSE on. */
 export const MARK_CLOSE = 60;
-export const MARK_FAR = 200;
+export const MARK_FAR = 350;
 /** Metres each band takes to blend into the next. */
 export const MARK_BLEND = 20;
 /** No input for this long, ms, and the marker fades out. */
@@ -43,6 +43,8 @@ const BEAM_REACH = 500;
 const MARK_GAP = 3;
 /** Bracket line width, metres; how far out from the footprint. */
 const BRACKET_LINE = 0.14;
+/** Camera metres per metre of growth: past this the bracket lines thicken so they stay a few pixels wide. */
+const BRACKET_REACH = 40;
 const BRACKET_PAD = 1.5;
 /** Metres the brackets float over the ground, clear of kerbs, pavements and street clutter. */
 const BRACKET_LIFT = 0.4;
@@ -107,7 +109,7 @@ export class Marker {
     this.brackets.visible = bands.brackets > 0;
     this.beam.visible = bands.beam > 0;
     if (this.brackets.visible) {
-      writeBrackets(this.positions, at, BRACKET_LINE, 0);
+      writeBrackets(this.positions, at, BRACKET_LINE * Math.max(1, d / BRACKET_REACH), 0);
       (this.brackets.geometry.getAttribute('position') as BufferAttribute).needsUpdate = true;
     }
     if (this.beam.visible) {
@@ -148,7 +150,8 @@ function writeBrackets(out: Float32Array, at: Footprint, line: number, out2: num
   const s = Math.sin(at.h);
   const hl = at.length / 2 + BRACKET_PAD + out2;
   const hw = at.width / 2 + BRACKET_PAD + out2;
-  const arm = Math.min(2.5, 0.3 * Math.min(at.length, at.width) + 0.6) + out2;
+  // Arms stay three lines long, so thick far-off brackets still read as corners.
+  const arm = Math.max(3 * line, Math.min(2.5, 0.3 * Math.min(at.length, at.width) + 0.6)) + out2;
   const z = at.z + BRACKET_LIFT;
   let o = 0;
   const put = (u: number, v: number): void => {

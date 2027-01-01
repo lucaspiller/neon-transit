@@ -20,6 +20,7 @@ import type {
   TransitDraft,
   TransitFrame,
   TransitSelection,
+  SceneMemoryRow,
 } from '@neon-transit/render-3d';
 import {
   AgentLayer,
@@ -35,6 +36,7 @@ import {
   PersonMarks,
   rayToGround,
   sameLand,
+  sceneMemory,
   tintBuildings,
   TransitLayer,
 } from '@neon-transit/render-3d';
@@ -392,16 +394,14 @@ export class CityView {
   /**
    * Shows `city`, an edit of the one shown (a depot's road; see sameLand), without building
    * the scene again: it rebuilds only what the edit reaches and keeps every material, so no
-   * shader compiles. False, having done nothing, when it isn't such an edit: call setCity.
+   * shader compiles. What moves on the streets goes onto the new ones at once, so traffic and
+   * the depot show while the parts build; the promise is the scene caught up. Undefined, having
+   * done nothing, when it isn't such an edit: call setCity.
    */
-  async editCity(city: City): Promise<boolean> {
+  editCity(city: City): Promise<void> | undefined {
     const current = this.current;
     if (current === undefined || !sameLand(current.city, city)) {
-      return false;
-    }
-    await current.built.editCity(city);
-    if (this.current !== current) {
-      return true;
+      return undefined;
     }
     current.city = city;
     current.agents.setCity(city);
@@ -409,9 +409,10 @@ export class CityView {
     current.transit.setCity(city);
     current.marks.setCity(city);
     this.numbers.setCity(city);
-    // The scene baked its light map again: the depots' lights go back on at the next output.
-    this.depotLightsVersion = -1;
-    return true;
+    return current.built.editCity(city).then(() => {
+      // The scene baked its light map again: the depots' lights go back on at the next output.
+      this.depotLightsVersion = -1;
+    });
   }
 
   /** More day than night. */
@@ -600,6 +601,11 @@ export class CityView {
 
   private pixelRatio(): number {
     return Math.min(2, window.devicePixelRatio) * this.scale;
+  }
+
+  /** What the scene's parts hold in arrays, for measuring memory (see sceneMemory). */
+  sceneMemory(): SceneMemoryRow[] {
+    return sceneMemory(this.scene);
   }
 
   resize(width: number, height: number): void {

@@ -1,0 +1,97 @@
+import { cityRoadProblems } from '@neon-transit/core';
+import type { City } from '@neon-transit/core';
+import type { Command } from './commands.ts';
+import { depotJunction } from './depot-junction.ts';
+import type { StreetLanes } from './lanes.ts';
+import { RoadNetwork } from './network.ts';
+import { walkingFor } from './walk-paths.ts';
+import { Zones } from './zones.ts';
+
+/** Metres from a junction a vehicle is near it (see prepareEdit). */
+const NEAR_JUNCTION = 30;
+
+/** Where the vehicles in traffic are, the first `count` of each (see Traffic). */
+export interface Vehicles {
+  readonly count: number;
+  readonly edge: Int32Array;
+  readonly along: Float64Array;
+  readonly lane: Int8Array;
+  readonly from: Int32Array;
+  readonly fromLane: Int8Array;
+}
+
+/**
+ * Does ahead, a piece per step, the slow work of the city edit `command` would make on `city`
+ * (a depot's road): Road Lab's checks, the new street network, the walking trees to every
+ * zone of the new city, and the paths through junctions `lanes` (the city's now) has made, which
+ * traffic asks for again as soon as the edit lands. Each piece is kept where the edit
+ * looks it up (depotJunction's last answer, the lane and walking caches), so the edit is the
+ * same, only quicker. A command that edits nothing has nothing to prepare. `taken` is the lots
+ * depots have already.
+ */
+export function* prepareEdit(
+  city: City,
+  command: Command,
+  taken: ReadonlySet<number>,
+  lanes: StreetLanes,
+  traffic: Vehicles,
+): Generator<void, void, void> {
+  if (command.type !== 'placeDepot') {
+    return;
+  }
+  // The city's own problems first, by themselves: the depot's check compares with them.
+  cityRoadProblems(city);
+  yield;
+  const edited = depotJunction(city, command.x, command.y, taken, command.mode ?? 'bus');
+  if ('reason' in edited) {
+    return;
+  }
+  yield;
+  const network = new RoadNetwork(edited.city);
+  yield;
+  const { trees } = walkingFor(edited.city, network);
+  yield;
+  const zones = new Zones(edited.city, network);
+  for (const node of zones.node) {
+    yield;
+    trees.tree(node);
+  }
+  // Streets keep their numbers but the one split, whose turns change. Only the turns vehicles
+  // are on now or about to take, which traffic and drawing ask for at once; all would take
+  // seconds. Lanes are by rank in traffic, by metres right of travel in connectors.
+  const split = edited.junction.split;
+  const joins = network.lanes.joins;
+  const ahead = new Map<string, [number, number, number][]>();
+  for (const [from, leave, d, enter] of lanes.joins.madeKeys()) {
+    const key = `${String(from)},${String(leave)}`;
+    const list = ahead.get(key) ?? [];
+    list.push([leave, d, enter]);
+    ahead.set(key, list);
+  }
+  const off = (d: number): boolean => d >> 1 === split;
+  for (let s = 0; s < traffic.count; s++) {
+    const d = traffic.edge[s] ?? 0;
+    const along = traffic.along[s] ?? 0;
+    const lane = traffic.lane[s] ?? -1;
+    const from = traffic.from[s] ?? -1;
+    const fromLane = traffic.fromLane[s] ?? -1;
+    if (off(d) || lane < 0) {
+      continue;
+    }
+    if (along < NEAR_JUNCTION && from >= 0 && !off(from) && fromLane >= 0) {
+      if (joins.shape(from, lanes.right(from, fromLane), d, lanes.right(d, lane))) {
+        yield;
+      }
+    }
+    if (along > lanes.laneLength(d) - NEAR_JUNCTION) {
+      for (const [leave, n, enter] of ahead.get(`${String(d)},${String(lanes.right(d, lane))}`) ??
+        []) {
+        if (!off(n)) {
+          if (joins.shape(d, leave, n, enter)) {
+            yield;
+          }
+        }
+      }
+    }
+  }
+}

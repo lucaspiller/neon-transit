@@ -90,9 +90,10 @@ export async function buildCity3d(city: City): Promise<void> {
 
 export async function buildOn(view3d: CityView, city: City): Promise<void> {
   view3d.setOverlay(cityOverlay(state.overlay));
-  // A city the simulation edited (a depot's road) patches the scene shown, materials and all.
-  const edited = state.keepPose && (await view3d.editCity(city));
-  if (!edited) {
+  // A city the simulation edited (a depot's road) patches the scene shown, materials and all;
+  // its outputs are shown on it meanwhile.
+  const patching = state.keepPose ? view3d.editCity(city) : undefined;
+  if (patching === undefined) {
     await view3d.setCity(city);
   }
   state.city3dFor = city;
@@ -107,9 +108,11 @@ export async function buildOn(view3d: CityView, city: City): Promise<void> {
     const pose = poseFromMap(city);
     view3d.look(pose.eye, pose.target);
   }
-  if (!edited) {
+  if (patching === undefined) {
     await view3d.warmDetail();
     await view3d.renderer.compileAsync(view3d.scene, view3d.camera);
+  } else {
+    await patching;
   }
   if (state.lastOutput !== undefined) {
     showAgents(state.lastOutput);
@@ -122,6 +125,9 @@ export async function setMode(next: Mode): Promise<void> {
   }
   if (next === 'city' && state.currentCity !== undefined && state.city3dFor !== state.currentCity) {
     await buildCity3d(state.currentCity);
+  }
+  if (next === 'map' && state.view === undefined && state.currentCity !== undefined) {
+    showMap(state.currentCity);
   }
   state.mode = next;
   canvas.hidden = state.mode !== 'map';
@@ -173,8 +179,12 @@ export function draftPlanner(): DraftPlanner | undefined {
   return state.planner;
 }
 
-/** Builds a map view for the worker's new city. */
-export function show(city: City, generateMs: number | null): void {
+/**
+ * Shows the worker's new city: its map view, unless `map` is false, which leaves the map (a
+ * third of a second of street layers) till it is shown. The city view places its camera from the
+ * map, so only an edit seen in the city view may go without.
+ */
+export function show(city: City, generateMs: number | null, map = true): void {
   state.citySummary = {
     seed: city.seed,
     generator: city.generator,
@@ -189,6 +199,17 @@ export function show(city: City, generateMs: number | null): void {
   state.streets = new StreetIndex(city);
   state.planner = undefined;
   state.view?.dispose();
+  state.view = undefined;
+  if (map || state.mode === 'map') {
+    showMap(city);
+  }
+  if (state.mode === 'city') {
+    void setMode('city').catch(reportError);
+  }
+}
+
+/** Builds the map view of `city`. */
+function showMap(city: City): void {
   state.view = createMapView(canvas, city);
   state.view.setOverlay(state.overlay ?? 'landuse');
   state.view.setFocus(state.focus);
@@ -196,9 +217,6 @@ export function show(city: City, generateMs: number | null): void {
     state.view.setSim(state.lastOutput);
   }
   resize();
-  if (state.mode === 'city') {
-    void setMode('city').catch(reportError);
-  }
 }
 
 /**
@@ -208,6 +226,7 @@ export function show(city: City, generateMs: number | null): void {
  */
 export function replaceCity(city: City): void {
   state.keepPose = state.city3dFor !== undefined;
+  const inCity = state.mode === 'city' && state.keepPose;
   state.lastHover = undefined;
   // Its arrays are per street of the old city; the output that goes with this one is next.
   state.lastOutput = undefined;
@@ -216,7 +235,7 @@ export function replaceCity(city: City): void {
     // Before the map view takes the thread: the 3D scene's workers start on the new city.
     void buildCity3d(city).catch(reportError);
   }
-  show(city, state.citySummary?.generateMs ?? null);
+  show(city, state.citySummary?.generateMs ?? null, !inCity);
 }
 
 /** Loads save text into the worker and shows its city. */

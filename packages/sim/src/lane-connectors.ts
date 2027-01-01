@@ -4,6 +4,15 @@ import { PortableMath } from '@neon-transit/core';
 import { lerp, snap } from './lane-route.ts';
 import type { StreetLanes } from './lanes.ts';
 
+/** A connector's path, and the lane ends it joins. */
+interface TurnShape {
+  readonly a: LanePlace;
+  readonly b: LanePlace;
+  readonly x: Float64Array;
+  readonly y: Float64Array;
+  readonly s: Float64Array;
+}
+
 /** The paths vehicles follow through a junction: building them, where two of them part or cross, and a point along one. */
 export class Connectors {
   private readonly w: StreetLanes;
@@ -17,6 +26,50 @@ export class Connectors {
 
   /** Connectors made so far, for their ids. */
   made = 0;
+
+  /**
+   * Paths through junctions worked out ahead (see shape), by from, leave, d and enter: only the
+   * shape, the slow part. A connector's id and slot go by the order the simulation asks for
+   * them, so it is made when first asked for, from its shape here.
+   */
+  private readonly shapes = new Map<string, TurnShape>();
+
+  /** Works out ahead the path connector(from, leave, d, enter) will take; false if it was known. */
+  shape(from: number, leave: number, d: number, enter: number): boolean {
+    if (
+      from < 0 ||
+      from === d ||
+      this.connectors
+        .get(from * 0x100000 + d)
+        ?.get(leave)
+        ?.has(enter) === true
+    ) {
+      return false;
+    }
+    const key = `${String(from)},${String(leave)},${String(d)},${String(enter)}`;
+    if (this.shapes.has(key)) {
+      return false;
+    }
+    this.shapes.set(key, this.turnShape(from, leave, d, enter));
+    return true;
+  }
+
+  /** Every connector made so far, as from, leave, d, enter. */
+  *madeKeys(): Generator<readonly [number, number, number, number]> {
+    for (const [pair, byLeave] of this.connectors) {
+      for (const [leave, byEnter] of byLeave) {
+        for (const enter of byEnter.keys()) {
+          yield [Math.floor(pair / 0x100000), leave, pair % 0x100000, enter];
+        }
+      }
+    }
+  }
+
+  private turnShape(from: number, leave: number, d: number, enter: number): TurnShape {
+    const a = this.w.onLane(from, this.w.laneLength(from), leave);
+    const b = this.w.onLane(d, 0, enter);
+    return { a, b, ...this.w.turnPath(a, b, this.waiting(from, leave)) };
+  }
 
   readonly rails = new Map<string, Connector>();
 
@@ -51,9 +104,10 @@ export class Connectors {
     if (cached !== undefined) {
       return cached;
     }
-    const a = this.w.onLane(from, this.w.laneLength(from), leave);
-    const b = this.w.onLane(d, 0, enter);
-    const { x, y, s } = this.w.turnPath(a, b, this.waiting(from, leave));
+    const key = `${String(from)},${String(leave)},${String(d)},${String(enter)}`;
+    const shaped = this.shapes.get(key);
+    this.shapes.delete(key);
+    const { a, b, x, y, s } = shaped ?? this.turnShape(from, leave, d, enter);
     const length = snap(s.at(-1) ?? 0);
     const bend = PortableMath.acos(Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1));
     const junction = this.w.tailOf[from ^ 1] ?? 0;

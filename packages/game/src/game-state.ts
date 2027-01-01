@@ -1,6 +1,6 @@
 import './style.css';
 import type { City, StreetIndex } from '@neon-transit/core';
-import type { AgentStats } from '@neon-transit/render-3d';
+import type { AgentStats, SceneMemoryRow } from '@neon-transit/render-3d';
 import type { MapOverlay, MapView } from '@neon-transit/render-map';
 import type { CityPoint, CityView } from './city/view.ts';
 import type { OutputMessage } from './protocol.ts';
@@ -116,6 +116,8 @@ export interface NeonTransitApi {
   /** People out and about in the latest output (walking, driving, waiting): citizen number and where, city space. */
   readonly people: { id: number; x: number; y: number }[];
   hash(): Promise<string>;
+  /** What the 3D scene's parts hold in arrays (see sceneMemory); empty before the city view is made. */
+  sceneMemory(): SceneMemoryRow[];
 }
 
 /** A point on the ground, and the street it snaps to if one is close. */

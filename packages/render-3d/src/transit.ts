@@ -357,6 +357,8 @@ export class TransitLayer {
     if (this.last !== undefined) {
       this.set(this.last, performance.now());
     }
+    // The next output draws again: the edited city's simulation may give the version this had.
+    this.version = -1;
   }
 
   /** Takes a sim output, `now` in milliseconds (performance.now()). */

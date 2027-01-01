@@ -6,6 +6,10 @@ import type { PackedMesh, TileMesh } from './pack.ts';
 import type { TileDone } from './buildings.ts';
 import type { RoadBlock } from './roads.ts';
 import type { TerrainChunk } from './terrain.ts';
+import type { TexelWindow } from './lawn-mask.ts';
+import type { Lamp } from './lamps.ts';
+import type { RailTrack } from './rails.ts';
+import type { TrafficLights } from './traffic-lights/placement.ts';
 import type { FromSceneWorker, LayerJobs, ToSceneWorker } from './parts.ts';
 import { buildLod, layerJobs, newSceneWorker } from './parts.ts';
 
@@ -70,7 +74,11 @@ export type LodJob =
   | { readonly kind: 'road'; readonly i: number; readonly j: number; readonly level: number }
   | { readonly kind: 'terrain'; readonly chunk: number; readonly level: number }
   /** A building tile as the city loads with it: its levels and its lights (an edit's rebuild). */
-  | { readonly kind: 'tilePart'; readonly tile: number };
+  | { readonly kind: 'tilePart'; readonly tile: number }
+  /** The lawn mask's texels in a window (an edit's), as lawnMask gives them. */
+  | { readonly kind: 'lawns'; readonly at: TexelWindow }
+  /** The whole city's street lamps and traffic lights (an edit's): the worker has its roads laid out. */
+  | { readonly kind: 'street'; readonly track: RailTrack | undefined };
 
 /** A built job, as it comes back. */
 export type LodDone =
@@ -78,7 +86,9 @@ export type LodDone =
   /** Undefined for a block with no roads at that level. */
   | { readonly kind: 'road'; readonly block: RoadBlock | undefined }
   | { readonly kind: 'terrain'; readonly chunk: TerrainChunk }
-  | { readonly kind: 'tilePart'; readonly done: TileDone };
+  | { readonly kind: 'tilePart'; readonly done: TileDone }
+  | { readonly kind: 'lawns'; readonly texels: Uint8Array }
+  | { readonly kind: 'street'; readonly lamps: Lamp[]; readonly lights: TrafficLights };
 
 interface Offer {
   readonly distance: number;

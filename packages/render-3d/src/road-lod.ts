@@ -8,6 +8,7 @@ import type { StreetLight } from './surfaces.ts';
 import { roadMaterial } from './surfaces.ts';
 import type { LodWorkers } from './lod.ts';
 import { DETAIL_TINT, LodUnits } from './lod.ts';
+import { releaseAfterUpload } from './release-arrays.ts';
 
 /**
  * Metres from the camera to a block's nearest point at which each level of
@@ -163,6 +164,8 @@ export class RoadLayer {
       geometry.computeBoundingSphere();
       const mesh = new Mesh(geometry, this.materialOf(coat, level));
       mesh.name = `road-${coat}-${key}-${String(level)}`;
+      // Nothing reads a road's geometry back (picking skips roads; an edit builds new blocks).
+      releaseAfterUpload(mesh);
       group.add(mesh);
     }
     return group;

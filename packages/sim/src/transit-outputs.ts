@@ -11,7 +11,7 @@ import type {
 } from './transit-shared.ts';
 import type { StreetKind } from '@neon-transit/core';
 import { PAVEMENT_CENTRE, PortableMath, stopDirected } from '@neon-transit/core';
-import type { LineState } from './transit.ts';
+import type { BusTrip, LineState } from './transit.ts';
 import { BusMode, PLANNED_DWELL, busLanes, legSeconds, pathStarts } from './transit.ts';
 import { targetHeadway } from './depots.ts';
 import {
@@ -295,10 +295,14 @@ export class TransitOutputs {
     return out;
   }
 
-  /** Where vehicle i is drawn `along` metres into segment `seg` of its line or trip. */
-  placeOn(i: number, seg: number, along: number): VehiclePlace {
+  /**
+   * Where vehicle i is drawn `along` metres into segment `seg` of its line or trip; of `via`
+   * instead when given (a tram's tail: see BusNetwork.tails).
+   */
+  placeOn(i: number, seg: number, along: number, via?: BusTrip): VehiclePlace {
     const b = this.w.buses;
     if (
+      via === undefined &&
       !this.w.garages.isTram(i) &&
       seg === b.seg[i] &&
       b.laneOn[i] === (this.w.running.wayOf(i)?.edges[seg] ?? -2) + 1
@@ -320,7 +324,7 @@ export class TransitOutputs {
         BUS_BODY.front,
       );
     }
-    if (b.mode[i] === BusMode.line) {
+    if (via === undefined && b.mode[i] === BusMode.line) {
       const line = b.line[i] ?? -1;
       const edges = this.w.passengers.lineById(line)?.path.edges ?? new Int32Array(1);
       const lanes = this.w.paths.get(line)?.lanes;
@@ -344,7 +348,7 @@ export class TransitOutputs {
       );
     }
     // Buses out and back keep to the kerb lane; trams to their track.
-    const trip = this.w.trips.get(b.id[i] ?? -1);
+    const trip = via ?? this.w.trips.get(b.id[i] ?? -1);
     const edges = trip?.edges ?? new Int32Array(1);
     const d = edges[seg] ?? 0;
     const prev = seg > 0 ? (edges[seg - 1] ?? -1) : -1;
@@ -366,26 +370,42 @@ export class TransitOutputs {
 
   /**
    * A point `back` metres behind tram i's nose, along the way it came: back
-   * through the junction and onto the segment before when it has to.
+   * through the junction and onto the segment before when it has to, and
+   * onto the trip it joined its line from while it's still on that.
    */
   behind(i: number, back: number): VehiclePlace {
-    const { seg, along } = this.backFrom(i, back);
-    return this.placeOn(i, seg, along);
+    const { seg, along, via } = this.backFrom(i, back);
+    return this.placeOn(i, seg, along, via);
   }
 
-  /** Segment and metres into it `back` metres behind vehicle i along its way; before its first segment, `along` goes below 0. */
-  backFrom(i: number, back: number): { seg: number; along: number } {
+  /**
+   * Segment and metres into it `back` metres behind vehicle i along its way; before its first
+   * segment, `along` goes below 0. `via` is set when that's on the trip a tram joined its line
+   * from (see BusNetwork.tails): `seg` is then that trip's.
+   */
+  backFrom(i: number, back: number): { seg: number; along: number; via?: BusTrip } {
     const b = this.w.buses;
     const net = this.w.host.network;
     let seg = b.seg[i] ?? 0;
     let along = (b.along[i] ?? 0) - back;
-    const onLine = b.mode[i] === BusMode.line;
+    let onLine = b.mode[i] === BusMode.line;
     const line = onLine ? this.w.passengers.lineById(b.line[i] ?? -1) : undefined;
-    const trip = onLine ? undefined : this.w.trips.get(b.id[i] ?? -1);
-    const edges = line?.path.edges ?? trip?.edges ?? new Int32Array(1);
-    const lanes = onLine ? this.w.paths.get(b.line[i] ?? -1)?.lanes : undefined;
-    const P = edges.length;
+    const tail = onLine ? this.tailOf(i) : undefined;
+    let trip = onLine ? undefined : this.w.trips.get(b.id[i] ?? -1);
+    let edges = line?.path.edges ?? trip?.edges ?? new Int32Array(1);
+    let lanes = onLine ? this.w.paths.get(b.line[i] ?? -1)?.lanes : undefined;
+    let via: BusTrip | undefined;
     for (let guard = 0; guard < 8; guard++) {
+      if (onLine && tail?.seg === seg) {
+        // The segment it joined the line on is its trip's last: on back from there along the trip.
+        onLine = false;
+        trip = tail;
+        via = tail;
+        edges = tail.edges;
+        lanes = undefined;
+        seg = edges.length - 1;
+      }
+      const P = edges.length;
       const prev = onLine ? (seg + P - 1) % P : seg - 1;
       if (prev < 0 || (onLine && P < 2)) {
         break;
@@ -403,7 +423,41 @@ export class TransitOutputs {
       along += into + net.lanes.laneLength(edges[prev] ?? 0);
       seg = prev;
     }
-    return { seg, along };
+    return via === undefined ? { seg, along } : { seg, along, via };
+  }
+
+  /** The trip tram i joined its line from, while that still holds (see BusNetwork.tails). */
+  tailOf(i: number): BusTrip | undefined {
+    const b = this.w.buses;
+    const tail = this.w.tails.get(b.id[i] ?? -1);
+    if (tail === undefined || b.mode[i] !== BusMode.line) {
+      return undefined;
+    }
+    const path = this.w.passengers.lineById(b.line[i] ?? -1)?.path;
+    // A line edited since has segments numbered anew.
+    return path?.edges[tail.seg] === tail.edges[tail.edges.length - 1] ? tail : undefined;
+  }
+
+  /** Forgets each tram's tail once all of it is on its line (or it's off it). */
+  dropTails(): void {
+    if (this.w.tails.size === 0) {
+      return;
+    }
+    const b = this.w.buses;
+    const kept = new Set<number>();
+    for (let i = 0; i < b.count; i++) {
+      if (
+        this.tailOf(i) !== undefined &&
+        this.backFrom(i, this.w.running.body(i).back).via !== undefined
+      ) {
+        kept.add(b.id[i] ?? -1);
+      }
+    }
+    for (const id of [...this.w.tails.keys()]) {
+      if (!kept.has(id)) {
+        this.w.tails.delete(id);
+      }
+    }
   }
 
   /**

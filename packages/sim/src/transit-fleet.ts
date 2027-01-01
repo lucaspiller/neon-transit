@@ -242,6 +242,10 @@ export class TransitFleet {
       }
     }
     this.w.trips.delete(id);
+    if (this.w.garages.isTram(i) && trip.edges.length > 1) {
+      // Its back cars are still on the way it came: drawn along that till they're on the line.
+      this.w.tails.set(id, trip);
+    }
     b.mode[i] = BusMode.line;
     b.seg[i] = seg;
     b.visit[i] = visit;

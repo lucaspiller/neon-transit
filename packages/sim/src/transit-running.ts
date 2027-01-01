@@ -200,6 +200,7 @@ export class TransitRunning {
     for (let i = 0; i < b.count; i++) {
       this.stepBus(i);
     }
+    this.w.outputs.dropTails();
     if (b.count > 0) {
       let cost = 0;
       for (let i = 0; i < b.count; i++) {
@@ -469,6 +470,9 @@ export class TransitRunning {
       return;
     }
     b.laneOn[i] = d + 1;
+    // Nose at the road's end, so all of it starts inside the shed and drives out (a tram's place
+    // is its nose already; a bus's is its middle).
+    b.along[i] = -this.body(i).front;
     b.lane[i] = lane;
     b.laneTo[i] = lane;
     b.shift[i] = 0;

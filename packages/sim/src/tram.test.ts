@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest';
 import type { Command } from './commands.ts';
 import { decodeSave, encodeSave } from './save.ts';
 import { Simulation } from './simulation.ts';
+import { BusMode } from './transit.ts';
 import { tinyCity } from './test-city.ts';
 import { BUS_TOP_SPEED, TRAM_CAPACITY, TRAM_CARS, TRAM_COST, TRAM_TOP_SPEED } from './tuning.ts';
 
@@ -185,6 +186,47 @@ describe('trams', () => {
     expect(seen).toBeGreaterThan(0);
     expect(first).not.toBe(0);
     expect(last).toBe(0);
+  });
+
+  test('pulling out onto the line, the back cars follow the depot road, never jumping onto the line', () => {
+    // The first stop just past the depot's junction: the tram joins its line as its nose comes
+    // onto the street, with the rest of it still on the depot's road.
+    const sim = new Simulation(square(), undefined, { population: 0 });
+    run(sim, [
+      ...LOOP,
+      { type: 'placeStop', x: 420, y: 104, side: 1 },
+      { type: 'placeStop', x: 300, y: 496, side: 1 },
+      { type: 'placeDepot', x: 300, y: 140, mode: 'tram' },
+      { type: 'createLine', stops: [0, 1], mode: 'tram' },
+      { type: 'buyBuses', depot: 0, count: 1 },
+    ]);
+    let before: Float32Array | undefined;
+    let joined = false;
+    let worst = 0;
+    for (let i = 0; i < 1200; i++) {
+      sim.step();
+      const out = sim.output();
+      if (out.busCount === 0) {
+        continue;
+      }
+      joined ||= out.busMode[0] === BusMode.line;
+      const cars = out.tramCars.slice(0, 4 * TRAM_CARS);
+      for (let c = 0; before !== undefined && c < TRAM_CARS; c++) {
+        // Cars still in the shed aren't drawn: where they'd be doesn't count.
+        if (((out.tramInShed[0] ?? 0) & (1 << c)) !== 0) {
+          continue;
+        }
+        const moved = Math.hypot(
+          (cars[4 * c] ?? 0) - (before[4 * c] ?? 0),
+          (cars[4 * c + 1] ?? 0) - (before[4 * c + 1] ?? 0),
+        );
+        worst = Math.max(worst, moved);
+      }
+      before = cars;
+    }
+    expect(joined).toBe(true);
+    // A tick is 1/20 s: nothing on rails moves a metre in that.
+    expect(worst).toBeLessThan(1);
   });
 
   test('saving and loading with a tram out changes nothing', () => {

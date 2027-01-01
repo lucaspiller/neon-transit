@@ -398,6 +398,11 @@ export class LodUnits {
     return this.byKey.get(key);
   }
 
+  /** The level a unit shows now. */
+  shownLevel(u: number): number | undefined {
+    return this.units[u]?.shown;
+  }
+
   /** The unit's box: min x, y, z, then max x, y, z, city space. */
   boxOf(u: number): readonly number[] | undefined {
     return this.units[u]?.box;

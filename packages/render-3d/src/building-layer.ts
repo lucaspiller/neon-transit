@@ -1,7 +1,13 @@
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { DETAILS, findGenerator, MATERIALS, setFlatBody } from '@neon-transit/assets';
-import type { BufferGeometry, Node, Object3D } from 'three/webgpu';
-import { Group, Mesh } from 'three/webgpu';
+import type {
+  BufferGeometry,
+  Material,
+  MeshStandardNodeMaterial,
+  Node,
+  Object3D,
+} from 'three/webgpu';
+import { BufferAttribute, Group, Mesh } from 'three/webgpu';
 import { float, mix, step, uniform, vec3 } from 'three/tsl';
 import type { LightSpec } from '@neon-transit/assets';
 import type { BuildingTile } from './buildings.ts';
@@ -11,6 +17,7 @@ import type { PackedMesh, TileMesh } from './pack.ts';
 import type { LodWorkers } from './lod.ts';
 import { DETAIL_TINT, LodUnits } from './lod.ts';
 import { releaseAfterUpload } from './release-arrays.ts';
+import { MERGED, mergedMaterial, mergeMeshes } from './building-merge.ts';
 
 /** What picking reads of a building mesh on the CPU: kept when the rest is let go after upload. */
 const PICKED: readonly string[] = ['position', 'index', 'lot'];
@@ -53,6 +60,9 @@ export class BuildingLayer {
   private readonly tint = uniform(0);
   private readonly materials: Readonly<Record<MaterialName, AssetMaterial>>;
   private readonly frontMaterials: Readonly<Record<MaterialName, AssetMaterial>>;
+  /** MERGED of each set, in one material (see mergedMaterial). */
+  readonly merged: MeshStandardNodeMaterial;
+  private readonly frontMerged: MeshStandardNodeMaterial;
   private readonly geometryOf: (packed: PackedMesh) => BufferGeometry;
   private readonly units: LodUnits;
   private readonly names: string[] = [];
@@ -75,6 +85,8 @@ export class BuildingLayer {
     this.showroom = showroom;
     this.materials = materials;
     this.frontMaterials = frontMaterials;
+    this.merged = mergedMaterial(materials);
+    this.frontMerged = mergedMaterial(frontMaterials);
     this.geometryOf = geometryOf;
     this.root.name = 'buildings';
     this.cols = cols;
@@ -94,8 +106,8 @@ export class BuildingLayer {
       const built = this.tileLevels(tile);
       for (const packed of tile.levels[0]?.values() ?? []) {
         triangles += packed.positions.length / 9;
-        drawables++;
       }
+      drawables += built.find((group) => group !== undefined)?.children.length ?? 0;
       this.addTile(tile, built);
     }
     this.triangles = triangles;
@@ -192,19 +204,61 @@ export class BuildingLayer {
     };
   }
 
-  /** One tile's meshes at one level. */
+  /** One tile's meshes at one level: MERGED in one mesh per set, the rest one each. */
   private group(name: string, level: number, meshes: ReadonlyMap<TileMesh, PackedMesh>): Group {
     const group = new Group();
     group.name = `${name}-${String(level)}`;
-    for (const [key, packed] of meshes) {
-      const front = key.startsWith('front:');
-      const material = (front ? key.slice('front:'.length) : key) as MaterialName;
-      const set = front ? this.frontMaterials : this.materials;
-      const mesh = new Mesh(this.geometryOf(packed), set[material].material);
+    const add = (key: string, geometry: BufferGeometry, material: Material): Mesh => {
+      const mesh = new Mesh(geometry, material);
       mesh.name = key;
       mesh.userData[DETAIL_KEY] = level;
       // Picking reads where the triangles are and their lots (see CityView.pickLot).
       releaseAfterUpload(mesh, PICKED);
+      group.add(mesh);
+      return mesh;
+    };
+    const merging: [number, PackedMesh][][] = [[], []];
+    const alone: [TileMesh, PackedMesh][] = [];
+    for (const [key, packed] of meshes) {
+      const front = key.startsWith('front:');
+      const material = (front ? key.slice('front:'.length) : key) as MaterialName;
+      const index = MERGED.indexOf(material);
+      // The showroom finish swaps whole meshes, so those stay apart.
+      const showroom =
+        this.showroom !== undefined && !front && level === 0 && SHOWROOM.includes(material);
+      if (index >= 0 && !showroom) {
+        merging[front ? 1 : 0]?.push([index, packed]);
+      } else {
+        alone.push([key, packed]);
+      }
+    }
+    merging.forEach((parts, front) => {
+      const merged = mergeMeshes(parts);
+      if (merged === undefined) {
+        for (const [index, packed] of parts) {
+          alone.push([
+            `${front === 1 ? 'front:' : ''}${MERGED[index] ?? 'stone'}` as TileMesh,
+            packed,
+          ]);
+        }
+        return;
+      }
+      const geometry = this.geometryOf(merged.packed);
+      geometry.setAttribute('surface', new BufferAttribute(merged.surface, 1));
+      if (merged.windows !== undefined) {
+        geometry.setAttribute('windows', new BufferAttribute(merged.windows, 4));
+      }
+      add(
+        front === 1 ? 'front:merged' : 'merged',
+        geometry,
+        front === 1 ? this.frontMerged : this.merged,
+      );
+    });
+    for (const [key, packed] of alone) {
+      const front = key.startsWith('front:');
+      const material = (front ? key.slice('front:'.length) : key) as MaterialName;
+      const set = front ? this.frontMaterials : this.materials;
+      const mesh = add(key, this.geometryOf(packed), set[material].material);
       if (this.showroom !== undefined && !front && level === 0 && SHOWROOM.includes(material)) {
         mesh.userData[SHOWROOM_KEY] = material;
         setFlatBody(mesh);
@@ -212,7 +266,6 @@ export class BuildingLayer {
           mesh.material = this.showroom[material].material;
         }
       }
-      group.add(mesh);
     }
     return group;
   }
@@ -279,5 +332,7 @@ export class BuildingLayer {
 
   dispose(): void {
     this.units.dispose();
+    this.merged.dispose();
+    this.frontMerged.dispose();
   }
 }

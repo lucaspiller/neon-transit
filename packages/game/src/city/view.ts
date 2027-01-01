@@ -527,7 +527,8 @@ export class CityView {
       this.key.position.copy(MOON_FROM);
     }
     if (this.weather !== 'clear') this.key.intensity *= 0.3;
-    this.glow.setLowSun(lowSun * strength, afternoon);
+    const twilight = twilightAmount(t, strength);
+    this.glow.setLowSun(lowSun * strength, afternoon, twilight);
     setBloomLowSun(lowSun * strength);
     this.bounce.intensity = BOUNCE_INTENSITY * bounceShare(t, strength);
     // The city's light follows the sun once it is up: a morning or an afternoon with the sun
@@ -537,7 +538,7 @@ export class CityView {
     carReflectionLevel.value = 0.3 + 0.7 * light;
     this.glow.setDaylight(light);
     // The warm horizon belongs to a sun that has set: while it shines the far haze stays cool.
-    this.glow.setTwilight(twilightAmount(t, strength));
+    this.glow.setTwilight(twilight);
     this.current?.built.setDaylight(light);
     this.elevated?.setDaylight(light);
     this.skyline?.setDay(this.day);

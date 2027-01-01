@@ -9,9 +9,11 @@ function shines(color: number, intensity: number): number[] {
 
 describe('sky glow', () => {
   test('low-sun haze is unchanged in the morning and reduced by one third in the afternoon', () => {
-    expect(lowSunHaze(1, false)).toBeCloseTo(0.28);
-    expect(lowSunHaze(1, true)).toBeCloseTo((0.28 * 2) / 3);
-    expect(lowSunHaze(0, true)).toBe(0);
+    expect(lowSunHaze(1, false, 0)).toBeCloseTo(0.28);
+    expect(lowSunHaze(1, true, 0)).toBeCloseTo((0.28 * 2) / 3);
+    expect(lowSunHaze(0, true, 0)).toBe(0);
+    expect(lowSunHaze(1, true, 0.1)).toBeCloseTo(0.28);
+    expect(lowSunHaze(1, true, 0.06)).toBeCloseTo((0.28 * 5) / 6);
   });
   test('weather changes leave the scene fog and sky graphs in place', () => {
     const scene = new Scene();

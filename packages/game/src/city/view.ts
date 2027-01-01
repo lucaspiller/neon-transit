@@ -109,6 +109,8 @@ const TWILIGHT_SPAN = 0.22;
 
 /** How much day the city shows once the sun is fully up, whatever the eased level of the clock's ramp. */
 const SUNLIT = 0.97;
+/** The tone mapping's exposure gain under a fully shining sun. */
+const SUN_EXPOSURE = 0.14;
 
 function lightLevel(daylight: number): number {
   return (DAY_OVER_NIGHT ** daylight - 1) / (DAY_OVER_NIGHT - 1);
@@ -173,6 +175,8 @@ export class CityView {
   private sunHour: number | undefined;
   /** The sun's strength, 0 to 1: how far it is the key light rather than the moon. */
   private sunShines = 0;
+  /** ?exposure=N, the tone mapping's base (1 unless given); a shining sun lifts it by SUN_EXPOSURE. */
+  private exposure = 1;
   /** A low warm wash standing in for street light bouncing off everything; out by day. */
   private readonly bounce = new DirectionalLight(BOUNCE_COLOR, 0);
   /** 0 night to 1 day. */
@@ -238,6 +242,8 @@ export class CityView {
     }
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1;
+    const exposure = Number(new URLSearchParams(window.location.search).get('exposure') ?? '1');
+    this.exposure = exposure > 0 ? exposure : 1;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFShadowMap;
     this.renderer = renderer;
@@ -529,7 +535,10 @@ export class CityView {
     const light = Math.max(lightLevel(t), SUNLIT * strength);
     carReflectionLevel.value = 0.3 + 0.7 * light;
     this.glow.setDaylight(light);
-    this.glow.setTwilight(smooth(Math.max(0, 1 - Math.abs(t - TWILIGHT_AT) / TWILIGHT_SPAN)));
+    // The warm horizon belongs to a sun that has set: while it shines the far haze stays cool.
+    this.glow.setTwilight(
+      smooth(Math.max(0, 1 - Math.abs(t - TWILIGHT_AT) / TWILIGHT_SPAN)) * (1 - strength),
+    );
     this.current?.built.setDaylight(light);
     this.elevated?.setDaylight(light);
     this.skyline?.setDay(this.day);
@@ -966,6 +975,8 @@ export class CityView {
     this.updateDetail();
     this.elevated?.update(this.trainTime ?? performance.now() / 1000);
     this.fitSunShadow();
+    // A little brighter under a shining sun, so the day is crisp; the night's stays as tuned.
+    this.renderer.toneMappingExposure = this.exposure * (1 + SUN_EXPOSURE * this.sunShines);
     const { info } = this.renderer;
     info.autoReset = false;
     info.reset();

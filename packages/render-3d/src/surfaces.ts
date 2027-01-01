@@ -190,6 +190,9 @@ const COATS: Readonly<Record<string, { night: number; day: number }>> = {
   markings: { night: 0x8a8a80, day: 0xf2f2ea },
 };
 
+/** Coats that are paler still under a shining sun. */
+const SUNNY_COATS: Readonly<Record<string, number>> = { asphalt: 0x5c5f65 };
+
 /** Coats that hold water: asphalt and paint fully, pavement a little. */
 const WET_COATS: Readonly<Record<string, number>> = { asphalt: 1, markings: 1, pavement: 0.2 };
 /**
@@ -223,7 +226,14 @@ export function roadMaterial(
   const holds = WET_COATS[coat] ?? 0;
   const floor = COAT_FLOOR[coat] ?? GROUND_FLOOR;
   const grain = groundNoise(1.3, 5.5).mul(0.12).add(1);
-  const color = mix(vec3(...srgb(colors.night)), vec3(...srgb(colors.day)), lit.day).mul(grain);
+  // Under a shining sun asphalt is a lighter grey, so roads read as roads and not black bands.
+  const sunny = smoothstep(0.6, 0.9, lit.day);
+  const dayColor = mix(
+    vec3(...srgb(colors.day)),
+    vec3(...srgb(SUNNY_COATS[coat] ?? colors.day)),
+    sunny,
+  );
+  const color = mix(vec3(...srgb(colors.night)), dayColor, lit.day).mul(grain);
   const { wet } = lit;
   // Water sends light on rather than scattering it: a wet road shows less of its lamp pools and
   // headlight cones and more of the lights themselves, as the highlights below. Only as much as

@@ -11,11 +11,12 @@ import { DAWN_FROM, DAY_FROM, DUSK_FROM, NIGHT_FROM } from '@neon-transit/core';
 /** The short late-autumn day: the sun is up from sunrise to sunset, highest at midday. */
 const SUNRISE = 6.5;
 const SUNSET = 17.5;
-/** Its height at midday, degrees: a northern sun in autumn, a little higher than the real one so streets stay lit. */
-const NOON_ELEVATION = 36;
+/** Its height at midday, degrees: stylised: higher than an autumn sun really gets, so noon shadows are short and open. */
+const NOON_ELEVATION = 44;
 /** Compass bearing (degrees clockwise from north) at midday: due south; it swings this far per hour. */
 const NOON_AZIMUTH = 180;
 const DEGREES_PER_HOUR = 17;
+const HEIGHT_CURVE = 1.3;
 
 export interface SunPosition {
   /** Radians above the horizon (negative below it). */
@@ -26,7 +27,9 @@ export interface SunPosition {
 
 /** Where the sun is at `hour` (0 to 24, as the game clock counts). */
 export function sunAt(hour: number): SunPosition {
-  const height = Math.sin(((hour - SUNRISE) / (SUNSET - SUNRISE)) * Math.PI);
+  // Bent so the sun climbs quickly off the horizon: morning and afternoon stay low, and the
+  // stretch around noon high and short-shadowed.
+  const height = Math.sin(((hour - SUNRISE) / (SUNSET - SUNRISE)) * Math.PI) ** HEIGHT_CURVE;
   const elevation = ((NOON_ELEVATION * Math.PI) / 180) * Math.max(0, height);
   const bearing = ((NOON_AZIMUTH + (hour - 12) * DEGREES_PER_HOUR) * Math.PI) / 180;
   const flat = Math.cos(elevation);
@@ -84,7 +87,7 @@ export function sunColor(elevation: number, out = new Color()): Color {
 }
 
 /** The sun's light when high and at full strength; a low sun is boosted so the ground stays bright. */
-export const SUN_INTENSITY = 3.4;
+export const SUN_INTENSITY = 4;
 const LOW_SUN_BOOST = 1.3;
 
 /** Its intensity at this elevation and strength. */

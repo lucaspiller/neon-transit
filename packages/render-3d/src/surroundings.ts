@@ -7,7 +7,7 @@ import {
   Mesh,
   MeshStandardNodeMaterial,
 } from 'three/webgpu';
-import { attribute, float, mix, normalWorld, positionWorld, smoothstep, uniform } from 'three/tsl';
+import { attribute, float, mix, positionWorld, smoothstep, uniform } from 'three/tsl';
 import type { AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { grassSurface } from './grass-look.ts';
 import { earthSurface } from './surfaces.ts';
@@ -59,7 +59,7 @@ export function createSurroundings(
   const material = new MeshStandardNodeMaterial();
   material.side = DoubleSide;
   const day = uniform(0);
-  const grass = grassSurface(attribute('color', 'vec3'), normalWorld, day);
+  const grass = grassSurface(attribute('color', 'vec3'), day);
   // Under shallow water the ground is the city's earth, but along the border it is meadow, as the
   // city's ground is there (surfaces.ts: RIM_MEADOW, RIM_FADE).
   const out = positionWorld.x

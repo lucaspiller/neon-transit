@@ -28,6 +28,10 @@ const DETAIL_FROM: readonly number[] = findGenerator('tenement')?.detailFrom ?? 
  */
 const KEEP: Readonly<Partial<Record<number, number>>> = { 0: 15, 1: 30 };
 
+/** Levels of DETAILS (0 full, 1 medium) whose meshes cast shadows, and the materials of them that do. */
+const CAST_LEVELS = 1;
+const CASTERS: readonly MaterialName[] = ['facade', 'roof', 'stone'];
+
 /** Per object, its level's index in DETAILS: what the debug tint paints. */
 const DETAIL_KEY = 'detail';
 /** On a full-level mesh that can wear the showroom finish: its material's name. */
@@ -203,6 +207,10 @@ export class BuildingLayer {
       const mesh = new Mesh(this.geometryOf(packed), set[material].material);
       mesh.name = key;
       mesh.userData[DETAIL_KEY] = level;
+      mesh.receiveShadow = true;
+      // Walls, roofs and trees (leaves are roof, trunks stone) of the nearest levels cast the sun's
+      // shadow; farther ones don't, and the shadow has faded out by where they take over.
+      mesh.castShadow = level <= CAST_LEVELS && CASTERS.includes(material);
       // Picking reads where the triangles are and their lots (see CityView.pickLot).
       releaseAfterUpload(mesh, PICKED);
       if (this.showroom !== undefined && !front && level === 0 && SHOWROOM.includes(material)) {

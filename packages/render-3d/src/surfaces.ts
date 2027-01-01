@@ -7,7 +7,6 @@ import {
   float,
   mix,
   mx_noise_float,
-  normalWorld,
   positionWorld,
   smoothstep,
   step,
@@ -146,7 +145,7 @@ export function groundMaterial(
   // Earth takes the sun and the lamps like any ground. Lawns are the landscape's meadow,
   // shaded as it is (grass-look.ts), so the ground runs into the land with no seam; the lamps'
   // pools add to them at the strength they had on the old dark lawns.
-  const grass = grassSurface(lit.meadow, normalWorld, lit.day);
+  const grass = grassSurface(lit.meadow, lit.day);
   const color = mix(bare.color, grass.color, lit.lawn);
   const earthLight = bare.albedo.mul(GROUND_GAIN).add(EARTH_FLOOR).mul(lit.light);
   const lawnLight = grass.emissive.add(

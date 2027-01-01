@@ -580,6 +580,9 @@ async function measureSync(frames: number, warmup = 10): Promise<SyncTiming> {
     camera.rotation.y += i % 2 === 0 ? 1e-4 : -1e-4;
     const before = performance.now();
     moveTraffic(before);
+    // The scene pass renders once per node frame, and the renderer's own loop only
+    // starts a new one on requestAnimationFrame: without this most frames draw nothing.
+    renderer.updateFrame();
     view3d.render();
     const submitted = performance.now();
     await gpuIdle();
@@ -607,6 +610,7 @@ async function step(
   const before = performance.now();
   applyPose({ eye, target });
   settleTraffic();
+  renderer.updateFrame();
   view3d.render();
   const submitted = performance.now();
   await gpuIdle();

@@ -18,7 +18,7 @@ import {
   speedButtons,
 } from './game-dom.ts';
 import { call, send } from './game-worker.ts';
-import { showAgents } from './game-show.ts';
+import { showAgents, showToolState } from './game-show.ts';
 import { cityOverlay } from './game-url.ts';
 
 export function resize(): void {
@@ -29,12 +29,15 @@ export function resize(): void {
 
 /**
  * Where the 3D camera starts: looking north-ish at what the map has in the
- * middle of the screen, from far enough out to see about as much.
+ * middle of the screen, from far enough out to see about as much. Without a
+ * map (the game opens in the city), where the map would open: on the focus,
+ * or on the whole city.
  */
 export function poseFromMap(city: City): { eye: CityPoint; target: CityPoint } {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const centre = state.view?.screenToWorld(w / 2, h / 2) ?? { x: city.size / 2, y: city.size / 2 };
+  const centre = state.view?.screenToWorld(w / 2, h / 2) ??
+    state.focus ?? { x: city.size / 2, y: city.size / 2 };
   const left = state.view?.screenToWorld(0, h / 2) ?? { x: 0, y: 0 };
   // With view= in the URL, as close as it says (the movement viewer's clips).
   const span =
@@ -123,6 +126,8 @@ export async function setMode(next: Mode): Promise<void> {
   }
   if (next === 'map' && state.view === undefined && state.currentCity !== undefined) {
     showMap(state.currentCity);
+    // The draft, selection and open lots the tools set while there was no map.
+    showToolState();
   }
   state.mode = next;
   canvas.hidden = state.mode !== 'map';
@@ -175,11 +180,11 @@ export function draftPlanner(): DraftPlanner | undefined {
 }
 
 /**
- * Shows the worker's new city: its map view, unless `map` is false, which leaves the map (a
- * third of a second of street layers) till it is shown. The city view places its camera from the
- * map, so only an edit seen in the city view may go without.
+ * Shows the worker's new city: its map view in the map. In the city, or with `in3d` (the game
+ * opens in the city once loaded), the map is left till it is first switched to (setMode): it
+ * costs a third of a second of street layers and its WebGL context's memory.
  */
-export function show(city: City, generateMs: number | null, map = true): void {
+export function show(city: City, generateMs: number | null, in3d = false): void {
   state.citySummary = {
     seed: city.seed,
     generator: city.generator,
@@ -195,7 +200,7 @@ export function show(city: City, generateMs: number | null, map = true): void {
   state.planner = undefined;
   state.view?.dispose();
   state.view = undefined;
-  if (map || state.mode === 'map') {
+  if (state.mode === 'map' && !in3d) {
     showMap(city);
   }
   if (state.mode === 'city') {
@@ -221,7 +226,6 @@ function showMap(city: City): void {
  */
 export function replaceCity(city: City): void {
   state.keepPose = state.city3dFor !== undefined;
-  const inCity = state.mode === 'city' && state.keepPose;
   state.lastHover = undefined;
   // Its arrays are per street of the old city; the output that goes with this one is next.
   state.lastOutput = undefined;
@@ -230,14 +234,14 @@ export function replaceCity(city: City): void {
     // Before the map view takes the thread: the 3D scene's workers start on the new city.
     void buildCity3d(city).catch(reportError);
   }
-  show(city, state.citySummary?.generateMs ?? null, !inCity);
+  show(city, state.citySummary?.generateMs ?? null);
 }
 
-/** Loads save text into the worker and shows its city. */
-export async function load(text: string): Promise<number> {
+/** Loads save text into the worker and shows its city; `in3d` as `generate` takes it. */
+export async function load(text: string, in3d = false): Promise<number> {
   state.keepPose = false;
   const loaded = await call('load', { text });
-  show(loaded.city, null);
+  show(loaded.city, null, in3d);
   return loaded.tick;
 }
 
@@ -256,7 +260,7 @@ export async function generate(
   const populating = call('populate', { population });
   const { city, generateMs } = await generating;
   const built = in3d ? buildCity3d(city) : undefined;
-  show(city, generateMs);
+  show(city, generateMs, in3d);
   const { tick: populated } = await populating;
   // Failures surface where start-up switches to the city and waits for it.
   built?.catch(() => undefined);

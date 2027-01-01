@@ -736,13 +736,17 @@ export class StreetLanes {
    * carries on straight into b, as a driver does: the widest arc, one that
    * starts right at the nearer lane end, cut tighter only where a bus on it
    * would leave the asphalt or swing over a car `waiting` at another stop
-   * line (the least bad if none is clear).
+   * line (the least bad if none is clear), or where it would cut the corner
+   * over the traffic coming the other way: it keeps right of the centre line
+   * of a's street, `keep.a` metres left of a, and of b's, `keep.b` left of b,
+   * until past both (Infinity for a one-way street, where nobody comes back).
    * Straight on or turning (nearly) back, one cubic sized like an arc.
    */
   turnPath(
     a: LanePlace,
     b: LanePlace,
     waiting: readonly LanePlace[],
+    keep: { readonly a: number; readonly b: number } = { a: Infinity, b: Infinity },
   ): { x: Float64Array; y: Float64Array; s: Float64Array } {
     const cross = a.dx * b.dy - a.dy * b.dx;
     const cos = Math.min(Math.max(a.dx * b.dx + a.dy * b.dy, -1), 1);
@@ -800,7 +804,9 @@ export class StreetLanes {
     let best = most;
     let bestOff = Infinity;
     for (let tangent = most; tangent > 0.5; tangent -= step) {
-      const off = offRoad(sampled(build(tangent)), a, b, near, waiting, asphalt, bestOff - 1e-6);
+      const path = sampled(build(tangent));
+      const off =
+        oncoming(path, a, b, keep) + offRoad(path, a, b, near, waiting, asphalt, bestOff - 1e-6);
       if (off < bestOff - 1e-6) {
         best = tangent;
         bestOff = off;
@@ -926,6 +932,34 @@ export class StreetLanes {
   onConnector(connector: Connector, u: number, d: number): LanePlace {
     return this.joins.onConnector(connector, u, d);
   }
+}
+
+/**
+ * Metres of a turn's path that cut the corner over the lanes the other way:
+ * more than `keep.a` metres left of a's line and `keep.b` left of b's at once,
+ * over both streets' centre lines (a left turn swinging in too early).
+ */
+function oncoming(
+  path: { x: Float64Array; y: Float64Array; s: Float64Array },
+  a: LanePlace,
+  b: LanePlace,
+  keep: { readonly a: number; readonly b: number },
+): number {
+  if (keep.a === Infinity || keep.b === Infinity) {
+    return 0;
+  }
+  const { x, y, s } = path;
+  let over = 0;
+  for (let i = 1; i < s.length; i++) {
+    const px = x[i] ?? 0;
+    const py = y[i] ?? 0;
+    const leftOfA = a.dx * (py - a.y) - a.dy * (px - a.x);
+    const leftOfB = b.dx * (py - b.y) - b.dy * (px - b.x);
+    if (leftOfA > keep.a && leftOfB > keep.b) {
+      over += (s[i] ?? 0) - (s[i - 1] ?? 0);
+    }
+  }
+  return over;
 }
 
 /** A rail path's key: the edges it joins and its lane offsets at each end, to the centimetre. */

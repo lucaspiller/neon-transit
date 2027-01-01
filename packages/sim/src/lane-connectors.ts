@@ -68,7 +68,12 @@ export class Connectors {
   private turnShape(from: number, leave: number, d: number, enter: number): TurnShape {
     const a = this.w.onLane(from, this.w.laneLength(from), leave);
     const b = this.w.onLane(d, 0, enter);
-    return { a, b, ...this.w.turnPath(a, b, this.waiting(from, leave)) };
+    // Its streets' centre lines, which it keeps right of where traffic comes back the other way.
+    const keep = {
+      a: this.w.lanes(from ^ 1) > 0 ? leave : Infinity,
+      b: this.w.lanes(d ^ 1) > 0 ? enter : Infinity,
+    };
+    return { a, b, ...this.w.turnPath(a, b, this.waiting(from, leave), keep) };
   }
 
   readonly rails = new Map<string, Connector>();

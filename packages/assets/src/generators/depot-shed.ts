@@ -146,7 +146,19 @@ const NORTH: Vec3 = scaled(srgb(0xff9030), 0.55);
 const LETTERS: Vec3 = scaled(srgb(0xffd9a0), 2.2);
 const CLOCK: Vec3 = scaled(srgb(0xfff0d0), 0.9);
 const BAY_LIGHT: Rgb = [0.32, 0.21, 0.1];
+/** A parked vehicle's lit windscreen. */
+const BAY_SCREEN: Vec3 = [0.3, 0.22, 0.11];
+/** The lamps' light on the back wall. */
+const BAY_PATCH: Rgb = [0.6, 0.42, 0.2];
+/** Lamps on the bay's back wall: across from, across to, up from, up to (metres; clipped to the door). */
+const BAY_PATCHES: readonly (readonly [number, number, number, number])[] = [
+  [-3.4, -1.8, 3.1, 3.7],
+  [-0.8, 0.8, 3.1, 3.7],
+  [1.8, 3.4, 3.1, 3.7],
+];
 const BAY_LAMP: Rgb = [1.1, 0.85, 0.5];
+/** Parked buses and trams in the bay: near black with a hint of blue. */
+const VEHICLE = srgb(0x171a20);
 /** How bright the city keeps the bay's light with no bus in the doorway (the far levels bake it in). */
 export const DOOR_IDLE = 0.8;
 /** Far off, the roof's colour: dark metal with the north lights' glow spread over it. */
@@ -507,12 +519,24 @@ function drawShed(
     if (depth > bare) {
       walls.face(INSIDE, [L - depth, -dw, 0.05], [depth - bare, 0, 0], [0, 2 * dw, 0]);
     }
-    bayLight(door, walls, L, dw, depth, crown);
+    bayLight(door, walls, L, dw, depth, crown, bare, look.mode);
   } else if (medium) {
-    // The bay's back wall, lit as the city leaves it with no bus in the doorway.
-    glow.rect(bayIdle(1), FRONT, L - depth + 0.05, -dw, dw, 0, crown);
+    // The bay's back wall, dark with a few lamps lit as the city leaves them with no bus in the doorway.
+    glow.rect(bayIdle(0.2), FRONT, L - depth + 0.06, -dw, dw, 0, crown);
+    for (const [c0, c1, z0, z1] of BAY_PATCHES) {
+      glow.rect(
+        scaled(BAY_PATCH, DOOR_IDLE),
+        FRONT,
+        L - depth + 0.08,
+        Math.max(c0, -dw),
+        Math.min(c1, dw),
+        z0,
+        z1,
+      );
+    }
+    bayFittings(walls, undefined, L, dw, depth, crown, bare, look.mode, glow);
   } else {
-    glow.rect(bayIdle(0.8), FRONT, L + PROUD, -dw, dw, 0, spring);
+    glow.rect(bayIdle(0.3), FRONT, L + PROUD, -dw, dw, 0, spring);
   }
 
   // The saw-tooth, in slate or standing seam (a depot's own pick, the same at every level).
@@ -586,7 +610,7 @@ function bayIdle(k: number): Vec3 {
   return scaled([BAY_LIGHT[0], BAY_LIGHT[1], BAY_LIGHT[2]], DOOR_IDLE * k);
 }
 
-/** Close up: the bay's lit back wall and lamps, as triangles the city brightens while a bus passes. */
+/** Close up: the bay's dim back wall and lamps, as triangles the city brightens while a bus passes. */
 function bayLight(
   door: Triangles,
   stone: Pen,
@@ -594,27 +618,100 @@ function bayLight(
   dw: number,
   depth: number,
   crown: number,
+  bare: number,
+  mode: 'bus' | 'tram',
 ): void {
   const to = stone.at;
+  const back = L - depth + 0.05;
+  const dim = BAY_LIGHT.map((v) => v * 0.25) as unknown as Rgb;
   plain(
     door,
     to,
-    BAY_LIGHT,
-    [L - depth + 0.05, -dw, 0],
-    [L - depth + 0.05, dw, 0],
-    [L - depth + 0.05, dw, crown],
-    [L - depth + 0.05, -dw, crown],
+    dim,
+    [back + 0.02, -dw, 0],
+    [back + 0.02, dw, 0],
+    [back + 0.02, dw, crown],
+    [back + 0.02, -dw, crown],
   );
-  for (const a of [L - 2.5, L - 8]) {
+  for (const [c0, c1, z0, z1] of BAY_PATCHES) {
+    const [a, b] = [Math.max(c0, -dw), Math.min(c1, dw)];
+    plain(
+      door,
+      to,
+      BAY_LIGHT,
+      [back + 0.03, a, z0],
+      [back + 0.03, b, z0],
+      [back + 0.03, b, z1],
+      [back + 0.03, a, z1],
+    );
+  }
+  for (const a of [L - 2.5, L - 6.5, L - 10.5]) {
     if (a > L - depth) {
       plain(
         door,
         to,
         BAY_LAMP,
-        [a - 0.4, -dw + 0.5, crown - 0.05],
-        [a - 0.4, dw - 0.5, crown - 0.05],
-        [a + 0.4, dw - 0.5, crown - 0.05],
-        [a + 0.4, -dw + 0.5, crown - 0.05],
+        [a - 0.4, -dw + 0.5, crown - 0.5],
+        [a - 0.4, dw - 0.5, crown - 0.5],
+        [a + 0.4, dw - 0.5, crown - 0.5],
+        [a + 0.4, -dw + 0.5, crown - 0.5],
+      );
+    }
+  }
+  bayFittings(stone, door, L, dw, depth, crown, bare, mode);
+}
+
+/**
+ * What stands in the bay: the dark back wall, roof beams and a vehicle parked
+ * along each wall (their windows lit when `door` is given, as it brightens with the bay).
+ */
+function bayFittings(
+  walls: Pen,
+  door: Triangles | undefined,
+  L: number,
+  dw: number,
+  depth: number,
+  crown: number,
+  bare: number,
+  mode: 'bus' | 'tram',
+  glow?: Pen,
+): void {
+  const back = L - depth + 0.05;
+  for (let a = L - 3; a > back + 1; a -= 3.5) {
+    walls.box(INSIDE, a - 0.15, a + 0.15, -dw, dw, crown - 0.5, crown);
+  }
+  walls.face(INSIDE, [back, -dw, 0], [0, 2 * dw, 0], [0, 0, crown]);
+  // Nose to the doorway, clear of the road's bare run; where the road runs to the back wall,
+  // two buses' rears stand at the wall, where it ends.
+  const tail = back + 0.6;
+  const nose = Math.max(Math.min(tail + 10, L - bare - 1.5), tail + 3.2);
+  const high = mode === 'tram' ? 3.6 : 3.1;
+  for (const side of [-1, 1]) {
+    const [c0, c1] = side < 0 ? [-dw + 0.3, -dw + 2.7] : [dw - 2.7, dw - 0.3];
+    walls.box(VEHICLE, tail, nose, c0, c1, 0, high);
+    // Their windscreens, lit: in the city's bay light near, in the glow at standard detail.
+    glow?.rect(scaled(BAY_SCREEN, DOOR_IDLE), FRONT, nose + PROUD, c0 + 0.2, c1 - 0.2, 1.6, 2.6);
+    if (door !== undefined) {
+      const lane = side < 0 ? c1 + 0.01 : c0 - 0.01;
+      const [z0, z1] = [1.3, 2.4];
+      const lit: Rgb = [BAY_LAMP[0] * 0.35, BAY_LAMP[1] * 0.35, BAY_LAMP[2] * 0.35];
+      plain(
+        door,
+        walls.at,
+        lit,
+        [tail + 0.5, lane, z0],
+        [nose - 0.5, lane, z0],
+        [nose - 0.5, lane, z1],
+        [tail + 0.5, lane, z1],
+      );
+      plain(
+        door,
+        walls.at,
+        lit,
+        [nose + 0.01, c0 + 0.2, z0 + 0.3],
+        [nose + 0.01, c1 - 0.2, z0 + 0.3],
+        [nose + 0.01, c1 - 0.2, z1 + 0.2],
+        [nose + 0.01, c0 + 0.2, z1 + 0.2],
       );
     }
   }

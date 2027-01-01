@@ -431,6 +431,12 @@ export async function play(args: string[]): Promise<void> {
               `${scriptName}-${step.name ?? String(shots).padStart(2, '0')}.png`,
             );
             await settle();
+            // The finer terrain the camera has come near is built on workers: till it is in, the
+            // coarse ground lies over a depot's cut yard and road (green over the carriageway).
+            await page
+              .waitForFunction('neonTransit.detailSettled', undefined, { timeout: 30_000 })
+              .catch(() => undefined);
+            await settle();
             await page.screenshot({ path });
             const s = await state();
             lines.push(

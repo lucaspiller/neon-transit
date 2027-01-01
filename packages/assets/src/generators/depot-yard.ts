@@ -402,7 +402,12 @@ function pave(
       const p2 = rest[k + 1];
       if (p1 !== undefined && p2 !== undefined) {
         // Near, flagstones from the paving shader; further off a plain colour in the walls'.
-        (level <= 1 ? parts.paving : parts.walls).tri(at(p0), at(p1), at(p2), PAVING, [p0, p1, p2]);
+        // Each corner takes the ground's own slope, so a hillside yard shades as one surface and
+        // not as a scatter of triangles.
+        const out = level <= 1 ? parts.paving : parts.walls;
+        for (const p of [p0, p1, p2]) {
+          out.vertex(at(p), slope(ground, p), p, PAVING);
+        }
       }
     }
   };
@@ -455,6 +460,15 @@ function pave(
       );
     }
   }
+}
+
+/** The unit normal of the ground at a point, from its slope over 4 m either side. */
+function slope(ground: (x: number, y: number) => number, [x, y]: Point): Vec3 {
+  const d = 4;
+  const gx = (ground(x + d, y) - ground(x - d, y)) / (2 * d);
+  const gy = (ground(x, y + d) - ground(x, y - d)) / (2 * d);
+  const n = Math.hypot(gx, gy, 1);
+  return [-gx / n, -gy / n, 1 / n];
 }
 
 /** The least and most of `of` over a ring's corners. */

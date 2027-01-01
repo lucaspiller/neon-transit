@@ -296,7 +296,8 @@ function paving(): AssetMaterial {
   return standard({
     color,
     emissive: vec3(0, 0, 0),
-    roughness: mix(float(0.8), float(0.35), puddle.max(float(1).sub(edge).mul(0.5))),
+    // Puddles stay rough enough not to mirror the sky as a white smear from above.
+    roughness: mix(float(0.8), float(0.55), puddle.max(float(1).sub(edge).mul(0.5))),
     metalness: float(0),
   });
 }

@@ -177,19 +177,14 @@ export function shinesOnto(s: ReflectSource, i: number, j: number): boolean {
   if (Math.hypot(nx, ny) < SIDEWAYS) {
     return true;
   }
-  for (const cx of [i * CELL_SIZE, (i + 1) * CELL_SIZE]) {
-    for (const cy of [j * CELL_SIZE, (j + 1) * CELL_SIZE]) {
-      if ((cx - s.x) * nx + (cy - s.y) * ny > -FRONT_SLACK) {
-        return true;
-      }
+  for (let corner = 0; corner < 4; corner++) {
+    const cx = (i + (corner & 1)) * CELL_SIZE;
+    const cy = (j + (corner >> 1)) * CELL_SIZE;
+    if ((cx - s.x) * nx + (cy - s.y) * ny > -FRONT_SLACK) {
+      return true;
     }
   }
   return false;
-}
-
-interface Ranked {
-  readonly index: number;
-  readonly score: number;
 }
 
 /** Radians anticlockwise from east, 0 to 2π. */
@@ -204,29 +199,7 @@ function bearing(dx: number, dy: number): number {
  * every slice when it's near.
  */
 export function sectorsOf(s: ReflectSource, i: number, j: number, d: number): number[] {
-  const all = Array.from({ length: SECTORS }, (_, k) => k);
-  if (d < SECTOR_NEAR) {
-    return all;
-  }
-  const mid = bearing(s.x - (i + 0.5) * CELL_SIZE, s.y - (j + 0.5) * CELL_SIZE);
-  let lo = 0;
-  let hi = 0;
-  for (const cx of [i * CELL_SIZE, (i + 1) * CELL_SIZE]) {
-    for (const cy of [j * CELL_SIZE, (j + 1) * CELL_SIZE]) {
-      // Off the middle's bearing, -π to π: from outside the cell the corners span under π.
-      let off = bearing(s.x - cx, s.y - cy) - mid;
-      off -= Math.round(off / (2 * Math.PI)) * 2 * Math.PI;
-      lo = Math.min(lo, off);
-      hi = Math.max(hi, off);
-    }
-  }
-  const slack = SECTOR_SLACK + Math.atan2(Math.hypot(s.halfWidth, s.halfHeight), d);
-  const width = (2 * Math.PI) / SECTORS;
-  const first = Math.floor((mid + lo - slack) / width);
-  const last = Math.floor((mid + hi + slack) / width);
-  if (last - first + 1 >= SECTORS) {
-    return all;
-  }
+  const [first, last] = sectorSpan(s, i, j, d);
   const out: number[] = [];
   for (let k = first; k <= last; k++) {
     out.push(((k % SECTORS) + SECTORS) % SECTORS);
@@ -234,15 +207,52 @@ export function sectorsOf(s: ReflectSource, i: number, j: number, d: number): nu
   return out;
 }
 
+/** What sectorSpan returns, reused: it runs for every cell of every source. */
+const span: [number, number] = [0, 0];
+
+/** sectorsOf's slices as a run, first to last (either may lie past 0 to SECTORS - 1). */
+function sectorSpan(s: ReflectSource, i: number, j: number, d: number): [number, number] {
+  span[0] = 0;
+  span[1] = SECTORS - 1;
+  if (d < SECTOR_NEAR) {
+    return span;
+  }
+  const mid = bearing(s.x - (i + 0.5) * CELL_SIZE, s.y - (j + 0.5) * CELL_SIZE);
+  let lo = 0;
+  let hi = 0;
+  for (let corner = 0; corner < 4; corner++) {
+    const cx = (i + (corner & 1)) * CELL_SIZE;
+    const cy = (j + (corner >> 1)) * CELL_SIZE;
+    // Off the middle's bearing, -π to π: from outside the cell the corners span under π.
+    let off = bearing(s.x - cx, s.y - cy) - mid;
+    off -= Math.round(off / (2 * Math.PI)) * 2 * Math.PI;
+    lo = Math.min(lo, off);
+    hi = Math.max(hi, off);
+  }
+  const slack = SECTOR_SLACK + Math.atan2(Math.hypot(s.halfWidth, s.halfHeight), d);
+  const width = (2 * Math.PI) / SECTORS;
+  const first = Math.floor((mid + lo - slack) / width);
+  const last = Math.floor((mid + hi + slack) / width);
+  if (last - first + 1 < SECTORS) {
+    span[0] = first;
+    span[1] = last;
+  }
+  return span;
+}
+
 /**
  * For each CELL_SIZE cell over a city `size` metres across, and each slice of the compass from
  * it, the VIEW_SLOTS sources that would reflect brightest there: each source within reach of
  * the cell, ranked by strength at the cell's nearest point; ties go to the lower index, so the
- * list doesn't change between runs.
+ * list doesn't change between runs. Each list is kept at its best VIEW_SLOTS as sources come, in
+ * index order, so a tie never displaces one already in.
  */
 export function binSources(sources: readonly ReflectSource[], size: number): SourceCells {
   const side = Math.max(1, Math.ceil(size / CELL_SIZE));
-  const ranked: Ranked[][] = Array.from({ length: side * side * SECTORS }, () => []);
+  const lists = side * side * SECTORS;
+  const scores = new Float64Array(lists * VIEW_SLOTS);
+  const slots = new Float32Array(lists * VIEW_SLOTS);
+  const counts = new Uint8Array(lists);
   sources.forEach((s, index) => {
     const strength = luminance(s.color);
     if (strength <= 0) {
@@ -264,20 +274,42 @@ export function binSources(sources: readonly ReflectSource[], size: number): Sou
         // Brightness falls with distance, but a high sign's reflection lands far out: rank by reach.
         const drop = Math.max(d * d + (s.reach * s.reach) / 16, 1);
         const score = (strength * reachFade(d, s.reach)) / drop;
-        for (const sector of sectorsOf(s, i, j, d)) {
-          ranked[(j * side + i) * SECTORS + sector]?.push({ index, score });
+        const [first, last] = sectorSpan(s, i, j, d);
+        for (let k = first; k <= last; k++) {
+          const list = (j * side + i) * SECTORS + (((k % SECTORS) + SECTORS) % SECTORS);
+          keepBest(scores, slots, counts, list, score, index + 1);
         }
       }
     }
   });
-  const slots = new Float32Array(side * side * CELL_SLOTS);
-  ranked.forEach((list, at) => {
-    list.sort((a, b) => b.score - a.score || a.index - b.index);
-    for (let k = 0; k < Math.min(VIEW_SLOTS, list.length); k++) {
-      slots[at * VIEW_SLOTS + k] = (list[k]?.index ?? -1) + 1;
-    }
-  });
   return { side, slots };
+}
+
+/** Into list `list`'s best VIEW_SLOTS, best first, `slot` with `score`, after any it ties. */
+function keepBest(
+  scores: Float64Array,
+  slots: Float32Array,
+  counts: Uint8Array,
+  list: number,
+  score: number,
+  slot: number,
+): void {
+  const base = list * VIEW_SLOTS;
+  const n = counts[list] ?? 0;
+  let at = n;
+  while (at > 0 && (scores[base + at - 1] ?? 0) < score) {
+    at--;
+  }
+  if (at >= VIEW_SLOTS) {
+    return;
+  }
+  for (let k = Math.min(n, VIEW_SLOTS - 1); k > at; k--) {
+    scores[base + k] = scores[base + k - 1] ?? 0;
+    slots[base + k] = slots[base + k - 1] ?? 0;
+  }
+  scores[base + at] = score;
+  slots[base + at] = slot;
+  counts[list] = Math.min(n + 1, VIEW_SLOTS);
 }
 
 /** Three space (y up, north -z) of a city-space vector. */

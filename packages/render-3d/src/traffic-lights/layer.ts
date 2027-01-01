@@ -14,6 +14,7 @@ import {
 } from 'three/webgpu';
 import type { StreetLight } from '../surfaces.ts';
 import { lightBuildings } from '../surfaces.ts';
+import { thickenShadow } from '../thin-shadow.ts';
 import {
   beamModel,
   countdownFace,
@@ -235,6 +236,7 @@ export class TrafficLightLayer {
         mesh.castShadow = casts && material !== lens && material !== point;
         if (mesh.castShadow) {
           material.shadowSide = DoubleSide;
+          thickenShadow(material);
         }
         mesh.count = 0;
         mesh.visible = false;

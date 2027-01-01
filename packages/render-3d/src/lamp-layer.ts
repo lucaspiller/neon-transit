@@ -25,6 +25,7 @@ import type { StreetLight } from './surfaces.ts';
 import { DAY_GLOW, lightBuildings } from './surfaces.ts';
 import { lampOn, lampWarm } from './lamp-switch.ts';
 import { DETAIL_TINT } from './lod.ts';
+import { thickenShadow } from './thin-shadow.ts';
 
 const LAMP = findGenerator('lamp');
 /** The lamp's levels, nearest first: full, medium, low (boxes). */
@@ -187,6 +188,7 @@ export class LampLayer {
           mesh.castShadow = level <= CAST_LEVELS && name !== 'glow';
           if (mesh.castShadow) {
             material.shadowSide = DoubleSide;
+            thickenShadow(material);
           }
           // Bounds over every lamp of the group, whichever level they end up in.
           (mesh.instanceMatrix.array as Float32Array).set(matrices);

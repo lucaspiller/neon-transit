@@ -158,6 +158,16 @@ describe('AgentLayer', () => {
     layer.dispose();
   });
 
+  test('a walker turns even when outputs are less than 10 cm apart', () => {
+    const layer = new AgentLayer(city, createMaterials(), 64);
+    const type = walkerType(0);
+    layer.setFrame(frame(0, 0, 0, AgentKind.walker), 0);
+    layer.setFrame(frame(0, 0.05, Math.PI / 2, AgentKind.walker), 100);
+    layer.update(200, [0, 10, 2]);
+    expect(person(layer, type, 'crowdPlace', 0)[3]).toBeCloseTo(Math.PI / 2, 5);
+    layer.dispose();
+  });
+
   test("a walker's legs step to the metres they walk, and stop when they do", () => {
     const layer = new AgentLayer(city, createMaterials(), 64);
     const type = walkerType(0);

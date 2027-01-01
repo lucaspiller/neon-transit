@@ -8,11 +8,12 @@ import {
   max,
   min,
   mix,
-  mx_noise_float,
   select,
   smoothstep,
+  vec2,
   vec3,
 } from 'three/tsl';
+import { flatNoise } from './flat-noise.ts';
 
 /**
  * How the roof shader covers a pitched roof: slate or clay tiles in courses
@@ -95,7 +96,7 @@ function seamed(
       .add(float(0.93).sub(bold.mul(0.15))),
   );
   // Brushed along the run, lighter at the left of a seam, shaded on its right.
-  const sheen = mx_noise_float(vec3(u.mul(9), v.mul(0.25), id))
+  const sheen = flatNoise(vec2(u.mul(9), v.mul(0.25)), id)
     .mul(0.04)
     .add(1);
   const lit = gap(f, 0.02, aa.div(0.55));
@@ -135,13 +136,13 @@ export function roofCovering(
     select(isClay.greaterThan(0.5), clay, metal),
   );
   // Weather: runs of streaks down the slope, and moss in patches toward the eaves.
-  const streaks = mx_noise_float(vec3(u.mul(7), v.mul(0.5), seed))
+  const streaks = flatNoise(vec2(u.mul(7), v.mul(0.5)), seed)
     .mul(0.5)
     .add(0.5);
   const streaked = float(1).sub(smoothstep(0.55, 0.9, streaks).mul(0.16));
   const eaves = fade(v, 0.2, 2.6);
-  const patch = mx_noise_float(vec3(u.mul(1.6), v.mul(1.6), seed.add(5.5)));
-  const speck = mx_noise_float(vec3(u.mul(9), v.mul(9), seed.add(1.7)));
+  const patch = flatNoise(vec2(u, v).mul(1.6), seed.add(5.5));
+  const speck = flatNoise(vec2(u, v).mul(9), seed.add(1.7));
   const moss = smoothstep(0.05, 0.45, patch.add(speck.mul(0.25)))
     .mul(eaves)
     .mul(float(1).sub(isSeam.mul(0.7)));

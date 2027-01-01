@@ -10,11 +10,12 @@ import {
   If,
   max,
   mix,
-  mx_noise_float,
+  vec2,
   smoothstep,
   step,
   vec3,
 } from 'three/tsl';
+import { flatNoise } from './flat-noise.ts';
 import { hash3 } from './material-nodes.ts';
 import { srgb } from './palette.ts';
 
@@ -131,13 +132,13 @@ function brickWork(base: Vec3Node, grid: BrickGrid, x: Float, y: Float, px: Floa
  * shader function: the finer layers are only worked out where they show.
  */
 function renderWork(base: Vec3Node, x: Float, y: Float, px: Float): Vec3Node {
-  const broad = mx_noise_float(vec3(x.mul(0.8), y.mul(0.8), 3.1)).mul(0.1);
+  const broad = flatNoise(vec2(x, y).mul(0.8), 3.1).mul(0.1);
   const fineFade = fade(px, 0.02, 0.1).toVar();
   const grainFade = fade(px, 0.002, 0.008).toVar();
   const finer = float(0).toVar();
   If(fineFade.greaterThan(0), () => {
-    const mid = mx_noise_float(vec3(x.mul(2.9), y.mul(2.9), 7.3)).mul(0.055);
-    const fine = mx_noise_float(vec3(x.mul(14), y.mul(14), 1.9)).mul(0.025);
+    const mid = flatNoise(vec2(x, y).mul(2.9), 7.3).mul(0.055);
+    const fine = flatNoise(vec2(x, y).mul(14), 1.9).mul(0.025);
     finer.assign(mid.mul(fineFade).add(fine.mul(fineFade)));
   });
   const grain = float(0).toVar();
@@ -188,9 +189,7 @@ function ashlarWork(base: Vec3Node, grid: AshlarGrid, x: Float, y: Float, px: Fl
     const id = floor(along).mul(13.1).add(course.mul(97.3));
     const joints = max(joint(fract(cy), 0.014, aaY), joint(fract(along), 0.01, aaX));
     const tone = hash(id).mul(0.16).add(0.92);
-    const pitting = mx_noise_float(vec3(x.mul(11), y.mul(11), hash(id).mul(9)))
-      .mul(0.05)
-      .add(1);
+    const pitting = flatNoise(vec2(x, y).mul(11), hash(id).mul(9)).mul(0.05).add(1);
     const face = base.mul(tone).mul(mix(float(1), pitting, fade(px, 0.01, 0.05)));
     out.assign(mix(base, mix(face, face.mul(0.55), joints), detail));
   });
@@ -233,11 +232,11 @@ export function dressedWall(
           look.assign(brickWork(b, grid, x, y, px));
         });
       // Weather on either: rain runs down in streaks, and the foot is dirty with splash.
-      const run = smoothstep(0.35, 0.9, mx_noise_float(vec3(x.mul(5.5), y.mul(0.45), 9.1)));
+      const run = smoothstep(0.35, 0.9, flatNoise(vec2(x.mul(5.5), y.mul(0.45)), 9.1));
       const foot = fade(y.sub(ground), 0, 1.4).toVar();
       const splash = float(0).toVar();
       If(foot.greaterThan(0), () => {
-        const dirt = mx_noise_float(vec3(x.mul(1.7), y.mul(3), 4.4))
+        const dirt = flatNoise(vec2(x.mul(1.7), y.mul(3)), 4.4)
           .mul(0.5)
           .add(0.5);
         splash.assign(foot.mul(dirt.mul(0.18).add(0.1)));

@@ -6,7 +6,6 @@ import {
   attribute,
   float,
   mix,
-  mx_noise_float,
   positionWorld,
   smoothstep,
   step,
@@ -15,7 +14,7 @@ import {
   vec2,
   vec3,
 } from 'three/tsl';
-import { MATERIALS, srgb } from '@neon-transit/assets';
+import { MATERIALS, srgb, flatNoise } from '@neon-transit/assets';
 import { grassSurface, lowSunGreen } from './grass-look.ts';
 import { WetRoads } from './wet.ts';
 import { lampOn } from './lamp-switch.ts';
@@ -32,7 +31,7 @@ type Vec3Node = Node<'vec3'>;
 
 /** World-space noise in metres; three's world is y-up, so the ground plane is x, z. */
 function groundNoise(scale: number, seed: number): Float {
-  return mx_noise_float(vec3(positionWorld.x.mul(scale), positionWorld.z.mul(scale), seed));
+  return flatNoise(positionWorld.xz.mul(scale), seed);
 }
 
 /** What the light map says about the current fragment. */

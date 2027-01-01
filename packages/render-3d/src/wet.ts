@@ -1,3 +1,4 @@
+import { flatNoise2 } from '@neon-transit/assets';
 import type { Node } from 'three/webgpu';
 import {
   DataTexture,
@@ -31,7 +32,6 @@ import {
   min,
   mix,
   mx_noise_float,
-  mx_noise_vec3,
   normalize,
   normalWorld,
   positionWorld,
@@ -573,7 +573,7 @@ export class WetRoads {
   surface(): { puddles: Float; cover: Float; normal: Vec3Node; footprint: Float } {
     const w = this.wetness;
     const p = positionWorld;
-    const noise = mx_noise_vec3(vec3(p.x.mul(0.09), p.z.mul(0.09), 2.2));
+    const noise = flatNoise2(p.xz.mul(0.09), 2.2);
     // At full wetness the same puddles as before; drier, only their deepest middles.
     const lo = float(0.15).add(float(1).sub(w).mul(0.6));
     const puddles = smoothstep(lo, lo.add(0.4), noise.x).mul(smoothstep(0, 0.1, w));

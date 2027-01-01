@@ -150,3 +150,4 @@ export {
   smallestShown,
   visibleUntil,
 } from './kit/detail.ts';
+export { flatNoise, flatNoise2, noiseTexture } from './flat-noise.ts';

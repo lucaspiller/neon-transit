@@ -20,7 +20,6 @@ import {
   max,
   min,
   mix,
-  mx_noise_float,
   positionGeometry,
   positionLocal,
   modelWorldMatrix,
@@ -40,6 +39,7 @@ import {
 import { LAND_USES } from '@neon-transit/core';
 import type { AssetBuild, MaterialName } from './kit/build.ts';
 import { blade } from './blade-sign.ts';
+import { flatNoise } from './flat-noise.ts';
 import { dressedWall, FRAME, footLight, splitPair } from './facade-dress.ts';
 import { darkGlass, glazingBars, hallGlass, litRoom } from './facade-glass.ts';
 import { roofCovering } from './roof-cover.ts';
@@ -100,9 +100,7 @@ function useColor(index: Float): Vec3Node {
 /** Low-frequency stains, 0.75 to 1.25, from metre-scale uv. */
 function stains(scale: number): Float {
   const p = uv().mul(scale);
-  return mx_noise_float(vec3(p.x, p.y, 0.3))
-    .mul(0.25)
-    .add(1);
+  return flatNoise(p, 0.3).mul(0.25).add(1);
 }
 
 /**
@@ -140,7 +138,7 @@ function facade(): AssetMaterial {
   const sillStreak = Fn(() => {
     const out = float(0).toVar();
     If(belowSill.greaterThan(0), () => {
-      const streak = mx_noise_float(vec3(p.x.mul(6), p.y.mul(0.4), seed))
+      const streak = flatNoise(vec2(p.x.mul(6), p.y.mul(0.4)), seed)
         .mul(0.5)
         .add(0.5);
       out.assign(belowSill.mul(streak));
@@ -303,7 +301,7 @@ function roof(): AssetMaterial {
   const w = windowParams();
   // A pitched roof's covering rides in windows.x (see roof-cover.ts); flat roofs have none.
   const cover = roofCovering(vertexColor().mul(ROOF_ALBEDO), p, floor(w.x.add(0.5)), w.y, w.z);
-  const puddle = smoothstep(0.25, 0.5, mx_noise_float(vec3(p.x.mul(0.12), p.y.mul(0.12), 1.7))).mul(
+  const puddle = smoothstep(0.25, 0.5, flatNoise(p.mul(0.12), 1.7)).mul(
     float(1).sub(cover.covered),
   );
   const color = mix(
@@ -340,7 +338,7 @@ function paving(): AssetMaterial {
   const edge = smoothstep(0, 0.03, ex.min(float(1).sub(ex))).mul(
     smoothstep(0, 0.02, ey.min(float(1).sub(ey))),
   );
-  const puddle = smoothstep(0.25, 0.5, mx_noise_float(vec3(p.x.mul(0.12), p.y.mul(0.12), 1.7)));
+  const puddle = smoothstep(0.25, 0.5, flatNoise(p.mul(0.12), 1.7));
   const color = vertexColor()
     .mul(ROOF_ALBEDO)
     .mul(shade)

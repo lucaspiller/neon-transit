@@ -1,5 +1,5 @@
 import type { AssetBuild, BuildingInput, Detail, Polygon, Vec2 } from '@neon-transit/assets';
-import { atDetail } from '@neon-transit/assets';
+import { atDetail, bakeOcclusion } from '@neon-transit/assets';
 import { house, midrise, polygon, shed, tenement, terminal, tower } from '@neon-transit/assets';
 import type { City, LandUse } from '@neon-transit/core';
 import {
@@ -364,5 +364,5 @@ function nearestEdge(ring: Polygon, x: number, y: number): number {
 
 /** Builds a fitted lot's asset in its own space (origin at x, y), at a level of detail. */
 export function buildLot(fitted: FittedLot, detail: Detail = 'medium'): AssetBuild {
-  return atDetail(detail, () => GENERATE[fitted.archetype](fitted.input));
+  return bakeOcclusion(atDetail(detail, () => GENERATE[fitted.archetype](fitted.input)));
 }

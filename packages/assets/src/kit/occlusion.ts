@@ -1,529 +1,253 @@
 import type { AssetBuild, MaterialName } from './build.ts';
-import { MeshData } from './mesh.ts';
+import type { MeshData } from './mesh.ts';
 
 /**
- * Baked ambient occlusion for a finished building: a number per vertex of the
- * walls, roofs, stonework and metal, 1 in the open and less where another part
- * of the building stands close by (a wall foot on a roof, the wall under an eave,
- * the inside of a parapet, a chimney's base). The city's materials multiply it
- * into the sky fill only (`aoNode`), so the sun and the night's lights are not
- * touched. The ground's own contact, at the foot of a wall standing on the
- * street, is the shader's job (it knows the ground's height), so the ground is
- * not an occluder here.
+ * Baked ambient occlusion for a finished building, in closed form (no ray
+ * casting, no extra triangles). Every wall vertex of the facade, roof, stone
+ * and metal gets two heights, `occ` in MeshData: how far it stands above the
+ * deck it rises from (the ground, a lower roof, a plinth, a parapet's floor)
+ * and how far it is below the deck over it (an eave, a roof, a balcony slab),
+ * both measured just outside the wall. They are the same all the way up a
+ * wall's column, so the shader can interpolate them across a tall triangle
+ * and turn them into a gradient a metre or two long at the wall's foot and
+ * head (see occlusion-look.ts in render-3d), which would take geometry cuts
+ * if the gradient itself were baked.
  *
- * Flat triangles only have their corners to hold a value, so a wall whose foot
- * or head touches something is cut across at a few heights there, and the
- * gradient stays within a couple of metres of the contact instead of running
- * the wall's whole height.
+ * Stored as height + 1, so a vertex that has none (a roof, or a mesh that was
+ * never baked) reads 0 and stays open.
  */
 
-/** Parts that carry the value (and are cut). */
+/** Parts that carry the heights. */
 const RECEIVERS: ReadonlySet<MaterialName> = new Set(['facade', 'roof', 'stone', 'metal']);
-/** Parts that shade others: the receivers and the solid, painted ones. */
-const OCCLUDERS: ReadonlySet<MaterialName> = new Set([
-  'facade',
-  'roof',
-  'stone',
-  'metal',
-  'paint',
-  'rubber',
-  'glass',
-]);
+/** Parts a wall can stand on or run up under. */
+const DECKS: ReadonlySet<MaterialName> = new Set(['roof', 'stone']);
 
-/** Metres over which another part shades a surface. */
-export const OCCLUSION_REACH = 2.2;
-/** Rays per vertex. */
-const RAYS = 6;
-/** Where a wall is cut above a contact, metres. */
-const CUTS: readonly number[] = [0.45, 1.2, OCCLUSION_REACH];
-/** Below this a vertex has no contact worth cutting for. */
-const CONTACT = 0.9;
-/** Edge length under which a triangle takes one value for its 3 corners. */
-const TINY = 0.14;
-/** The darkest a vertex gets: the sky fill is never all gone. */
-const FLOOR = 0.3;
-/** Grid cell, metres. */
-const CELL = OCCLUSION_REACH;
+/** A deck is found this far outside the wall, metres. */
+const OUT = 0.3;
+/** Decks smaller than this (twice their area, m²) are trim, not a roof or a slab. */
+const MIN_DECK = 3;
+/** Metres a deck reaches out at the least. */
+const MIN_DEPTH = 0.7;
+/** Grid cell for finding decks, metres. */
+const CELL = 2;
+/** A height, when there is no deck over a wall. */
+export const NO_DECK = 500;
+/** Walls are triangles whose normal is at most this far from horizontal (steeper roof planes are decks, not walls). */
+/** A deck higher than this under a wall is a raised one, not the ground. */
+const RAISED = 0.5;
+const WALL = 0.25;
 
-/** Vertex record: position 3, normal 3, uv 2, colour 3, facade 4, windows 4. */
-const STRIDE = 19;
+/** The decks of a build in a grid over the ground plan, to find the ones over a point. */
+class Decks {
+  /** Per deck: ax, ay, az, bx, by, bz, cx, cy, cz, then the plane's nx, ny, nz. */
+  private readonly rows: number[] = [];
+  private readonly up: boolean[] = [];
+  private readonly cells = new Map<number, number[]>();
+  count = 0;
 
-/** The hemisphere directions (z up), cosine weighted, spread by the golden angle. */
-const DIRECTIONS: readonly (readonly [number, number, number])[] = Array.from(
-  { length: RAYS },
-  (_, i) => {
-    const u = (i + 0.5) / RAYS;
-    const r = Math.sqrt(u);
-    const phi = i * 2.399963;
-    return [r * Math.cos(phi), r * Math.sin(phi), Math.sqrt(1 - u)] as const;
-  },
-);
-
-/** Every occluding triangle of a build in a grid of cells, to find the ones near a point. */
-class Occluders {
-  /** 9 numbers a triangle. */
-  private readonly tris: Float32Array;
-  private readonly count: number;
-  private readonly min: [number, number, number];
-  private readonly size: [number, number, number];
-  private readonly cells: Int32Array;
-  private readonly items: Int32Array;
-  private readonly seen: Int32Array;
-  private stamp = 0;
-  private readonly near: number[] = [];
-
-  constructor(meshes: readonly MeshData[]) {
-    let count = 0;
-    for (const mesh of meshes) {
-      count += mesh.triangleCount;
-    }
-    this.count = count;
-    this.tris = new Float32Array(count * 9);
-    let at = 0;
-    const lo = [Infinity, Infinity, Infinity] as [number, number, number];
-    const hi = [-Infinity, -Infinity, -Infinity] as [number, number, number];
-    for (const mesh of meshes) {
-      const p = mesh.positions;
-      for (let i = 0; i < p.length; i++) {
-        this.tris[at + i] = p[i] ?? 0;
-        const axis = i % 3;
-        lo[axis] = Math.min(lo[axis] ?? 0, p[i] ?? 0);
-        hi[axis] = Math.max(hi[axis] ?? 0, p[i] ?? 0);
-      }
-      at += p.length;
-    }
-    this.min = lo;
-    this.size = [
-      Math.max(1, Math.ceil((hi[0] - lo[0]) / CELL) + 1),
-      Math.max(1, Math.ceil((hi[1] - lo[1]) / CELL) + 1),
-      Math.max(1, Math.ceil((hi[2] - lo[2]) / CELL) + 1),
-    ];
-    const total = this.size[0] * this.size[1] * this.size[2];
-    // Two passes: how many triangles each cell holds, then who.
-    this.cells = new Int32Array(total + 1);
-    const each = (visit: (cell: number, tri: number) => void): void => {
-      for (let t = 0; t < count; t++) {
-        const o = t * 9;
-        const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-        for (let v = 0; v < 3; v++) {
-          for (let a = 0; a < 3; a++) {
-            const value = this.tris[o + v * 3 + a] ?? 0;
-            box[a] = Math.min(box[a] ?? value, value);
-            box[a + 3] = Math.max(box[a + 3] ?? value, value);
-          }
-        }
-        const [x0, y0, z0] = this.cellOf(box[0] ?? 0, box[1] ?? 0, box[2] ?? 0);
-        const [x1, y1, z1] = this.cellOf(box[3] ?? 0, box[4] ?? 0, box[5] ?? 0);
-        for (let z = z0; z <= z1; z++) {
-          for (let y = y0; y <= y1; y++) {
-            for (let x = x0; x <= x1; x++) {
-              visit(this.index(x, y, z), t);
-            }
-          }
-        }
-      }
-    };
-    each((cell) => {
-      this.cells[cell + 1] = (this.cells[cell + 1] ?? 0) + 1;
-    });
-    for (let c = 0; c < total; c++) {
-      this.cells[c + 1] = (this.cells[c + 1] ?? 0) + (this.cells[c] ?? 0);
-    }
-    this.items = new Int32Array(this.cells[total] ?? 0);
-    const fill = new Int32Array(total);
-    each((cell, tri) => {
-      this.items[(this.cells[cell] ?? 0) + (fill[cell] ?? 0)] = tri;
-      fill[cell] = (fill[cell] ?? 0) + 1;
-    });
-    this.seen = new Int32Array(count);
+  private key(x: number, y: number): number {
+    return (Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(y / CELL) + 32768);
   }
 
-  private cellOf(x: number, y: number, z: number): [number, number, number] {
-    const clampTo = (v: number, axis: 0 | 1 | 2): number =>
-      Math.min(this.size[axis] - 1, Math.max(0, Math.floor((v - this.min[axis]) / CELL)));
-    return [clampTo(x, 0), clampTo(y, 1), clampTo(z, 2)];
-  }
-
-  private index(x: number, y: number, z: number): number {
-    return (z * this.size[1] + y) * this.size[0] + x;
-  }
-
-  /** How open the surface at p facing n is: 1 all round, less where parts stand close. */
-  openness(px: number, py: number, pz: number, nx: number, ny: number, nz: number): number {
-    if (this.count === 0) {
-      return 1;
+  add(p: readonly number[], o: number): void {
+    const ax = p[o] ?? 0;
+    const ay = p[o + 1] ?? 0;
+    const az = p[o + 2] ?? 0;
+    const bx = p[o + 3] ?? 0;
+    const by = p[o + 4] ?? 0;
+    const bz = p[o + 5] ?? 0;
+    const cx = p[o + 6] ?? 0;
+    const cy = p[o + 7] ?? 0;
+    const cz = p[o + 8] ?? 0;
+    const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+    const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+    const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const l = Math.hypot(nx, ny, nz);
+    if (l < MIN_DECK || Math.abs(nz) / l < 0.35) {
+      return;
     }
-    const near = this.gather(px, py, pz, nx, ny, nz);
-    if (near.length === 0) {
-      return 1;
-    }
-    // A frame round n, turned a little by where the point is so rows of vertices don't band.
-    let tx: number;
-    let ty: number;
-    let tz: number;
-    if (Math.abs(nz) < 0.9) {
-      // n x up, normalised.
-      const l = Math.hypot(ny, nx) || 1;
-      tx = ny / l;
-      ty = -nx / l;
-      tz = 0;
-    } else {
-      tx = 1;
-      ty = 0;
-      tz = 0;
-    }
-    const bx = ny * tz - nz * ty;
-    const by = nz * tx - nx * tz;
-    const bz = nx * ty - ny * tx;
-    const turn = hash(px, py, pz) * Math.PI * 2;
-    const c = Math.cos(turn);
-    const s = Math.sin(turn);
-    const ox = px + nx * 0.02;
-    const oy = py + ny * 0.02;
-    const oz = pz + nz * 0.02;
-    let shade = 0;
-    for (const [a, b, h] of DIRECTIONS) {
-      const u = a * c - b * s;
-      const w = a * s + b * c;
-      const dx = tx * u + bx * w + nx * h;
-      const dy = ty * u + by * w + ny * h;
-      const dz = tz * u + bz * w + nz * h;
-      let nearest = OCCLUSION_REACH;
-      for (const t of near) {
-        const hit = hitDistance(this.tris, t * 9, ox, oy, oz, dx, dy, dz, nearest);
-        if (hit < nearest) {
-          nearest = hit;
-        }
-      }
-      if (nearest < OCCLUSION_REACH) {
-        shade += 1 - nearest / OCCLUSION_REACH;
-      }
-    }
-    return Math.max(FLOOR, 1 - shade / RAYS);
-  }
-
-  /** The triangles within reach of p that are not wholly behind its surface. */
-  private gather(px: number, py: number, pz: number, nx: number, ny: number, nz: number): number[] {
-    this.near.length = 0;
-    this.stamp++;
-    const [x0, y0, z0] = this.cellOf(
-      px - OCCLUSION_REACH,
-      py - OCCLUSION_REACH,
-      pz - OCCLUSION_REACH,
+    // Belt courses, sills and ledges are slivers: a deck is at least this deep (the triangle's
+    // altitude on its longest edge), so only roofs, plinths and slabs shade a wall.
+    const longest = Math.max(
+      Math.hypot(bx - ax, by - ay, bz - az),
+      Math.hypot(cx - bx, cy - by, cz - bz),
+      Math.hypot(ax - cx, ay - cy, az - cz),
     );
-    const [x1, y1, z1] = this.cellOf(
-      px + OCCLUSION_REACH,
-      py + OCCLUSION_REACH,
-      pz + OCCLUSION_REACH,
-    );
-    for (let z = z0; z <= z1; z++) {
+    if (l / longest < MIN_DEPTH) {
+      return;
+    }
+    const id = this.count++;
+    this.up.push(nz > 0);
+    this.rows.push(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz);
+    const x0 = Math.floor(Math.min(ax, bx, cx) / CELL);
+    const x1 = Math.floor(Math.max(ax, bx, cx) / CELL);
+    const y0 = Math.floor(Math.min(ay, by, cy) / CELL);
+    const y1 = Math.floor(Math.max(ay, by, cy) / CELL);
+    for (let x = x0; x <= x1; x++) {
       for (let y = y0; y <= y1; y++) {
-        for (let x = x0; x <= x1; x++) {
-          const cell = this.index(x, y, z);
-          const end = this.cells[cell + 1] ?? 0;
-          for (let i = this.cells[cell] ?? 0; i < end; i++) {
-            const t = this.items[i] ?? 0;
-            if (this.seen[t] === this.stamp) {
-              continue;
-            }
-            this.seen[t] = this.stamp;
-            const o = t * 9;
-            // Wholly behind the tangent plane, or wholly out of reach along an axis: no ray hits it.
-            let front = false;
-            const lo = [Infinity, Infinity, Infinity];
-            const hi = [-Infinity, -Infinity, -Infinity];
-            for (let v = 0; v < 3; v++) {
-              const qx = (this.tris[o + v * 3] ?? 0) - px;
-              const qy = (this.tris[o + v * 3 + 1] ?? 0) - py;
-              const qz = (this.tris[o + v * 3 + 2] ?? 0) - pz;
-              if (qx * nx + qy * ny + qz * nz > -0.03) {
-                front = true;
-              }
-              lo[0] = Math.min(lo[0] ?? qx, qx);
-              hi[0] = Math.max(hi[0] ?? qx, qx);
-              lo[1] = Math.min(lo[1] ?? qy, qy);
-              hi[1] = Math.max(hi[1] ?? qy, qy);
-              lo[2] = Math.min(lo[2] ?? qz, qz);
-              hi[2] = Math.max(hi[2] ?? qz, qz);
-            }
-            const reach = OCCLUSION_REACH;
-            if (
-              front &&
-              (lo[0] ?? 0) < reach &&
-              (hi[0] ?? 0) > -reach &&
-              (lo[1] ?? 0) < reach &&
-              (hi[1] ?? 0) > -reach &&
-              (lo[2] ?? 0) < reach &&
-              (hi[2] ?? 0) > -reach
-            ) {
-              this.near.push(t);
-            }
-          }
+        const k = (x + 32768) * 65536 + (y + 32768);
+        const list = this.cells.get(k);
+        if (list === undefined) {
+          this.cells.set(k, [id]);
+        } else {
+          list.push(id);
         }
       }
     }
-    return this.near;
   }
-}
 
-function hash(x: number, y: number, z: number): number {
-  const v = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
-  return v - Math.floor(v);
-}
-
-/** Distance along a ray to a triangle, or `limit` when it is missed (either side counts). */
-function hitDistance(
-  tris: Float32Array,
-  o: number,
-  ox: number,
-  oy: number,
-  oz: number,
-  dx: number,
-  dy: number,
-  dz: number,
-  limit: number,
-): number {
-  const ax = tris[o] ?? 0;
-  const ay = tris[o + 1] ?? 0;
-  const az = tris[o + 2] ?? 0;
-  const e1x = (tris[o + 3] ?? 0) - ax;
-  const e1y = (tris[o + 4] ?? 0) - ay;
-  const e1z = (tris[o + 5] ?? 0) - az;
-  const e2x = (tris[o + 6] ?? 0) - ax;
-  const e2y = (tris[o + 7] ?? 0) - ay;
-  const e2z = (tris[o + 8] ?? 0) - az;
-  const px = dy * e2z - dz * e2y;
-  const py = dz * e2x - dx * e2z;
-  const pz = dx * e2y - dy * e2x;
-  const det = e1x * px + e1y * py + e1z * pz;
-  if (Math.abs(det) < 1e-9) {
-    return limit;
-  }
-  const inv = 1 / det;
-  const sx = ox - ax;
-  const sy = oy - ay;
-  const sz = oz - az;
-  const u = (sx * px + sy * py + sz * pz) * inv;
-  if (u < 0 || u > 1) {
-    return limit;
-  }
-  const qx = sy * e1z - sz * e1y;
-  const qy = sz * e1x - sx * e1z;
-  const qz = sx * e1y - sy * e1x;
-  const v = (dx * qx + dy * qy + dz * qz) * inv;
-  if (v < 0 || u + v > 1) {
-    return limit;
-  }
-  const t = (e2x * qx + e2y * qy + e2z * qz) * inv;
-  return t > 0 && t < limit ? t : limit;
-}
-
-type Corner = Float64Array;
-
-/** Lerps two corners at share k, every attribute. */
-function between(a: Corner, b: Corner, k: number): Corner {
-  const out = new Float64Array(STRIDE);
-  for (let i = 0; i < STRIDE; i++) {
-    out[i] = (a[i] ?? 0) + ((b[i] ?? 0) - (a[i] ?? 0)) * k;
-  }
-  // The normal stays unit.
-  const l = Math.hypot(out[3] ?? 0, out[4] ?? 0, out[5] ?? 0) || 1;
-  out[3] = (out[3] ?? 0) / l;
-  out[4] = (out[4] ?? 0) / l;
-  out[5] = (out[5] ?? 0) / l;
-  return out;
-}
-
-/** A polygon cut by the plane z = level: the part below and the part above. */
-function cut(polygon: readonly Corner[], level: number): [Corner[], Corner[]] {
-  const below: Corner[] = [];
-  const above: Corner[] = [];
-  for (let i = 0; i < polygon.length; i++) {
-    const a = polygon[i];
-    const b = polygon[(i + 1) % polygon.length];
-    if (a === undefined || b === undefined) {
-      continue;
-    }
-    const sa = (a[2] ?? 0) - level;
-    const sb = (b[2] ?? 0) - level;
-    // A corner on the plane is in both.
-    if (sa <= 0) {
-      below.push(a);
-    }
-    if (sa >= 0) {
-      above.push(a);
-    }
-    if ((sa < 0 && sb > 0) || (sa > 0 && sb < 0)) {
-      const m = between(a, b, sa / (sa - sb));
-      below.push(m);
-      above.push(m);
-    }
-  }
-  return [dedupe(below), dedupe(above)];
-}
-
-/** Drops consecutive corners at the same spot. */
-function dedupe(polygon: Corner[]): Corner[] {
-  const out: Corner[] = [];
-  for (const c of polygon) {
-    const last = out.at(-1);
-    if (
-      last === undefined ||
-      Math.abs((last[0] ?? 0) - (c[0] ?? 0)) +
-        Math.abs((last[1] ?? 0) - (c[1] ?? 0)) +
-        Math.abs((last[2] ?? 0) - (c[2] ?? 0)) >
-        1e-6
-    ) {
-      out.push(c);
-    }
-  }
-  const first = out[0];
-  const last = out.at(-1);
-  if (out.length > 1 && first !== undefined && last !== undefined) {
-    if (
-      Math.abs((last[0] ?? 0) - (first[0] ?? 0)) +
-        Math.abs((last[1] ?? 0) - (first[1] ?? 0)) +
-        Math.abs((last[2] ?? 0) - (first[2] ?? 0)) <
-      1e-6
-    ) {
-      out.pop();
-    }
-  }
-  return out;
-}
-
-/** A receiver's triangles, each cut where its foot or head touches something. */
-function bakeMesh(mesh: MeshData, scene: Occluders): MeshData {
-  const out = new MeshData();
-  const open = (c: Corner): number =>
-    scene.openness(c[0] ?? 0, c[1] ?? 0, c[2] ?? 0, c[3] ?? 0, c[4] ?? 0, c[5] ?? 0);
-  const emit = (corners: readonly [Corner, Corner, Corner], values: readonly number[]): void => {
-    corners.forEach((c, i) => {
-      out.positions.push(c[0] ?? 0, c[1] ?? 0, c[2] ?? 0);
-      out.normals.push(c[3] ?? 0, c[4] ?? 0, c[5] ?? 0);
-      out.uvs.push(c[6] ?? 0, c[7] ?? 0);
-      out.colors.push(c[8] ?? 0, c[9] ?? 0, c[10] ?? 0);
-      out.facade.push(c[11] ?? 0, c[12] ?? 0, c[13] ?? 0, c[14] ?? 0);
-      out.windows.push(c[15] ?? 0, c[16] ?? 0, c[17] ?? 0, c[18] ?? 0);
-      out.ao.push(values[i] ?? 1);
+  /**
+   * The height of the deck under the wall foot at (x, y, z) facing (ox, oy): the highest one
+   * below z just outside the wall, or the ground, 0.
+   */
+  under(x: number, y: number, z: number, ox: number, oy: number): number {
+    let best = 0;
+    this.each(x + ox * OUT, y + oy * OUT, (d, height) => {
+      if (this.up[d] === true && height <= z + 0.1 && height > best) {
+        best = height;
+      }
     });
-  };
-  const corner = (v: number): Corner => {
-    const c = new Float64Array(STRIDE);
-    for (let k = 0; k < 3; k++) {
-      c[k] = mesh.positions[v * 3 + k] ?? 0;
-      c[3 + k] = mesh.normals[v * 3 + k] ?? 0;
-      c[8 + k] = mesh.colors[v * 3 + k] ?? 0;
-    }
-    c[6] = mesh.uvs[v * 2] ?? 0;
-    c[7] = mesh.uvs[v * 2 + 1] ?? 0;
-    for (let k = 0; k < 4; k++) {
-      c[11 + k] = mesh.facade[v * 4 + k] ?? 0;
-      c[15 + k] = mesh.windows[v * 4 + k] ?? 0;
-    }
-    return c;
-  };
-  for (let t = 0; t < mesh.triangleCount; t++) {
-    const a = corner(t * 3);
-    const b = corner(t * 3 + 1);
-    const c = corner(t * 3 + 2);
-    const edge = Math.max(
-      Math.hypot((a[0] ?? 0) - (b[0] ?? 0), (a[1] ?? 0) - (b[1] ?? 0), (a[2] ?? 0) - (b[2] ?? 0)),
-      Math.hypot((b[0] ?? 0) - (c[0] ?? 0), (b[1] ?? 0) - (c[1] ?? 0), (b[2] ?? 0) - (c[2] ?? 0)),
-      Math.hypot((c[0] ?? 0) - (a[0] ?? 0), (c[1] ?? 0) - (a[1] ?? 0), (c[2] ?? 0) - (a[2] ?? 0)),
-    );
-    if (edge < TINY) {
-      // Small detail: one value at its middle.
-      const mid = new Float64Array(STRIDE);
-      for (let i = 0; i < 6; i++) {
-        mid[i] = ((a[i] ?? 0) + (b[i] ?? 0) + (c[i] ?? 0)) / 3;
+    return best;
+  }
+
+  /**
+   * The height of the lowest deck over a wall head at (x, y, z): a roof, or a slab's
+   * underside, just outside the wall; NO_DECK when there is none.
+   */
+  over(x: number, y: number, z: number, ox: number, oy: number): number {
+    let best = NO_DECK;
+    this.each(x + ox * OUT, y + oy * OUT, (_, height) => {
+      if (height > z + 0.05 && height < best) {
+        best = height;
       }
-      const value = open(mid);
-      emit([a, b, c], [value, value, value]);
-      continue;
+    });
+    return best;
+  }
+
+  /** Calls `visit` with each deck over (qx, qy) and its height there. */
+  private each(qx: number, qy: number, visit: (deck: number, height: number) => void): void {
+    const list = this.cells.get(this.key(qx, qy));
+    if (list === undefined) {
+      return;
     }
-    const values = [open(a), open(b), open(c)];
-    const zs = [a[2] ?? 0, b[2] ?? 0, c[2] ?? 0];
-    const low = Math.min(...zs);
-    const high = Math.max(...zs);
-    const wall = Math.abs(a[5] ?? 0) < 0.7;
-    const cuts: number[] = [];
-    if (wall && high - low > 0.5) {
-      const foot = Math.min(...values.filter((_, i) => (zs[i] ?? 0) < low + 0.05));
-      const head = Math.min(...values.filter((_, i) => (zs[i] ?? 0) > high - 0.05));
-      if (foot < CONTACT) {
-        cuts.push(...CUTS.map((d) => low + d));
-      }
-      if (head < CONTACT) {
-        cuts.push(...CUTS.map((d) => high - d));
-      }
-    }
-    const inside = cuts.filter((z) => z > low + 0.1 && z < high - 0.1);
-    if (inside.length === 0) {
-      emit([a, b, c], values);
-      continue;
-    }
-    let pieces: Corner[][] = [[a, b, c]];
-    for (const z of inside) {
-      const next: Corner[][] = [];
-      for (const piece of pieces) {
-        const lo = Math.min(...piece.map((p) => p[2] ?? 0));
-        const hi = Math.max(...piece.map((p) => p[2] ?? 0));
-        if (z <= lo + 1e-6 || z >= hi - 1e-6) {
-          next.push(piece);
-          continue;
-        }
-        const [below, above] = cut(piece, z);
-        next.push(below, above);
-      }
-      pieces = next;
-    }
-    for (const piece of pieces) {
-      const first = piece[0];
-      if (first === undefined || piece.length < 3) {
+    const r = this.rows;
+    for (const d of list) {
+      const i = d * 12;
+      const ax = r[i] ?? 0;
+      const ay = r[i + 1] ?? 0;
+      const bx = r[i + 3] ?? 0;
+      const by = r[i + 4] ?? 0;
+      const cx = r[i + 6] ?? 0;
+      const cy = r[i + 7] ?? 0;
+      const det = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+      if (Math.abs(det) < 1e-9) {
         continue;
       }
-      for (let i = 1; i + 1 < piece.length; i++) {
-        const p = piece[i];
-        const q = piece[i + 1];
-        if (p === undefined || q === undefined) {
-          continue;
-        }
-        // Corners of the original keep the value they have; new ones are found.
-        const known = (corner: Corner): number => {
-          for (let k = 0; k < 3; k++) {
-            const original = [a, b, c][k];
-            if (
-              original !== undefined &&
-              original[0] === corner[0] &&
-              original[1] === corner[1] &&
-              original[2] === corner[2]
-            ) {
-              return values[k] ?? 1;
-            }
-          }
-          return open(corner);
-        };
-        emit([first, p, q], [known(first), known(p), known(q)]);
+      const u = ((qx - ax) * (cy - ay) - (cx - ax) * (qy - ay)) / det;
+      const v = ((bx - ax) * (qy - ay) - (qx - ax) * (by - ay)) / det;
+      if (u < -0.03 || v < -0.03 || u + v > 1.03) {
+        continue;
       }
+      visit(
+        d,
+        (r[i + 2] ?? 0) -
+          ((r[i + 9] ?? 0) * (qx - ax) + (r[i + 10] ?? 0) * (qy - ay)) / (r[i + 11] ?? 1),
+      );
     }
   }
-  return out;
 }
 
 /**
- * The build with a value of openness per vertex on its walls, roofs, stone and metal
- * (`MeshData.ao`), the wall triangles cut where they meet something. Other parts are
- * shared, untouched. Bake a finished building, nothing that will be merged or moved
- * again with `append`, which doesn't carry the values.
+ * One mesh's wall vertices with their heights. For each wall triangle the deck under the
+ * wall is looked for at the triangle's lowest z and the one over it at its highest z, at
+ * each corner's own spot, so both stay put all up a wall however it is cut into triangles
+ * and the heights are linear in z for the shader. (Looked for at each corner's own z, a
+ * cornice at the top would be found by the top corners only, and shade the whole wall.)
+ */
+function bakeMesh(mesh: MeshData, decks: Decks): void {
+  const occ = mesh.occ;
+  occ.length = 0;
+  const pos = mesh.positions;
+  const nor = mesh.normals;
+  const memo = new Map<number, number>();
+  const memoHead = new Map<number, number>();
+  const found = new Float64Array(2);
+  /** [foot deck height, head deck height] at corner v, looking from z = low and z = high. */
+  const lookup = (v: number, low: number, high: number): void => {
+    const x = pos[v * 3] ?? 0;
+    const y = pos[v * 3 + 1] ?? 0;
+    const nx = nor[v * 3] ?? 0;
+    const ny = nor[v * 3 + 1] ?? 0;
+    const l = Math.hypot(nx, ny);
+    const key =
+      (((Math.round(x * 20) + 16384) * 32768 + (Math.round(y * 20) + 16384)) * 128 +
+        (Math.round((nx / l) * 5) + 5) * 11 +
+        (Math.round((ny / l) * 5) + 5)) *
+        16384 +
+      (Math.round(low * 10) + 1024) * 2 +
+      (Math.round(high * 10) > Math.round(low * 10) ? 1 : 0);
+    const hit = memo.get(key);
+    if (hit !== undefined) {
+      found[0] = hit;
+      found[1] = memoHead.get(key) ?? NO_DECK;
+      return;
+    }
+    found[0] = decks.under(x, y, low, nx / l, ny / l);
+    found[1] = decks.over(x, y, high, nx / l, ny / l);
+    memo.set(key, found[0]);
+    memoHead.set(key, found[1]);
+  };
+  for (let t = 0; t < mesh.vertexCount / 3; t++) {
+    const v0 = t * 3;
+    const wall = [0, 1, 2].every((k) => {
+      const v = v0 + k;
+      return (
+        Math.abs(nor[v * 3 + 2] ?? 0) <= WALL &&
+        Math.hypot(nor[v * 3] ?? 0, nor[v * 3 + 1] ?? 0) > 0.3
+      );
+    });
+    if (!wall) {
+      occ.push(0, 0, 0, 0, 0, 0);
+      continue;
+    }
+    const z0 = pos[v0 * 3 + 2] ?? 0;
+    const z1 = pos[(v0 + 1) * 3 + 2] ?? 0;
+    const z2 = pos[(v0 + 2) * 3 + 2] ?? 0;
+    const low = Math.min(z0, z1, z2);
+    const high = Math.max(z0, z1, z2);
+    for (let k = 0; k < 3; k++) {
+      lookup(v0 + k, low, high);
+      const z = pos[(v0 + k) * 3 + 2] ?? 0;
+      // Only the ground gets a contact band. Where a wall meets a raised deck (a podium
+      // roof, an awning) the deck found differs from corner to corner and the band came
+      // out blotchy, so those walls read as far from any deck.
+      const foot = found[0] ?? 0;
+      occ.push(
+        foot > RAISED ? NO_DECK : z - foot + 1,
+        Math.min(NO_DECK, (found[1] ?? NO_DECK) - z) + 1,
+      );
+    }
+  }
+}
+
+/**
+ * Gives `occ` to the walls of the build's facade, roof, stone and metal (two numbers a
+ * vertex), in place. Bake a finished build, nothing that is merged or moved again with
+ * `append`, which doesn't carry `occ`.
  */
 export function bakeOcclusion(build: AssetBuild): AssetBuild {
-  const scene = new Occluders(
-    [...build.parts].filter(([name]) => OCCLUDERS.has(name)).map(([, mesh]) => mesh),
-  );
-  const parts = new Map<MaterialName, MeshData>();
+  const decks = new Decks();
   for (const [name, mesh] of build.parts) {
-    parts.set(name, RECEIVERS.has(name) && mesh.vertexCount > 0 ? bakeMesh(mesh, scene) : mesh);
+    if (DECKS.has(name)) {
+      for (let t = 0; t < mesh.triangleCount; t++) {
+        decks.add(mesh.positions, t * 9);
+      }
+    }
   }
-  return { parts, lights: build.lights };
+  for (const [name, mesh] of build.parts) {
+    if (RECEIVERS.has(name) && mesh.vertexCount > 0) {
+      bakeMesh(mesh, decks);
+    }
+  }
+  return build;
 }

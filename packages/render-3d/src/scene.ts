@@ -29,6 +29,7 @@ import type { BuildingStats } from './buildings.ts';
 import type { Pool } from './lamps.ts';
 import { lampPools, lightPools, placeLamps, signSources } from './lamps.ts';
 import type { PackedMesh } from './pack.ts';
+import { occludeBuildings } from './occlusion-look.ts';
 import { packedGeometry } from './packed-geometry.ts';
 import { addPools, AddedLight, groundLightMap, halfFloats, rebakePools } from './lightmap.ts';
 import { RoadLayer } from './road-lod.ts';
@@ -219,6 +220,7 @@ export async function createCityScene(
   meadows.needsUpdate = true;
   const lit = streetLight(lightTexture, city.size, carLight, wet, lawns, meadows);
   lightBuildings(materials, lit);
+  occludeBuildings(materials, lit.day);
   const root = new Group();
   root.name = 'city';
   root.rotation.x = -Math.PI / 2;
@@ -276,6 +278,7 @@ export async function createCityScene(
   // Paths and gardens in front of them: their own set, solid when the buildings are see-through.
   const frontMaterials = createMaterials();
   lightBuildings(frontMaterials, lit);
+  occludeBuildings(frontMaterials, lit.day);
   const buildingLayer = new BuildingLayer(
     parts.tiles,
     Math.ceil(city.size / TILE_SIZE),

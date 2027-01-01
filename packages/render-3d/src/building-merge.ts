@@ -61,6 +61,8 @@ export function mergedMaterial(
 ): MeshStandardNodeMaterial {
   const material = new MeshStandardNodeMaterial();
   material.name = 'merged';
+  // All of MERGED that has walls (stone and metal) shares one, and the rest have no heights.
+  material.aoNode = set.stone.material.aoNode;
   const which = attribute<'float'>('surface', 'float');
   for (const slot of SLOTS) {
     let last: (Node | null)[] = [];
@@ -141,6 +143,7 @@ export function mergeMeshes(
   const colors = new Float32Array(vertices * 3);
   const lots = new Float32Array(vertices);
   const windows = anyWindows ? new Float32Array(vertices * 4) : undefined;
+  const occ = new Float32Array(vertices * 2);
   const surface = new Float32Array(vertices);
   let at = 0;
   for (const [index, packed] of meshes) {
@@ -152,11 +155,14 @@ export function mergeMeshes(
     if (packed.lots !== undefined) {
       lots.set(packed.lots, at);
     }
+    if (packed.occ !== undefined) {
+      occ.set(packed.occ, at * 2);
+    }
     if (packed.windows !== undefined) {
       windows?.set(packed.windows, at * 4);
     }
     surface.fill(index, at, at + n);
     at += n;
   }
-  return { packed: { positions, normals, uvs, colors, lots }, surface, windows };
+  return { packed: { positions, normals, uvs, colors, lots, occ }, surface, windows };
 }

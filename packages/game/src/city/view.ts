@@ -856,7 +856,9 @@ export class CityView {
         return;
       }
       const geometry = object.geometry as BufferGeometry;
-      const vertices = geometry.index?.count ?? geometry.getAttribute('position').count;
+      const all = geometry.index?.count ?? geometry.getAttribute('position').count;
+      // A mesh may draw a range of shared buffers (a road block's share of its far block).
+      const vertices = Math.min(all, geometry.drawRange.count);
       const instances = object instanceof InstancedMesh ? object.count : 1;
       triangles += (vertices / 3) * instances;
     });

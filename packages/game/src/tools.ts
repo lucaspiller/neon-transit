@@ -339,6 +339,15 @@ export class Tools {
       this.selection = { line };
       return [];
     }
+    if (
+      key === 'Escape' &&
+      this.tool !== 'select' &&
+      !(this.tool === 'line' && this.draftStops.length > 0)
+    ) {
+      // Dropping a tool goes back to looking; a line being drawn is dropped first.
+      this.setTool('select');
+      return [];
+    }
     if (this.tool !== 'line') {
       if (key === 'Escape') {
         // Steps back: from a bus to what it was opened from, then to nothing.

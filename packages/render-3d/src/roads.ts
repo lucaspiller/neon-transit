@@ -25,7 +25,7 @@ export const ROAD_CHUNK = 150;
 /** Road chunks drawn together, per side: a level of detail per block. */
 export const ROAD_BLOCK = 2;
 /** Flat coats (paint) sit this far above the coat before them. Road Lab uses 1 cm. */
-const FLAT_LIFT = 0.04;
+export const FLAT_LIFT = 0.04;
 /**
  * Least step the slabs are cut at on sloped ground, metres. Road Lab goes down
  * to 1.5 m so paint never sinks into the asphalt on a sharp crest; the game

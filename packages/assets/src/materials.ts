@@ -44,7 +44,7 @@ import { dressedWall, FRAME, footLight, splitPair } from './facade-dress.ts';
 import { darkGlass, glazingBars, litRoom } from './facade-glass.ts';
 import { roofCovering } from './roof-cover.ts';
 import { hash3 } from './material-nodes.ts';
-import { light, srgb, USE_HEX } from './palette.ts';
+import { light, srgb, USE_HEX, useIndex } from './palette.ts';
 
 /** The node graph of a material, kept so debug views can show one part of it. */
 export interface MaterialNodes {
@@ -68,6 +68,7 @@ const WINDOW_LIGHT = 1.6;
 /** Warm windows' light: under the accent colours', so amber never clips to white. */
 const WARM_WINDOW_LIGHT = 1.15;
 const WINDOW_DIM = 0.7;
+const INDUSTRY = useIndex('industry');
 
 /**
  * Albedo lift for building walls, roofs and stonework over the palette's
@@ -195,6 +196,10 @@ function facade(): AssetMaterial {
     tall,
     px,
     roll: hash3(cx.add(401), cy, seed),
+    // A dressed wall of industry is a hall (a depot's): no curtains or lamps.
+    bare: dressed
+      .mul(step(abs(first.sub(INDUSTRY)), 0.5))
+      .mul(step(abs(second.sub(INDUSTRY)), 0.5)),
   };
   const bars = glazingBars(pane).mul(dressed).mul(inWindow);
   // Near enough to read, a lamp stands in some lit panes.

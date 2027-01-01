@@ -11,6 +11,10 @@ Full cities are slow to run and hard to read. For cars, buses, trams and walkers
 - **In tests:** `new Simulation(TEST_MAPS.grid(), undefined, { population: TEST_MAP_POPULATION })`. It runs fast enough to check behaviour over a simulated morning. For traffic, `testMapOptions()` instead makes walking cost more, so most people drive (the game and `yarn probe` use it on test maps). Sim and drawing tests use a test map; `testCity(seed)` (a generated city) is for tests of the generator, or of meshes that need real, messy geometry.
 - **Tuning the look:** work on `nightAvenue` or another small test map (`yarn shot city --map nightAvenue`; they load in seconds) and use seed 42 only for the final check. For that, `yarn shot city --seed 42 --poses poses.json` draws many cameras from one load, and `--compare <other worktree>` puts before and after side by side; `poseLooking()` in `packages/shot/src/poses.ts` writes a pose without guessing coordinates.
 
+## Building a new building
+
+Walls, windows, roofs, frontages, levels of detail and how to check them are in "Building a new building" in `docs/art/style.md`. Reuse the shared facade and roof-cover code (`packages/assets/src/facade-*.ts`, `roof-cover.ts`); don't fork it. The depot is the worked example.
+
 ## Generated cities are not fixed
 
 The pinned city hashes (`packages/citygen/src/pinned-cities.ts`) and the goldens are there to catch

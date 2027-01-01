@@ -1,0 +1,35 @@
+# Two depots on sloped lots of the demo city (seed 42), seen from the street in the 3D city:
+# the frontage, the yard behind the gate and the shed beside its neighbours. Each lot's ground
+# drops 8 to 11 m across the shed. Run it in two checkouts to compare before and after:
+#   yarn shot play saves/demo.json saves/plays/depot-frontage.play --out shots/port/depots/play
+view 2409,2301,400
+tool depot
+click 2409 2301
+view 669,1586,400
+click 669 1586
+tool select
+key Escape
+mode city
+sleep 3000
+# Lot 324: the street to the north-east, the ground falling away to the south-west.
+look 2454,2329,40 2434,2318,31
+shot a-gate
+look 2465,2340,56 2432,2315,30
+shot a-high
+look 2433,2317,38 2443,2327,32
+shot a-inside
+# Lot 125: the street to the south-west, the ground rising away from it.
+look 661,1618,40 672,1605,26
+shot c-gate
+look 640,1640,110 685,1595,22
+shot c-high
+look 688,1606,44 668,1604,28
+shot c-inside
+# The same depots at night, the lamps and the neon on.
+until 21:30
+look 2454,2329,40 2434,2318,31
+shot night-a-gate
+look 640,1640,110 685,1595,22
+shot night-c-high
+look 661,1618,40 672,1605,26
+shot night-c-gate

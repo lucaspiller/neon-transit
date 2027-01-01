@@ -44,6 +44,8 @@ export interface Pane {
   readonly px: Float;
   /** This window's roll, 0 to 1; every choice below takes its own digits of it. */
   readonly roll: Float;
+  /** 1 for a hall's window (a depot's): no curtains, no lamp. */
+  readonly bare?: Float;
 }
 
 /** A fresh 0 to 1 from a window's roll, for each `k`. */
@@ -93,7 +95,8 @@ function curtains(pane: Pane): { mask: Float; fold: Float; tint: Vec3Node } {
   const edge = width.mul(pinch).add(sway);
   const side = (v: Float): Float => float(1).sub(smoothstep(edge.sub(0.01), edge.add(0.01), v));
   const pelmet = smoothstep(0.92, 0.94, up);
-  const mask = max(max(side(across), side(float(1).sub(across))), pelmet);
+  const bare = pane.bare ?? float(0);
+  const mask = max(max(side(across), side(float(1).sub(across))), pelmet).mul(float(1).sub(bare));
   const fold = across.mul(wide).mul(36).add(digit(roll, 9.1).mul(9)).sin().mul(0.2).add(0.8);
   const pick = floor(digit(roll, 7.9).mul(4));
   const tint = select(
@@ -126,7 +129,9 @@ export function litRoom(pane: Pane, warm: Vec3Node, seen: Float): Vec3Node {
   const cloth = warm.mul(tint).mul(fold).mul(0.5);
   const lit = mix(warm.mul(room), cloth, mask.mul(hung));
   const { shade, stand } = lamp(pane);
-  const standing = select(digit(roll, 3.1).lessThan(0.3), seen, float(0));
+  const standing = select(digit(roll, 3.1).lessThan(0.3), seen, float(0)).mul(
+    float(1).sub(pane.bare ?? float(0)),
+  );
   const withLamp = mix(lit, warm.mul(1.2), shade.mul(standing));
   return withLamp.mul(float(1).sub(stand.mul(standing).mul(0.92)));
 }

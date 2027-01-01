@@ -377,6 +377,12 @@ export function drawnGround(city: City): (x: number, y: number) => number {
   return drawnTerrain(city).ground;
 }
 
+/** Where the drawn mesh's vertices are: its x origin and the metres between them (y starts at 0). */
+export function drawnMesh(city: City): { x0: number; spacing: number } {
+  const { x0, spacing } = drawnTerrain(city);
+  return { x0, spacing };
+}
+
 /** One side of the terrain mesh's border: its vertices at the finest level, with their normals. */
 export interface DrawnEdgeSide {
   /** Where along the side each vertex is, city metres, south to north or west to east. */

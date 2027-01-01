@@ -18,9 +18,10 @@ const BUDGET: Record<string, number> = {
   house: 1000,
   shed: 2000,
   terminal: 2500,
-  // The depot's levels are held to these in the city (see depot-shed.test.ts).
-  depot: 1000,
-  'depot-medium': 600,
+  // The depot's levels are held to these in the city (see depot-shed.test.ts): ultra under 6k, with
+  // its paving, kerbs and yard furniture; standard has the paving cut to the terrain mesh too.
+  depot: 6000,
+  'depot-medium': 2500,
   'depot-low': 300,
   'depot-lowest': 400,
   // In front of every building near the camera, and only there.

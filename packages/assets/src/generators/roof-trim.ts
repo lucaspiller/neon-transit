@@ -29,10 +29,14 @@ export interface Covering {
   readonly seed: number;
 }
 
-/** A house's covering: slate and clay about equally, metal a quarter of the time. */
-export function pickCovering(random: Random): Covering {
+/**
+ * A house's covering: slate and clay about equally, metal a quarter of the time. `only` limits
+ * the choice (a depot's saw-tooth is slate or metal); the roll is the same either way.
+ */
+export function pickCovering(random: Random, only?: readonly RoofKind[]): Covering {
   const roll = random.float();
-  const kind: RoofKind = roll < 0.38 ? 'slate' : roll < 0.75 ? 'clay' : 'seam';
+  const rolled: RoofKind = roll < 0.38 ? 'slate' : roll < 0.75 ? 'clay' : 'seam';
+  const kind = only === undefined || only.includes(rolled) ? rolled : random.pick(only);
   const palette = kind === 'slate' ? SLATE : kind === 'clay' ? CLAY : SEAM;
   return {
     kind,

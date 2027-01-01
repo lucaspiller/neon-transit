@@ -22,7 +22,8 @@ import {
   ROUTE_STEP,
   STOP_MARKED,
 } from './transit-parts.ts';
-import { RibbonWriter, ground, trianglesGeometry } from './transit-draw.ts';
+import { drawnGround, drawnMesh } from './terrain.ts';
+import { RibbonWriter, ground as naturalGround, trianglesGeometry } from './transit-draw.ts';
 import type { DepotGhost, FrameDepot, TransitFrame, TransitLayer } from './transit.ts';
 
 /** The depots' lot bands and sheds, and the ghost of one being placed. */
@@ -79,7 +80,7 @@ export class DepotPieces {
         points,
         half,
         0,
-        (x, y) => ground(this.w.city, x, y) + 0.5,
+        (x, y) => naturalGround(this.w.city, x, y) + 0.5,
         colour as [number, number, number],
       );
     }
@@ -123,6 +124,8 @@ export class DepotPieces {
    */
   private buildShed(depot: FrameDepot, neon: DepotRgb): LightSpec[] {
     const { city } = this.w;
+    // The ground as it is drawn, earthworked to the roads, so the yard lies on what shows.
+    const ground = drawnGround(city);
     const { x, y } = depot.shed;
     // From the shed's back to its door, out to the street.
     const ux = -depot.shed.dx;
@@ -145,7 +148,6 @@ export class DepotPieces {
         base = Math.min(
           base,
           ground(
-            city,
             x + ux * fit.halfLength * a - uy * fit.halfWidth * c,
             y + uy * fit.halfLength * a + ux * fit.halfWidth * c,
           ),
@@ -172,7 +174,9 @@ export class DepotPieces {
         road: [(depot.endX - depot.gateX) / gateLength, (depot.endY - depot.gateY) / gateLength],
         roadHalf,
         shed: { x, y, ux, uy, halfLength: fit.halfLength, halfWidth: fit.halfWidth },
-        ground: (gx, gy) => ground(city, gx, gy),
+        ground,
+        mesh: drawnMesh(city),
+        neon,
       },
       built.levels,
     );
@@ -202,7 +206,8 @@ export class DepotPieces {
     for (const parts of built.levels) {
       const group = new Group();
       for (const [mesh, material] of [
-        [parts.stone, 'stone'],
+        [parts.walls, 'facade'],
+        [parts.roof, 'roof'],
         [parts.glow, 'glow'],
       ] as const) {
         if (mesh.vertexCount > 0) {
@@ -298,7 +303,7 @@ export class DepotPieces {
         ],
         STREET_WIDTH[StreetKind.street] / 2,
         0,
-        (x, y) => ground(this.w.city, x, y) + 0.5,
+        (x, y) => naturalGround(this.w.city, x, y) + 0.5,
         colour,
       );
     }

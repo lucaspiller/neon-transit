@@ -98,7 +98,8 @@ export function depot(
   if (level === undefined) {
     return b.build();
   }
-  b.add('stone', level.stone);
+  b.add('facade', level.walls);
+  b.add('roof', level.roof);
   if (index === 0) {
     // The lit back of the bay behind the door.
     const { positions, colors } = parts.door;
@@ -121,7 +122,7 @@ export function depot(
     }
   }
   b.add('glow', level.glow);
-  if (index === 0 && parts.clock !== undefined) {
+  if (index <= 1 && parts.clock !== undefined) {
     const turns = clockTurns(CLOCK_HOURS);
     b.add('glow', parts.clock.hour, clockMatrix(parts.clock, turns.hour));
     b.add('glow', parts.clock.minute, clockMatrix(parts.clock, turns.minute));

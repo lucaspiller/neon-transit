@@ -33,6 +33,7 @@ export {
 } from './generators/depot-shed.ts';
 export type { YardInput } from './generators/depot-yard.ts';
 export { buildYard } from './generators/depot-yard.ts';
+export { PAVING as DEPOT_PAVING } from './generators/depot-skin.ts';
 export { airliner, AIRLINER_LENGTH, AIRLINER_SPAN } from './generators/airliner.ts';
 export { terminal } from './generators/terminal.ts';
 export type { FrontageFlight, FrontageInput, FrontageStyle } from './generators/frontage.ts';

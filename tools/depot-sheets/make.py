@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""
+The depot's review sheets, into shots/port/depots/ (run from the repo root):
+
+  python3 tools/depot-sheets/make.py assets          asset viewer, close range: 2 seeds, day and night,
+                                                     ultra (full) and standard (medium) side by side
+  python3 tools/depot-sheets/make.py sheet           only the sheet, from the shots already there
+  python3 tools/depot-sheets/make.py city <before>   the depot-frontage play (saves/plays/depot-frontage.play)
+                                                     here and in the <before> checkout, each shot side by side
+
+`before` is a worktree of the commit to compare against, with its node_modules. Needs Pillow.
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+OUT = Path("shots/port/depots")
+TILE = (800, 500)
+
+
+def label(image, text):
+    draw = ImageDraw.Draw(image)
+    x = image.width // 2 - 4 * len(text)
+    draw.rectangle([x - 4, 0, x + 8 * len(text), 20], fill=(0, 0, 0))
+    draw.text((x, 4), text, fill=(255, 255, 255))
+    return image
+
+
+def assets():
+    OUT.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for seed in (1, 2):
+        for when in ("day", "night"):
+            row = []
+            for detail, name in (("full", "ultra"), ("medium", "standard")):
+                png = OUT / f"asset-{seed}-{when}-{name}.png"
+                args = ["yarn", "shot", "asset", "depot", "--seed", str(seed), "--distance", "56",
+                        "--yaw=-35", "--pitch", "30", "--detail", detail, "--out", str(png)]
+                if when == "day":
+                    args.append("--day")
+                subprocess.run(args, check=True, capture_output=True)
+                row.append(label(Image.open(png).convert("RGB").resize(TILE), f"seed {seed} {when} {name}"))
+            rows.append(row)
+    sheet = Image.new("RGB", (TILE[0] * 2, TILE[1] * len(rows)))
+    for y, row in enumerate(rows):
+        for x, tile in enumerate(row):
+            sheet.paste(tile, (x * TILE[0], y * TILE[1]))
+    sheet.save(OUT / "sheet-assets.png")
+
+
+def city(before, rerun=True):
+    play = "saves/plays/depot-frontage.play"
+    here = Path.cwd()
+    after_dir, before_dir = OUT / "play-after", OUT / "play-before"
+    for checkout, directory in ((here, after_dir), (Path(before), before_dir)) if rerun else ():
+        directory.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["cp", str(here / play), str(checkout / play)] if checkout != here else ["true"], check=True)
+        subprocess.run(["yarn", "shot", "play", "saves/demo.json", play, "--out", str((here / directory).resolve())],
+                       cwd=checkout, check=True, capture_output=True)
+    names = sorted(p.name for p in after_dir.glob("*.png"))
+    tile = (800, 500)
+    sheet = Image.new("RGB", (tile[0] * 2, tile[1] * len(names)))
+    for y, name in enumerate(names):
+        for x, (directory, what) in enumerate(((before_dir, "before"), (after_dir, "after"))):
+            image = Image.open(directory / name).convert("RGB").resize(tile)
+            sheet.paste(label(image, f"{name[len('depot-frontage-'):-4]} {what}"), (x * tile[0], y * tile[1]))
+    sheet.save(OUT / "sheet-city.png")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["assets"]:
+        assets()
+    elif sys.argv[1:2] == ["city"] and len(sys.argv) == 3:
+        city(sys.argv[2])
+    elif sys.argv[1:2] == ["sheet"]:
+        city("", rerun=False)
+    else:
+        sys.exit(__doc__)

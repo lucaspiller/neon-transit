@@ -29,7 +29,7 @@ type Float = Node<'float'>;
 type Vec3Node = Node<'vec3'>;
 
 /** The wall styles a generator can ask for. */
-export const WALL_STYLES = { plain: 0, brick: 1, render: 2 } as const;
+export const WALL_STYLES = { plain: 0, brick: 1, render: 2, stone: 3 } as const;
 export type WallStyle = keyof typeof WALL_STYLES;
 
 /** The style and the land-use pair a windows.w holds. */
@@ -119,6 +119,24 @@ function renderWork(base: Vec3Node, x: Float, y: Float, px: Float): Vec3Node {
   return base.mul(float(1).add(broad).add(mid.mul(fineFade)).add(fine.mul(fineFade)).add(grain));
 }
 
+/** Dressed stone: courses 32 cm high, blocks about 70 cm long, each a shade apart, fine joints, a little pitting. */
+function ashlarWork(base: Vec3Node, x: Float, y: Float, px: Float): Vec3Node {
+  const detail = fade(px, 0.01, 0.06);
+  const cy = y.div(0.32);
+  const course = floor(cy);
+  const along = x.div(0.7).add(course.mul(0.41));
+  const id = floor(along).mul(13.1).add(course.mul(97.3));
+  const aaY = fwidth(cy).mul(0.7);
+  const aaX = fwidth(along).mul(0.7);
+  const joints = max(joint(fract(cy), 0.014, aaY), joint(fract(along), 0.01, aaX));
+  const tone = hash(id).mul(0.16).add(0.92);
+  const pitting = mx_noise_float(vec3(x.mul(11), y.mul(11), hash(id).mul(9)))
+    .mul(0.05)
+    .add(1);
+  const face = base.mul(tone).mul(mix(float(1), pitting, fade(px, 0.01, 0.05)));
+  return mix(base, mix(face, face.mul(0.55), joints), detail);
+}
+
 /** A wall's colour in a dressed style: `base` is the lifted vertex colour. */
 export function dressedWall(
   base: Vec3Node,
@@ -129,10 +147,12 @@ export function dressedWall(
 ): Vec3Node {
   const brick = step(0.5, style).mul(step(style, 1.5));
   const render = step(1.5, style).mul(step(style, 2.5));
+  const stone = step(2.5, style);
   const { x, y } = wall;
   const px = metresAPixel(wall);
   const laid = brickWork(base, x, y, px);
   const rendered = renderWork(base, x, y, px);
+  const cut = ashlarWork(base, x, y, px);
   // Weather on either: rain runs down in streaks, and the foot is dirty with splash.
   const run = smoothstep(0.35, 0.9, mx_noise_float(vec3(x.mul(5.5), y.mul(0.45), 9.1)));
   const foot = fade(y.sub(ground), 0, 1.4);
@@ -142,9 +162,9 @@ export function dressedWall(
   const weather = float(1)
     .sub(run.mul(render.mul(0.1).add(0.12)))
     .sub(foot.mul(dirt.mul(0.18).add(0.1)));
-  const body = mix(base, mix(laid, rendered, render), brick.add(render)).mul(
-    mix(float(1), weather, brick.add(render)),
-  );
+  const dressed = brick.add(render).add(stone);
+  const finished = mix(mix(mix(base, laid, brick), rendered, render), cut, stone);
+  const body = finished.mul(mix(float(1), weather, dressed));
   // A pale string course at each floor on brick, a plinth at the foot of either.
   const aa = px.min(0.04);
   const rel = y.sub(ground).div(floorHeight.max(1));

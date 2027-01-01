@@ -13,9 +13,11 @@ import {
   clamp,
   float,
   floor,
+  Fn,
   fract,
   fwidth,
   hash,
+  If,
   length,
   max,
   min,
@@ -134,9 +136,17 @@ function facade(): AssetMaterial {
   const inFrame = step(dx, frameX).mul(step(dy, frameY)).mul(hasWindows).sub(inWindow);
   // Streaks below the sill, in the window's column.
   const belowSill = step(fy, float(0.55).sub(halfH)).mul(step(dx, halfW)).mul(hasWindows);
-  const streak = mx_noise_float(vec3(p.x.mul(6), p.y.mul(0.4), seed))
-    .mul(0.5)
-    .add(0.5);
+  // The streak's noise is dear: only pixels under a sill pay for it.
+  const sillStreak = Fn(() => {
+    const out = float(0).toVar();
+    If(belowSill.greaterThan(0), () => {
+      const streak = mx_noise_float(vec3(p.x.mul(6), p.y.mul(0.4), seed))
+        .mul(0.5)
+        .add(0.5);
+      out.assign(belowSill.mul(streak));
+    });
+    return out;
+  })();
 
   // Lit windows cluster: a flat or an office floor spans a few bays, so the
   // decision is mostly per group of 3 bays and partly per window.
@@ -186,7 +196,8 @@ function facade(): AssetMaterial {
   // The pane in its own terms: a room behind lit glass, a sky in dark glass, bars across both.
   const wide = w.x.mul(bay);
   const tall = w.y.mul(floorHeight);
-  const px = max(fwidth(p.x), fwidth(p.y));
+  // Derivatives first, where every pixel of a quad runs: the glass below is worked out in branches.
+  const px = max(fwidth(p.x), fwidth(p.y)).toVar();
   const pane = {
     // Max'd so a wall with no windows has no division by zero to spread NaN.
     across: fx.sub(0.5).div(halfW.mul(2).max(0.001)).add(0.5),
@@ -196,26 +207,39 @@ function facade(): AssetMaterial {
     px,
     roll: hash3(cx.add(401), cy, seed),
   };
-  const bars = glazingBars(pane).mul(dressed).mul(inWindow);
+  // From a few centimetres a pixel the bars are gone: only a dressed wall's near panes draw them.
+  const bars = Fn(() => {
+    const out = float(0).toVar();
+    If(dressed.mul(inWindow).greaterThan(0).and(px.lessThan(0.07)), () => {
+      out.assign(glazingBars(pane).mul(dressed).mul(inWindow));
+    });
+    return out;
+  })();
   // Near enough to read, a lamp stands in some lit panes.
-  const seen = smoothstep(0.05, 0.025, fwidth(p.y)).mul(dressed);
+  const seen = smoothstep(0.05, 0.025, fwidth(p.y)).mul(dressed).toVar();
   const light = select(
     accent,
     useColor(useIdx).mul(WINDOW_LIGHT),
     warmTone.mul(WARM_WINDOW_LIGHT),
   ).mul(brightness.mul(paneLevel));
-  const emissive = litRoom(pane, light, seen)
-    .mul(lit)
-    .add(darkGlass(pane, nightAmount()).mul(inWindow).mul(float(1).sub(lit)))
-    .mul(float(1).sub(bars))
-    .add(footLight(p, style, ground, seed));
+  // A pane is lit or dark (lit is 0 or 1): only its own look is worked out, and none on a wall.
+  const glassLight = Fn(() => {
+    const out = vec3(0, 0, 0).toVar();
+    If(lit.greaterThan(0), () => {
+      out.assign(litRoom(pane, light, seen).mul(lit));
+    }).ElseIf(inWindow.greaterThan(0), () => {
+      out.assign(darkGlass(pane, nightAmount()).mul(inWindow));
+    });
+    return out;
+  })();
+  const emissive = glassLight.mul(float(1).sub(bars)).add(footLight(p, style, ground, seed));
 
   const base = vertexColor().mul(WALL_ALBEDO);
   const groundDarken = mix(float(0.55), float(1), smoothstep(0, 3, p.y));
   const wall = dressedWall(base, p, style, floorHeight, ground)
     .mul(stains(0.15))
     .mul(groundDarken)
-    .mul(float(1).sub(belowSill.mul(streak).mul(0.35)));
+    .mul(float(1).sub(sillStreak.mul(0.35)));
   const glass = vec3(0.012, 0.014, 0.02);
   // The reveal is darkest where it meets the glass.
   const inner = max(dx.sub(halfW).mul(bay), dy.sub(halfH).mul(floorHeight));
@@ -226,7 +250,15 @@ function facade(): AssetMaterial {
     .mul(step(fy, sillTop))
     .mul(step(dx, halfW.add(float(0.1).div(bay))))
     .mul(hasWindows);
-  const frame = mix(wall.mul(0.45), FRAME.mul(stains(0.5)), dressed).mul(shaded);
+  // A painted frame's stains only show on a dressed wall's frames.
+  const frameStains = Fn(() => {
+    const out = float(1).toVar();
+    If(inFrame.mul(dressed).greaterThan(0), () => {
+      out.assign(stains(0.5));
+    });
+    return out;
+  })();
+  const frame = mix(wall.mul(0.45), FRAME.mul(frameStains), dressed).mul(shaded);
   const trimmed = mix(mix(wall, FRAME.mul(0.85), sill.mul(dressed)), frame, inFrame);
   const color = mix(mix(trimmed, glass, inWindow), FRAME.mul(0.9), bars);
   const wet = smoothstep(0.6, 0, p.y);

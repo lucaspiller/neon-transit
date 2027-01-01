@@ -292,9 +292,12 @@ const FOCAL_ROLE: Readonly<Record<FocalSign, SignRole>> = {
   office: 'quiet',
 };
 
+/** Chance a block of several offices has an office's mark. */
+const OFFICE_CHANCE = 0.5;
+
 /** Chance a block has a focal sign at all, by how near a decision point it is (0 to 1). */
 export function focalChance(focus: number): number {
-  return 0.02 + 0.45 * focus ** 1.5;
+  return 0.02 + 0.8 * focus ** 1.5;
 }
 
 /**
@@ -310,7 +313,13 @@ function chooseFocal(
 ): { lot: number; sign: FocalSign } | undefined {
   const random = new Random(seed);
   const blockFocus = Math.max(0, ...ring.map((i) => lots[i]?.focus ?? 0));
-  if (!random.chance(focalChance(blockFocus))) {
+  // An offices block has a firm's mark with or without a square near: several
+  // of them make up the office district's skyline.
+  const officeBlock =
+    character !== 'works' &&
+    character !== 'homes' &&
+    ring.filter((i) => lotAt(lots, i).use === 'office' && lotAt(lots, i).density > 0.4).length >= 2;
+  if (!random.chance(Math.max(focalChance(blockFocus), officeBlock ? OFFICE_CHANCE : 0))) {
     return undefined;
   }
   const options: { lot: number; sign: FocalSign; weight: number }[] = [];
@@ -334,7 +343,7 @@ function chooseFocal(
       cool &&
       vitality(lot) > 0.2
     ) {
-      add('pharmacy', 0.4);
+      add('pharmacy', 0.3);
     }
     if (
       character === 'high' &&
@@ -358,7 +367,7 @@ function chooseFocal(
       character !== 'works' &&
       character !== 'homes'
     ) {
-      add('office', 0.7);
+      add('office', officeBlock ? 3 : 0.7);
     }
   }
   let total = 0;
@@ -377,6 +386,10 @@ function chooseFocal(
 
 /** Metres between two focal signs at least: a landmark is one of its neighbourhood. */
 export const FOCAL_SPACING = 80;
+/** Two of the same kind (two hotels, two pharmacies) keep further apart still. */
+export const LIKE_SPACING = 150;
+/** The same for an office's mark, which is small and restrained. */
+export const OFFICE_SPACING = 50;
 
 /**
  * Each block's landmark sign, if any, with the blocks thinned so no two are
@@ -403,7 +416,13 @@ function chooseFocals(
     const at = lotAt(lots, f.lot);
     const crowded = [...kept.values()].some((k) => {
       const other = lotAt(lots, k.lot);
-      return Math.hypot(other.x - at.x, other.y - at.y) < FOCAL_SPACING;
+      const gap =
+        f.sign === 'office' || k.sign === 'office'
+          ? OFFICE_SPACING
+          : f.sign === k.sign
+            ? LIKE_SPACING
+            : FOCAL_SPACING;
+      return Math.hypot(other.x - at.x, other.y - at.y) < gap;
     });
     if (!crowded) {
       kept.set(f.block, { lot: f.lot, sign: f.sign });

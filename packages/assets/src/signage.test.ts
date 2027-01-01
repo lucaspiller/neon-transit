@@ -197,4 +197,39 @@ describe('focal signs', () => {
   test('are the same for the same lots and seed', () => {
     expect(planSigns(lots, 5)).toEqual(planSigns(lots, 5));
   });
+
+  test('an offices district gets firm marks with no decision point near', () => {
+    const offices = street(12, 7, {
+      focus: 0,
+      cool: true,
+      archetype: 'midrise',
+      use: 'office' as const,
+      density: 0.8,
+    });
+    const marks = planSigns(offices, 4).filter((p) => p?.focal === 'office').length;
+    expect(marks).toBeGreaterThan(0);
+  });
+
+  test('a lot facing the square is chosen over one with its back to it', () => {
+    // Two lots alike but for focus, which folds in how squarely they face the square.
+    const pair = [
+      ...street(1, 7, { focus: 0.1, cool: true, archetype: 'midrise', use: 'retail' as const }),
+      ...street(1, 7, { focus: 1, cool: true, archetype: 'midrise', use: 'retail' as const }),
+    ].map((l, i) => ({ ...l, block: 0, x: l.x + i * 3 }));
+    let facing = 0;
+    let back = 0;
+    for (let seed = 0; seed < 60; seed++) {
+      const plan = planSigns(pair, seed);
+      plan.forEach((p, i) => {
+        if (p?.focal !== undefined) {
+          if (i >= 7) {
+            facing++;
+          } else {
+            back++;
+          }
+        }
+      });
+    }
+    expect(facing).toBeGreaterThan(back);
+  });
 });

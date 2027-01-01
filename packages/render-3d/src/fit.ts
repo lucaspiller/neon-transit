@@ -238,36 +238,60 @@ function decisionPoints(city: City): DecisionPoint[] {
   return points;
 }
 
-/** 0 to 1: how near (x, y) is to a decision point, the pull of the strongest. */
-function focusAt(points: readonly DecisionPoint[], x: number, y: number): number {
+/**
+ * 0 to 1: how near (x, y) is to a decision point and how squarely the lot's front
+ * (its outward normal `nx`, `ny`) looks at it, the pull of the strongest. A lot
+ * beside a square with its back to it counts for little: a landmark sign there
+ * would be seen by nobody looking at the square.
+ */
+function focusAt(
+  points: readonly DecisionPoint[],
+  x: number,
+  y: number,
+  nx: number,
+  ny: number,
+): number {
   let best = 0;
   for (const p of points) {
-    const d = Math.hypot(p.x - x, p.y - y) - p.radius;
+    const away = Math.hypot(p.x - x, p.y - y);
+    const d = away - p.radius;
     if (d >= DECISION_REACH) {
       continue;
     }
     const k = d <= DECISION_NEAR ? 1 : 1 - (d - DECISION_NEAR) / (DECISION_REACH - DECISION_NEAR);
-    best = Math.max(best, p.weight * k);
+    const dot = away < 1 ? 1 : (nx * (p.x - x) + ny * (p.y - y)) / away;
+    best = Math.max(best, p.weight * k * (0.2 + 0.8 * Math.max(0, dot)));
   }
   return best;
 }
 
-/** The archetype a lot will get, as `fitLot` chooses it, for the sign plan. */
-function planArchetype(city: City, lot: number, use: LandUse): Archetype {
-  if (
-    city.blocks.kind[city.lots.block[lot] ?? -1] === BlockKind.airport &&
-    (city.lots.uses.retail[lot] ?? 0) > 0
-  ) {
-    return 'terminal';
-  }
+/**
+ * The archetype a lot will get, as `fitLot` chooses it, and the outward normal
+ * of its front, for the sign plan.
+ */
+function planFrontage(
+  city: City,
+  lot: number,
+  use: LandUse,
+): { archetype: Archetype; nx: number; ny: number } {
   const ring = polygon.ccw(polygon.simplify(lotRing(city, lot), 1));
   const front = frontEdge(city, ring, lot);
-  return chooseArchetype(
-    use,
-    city.lots.density[lot] ?? 0,
-    polygon.signedArea(ring),
-    polygon.edgeLength(ring, front),
-  );
+  const [nx, ny] = polygon.edgeNormal(ring, front);
+  const airport =
+    city.blocks.kind[city.lots.block[lot] ?? -1] === BlockKind.airport &&
+    (city.lots.uses.retail[lot] ?? 0) > 0;
+  return {
+    archetype: airport
+      ? 'terminal'
+      : chooseArchetype(
+          use,
+          city.lots.density[lot] ?? 0,
+          polygon.signedArea(ring),
+          polygon.edgeLength(ring, front),
+        ),
+    nx,
+    ny,
+  };
 }
 
 const signPlans = new WeakMap<City, readonly (SignPlan | undefined)[]>();
@@ -290,6 +314,7 @@ export function signPlanOf(city: City, lot: number): SignPlan | undefined {
         continue;
       }
       const [x, y] = polygon.centroid(lotRing(city, i));
+      const frontage = planFrontage(city, i, use);
       lots.push({
         block: city.lots.block[i] ?? 0,
         x,
@@ -300,8 +325,8 @@ export function signPlanOf(city: City, lot: number): SignPlan | undefined {
         leisureCapacity: city.lots.uses.leisure[i] ?? 0,
         density: city.lots.density[i] ?? 0,
         accessibility: city.lots.accessibility[i] ?? 0,
-        focus: focusAt(points, x, y),
-        archetype: planArchetype(city, i, use),
+        focus: focusAt(points, x, y, frontage.nx, frontage.ny),
+        archetype: frontage.archetype,
         cool: coolOf(neonOfQuarter(quarterSeed(city, x, y))) !== undefined,
       });
     }

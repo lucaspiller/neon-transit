@@ -12,7 +12,7 @@ import { rollFrontStyle, streetFront } from './facade-detail.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 import { soloPlan } from '../signage.ts';
-import { focalColor, roofSign } from '../focal.ts';
+import { cornerSign, focalColor, roofSign } from '../focal.ts';
 import { slopePanels } from '../roofs.ts';
 import { ROOF_KINDS } from '../roof-cover.ts';
 import type { RoofKind } from '../roof-cover.ts';
@@ -410,6 +410,16 @@ export function tenement(input: BuildingInput): AssetBuild {
   );
   if (roofed !== undefined) {
     b.include(roofed, edgeFrame(lot, front, 0.5, eaves, 0.1));
+  }
+  // A hotel's vertical sign too, down the corner below the cornice.
+  const corner = cornerSign(
+    signs.focal,
+    input.seed,
+    5,
+    focalColor(neon, signs.focal ?? 'office', input.seed),
+  );
+  if (corner !== undefined) {
+    b.include(corner, edgeFrame(lot, front, 0.92, eaves - 5.6, 0));
   }
 
   // Blades are the street plan's (signage.ts): a shop's own is part of its

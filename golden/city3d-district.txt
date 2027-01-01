@@ -7,8 +7,8 @@ midrise    1900
 tower      13
 shed       361
 terminal   1
-triangles  3266080
+triangles  3266148
 draws      635
 tiles      84
 lamps      3803
-pools      19256
+pools      19271

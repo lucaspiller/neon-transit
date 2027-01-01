@@ -19,7 +19,7 @@ import { box, cap, cylinder, extrude, lathe, walls } from '../kit/shapes.ts';
 import { HEX, light, scale, srgb } from '../palette.ts';
 import { Random } from '../random.ts';
 import { shopPlan, soloPlan } from '../signage.ts';
-import { focalColor, roofSign } from '../focal.ts';
+import { cornerSign, focalColor, roofSign } from '../focal.ts';
 import { wallLook } from './house-trim.ts';
 import type { RoofSpot } from '../roofs.ts';
 import { condenserBank, ROOF_TONES, roofTone, solarArray } from '../roofs.ts';
@@ -452,6 +452,15 @@ export function midrise(input: BuildingInput): AssetBuild {
       roofed,
       edgeFrame(roofRing, top.front, 0.5, roofZ + (shows(parapet) ? parapet : 0), -0.15),
     );
+  }
+  const corner = cornerSign(
+    focal,
+    input.seed,
+    5,
+    focalColor(quarterNeon(input), focal ?? 'office', input.seed),
+  );
+  if (corner !== undefined) {
+    b.include(corner, edgeFrame(roofRing, top.front, 0.92, roofZ - 5.6, 0));
   }
   if (solar && signedArea(roofRing) > 70) {
     solarArray(b, random, roofRing, roofZ, keep);

@@ -1,6 +1,5 @@
 import type { City } from '@neon-transit/core';
-import { cityRoads, fromRoadLab, STREET_WIDTH, StreetFlag, toRoadLab } from '@neon-transit/core';
-import type { StreetKind } from '@neon-transit/core';
+import { cityRoads, fromRoadLab, streetWidth, StreetFlag, toRoadLab } from '@neon-transit/core';
 import { roadField } from '@neon-transit/roadlab/elevation.ts';
 import type { Vec2 } from '@neon-transit/assets';
 import type { FittedLot } from './fit.ts';
@@ -104,7 +103,9 @@ export function pavementGap(city: City, e: number, station: Station, x: number, 
   const lx = -station.along.y;
   const ly = station.along.x;
   const offset = (x - station.at.x) * lx + (y - station.at.y) * ly;
-  return Math.abs(offset) - (STREET_WIDTH[(city.edges.kind[e] ?? 0) as StreetKind] / 2 - TUCK);
+  return (
+    Math.abs(offset) - (streetWidth(city.edges.kind[e] ?? 0, city.edges.flags[e] ?? 0) / 2 - TUCK)
+  );
 }
 
 /** How a building stands where its front wall is up against the pavement. */

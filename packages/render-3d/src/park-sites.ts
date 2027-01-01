@@ -233,6 +233,26 @@ class Raster {
       }
     }
   }
+
+  /**
+   * Sets `value` in every cell the ring's outline passes through, so a sliver too thin to cover
+   * any cell's centre (a pavement's pointed end) still counts.
+   */
+  outline(ring: readonly Vec2[], value: number): void {
+    const n = ring.length;
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = ring[i] ?? [0, 0];
+      const [bx, by] = ring[(i + 1) % n] ?? [0, 0];
+      const steps = Math.max(1, Math.ceil((2 * Math.hypot(bx - ax, by - ay)) / CELL));
+      for (let s = 0; s <= steps; s++) {
+        const col = Math.floor((ax + ((bx - ax) * s) / steps - this.x0) / CELL);
+        const row = Math.floor((ay + ((by - ay) * s) / steps - this.y0) / CELL);
+        if (col >= 0 && col < this.cols && row >= 0 && row < this.rows) {
+          this.cells[row * this.cols + col] = value;
+        }
+      }
+    }
+  }
 }
 
 const FREE = 1;
@@ -263,6 +283,7 @@ function siteRing(
     const [sx0, sy0, sx1, sy1] = s.box;
     if (sx1 >= x0 && sx0 <= x1 && sy1 >= y0 && sy0 <= y1) {
       road.fill(s.ring, ROAD);
+      road.outline(s.ring, ROAD);
     }
   }
   const roadMask = dilate(road.cells, cols, rows, MARGIN_CELLS);

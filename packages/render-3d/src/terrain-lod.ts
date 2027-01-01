@@ -69,7 +69,8 @@ export class TerrainLayer {
     geometry.computeBoundingSphere();
     const mesh = new Mesh(geometry, this.materials[level]);
     mesh.name = `terrain-${String(c)}-${String(level)}`;
-    mesh.receiveShadow = true;
+    // Past the first level the ground is beyond the sun shadow's reach (SHADOW_REACH).
+    mesh.receiveShadow = level === 0;
     return mesh;
   }
 

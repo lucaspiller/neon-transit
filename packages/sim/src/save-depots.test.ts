@@ -1,7 +1,7 @@
 import type { City } from '@neon-transit/core';
 import { StreetFlag } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
-import { decodeSave, encodeSave } from './save.ts';
+import { decodeSave, encodeSave, SAVE_VERSION } from './save.ts';
 import type { SimSnapshot } from './simulation.ts';
 import { Simulation } from './simulation.ts';
 import { tinyCity } from './test-city.ts';
@@ -69,7 +69,10 @@ function oldSave(): { text: string; city: City; money: number } {
       depots: [0, 1, 2].map((id) => ({ id, lot: id, edge: fronts[id], spaces: 20 })),
     },
   } as unknown as SimSnapshot;
-  const text = encodeSave({ city, sim: old }).replace('"version":16', '"version":15');
+  const text = encodeSave({ city, sim: old }).replace(
+    `"version":${String(SAVE_VERSION)}`,
+    '"version":15',
+  );
   return { text, city, money: snapshot.transit.money };
 }
 

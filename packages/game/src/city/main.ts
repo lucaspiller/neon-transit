@@ -139,6 +139,7 @@ interface CityPageApi {
   setTrainTime(seconds: number | 'still' | undefined): void;
   /** Wet roads, reflections and the cars' reflected lights (also ?wet=, ?reflect=, ?movinglights=). */
   setWetness(wetness: number | undefined): void;
+  setWeather(weather: 'clear' | 'overcast' | 'mist' | 'rain'): void;
   setReflections(on: boolean): void;
   setMovingHighlights(on: boolean): void;
   /** Sets the traffic lights to `seconds` on their clock; left alone, they run on the page's. */
@@ -772,6 +773,9 @@ async function start(): Promise<void> {
       view3d.setSeeThrough(on);
     },
     setTrainTime,
+    setWeather: (weather) => {
+      view3d.setWeather(weather);
+    },
     setWetness: (wetness) => {
       view3d.setWetness(wetness);
     },

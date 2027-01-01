@@ -104,7 +104,16 @@ function build(plan: ParkPlan): AssetBuild {
       continue;
     }
     const tolerance = PATH_SIMPLIFY[level] ?? 0.6;
-    const line = tolerance > 0 ? simplifyLine(path.line, tolerance) : path.line;
+    // The first and last segments stay: a path's ends are squared off where it meets the
+    // outline, and turning them would push a corner over it.
+    const line =
+      tolerance > 0 && path.line.length > 4
+        ? [
+            path.line[0] ?? [0, 0],
+            ...simplifyLine(path.line.slice(1, -1), tolerance),
+            path.line[path.line.length - 1] ?? [0, 0],
+          ]
+        : path.line;
     strip(paving, resample(line, PATH_STEP[level] ?? 12), path.width, height, pathLift, PATH);
   }
   for (const round of plan.rounds) {

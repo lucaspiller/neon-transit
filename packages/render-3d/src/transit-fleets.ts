@@ -34,7 +34,7 @@ import {
   TRAM_KINDS,
   TRAM_PER_KIND,
 } from './transit-parts.ts';
-import { angleTo, dropFleet, lerp } from './transit-draw.ts';
+import { angleTo, brakeMaterial, dropFleet, lerp } from './transit-draw.ts';
 import type { TransitFrame, TransitLayer } from './transit.ts';
 import { markCaster } from './perf-knobs.ts';
 
@@ -51,6 +51,8 @@ export class Fleets {
   private readonly w: TransitLayer;
   /** The sim tick of the last output, to measure how buses speed up and turn in sim time. */
   private lastTick: number | undefined;
+  /** The trams' brake lamps, lit per tram by `brake`. */
+  readonly brakeLamps = brakeMaterial();
 
   constructor(w: TransitLayer) {
     this.w = w;
@@ -87,13 +89,16 @@ export class Fleets {
     const build = model?.body ?? bus({ ...options, detail: far ?? 'low' });
     const tag = `bus-${detail}-${String(lineOfKey(line))}`;
     const meshes: InstancedMesh[] = [];
+    const brakes = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
     for (const [name, mesh] of build.parts) {
       if (mesh.vertexCount === 0) {
         continue;
       }
+      const geometry = toGeometry(mesh);
+      if (name === 'glow') geometry.setAttribute('carSignal', brakes);
       const instanced = new InstancedMesh(
-        toGeometry(mesh),
-        this.w.materials[name].material,
+        geometry,
+        name === 'glow' ? this.w.busGlow : this.w.materials[name].material,
         capacity,
       );
       const first = meshes[0];
@@ -151,7 +156,7 @@ export class Fleets {
               this.w.lights,
             ),
           ];
-    const fleet = { meshes, capacity, hazards, brakes: [], doors, bodies };
+    const fleet = { meshes, capacity, hazards, brakes, tramBrakes: [], doors, bodies };
     this.w.fleets.set(line, fleet);
     return fleet;
   }
@@ -171,7 +176,7 @@ export class Fleets {
     }
     const capacity = Math.max(4, Math.ceil(needed * 1.5));
     const hazards: InstancedBufferAttribute[] = [];
-    const brakes: InstancedBufferAttribute[] = [];
+    const tramBrakes: InstancedBufferAttribute[] = [];
     const doors: DoorSet[] = [];
     const bodies: BufferGeometry[][] = [];
     const cars = TRAM_KINDS.map((end, kind) => {
@@ -236,10 +241,10 @@ export class Fleets {
       }
       if (first !== undefined && model !== undefined && end === 'rear') {
         const tail = tramTailLamps(TRAM_CAR_LENGTH, ultra);
-        const lamps = this.hazardsFor(tail, first, count, 'brake', this.w.brakeMaterial);
+        const lamps = this.hazardsFor(tail, first, count, 'brake', this.brakeLamps);
         lamps.name = `tram-${detail}-${String(line)}-${end}-brake`;
         meshes.push(lamps);
-        brakes.push(lamps.geometry.getAttribute('brake') as InstancedBufferAttribute);
+        tramBrakes.push(lamps.geometry.getAttribute('brake') as InstancedBufferAttribute);
       }
       if (
         this.w.carLights !== undefined &&
@@ -260,7 +265,15 @@ export class Fleets {
       }
       return meshes;
     });
-    const fleet: Fleet = { meshes: cars.flat(), capacity, cars, hazards, brakes, doors, bodies };
+    const fleet: Fleet = {
+      meshes: cars.flat(),
+      capacity,
+      cars,
+      hazards,
+      tramBrakes,
+      doors,
+      bodies,
+    };
     this.w.fleets.set(key, fleet);
     return fleet;
   }
@@ -383,7 +396,15 @@ export class Fleets {
           const turn = moved ? angleTo(g.th, h) : 0;
           swayMeasure(BUS_SWAY, g.sway, 0, Math.hypot(x - g.tx, y - g.ty), turn, simSeconds);
         }
+        const speed = simSeconds > 0 ? Math.hypot(x - g.tx, y - g.ty) / simSeconds : g.speed;
+        const braking =
+          hazard ||
+          (speed !== undefined &&
+            (speed < 0.5 ||
+              (g.speed !== undefined && simSeconds > 0 && (g.speed - speed) / simSeconds > 1)));
         Object.assign(g, {
+          speed,
+          braking,
           tx: x,
           ty: y,
           tz: z,
@@ -419,6 +440,7 @@ export class Fleets {
           seen: stamp,
           hazard,
           brake,
+          braking: hazard,
           inShed,
           ...(cars !== undefined && { cf: cars, ct: cars }),
           open: hazard ? 1 : 0,

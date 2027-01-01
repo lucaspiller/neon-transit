@@ -8,8 +8,8 @@ import { types, verge } from '@neon-transit/roadlab/network.ts';
 import type { Network, Node, Road, RoadType } from '@neon-transit/roadlab/network.ts';
 import { groundAt } from '@neon-transit/roadlab/terrain.ts';
 import type { Terrain as RoadTerrain } from '@neon-transit/roadlab/terrain.ts';
-import type { City, StreetKind } from './city.ts';
-import { ROAD_TYPE, SEA_LEVEL, StreetFlag } from './city.ts';
+import type { City } from './city.ts';
+import { roadType, SEA_LEVEL, StreetFlag } from './city.ts';
 
 /**
  * The city's streets as a Road Lab network: one road per street edge, numbered the same, and one
@@ -62,7 +62,7 @@ export function streetNetwork(
   const streetsAt = points.map((): { dir: Point; reach: number; type: RoadType }[] => []);
   for (let e = 0; e < edges.from.length; e++) {
     if (isPath(e)) continue;
-    const type = ROAD_TYPE[(edges.kind[e] ?? 0) as StreetKind];
+    const type = roadType(edges.kind[e] ?? 0, edges.flags?.[e] ?? 0);
     const a = edges.from[e] ?? 0;
     const b = edges.to[e] ?? 0;
     for (const [at, other] of [
@@ -103,7 +103,7 @@ export function streetNetwork(
     return {
       a,
       b,
-      type: isPath(e) ? 'path' : ROAD_TYPE[(edges.kind[e] ?? 0) as StreetKind],
+      type: roadType(edges.kind[e] ?? 0, edges.flags?.[e] ?? 0),
       curve: [
         { x: p.x, y: p.y },
         { x: p.x + third.x, y: p.y + third.y },
@@ -169,7 +169,7 @@ function pathEnd(
     const across = (street.reach - off) / sin;
     // Behind the path a street's pavement stops about a verge past the node, or a little further
     // where it goes straight on into another (a transition, which tapers over 6 m either side).
-    const behind = Math.min(across, (straightOn ? TAPER_REACH : verge('street')) / -cos);
+    const behind = Math.min(across, (straightOn ? TAPER_REACH : verge(street.type)) / -cos);
     out = Math.max(out, cos >= 0 ? across : behind);
   }
   // Out through more than half a turn between two streets, the corner rounds the back of the

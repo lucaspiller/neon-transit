@@ -8,6 +8,8 @@ import type { Curve, Point } from './math.ts';
 export const types = {
   lane: { label: 'Lane', lanes: 2, half: 3, lane: 3, parking: 0, oneWay: false },
   street: { label: 'Street', lanes: 2, half: 6, lane: 3.5, parking: 2.5, oneWay: false },
+  // A street as the old town has them: the same carriageway on a narrower pavement (see verge).
+  oldStreet: { label: 'Old street', lanes: 2, half: 6, lane: 3.5, parking: 2.5, oneWay: false },
   avenue: { label: '4 lane', lanes: 4, half: 7, lane: 3.5, parking: 0, oneWay: false },
   sixLane: { label: '6 lane', lanes: 6, half: 10.5, lane: 3.5, parking: 0, oneWay: false },
   boulevard: { label: 'Boulevard', lanes: 6, half: 10.5, lane: 3.5, parking: 0, oneWay: false },
@@ -20,8 +22,18 @@ export const types = {
 export type RoadType = keyof typeof types;
 // A path's full width, all of it pavement.
 export const pathWidth = 4;
-export const verge = (type: RoadType): number =>
-  type === 'rail' ? 0.35 : type === 'path' ? pathWidth / 2 : 1.8;
+// Pavement width behind each kerb: the busier the road, the wider. Lanes and old streets keep the
+// narrow pavement of old towns; a railway's is the ballast shoulder.
+const verges: Partial<Record<RoadType, number>> = {
+  street: 2.2,
+  avenue: 3,
+  boulevard: 3.5,
+  sixLane: 3.5,
+  rail: 0.35,
+  path: pathWidth / 2,
+};
+export const narrowVerge = 1.8;
+export const verge = (type: RoadType): number => verges[type] ?? narrowVerge;
 // Roads, railways and paths are three networks: a node joins roads of one of them only.
 const network = (type: RoadType): number => (type === 'rail' ? 1 : type === 'path' ? 2 : 0);
 export const sameNetwork = (a: RoadType, b: RoadType): boolean => network(a) === network(b);

@@ -1,3 +1,4 @@
+/* eslint max-lines: ["error", {"max": 820, "skipBlankLines": true, "skipComments": true}] -- Debug weather hooks live beside existing lighting controls. */
 import {
   MATERIALS,
   carReflectionLevel,
@@ -22,6 +23,7 @@ import type {
   OverlayState,
   PersonMarkState,
   SkyGlow,
+  Weather,
   StopGhost,
   TransitDraft,
   TransitFrame,
@@ -44,6 +46,7 @@ import {
   sameLand,
   sceneMemory,
   SunShadow,
+  debugWeather,
   daylightAtHour,
   hourOfDaylight,
   sunAt,
@@ -202,6 +205,8 @@ export class CityView {
   private scale: number;
   /** The scene's fog, kept while it's turned off. */
   private readonly fogNode: Scene['fogNode'];
+  private weather: Weather = 'clear';
+  private weatherEffect: ReturnType<typeof debugWeather> | undefined;
   private readonly sceneColor: Node<'vec4'>;
   private readonly bloomed: Node<'vec4'>;
   private width = 1;
@@ -505,12 +510,14 @@ export class CityView {
     this.sunShines = strength;
     setNightLighting(t);
     let lowSun = 0;
+    let afternoon = false;
     if (t >= 0.5) {
       // An hour that doesn't fit this daylight (a slider moved on) is no longer the clock's.
       const hour =
         this.sunHour !== undefined && Math.abs(daylightAtHour(this.sunHour) - t) < 0.02
           ? this.sunHour
           : hourOfDaylight(t);
+      afternoon = hour >= 12;
       const sun = sunAt(hour);
       sunColor(sun.elevation, this.key.color);
       this.key.intensity = sunIntensity(sun.elevation, strength);
@@ -525,7 +532,9 @@ export class CityView {
       this.key.intensity = MOON_INTENSITY * this.moon * up;
       this.key.position.copy(MOON_FROM);
     }
-    this.glow.setLowSun(lowSun * strength);
+    if (this.weather !== 'clear') this.key.intensity *= 0.3;
+    const twilight = twilightAmount(t, strength);
+    this.glow.setLowSun(lowSun * strength, afternoon, twilight);
     setBloomLowSun(lowSun * strength);
     this.bounce.intensity = BOUNCE_INTENSITY * bounceShare(t, strength);
     // The city's light follows the sun once it is up: a morning or an afternoon with the sun
@@ -535,7 +544,7 @@ export class CityView {
     carReflectionLevel.value = 0.3 + 0.7 * light;
     this.glow.setDaylight(light);
     // The warm horizon belongs to a sun that has set: while it shines the far haze stays cool.
-    this.glow.setTwilight(twilightAmount(t, strength));
+    this.glow.setTwilight(twilight);
     this.current?.built.setDaylight(light);
     this.elevated?.setDaylight(light);
     this.skyline?.setDay(this.day);
@@ -861,6 +870,17 @@ export class CityView {
     return this.detailTintOn;
   }
 
+  /** Opt-in shot weather; wetness remains a separate control. */
+  setWeather(weather: Weather): void {
+    if (weather !== 'clear' || this.weatherEffect !== undefined) {
+      this.weatherEffect ??= debugWeather(this.scene, this.camera);
+      this.weatherEffect.set(weather);
+    }
+    this.weather = weather;
+    this.glow.setWeather(weather);
+    this.setDaylight(this.daylight);
+  }
+
   /** Road wetness, 0 dry to 1 soaked; undefined for wet by night and dry by day. */
   setWetness(wetness: number | undefined): void {
     this.wetness = wetness;
@@ -981,6 +1001,7 @@ export class CityView {
 
   render(): void {
     this.updateDetail();
+    if (this.weather === 'rain') this.weatherEffect?.update(performance.now() / 1000);
     this.elevated?.update(this.trainTime ?? performance.now() / 1000);
     this.fitSunShadow();
     // A little brighter under a shining sun, so the day is crisp; the night's stays as tuned.

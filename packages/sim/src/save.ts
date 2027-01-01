@@ -1,4 +1,5 @@
 import type { City } from '@neon-transit/core';
+import { StreetFlag, StreetKind } from '@neon-transit/core';
 import { drives } from './citizens.ts';
 import { withDepotRoads } from './save-depots.ts';
 import type { SimSnapshot } from './simulation.ts';
@@ -12,7 +13,7 @@ import { DEFAULT_PROFILE, START_MONEY } from './tuning.ts';
  * save survives changes to the generator.
  */
 export const SAVE_FORMAT = 'neon-transit-save';
-export const SAVE_VERSION = 16;
+export const SAVE_VERSION = 17;
 /** Version 3 is G2's: no stops, lines or money yet. It loads as a city with no bus network. */
 const OLDEST_VERSION = 3;
 
@@ -107,7 +108,8 @@ export function decodeSave(text: string): Save {
   if (version <= 12) {
     upgraded = withEdgeTick(upgraded);
   }
-  const city = record['city'] as City;
+  const saved = record['city'] as City;
+  const city = version <= 16 ? withOldPavements(saved) : saved;
   if (version <= 13) {
     upgraded = withDrives(upgraded, city);
   }
@@ -116,6 +118,21 @@ export function decodeSave(text: string): Save {
   }
   // Last: it edits the city, so everything above must already be in the current shape.
   return version <= 15 ? withDepotRoads(city, upgraded) : { city, sim: upgraded };
+}
+
+/**
+ * Before version 17 every street had the narrow pavement, and its lots were cut to fit: streets
+ * keep it (StreetFlag.oldPavement), so they draw and walk as before. Avenues and boulevards have no
+ * narrow kind and take their wider pavement, a metre or two over their lots' fronts.
+ */
+function withOldPavements(city: City): City {
+  const flags = Uint8Array.from(city.edges.flags);
+  city.edges.kind.forEach((kind, e) => {
+    if (kind === StreetKind.street) {
+      flags[e] = (flags[e] ?? 0) | StreetFlag.oldPavement;
+    }
+  });
+  return { ...city, edges: { ...city.edges, flags } };
 }
 
 /** Adds what G3 added: the bus fields on citizens (nobody's on a bus) and an empty network. */

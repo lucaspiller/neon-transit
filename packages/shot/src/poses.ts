@@ -42,6 +42,9 @@ export interface Pose {
    * Wins over `time`; `night` and `daylight` win over it.
    */
   readonly hour?: number;
+  /** Opt-in weather; absent means clear. Wetness is independent of weather. */
+  readonly weather?: 'clear' | 'overcast' | 'mist' | 'rain';
+  readonly wet?: number;
   /** A camera move for `--motion`: keyframes of eye and target (see motion.ts). */
   readonly path?: PosePath;
 }
@@ -74,7 +77,7 @@ export function parsePoses(text: string): Pose[] {
     if (typeof item !== 'object' || item === null) {
       throw new Error(`${where} must be an object`);
     }
-    const { name, eye, target, time, night, daylight, hour, path } = item as Record<
+    const { name, eye, target, time, night, daylight, hour, path, weather, wet } = item as Record<
       string,
       unknown
     >;
@@ -97,6 +100,21 @@ export function parsePoses(text: string): Pose[] {
     if (hour !== undefined && (typeof hour !== 'number' || !(hour >= 0 && hour <= 24))) {
       throw new Error(`${where}: hour must be 0 to 24`);
     }
+    if (
+      weather !== undefined &&
+      weather !== 'clear' &&
+      weather !== 'overcast' &&
+      weather !== 'mist' &&
+      weather !== 'rain'
+    ) {
+      throw new Error(`${where}: weather must be clear, overcast, mist or rain`);
+    }
+    if (
+      wet !== undefined &&
+      (typeof wet !== 'number' || !Number.isFinite(wet) || wet < 0 || wet > 1)
+    ) {
+      throw new Error(`${where}: wet must be 0 to 1`);
+    }
     return {
       name,
       eye: vec3(eye, `${where}: eye`),
@@ -105,6 +123,8 @@ export function parsePoses(text: string): Pose[] {
       ...(night === undefined ? {} : { night }),
       ...(daylight === undefined ? {} : { daylight }),
       ...(hour === undefined ? {} : { hour }),
+      ...(weather === undefined ? {} : { weather }),
+      ...(wet === undefined ? {} : { wet }),
       ...(path === undefined ? {} : { path: parsePath(path, where) }),
     };
   });
@@ -250,7 +270,7 @@ async function shootAll(
     for (const pose of poses) {
       const night = isNight(pose, run.source.night === true);
       try {
-        const png = await shoot(page, pose, night);
+        const png = await shoot(page, pose, night, run.source.extra?.['wet']);
         const timing =
           run.measure === undefined || run.measure < 1
             ? undefined
@@ -287,7 +307,7 @@ async function shootAll(
   }
 }
 
-async function shoot(page: Page, pose: Pose, night: boolean): Promise<Buffer> {
+async function shoot(page: Page, pose: Pose, night: boolean, defaultWet?: string): Promise<Buffer> {
   const hour = poseHour(pose);
   await page.evaluate(
     pose.daylight !== undefined
@@ -296,6 +316,11 @@ async function shoot(page: Page, pose: Pose, night: boolean): Promise<Buffer> {
         ? `cityPage.setDay(${String(!night)})`
         : `cityPage.setHour(${String(hour)})`,
   );
+  await page.evaluate(
+    `if (cityPage.setWeather) cityPage.setWeather(${JSON.stringify(pose.weather ?? 'clear')});`,
+  );
+  const wet = pose.wet ?? (defaultWet === undefined ? undefined : Number(defaultWet));
+  await page.evaluate(`cityPage.setWetness(${wet === undefined ? 'undefined' : String(wet)})`);
   await page.evaluate(`cityPage.look(${JSON.stringify(pose.eye)}, ${JSON.stringify(pose.target)})`);
   return page.screenshot();
 }

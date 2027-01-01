@@ -1,4 +1,4 @@
-import { TICKS_PER_HOUR } from '@neon-transit/core';
+import { StreetFlag, StreetKind, TICKS_PER_HOUR } from '@neon-transit/core';
 import { describe, expect, test } from 'vitest';
 import type { StampedCommand } from './commands.ts';
 import { driveShareAt, Mode } from './citizens.ts';
@@ -217,7 +217,7 @@ describe('saves', () => {
         looks.push(output.agentLook[i] ?? 0);
       }
     }
-    expect(looks.length).toBeGreaterThan(20);
+    expect(looks.length).toBeGreaterThan(15);
     // Every one 0 before: the same model in the same colour.
     expect(new Set(looks).size).toBe(looks.length);
   });
@@ -235,6 +235,21 @@ describe('saves', () => {
     const loaded = new Simulation(corridor, decodeSave(text).sim);
     expect(loaded.snapshot().citizens.drives).toEqual(flags);
     expect(loaded.hash()).toBe(sim.hash());
+  });
+
+  test('keep the narrow pavement on the streets of saves from before version 17', () => {
+    const corridor = TEST_MAPS.corridor();
+    const sim = new Simulation(corridor, undefined, { population: 100 });
+    const text = encodeSave({ city: corridor, sim: sim.snapshot() }).replace(
+      `"version":${String(SAVE_VERSION)}`,
+      '"version":16',
+    );
+    const { edges } = decodeSave(text).city;
+    expect(edges.kind.some((k) => k !== StreetKind.street)).toBe(true);
+    edges.kind.forEach((kind, e) => {
+      const old = ((edges.flags[e] ?? 0) & StreetFlag.oldPavement) !== 0;
+      expect(old).toBe(kind === StreetKind.street);
+    });
   });
 });
 

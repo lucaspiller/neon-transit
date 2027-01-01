@@ -9,10 +9,14 @@
  * no shader rebuild.
  */
 import { lowSun as lowSunShared } from './low-sun.ts';
+import { weatherCloud } from './weather.ts';
+import type { Weather } from './weather.ts';
 import { Color, HemisphereLight } from 'three/webgpu';
 import type { Node, Scene } from 'three/webgpu';
 import {
   abs,
+  Fn,
+  If,
   cameraPosition,
   exp,
   float,
@@ -22,6 +26,7 @@ import {
   positionWorld,
   positionWorldDirection,
   select,
+  sin,
   smoothstep,
   uniform,
   vec3,
@@ -45,6 +50,17 @@ const FULL_DAY_FROM = 0.6;
 const FULL_DAY_TO = 0.9;
 const SUN_HORIZON = new Color(0xc6d8ec);
 const SUN_HAZE = 0.2;
+/** Cool, low-lying mist in the softer light of a low sun (dawn and dusk). */
+const LOW_SUN_HORIZON = new Color(0xc3cfda);
+const LOW_SUN_HAZE = 0.28;
+
+/** Retain the morning haze; keep two thirds of the added afternoon haze. */
+export function lowSunHaze(amount: number, afternoon: boolean, twilight: number): number {
+  // Fade the correction away before the twilight handover, preserving its tuned haze.
+  const t = Math.min(1, Math.max(0, (twilight - 0.02) / 0.08));
+  const correction = afternoon ? 1 - t * t * (3 - 2 * t) : 0;
+  return LOW_SUN_HAZE * amount * (1 - correction / 3);
+}
 /** Hemisphere fill: cool grey from the sky, a dimmer bounce off the streets. */
 const FILL_SKY = new Color(0x7480a0);
 const FILL_GROUND = new Color(0x2a2e3a);
@@ -101,9 +117,11 @@ export interface SkyGlow {
   /** 0 night's glow, 1 a daytime sky and haze; in between, dusk or dawn. */
   setDaylight(amount: number): void;
   /** 0 to 1: how low the sun stands, below the morning's benchmark height; it cools and lifts the shade. */
-  setLowSun(amount: number): void;
+  setLowSun(amount: number, afternoon?: boolean, twilight?: number): void;
   /** 0 to 1: the warm band low in the sky while the sun is near the horizon. */
   setTwilight(amount: number): void;
+  /** Opt-in weather changes uniforms only; it never replaces the fog graph. */
+  setWeather(weather: Weather): void;
   /**
    * The scene's fog worked out by hand, for a material that turns the scene's off (`fog = false`)
    * to thin it with `thin` (1 is the scene's own, 0 none): it takes the colour a fragment would
@@ -128,18 +146,29 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const lowWarm = uniform(new Color());
   const haze = uniform(0);
   const lowShare = uniform(0);
+  const weatherMode = uniform(0);
+  const cloud = uniform(new Color());
+  let lowSun = 0;
+  let afternoon = false;
+  let twilightHaze = 0;
   const fold = (glow: number, daylight: number): void => {
     const t = Math.min(1, Math.max(0, (daylight - FULL_DAY_FROM) / (FULL_DAY_TO - FULL_DAY_FROM)));
     const sunny = t * t * (3 - 2 * t);
+    weatherCloud(cloud.value, daylight);
     zenith.value.copy(ZENITH).multiplyScalar(glow);
     horizon.value.copy(HORIZON).multiplyScalar(glow);
-    dayHorizon.value.copy(DAY_HORIZON).lerp(SUN_HORIZON, sunny);
+    dayHorizon.value
+      .copy(DAY_HORIZON)
+      .lerp(SUN_HORIZON, sunny)
+      .lerp(LOW_SUN_HORIZON, lowSun * sunny);
     lowWarm.value.copy(LOW_WARM).multiplyScalar(glow);
     // The haze keeps near its daytime thinness till it's nearly dark: lit by a bright dusk sky, the
     // night's thick haze would wash the city out.
     const dayHaze = DAY_HAZE + (SUN_HAZE - DAY_HAZE) * sunny;
     const k = daylight ** 0.35;
-    haze.value = Math.sqrt(glow) * (1 - k) + dayHaze * k;
+    haze.value =
+      Math.sqrt(glow) * (1 - k) +
+      (dayHaze + lowSunHaze(lowSun, afternoon, twilightHaze) * sunny) * k;
     lowShare.value = LOW_WARM_SHARE * (1 - daylight);
   };
   const skyAt = (up: Node<'float'>): Node<'vec3'> => {
@@ -151,7 +180,12 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
     return sky.add(vec3Of(TWILIGHT_HORIZON).mul(band));
   };
 
-  scene.backgroundNode = skyAt(positionWorldDirection.y);
+  const background = Fn(() => {
+    const result = skyAt(positionWorldDirection.y).toVar();
+    If(weatherMode.greaterThan(0), () => result.assign(mix(result, cloud, 0.65)));
+    return result;
+  });
+  scene.backgroundNode = background();
 
   // Fog takes the sky colour in the direction of the fragment, so far
   // buildings dissolve into the exact sky behind them.
@@ -166,9 +200,28 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   const rise = b.sub(a);
   const level = abs(rise).lessThan(1);
   const mean = select(level, ea, ea.sub(eb).mul(FOG_SCALE_HEIGHT).div(rise));
-  const depth = mean.mul(FOG_GROUND).add(FOG_THIN).mul(distance).mul(haze);
+  const clearDepth = mean.mul(FOG_GROUND).add(FOG_THIN).mul(distance).mul(haze);
+  const depth = Fn(() => {
+    const result = clearDepth.toVar();
+    If(weatherMode.greaterThan(0), () => {
+      result.assign(distance.mul(0.00028));
+      If(weatherMode.equal(2), () => {
+        const ground = exp(max(positionWorld.y, 0).div(-80));
+        const patch = sin(positionWorld.x.mul(0.005))
+          .mul(sin(positionWorld.z.mul(0.004)))
+          .mul(0.35)
+          .add(0.65);
+        result.assign(distance.mul(ground.mul(patch).mul(0.0015).add(0.00012)));
+      });
+    });
+    return result;
+  })();
   const low = smoothstep(LOW_WARM_TOP, 0, positionWorld.y).mul(lowShare);
-  const haze2 = mix(skyAt(toFragment.normalize().y), lowWarm, low);
+  const haze2 = Fn(() => {
+    const result = mix(skyAt(toFragment.normalize().y), lowWarm, low).toVar();
+    If(weatherMode.greaterThan(0), () => result.assign(cloud));
+    return result;
+  })();
   scene.fogNode = fog(haze2, float(1).sub(exp(depth.negate())));
 
   // Two hemisphere lights add up to one with the sum of their colours, so the colours carry the
@@ -177,7 +230,6 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
   fill.intensity = 1;
   let shown = strength;
   let daylight = 0;
-  let lowSun = 0;
   const update = (): void => {
     const night = FILL_INTENSITY * NIGHT_LEVEL * shown * (1 - daylight);
     const t = Math.min(1, Math.max(0, (daylight - FULL_DAY_FROM) / (FULL_DAY_TO - FULL_DAY_FROM)));
@@ -219,10 +271,16 @@ export function addSkyGlow(scene: Scene, strength = 1): SkyGlow {
       fold(shown * NIGHT_LEVEL, daylight);
       update();
     },
-    setLowSun(amount) {
+    setLowSun(amount, isAfternoon = false, twilightAmount = 0) {
+      afternoon = isAfternoon;
+      twilightHaze = twilightAmount;
       lowSun = Math.min(1, Math.max(0, amount));
       lowSunShared.value = lowSun;
+      fold(shown * NIGHT_LEVEL, daylight);
       update();
+    },
+    setWeather(weather) {
+      weatherMode.value = weather === 'clear' ? 0 : weather === 'mist' ? 2 : 1;
     },
     setTwilight(amount) {
       twilight.value = amount;

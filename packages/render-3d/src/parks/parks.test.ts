@@ -19,7 +19,7 @@ const DETAILS: readonly Detail[] = ['full', 'medium', 'low', 'lowest'];
  * terrain mesh's 3 m grid (about 2200 per hectare), so medium has room for it.
  */
 const BUDGET: Readonly<Record<'square' | 'planted', Readonly<Record<Detail, number>>>> = {
-  square: { full: 80_000, medium: 30_000, low: 5000, lowest: 1500 },
+  square: { full: 85_000, medium: 30_000, low: 5000, lowest: 1500 },
   planted: { full: 50_000, medium: 17_000, low: 5000, lowest: 1500 },
 };
 

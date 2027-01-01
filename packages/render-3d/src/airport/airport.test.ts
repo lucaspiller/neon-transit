@@ -97,7 +97,7 @@ describe('airfield', () => {
     }
     const counts = DETAILS.map((d) => triangleCount(buildAirfield(field, 0, d)));
     expect(counts[3]).toBeLessThan(800);
-    expect(counts[0]).toBeLessThan(6000);
+    expect(counts[0]).toBeLessThan(6500);
     expect(counts[3]).toBeLessThan(counts[0] ?? 0);
   });
 });

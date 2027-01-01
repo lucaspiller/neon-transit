@@ -220,7 +220,9 @@ export class BuildingLayer {
       const mesh = new Mesh(geometry, material);
       mesh.name = key;
       mesh.userData[DETAIL_KEY] = level;
-      mesh.receiveShadow = true;
+      // The low level starts past the shadow's reach (see SHADOW_REACH): without the shadow
+      // code its shaders are cheaper.
+      mesh.receiveShadow = level <= CAST_LEVELS;
       // Walls, roofs and trees (leaves are roof, trunks stone) of the nearest levels cast the sun's
       // shadow; farther ones don't, and the shadow has faded out by where they take over. The
       // merged mesh holds stone (trunks, plinths) with metal, paint, rubber, glass and glow, which

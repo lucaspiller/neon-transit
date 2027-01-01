@@ -21,7 +21,7 @@ import { createFields, MAX_BUILD_SLOPE } from './fields.ts';
 import { cleanupGraph } from './cleanup.ts';
 import { fitRoadLab, matchBendKinds, settleKinds } from './fit.ts';
 import { Graph } from './graph.ts';
-import { closeDeadEnds, growStreets } from './growth.ts';
+import { closeDeadEnds, growStreets, markOldPavements } from './growth.ts';
 import { count, endTimings, stage, startTimings } from './timings.ts';
 import { createNoise } from './noise.ts';
 import { closeGaps, demoteStrayMainRoads, linkDistricts } from './network.ts';
@@ -101,6 +101,7 @@ export function generateCity(seed: number, options: GenerateOptions = {}): City 
   };
   cleanupGraph(g, fields, onAirport);
   stage('cleanupGraph');
+  markOldPavements(g, centres);
   // One memo for every layout of this city: each reuses what the last found for unchanged roads.
   const memo = layoutMemo();
   fitRoadLab(g, fields, terrain, CITY_SIZE, onAirport, undefined, memo);

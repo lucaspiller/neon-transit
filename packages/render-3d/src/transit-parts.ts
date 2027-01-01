@@ -154,6 +154,9 @@ export interface Glide {
   hazard: boolean;
   /** Braking or standing: brake lights on. */
   brake: boolean;
+  /** Brake lamps and last measured speed, in sim time. */
+  braking: boolean;
+  speed?: number;
   /** A tram's cars, from and to (x, y, z, heading each); undefined for a bus. */
   cf?: Float32Array;
   ct?: Float32Array;
@@ -176,8 +179,10 @@ export interface Fleet {
   readonly cars?: readonly InstancedMesh[][];
   /** Per vehicle slot, 1 with its hazard lights on: one per hazard lamp mesh (a bus's, a tram's cabs). */
   readonly hazards: readonly InstancedBufferAttribute[];
-  /** Per vehicle slot, 1 with its brake lights on: one per brake lamp mesh (a tram's rear cab). */
-  readonly brakes: readonly InstancedBufferAttribute[];
+  /** Per vehicle slot, 1 with its brake lights on: one per tram brake lamp mesh (its rear cab). */
+  readonly tramBrakes: readonly InstancedBufferAttribute[];
+  /** A bus fleet's brake lights: carSignal per slot, x 1 while braking. */
+  readonly brakes?: InstancedBufferAttribute;
   /** Door leaves, interiors and door light: one for a bus, one per kind of car (front, middle, rear) for a tram. */
   readonly doors: readonly DoorSet[];
   /** The body's geometries per kind of car (a bus has one kind), for drawing a marked one in neon. */

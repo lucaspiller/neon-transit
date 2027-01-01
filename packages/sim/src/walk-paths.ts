@@ -1,4 +1,4 @@
-import type { City, StreetKind } from '@neon-transit/core';
+import type { City } from '@neon-transit/core';
 import {
   nearestOnPath,
   nearestOnPavement,
@@ -7,7 +7,7 @@ import {
   sharedWalking,
 } from './sim-shared.ts';
 import type { DrawPath, Walking } from './sim-shared.ts';
-import { PAVEMENT_CENTRE, PortableMath, StreetFlag } from '@neon-transit/core';
+import { pavementCentreOf, PortableMath, StreetFlag } from '@neon-transit/core';
 import { CitizenFlag, Mode, Phase } from './citizens.ts';
 import type { RouteTable } from './router.ts';
 import { NEAR_WALK, WALK_SPEED } from './tuning.ts';
@@ -508,7 +508,7 @@ export class WalkPaths {
         if (((flags[e] ?? 0) & StreetFlag.path) !== 0) {
           continue;
         }
-        const pavement = PAVEMENT_CENTRE[(kind[e] ?? 0) as StreetKind];
+        const pavement = pavementCentreOf(kind[e] ?? 0, flags[e] ?? 0);
         for (const node of [from[e] ?? 0, to[e] ?? 0]) {
           kerb[node] = Math.max(kerb[node] ?? 0, pavement);
         }

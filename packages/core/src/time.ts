@@ -65,3 +65,33 @@ export function nextTickAtTimeOfDay(fromTick: number, timeOfDay: number): number
   const candidate = dayStart + timeOfDay;
   return candidate >= fromTick ? candidate : candidate + TICKS_PER_DAY;
 }
+
+/**
+ * The day and night, game hours: a short late-autumn day with long twilights. Night until dawn
+ * starts, then light till day; dusk from the afternoon into night. The game opens at 04:00 in
+ * the dark, the morning rush comes in with the dawn, and the evening rush goes home under the
+ * lamps.
+ */
+export const DAWN_FROM = 6;
+export const DAY_FROM = 9;
+export const DUSK_FROM = 15;
+export const NIGHT_FROM = 18;
+
+/**
+ * 0 night to 1 day for a tick, dusk and dawn between: straight across each twilight. The view
+ * turns this into a light level that falls by the same factor each step, so a straight ramp here
+ * reads as a steady fall of light.
+ */
+export function daylightAt(tick: number): number {
+  const hour = (((tick % TICKS_PER_DAY) + TICKS_PER_DAY) % TICKS_PER_DAY) / TICKS_PER_HOUR;
+  if (hour < DAWN_FROM || hour >= NIGHT_FROM) {
+    return 0;
+  }
+  if (hour < DAY_FROM) {
+    return (hour - DAWN_FROM) / (DAY_FROM - DAWN_FROM);
+  }
+  if (hour < DUSK_FROM) {
+    return 1;
+  }
+  return (NIGHT_FROM - hour) / (NIGHT_FROM - DUSK_FROM);
+}

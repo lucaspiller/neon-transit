@@ -257,7 +257,7 @@ export function binSources(
   const side = Math.max(1, Math.ceil(size / CELL_SIZE));
   const lists = side * side * SECTORS;
   // Lists kept as sources come: the first ones' lists, binned before, are where the rest go on from.
-  const base = from !== undefined && from.side === side ? from : undefined;
+  const base = from?.side === side ? from : undefined;
   const start = base?.count ?? 0;
   const scores = base?.scores.slice() ?? new Float64Array(lists * VIEW_SLOTS);
   const slots = base?.slots.slice() ?? new Float32Array(lists * VIEW_SLOTS);
@@ -273,7 +273,7 @@ export function binSources(
     const j1 = Math.min(side - 1, Math.floor((s.y + s.reach) / CELL_SIZE));
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
-        if (only !== undefined && only[j * side + i] === 0) {
+        if (only?.[j * side + i] === 0) {
           continue;
         }
         // Nearest point of the cell to the source, on the ground.

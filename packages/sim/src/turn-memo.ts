@@ -31,9 +31,7 @@ export class TurnMemo {
   /** The path for `key`, from here or the prior memo (kept here from then on), else made. */
   path(key: string, make: () => TurnPath): TurnPath {
     let path = this.paths.get(key) ?? this.prior?.paths.get(key);
-    if (path === undefined) {
-      path = make();
-    }
+    path ??= make();
     this.paths.set(key, path);
     return path;
   }

@@ -396,15 +396,7 @@ export class Fleets {
           const turn = moved ? angleTo(g.th, h) : 0;
           swayMeasure(BUS_SWAY, g.sway, 0, Math.hypot(x - g.tx, y - g.ty), turn, simSeconds);
         }
-        const speed = simSeconds > 0 ? Math.hypot(x - g.tx, y - g.ty) / simSeconds : g.speed;
-        const braking =
-          hazard ||
-          (speed !== undefined &&
-            (speed < 0.5 ||
-              (g.speed !== undefined && simSeconds > 0 && (g.speed - speed) / simSeconds > 1)));
         Object.assign(g, {
-          speed,
-          braking,
           tx: x,
           ty: y,
           tz: z,
@@ -440,7 +432,6 @@ export class Fleets {
           seen: stamp,
           hazard,
           brake,
-          braking: hazard,
           inShed,
           ...(cars !== undefined && { cf: cars, ct: cars }),
           open: hazard ? 1 : 0,

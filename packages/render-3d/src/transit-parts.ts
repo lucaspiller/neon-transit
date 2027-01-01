@@ -154,9 +154,6 @@ export interface Glide {
   hazard: boolean;
   /** Braking or standing: brake lights on. */
   brake: boolean;
-  /** Brake lamps and last measured speed, in sim time. */
-  braking: boolean;
-  speed?: number;
   /** A tram's cars, from and to (x, y, z, heading each); undefined for a bus. */
   cf?: Float32Array;
   ct?: Float32Array;

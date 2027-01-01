@@ -169,16 +169,16 @@ describe('depot tool rings', () => {
 });
 
 describe('bus brake lights', () => {
-  test('light when slowing and stopped, then go out as the bus pulls away', () => {
+  test('follow the sim: on while it brakes or stands, off as it pulls away', () => {
     const layer = new TransitLayer(city, createMaterials());
-    const set = (x: number, tick: number) => {
-      layer.set({ ...frame(false, x), tick }, tick * 1000);
+    const set = (braking: boolean, tick: number) => {
+      layer.set({ ...frame(false), busBraking: Uint8Array.of(braking ? 1 : 0), tick }, tick * 1000);
     };
     const brake = () => {
       const glow = meshes(layer, '-glow').find((m) => m.count > 0);
       return glow?.geometry.getAttribute('carSignal').getX(0);
     };
-    set(100, 0);
+    set(false, 0);
     // Every detail carries both ordinary glow and tail roles through to the GPU geometry.
     for (const glow of meshes(layer, '-glow').filter((m) => m.geometry.hasAttribute('carSignal'))) {
       const roles = glow.geometry.getAttribute('facade');
@@ -186,14 +186,10 @@ describe('bus brake lights', () => {
       expect(values).toContain(0);
       expect(values).toContain(2);
     }
-    set(110, 1);
-    set(120, 2);
     expect(brake()).toBe(0);
-    set(125, 3);
+    set(true, 1);
     expect(brake()).toBe(1);
-    set(125, 4);
-    expect(brake()).toBe(1);
-    set(135, 5);
+    set(false, 2);
     expect(brake()).toBe(0);
     layer.dispose();
   });

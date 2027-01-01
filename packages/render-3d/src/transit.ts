@@ -657,7 +657,7 @@ export class TransitLayer {
       used.set(key, slot + 1);
       fleet.hazards.forEach((lit) => (lit.array[slot] = g.hazard ? 1 : 0));
       fleet.tramBrakes.forEach((lit) => (lit.array[slot] = g.brake ? 1 : 0));
-      if (fleet.brakes !== undefined) fleet.brakes.array[slot * 3] = g.braking ? 1 : 0;
+      if (fleet.brakes !== undefined) fleet.brakes.array[slot * 3] = g.brake ? 1 : 0;
       g.open = Math.min(1, Math.max(0, g.open + ((g.hazard ? 1 : -1) * dt) / DOOR_SECONDS));
       if (g.ct !== undefined && fleet.cars !== undefined) {
         this.placeTram(g, fleet, slot, alpha, near, false);

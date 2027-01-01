@@ -3,6 +3,7 @@ import type { FromSceneWorker, LayerJobs, PartDone, PartJobs, ToSceneWorker } fr
 import { packedBuffers } from './pack.ts';
 import { buildLod, layerJobs, partJobs } from './parts.ts';
 import { roadBuffers } from './roads.ts';
+import { PointMemo } from '@neon-transit/roadlab/elevation-layers.ts';
 
 /**
  * Builds a city's scene: given the city, the parts it loads with
@@ -17,6 +18,18 @@ interface Scope {
 
 const scope = self as unknown as Scope;
 let layers: LayerJobs | undefined;
+
+/** Seconds without a job after which the thread lets go of its height memos. */
+const IDLE_SECONDS = 3;
+let idle: ReturnType<typeof setTimeout> | undefined;
+
+/** After each job: once no other comes for a while, empty the memos (PointMemo.trimAll). */
+function rest(): void {
+  clearTimeout(idle);
+  idle = setTimeout(() => {
+    PointMemo.trimAll();
+  }, IDLE_SECONDS * 1000);
+}
 
 scope.onmessage = ({ data }) => {
   if ('city' in data) {
@@ -34,6 +47,7 @@ scope.onmessage = ({ data }) => {
   }
   const done = buildLod(layers, data.lod);
   scope.postMessage({ lod: done }, lodBuffers(done));
+  rest();
 };
 
 /** Builds the part the queue gives, and asks for another, till they run out. */
@@ -47,6 +61,7 @@ function takeParts(parts: PartJobs, queue: MessagePort): void {
     const done = parts.build(part);
     scope.postMessage({ part, done }, partBuffers(done));
     queue.postMessage(null);
+    rest();
   };
   queue.postMessage(null);
 }

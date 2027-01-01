@@ -12,6 +12,9 @@ import { heightOn, roadKey, surfaces } from './elevation-surfaces.ts';
 // work outweighed the lookups. Undefined is kept as NaN. Once it holds `most` entries, the next
 // starts it again empty.
 export class PointMemo {
+  /** Every memo made, to empty them all when a thread goes idle (trimPointMemos). */
+  private static readonly made = new Set<WeakRef<PointMemo>>();
+
   private size = 0;
   private mask = 0;
   private keys = new Int32Array(0);
@@ -22,6 +25,20 @@ export class PointMemo {
   constructor(most: number) {
     this.most = most;
     this.reset(1 << 12);
+    PointMemo.made.add(new WeakRef(this));
+  }
+
+  /**
+   * Empties every memo, back to its first few kilobytes: a full one holds 25 MB, and a thread
+   * done building keeps its layouts and so their memos. A memo only spares lookups, so what it
+   * answers afterwards is the same.
+   */
+  static trimAll(): void {
+    for (const ref of PointMemo.made) {
+      const memo = ref.deref();
+      if (memo === undefined) PointMemo.made.delete(ref);
+      else if (memo.size > 0) memo.reset(1 << 12);
+    }
   }
 
   private reset(slots: number): void {

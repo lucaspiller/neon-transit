@@ -1,4 +1,4 @@
-// yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>] [--night]
+// yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>] [--night | --day]
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -15,7 +15,7 @@ import { profileSummary, startProfile } from './profile.ts';
 import { measureMemory } from './memory.ts';
 
 export const PLAY_USAGE =
-  'usage: yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>] [--night]';
+  'usage: yarn shot play <save> | --map NAME | --seed N <script> [--detail full] [--size WxH] [--out <dir>] [--night | --day]';
 
 /**
  * One line of a play script. Scripts play the game page as a person would,
@@ -277,6 +277,7 @@ export async function play(args: string[]): Promise<void> {
       size: { type: 'string', default: '1600x1000' },
       out: { type: 'string' },
       night: { type: 'boolean', default: false },
+      day: { type: 'boolean', default: false },
       map: { type: 'string' },
       seed: { type: 'string' },
       detail: { type: 'string', default: 'coarse' },
@@ -309,8 +310,11 @@ export async function play(args: string[]): Promise<void> {
       throw new Error(`Can't read script ${displayPath(scriptPath)}`);
     }),
   ]);
-  // night=0 holds the daylight; without it the daylight follows the sim's clock, dark at 04:00.
-  const params = { hud: '1', night: values.night ? '1' : '0', ...detail };
+  // By default the game's clock drives the sun (and the daylight), so a shot at 16:00 has the
+  // afternoon sun and its shadows; a run that starts at 04:00 is dark until `until` moves it on.
+  // --day holds full daylight whatever the clock says, --night holds the night.
+  const hold = values.night ? { night: '1' } : values.day ? { night: '0' } : {};
+  const params = { hud: '1', ...hold, ...detail };
   const source =
     saveText !== undefined
       ? { saveText, params }

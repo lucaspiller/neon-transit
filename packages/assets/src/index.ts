@@ -6,6 +6,17 @@ export type { Polygon, Vec2 } from './kit/polygon.ts';
 export * as polygon from './kit/polygon.ts';
 export * as shapes from './kit/shapes.ts';
 export type { BuildingInput } from './generators/building.ts';
+export type { FocalSign, SignLot, SignPlan, SignRole, StreetCharacter } from './signage.ts';
+export {
+  FOCAL_SIGNS,
+  planSigns,
+  shopRoles,
+  SIGN_ROLES,
+  soloPlan,
+  STREET_CHARACTERS,
+  streetCharacters,
+  vitality,
+} from './signage.ts';
 export { midrise } from './generators/midrise.ts';
 export { tenement } from './generators/tenement.ts';
 export { tower } from './generators/tower.ts';

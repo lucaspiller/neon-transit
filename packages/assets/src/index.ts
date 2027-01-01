@@ -59,6 +59,7 @@ export { car, CAR_DETAILS, CAR_TYPES, CarLamp, carPaints } from './generators/ca
 export { ambulance } from './generators/ambulance.ts';
 export { kroner } from './generators/kroner.ts';
 export { nordwerk } from './generators/nordwerk.ts';
+export { sferaCubo } from './generators/sferaCubo.ts';
 export { vektor } from './generators/vektor.ts';
 export { vektorVan } from './generators/vektorVan.ts';
 export { kronerTaxi } from './generators/kronerTaxi.ts';
@@ -85,7 +86,7 @@ export {
   treeSize,
 } from './generators/tree.ts';
 export { LAMP_DETAIL_FROM, LAMP_DETAILS, LAMP_STYLES, streetLamp } from './generators/lamp.ts';
-export type { AssetGenerator, GenerateOptions, VehicleDetail } from './registry.ts';
+export type { AssetGenerator, CityCarType, GenerateOptions, VehicleDetail } from './registry.ts';
 export {
   carModel,
   carModelPaints,

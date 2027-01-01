@@ -1,6 +1,6 @@
 import type {
   AssetMaterial,
-  CarType,
+  CityCarType,
   MaterialName,
   Vec3,
   VehicleDetail,
@@ -81,11 +81,11 @@ export interface AgentStats {
  * body type can appear more than once with a different seed (length,
  * lamps). About 1 car in 12 is a taxi.
  */
-const CAR_MODELS: readonly CarType[] = [
+const CAR_MODELS: readonly CityCarType[] = [
   'hatch',
   'saloon',
   'pod',
-  'hatch',
+  'sferaCubo',
   'estate',
   'saloon',
   'taxi',
@@ -124,7 +124,7 @@ const GRADE_REACH = 2;
 /** How far an agent can be from a street's centre line and still be on it. */
 const ON_STREET = 7;
 /** The car whose contact shadow (see vehicle-shadow.ts) every car's is scaled from. */
-const SHADOW_CAR: CarType = 'saloon';
+const SHADOW_CAR: CityCarType = 'saloon';
 /** A walker's footprint across, its blob's reach past it, and its lift. */
 const WALKER_FOOT = 0.45;
 const WALKER_SHADOW_SPREAD = 0.35;
@@ -331,7 +331,7 @@ export class AgentLayer {
   /** One car model at one detail level, its meshes added to the scene. */
   private carBatch(
     v: number,
-    type: CarType,
+    type: CityCarType,
     detail: VehicleDetail,
     materials: Readonly<Record<MaterialName, AssetMaterial>>,
     glow: MeshBasicNodeMaterial,

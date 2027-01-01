@@ -150,6 +150,11 @@ const BUDGET: Record<string, number> = {
   'sfera-high': 500,
   'sfera-low': 60,
   'sfera-lowest': 40,
+  sferaCubo: 300,
+  'sferaCubo-ultra': 2001,
+  'sferaCubo-high': 450,
+  'sferaCubo-low': 60,
+  'sferaCubo-lowest': 40,
   vektor: 240,
   'vektor-ultra': 2001,
   'vektor-high': 500,
@@ -199,6 +204,7 @@ const HEIGHT: Record<string, [number, number]> = {
   commuterMiddle: [4.2, 4.8],
   car: [1.3, 2.1],
   kroner: [1.1, 2.1],
+  sferaCubo: [1.1, 2.1],
   vektor: [1.1, 2.1],
   nordwerk: [1.1, 2.1],
   sfera: [1.1, 2.1],
@@ -403,4 +409,16 @@ test('generator output is pinned, so an accidental change shows up', () => {
     LEVELS.map(([name, generate]) => [name, hashBuild(generate(1))]),
   );
   expect(pinned).toMatchSnapshot();
+});
+
+test('Sfera Cubo is selectable as a city car with separate paint and glass', () => {
+  const cityCar = GENERATORS.find((g) => g.name === 'car');
+  expect(cityCar?.variants).toContain('sferaCubo');
+  if (!cityCar) throw new Error('Missing city car generator');
+  for (const detail of ['ultra', 'high', 'standard', 'low', 'lowest']) {
+    const build = cityCar.generate(1, { variant: 'sferaCubo', detail });
+    expect(build.parts.get('paint')?.vertexCount).toBeGreaterThan(0);
+    expect(build.parts.get('glass')?.vertexCount).toBeGreaterThan(0);
+    expect(build.parts.get('glow')?.vertexCount).toBeGreaterThan(0);
+  }
 });

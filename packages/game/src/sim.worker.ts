@@ -148,6 +148,7 @@ function postOutput(): void {
     message.busLoad.buffer,
     message.busCapacity.buffer,
     message.busDwelling.buffer,
+    message.busBraking.buffer,
     message.busCondition.buffer,
     message.busMode.buffer,
     message.busDepot.buffer,

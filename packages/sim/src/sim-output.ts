@@ -29,6 +29,7 @@ import {
   DEMAND_HALF_LIFE_HOURS,
   PULL_OUT_LENGTH,
   SIT_SECONDS,
+  BRAKE_ACCEL,
   STOPPED_SPEED,
   ZONE_SIZE,
   CAR_BODY,
@@ -43,9 +44,6 @@ import type { Zones } from './zones.ts';
  * so each space keeps its id; agentSignal is 0.
  */
 export const AgentKind = { walker: 1, car: 2, stuckCar: 3, waiting: 4, parkedCar: 5 } as const;
-
-/** Braking harder than this, m/s², shows the brake lights. */
-const BRAKE_ACCEL = 1;
 
 /** What drawCar keeps per citizen: the CAR_MEMO_KEYS numbers it placed a car from, then x, y, z and heading. */
 const CAR_MEMO_KEYS = 8;

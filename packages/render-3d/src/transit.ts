@@ -176,6 +176,8 @@ export interface TransitFrame {
   readonly busTram?: Uint8Array | undefined;
   /** 1 while standing at a stop: hazard lights on. */
   readonly busDwelling?: Uint8Array | undefined;
+  /** 1 with its brake lights on (the sim's busBraking). */
+  readonly busBraking?: Uint8Array | undefined;
   /**
    * Per vehicle, its cars as x, y, z, heading each (the sim's tramCars):
    * a tram is drawn car by car so it bends at its joints.
@@ -653,9 +655,8 @@ export class TransitLayer {
         continue;
       }
       used.set(key, slot + 1);
-      for (const hazard of fleet.hazards) {
-        hazard.array[slot] = g.hazard ? 1 : 0;
-      }
+      fleet.hazards.forEach((lit) => (lit.array[slot] = g.hazard ? 1 : 0));
+      fleet.tramBrakes.forEach((lit) => (lit.array[slot] = g.brake ? 1 : 0));
       if (fleet.brakes !== undefined) fleet.brakes.array[slot * 3] = g.braking ? 1 : 0;
       g.open = Math.min(1, Math.max(0, g.open + ((g.hazard ? 1 : -1) * dt) / DOOR_SECONDS));
       if (g.ct !== undefined && fleet.cars !== undefined) {
@@ -695,10 +696,8 @@ export class TransitLayer {
         doors.end();
       }
       const count = used.get(line) ?? 0;
-      if (fleet.brakes !== undefined) fleet.brakes.needsUpdate = true;
-      for (const hazard of fleet.hazards) {
-        hazard.needsUpdate = true;
-      }
+      const lit = [...fleet.hazards, ...fleet.tramBrakes, ...(fleet.brakes ? [fleet.brakes] : [])];
+      lit.forEach((attribute) => (attribute.needsUpdate = true));
       const kinds = fleet.cars ?? [fleet.meshes];
       kinds.forEach((meshes, kind) => {
         const per = fleet.cars === undefined ? 1 : (TRAM_PER_KIND[kind] ?? 1);
@@ -814,7 +813,8 @@ export class TransitLayer {
     this.depotsOf.setDepotGhost(undefined);
     this.depotsOf.setDepotOpen(undefined);
     this.setTrackGhost(undefined);
-    for (const thing of [this.depotMaterial, this.hazardMaterial, this.busGlow]) {
+    const own = [this.depotMaterial, this.hazardMaterial, this.fleetsOf.brakeLamps, this.busGlow];
+    for (const thing of own) {
       thing.dispose();
     }
     for (const { material } of Object.values(this.depotMaterials)) {

@@ -9,8 +9,10 @@ import {
   tramCarModel,
   tramHazards,
   tramJoint,
+  tramTailLamps,
 } from '@neon-transit/assets';
 import type { BufferGeometry } from 'three/webgpu';
+import type { Material } from 'three/webgpu';
 import { InstancedBufferAttribute, InstancedMesh } from 'three/webgpu';
 import { carLightGeometry } from './carlight.ts';
 import { measuredPitch } from './grade.ts';
@@ -32,7 +34,7 @@ import {
   TRAM_KINDS,
   TRAM_PER_KIND,
 } from './transit-parts.ts';
-import { angleTo, dropFleet, lerp } from './transit-draw.ts';
+import { angleTo, brakeMaterial, dropFleet, lerp } from './transit-draw.ts';
 import type { TransitFrame, TransitLayer } from './transit.ts';
 import { markCaster } from './perf-knobs.ts';
 
@@ -49,6 +51,8 @@ export class Fleets {
   private readonly w: TransitLayer;
   /** The sim tick of the last output, to measure how buses speed up and turn in sim time. */
   private lastTick: number | undefined;
+  /** The trams' brake lamps, lit per tram by `brake`. */
+  readonly brakeLamps = brakeMaterial();
 
   constructor(w: TransitLayer) {
     this.w = w;
@@ -152,7 +156,7 @@ export class Fleets {
               this.w.lights,
             ),
           ];
-    const fleet = { meshes, capacity, hazards, brakes, doors, bodies };
+    const fleet = { meshes, capacity, hazards, brakes, tramBrakes: [], doors, bodies };
     this.w.fleets.set(line, fleet);
     return fleet;
   }
@@ -172,13 +176,16 @@ export class Fleets {
     }
     const capacity = Math.max(4, Math.ceil(needed * 1.5));
     const hazards: InstancedBufferAttribute[] = [];
+    const tramBrakes: InstancedBufferAttribute[] = [];
     const doors: DoorSet[] = [];
     const bodies: BufferGeometry[][] = [];
     const cars = TRAM_KINDS.map((end, kind) => {
       const count = capacity * (TRAM_PER_KIND[kind] ?? 1);
       const options = { seed: 7, lineColor: colour, length: TRAM_CAR_LENGTH };
       const model =
-        end === 'joint' || far !== undefined ? undefined : tramCarModel({ ...options, end, ultra });
+        end === 'joint' || far !== undefined
+          ? undefined
+          : tramCarModel({ ...options, end, ultra, tailLamps: false });
       const build =
         end === 'joint'
           ? tramJoint({ length: TRAM_JOINT_LENGTH, ultra, ...(far === undefined ? {} : { far }) })
@@ -232,6 +239,13 @@ export class Fleets {
         meshes.push(lamps);
         hazards.push(lamps.geometry.getAttribute('hazard') as InstancedBufferAttribute);
       }
+      if (first !== undefined && model !== undefined && end === 'rear') {
+        const tail = tramTailLamps(TRAM_CAR_LENGTH, ultra);
+        const lamps = this.hazardsFor(tail, first, count, 'brake', this.brakeLamps);
+        lamps.name = `tram-${detail}-${String(line)}-${end}-brake`;
+        meshes.push(lamps);
+        tramBrakes.push(lamps.geometry.getAttribute('brake') as InstancedBufferAttribute);
+      }
       if (
         this.w.carLights !== undefined &&
         first !== undefined &&
@@ -251,16 +265,30 @@ export class Fleets {
       }
       return meshes;
     });
-    const fleet: Fleet = { meshes: cars.flat(), capacity, cars, hazards, doors, bodies };
+    const fleet: Fleet = {
+      meshes: cars.flat(),
+      capacity,
+      cars,
+      hazards,
+      tramBrakes,
+      doors,
+      bodies,
+    };
     this.w.fleets.set(key, fleet);
     return fleet;
   }
 
-  /** A fleet's hazard lamps, moving with `first` (sharing its matrices), each instance lit by its `hazard`. */
-  hazardsFor(lamps: MeshData, first: InstancedMesh, capacity: number): InstancedMesh {
+  /** A fleet's hazard (or brake) lamps, moving with `first` (sharing its matrices), each instance lit by its `hazard` (or `brake`). */
+  hazardsFor(
+    lamps: MeshData,
+    first: InstancedMesh,
+    capacity: number,
+    lit = 'hazard',
+    material: Material = this.w.hazardMaterial,
+  ): InstancedMesh {
     const geometry = toGeometry(lamps);
-    geometry.setAttribute('hazard', new InstancedBufferAttribute(new Float32Array(capacity), 1));
-    const mesh = new InstancedMesh(geometry, this.w.hazardMaterial, capacity);
+    geometry.setAttribute(lit, new InstancedBufferAttribute(new Float32Array(capacity), 1));
+    const mesh = new InstancedMesh(geometry, material, capacity);
     mesh.instanceMatrix = first.instanceMatrix;
     mesh.count = 0;
     mesh.frustumCulled = false;
@@ -327,6 +355,7 @@ export class Fleets {
       const h = frame.busHeading[i] ?? 0;
       const line = frame.busLine[i] ?? -1;
       const hazard = frame.busDwelling?.[i] === 1;
+      const brake = frame.busBraking?.[i] === 1;
       const inShed = frame.tramInShed?.[i] ?? 0;
       const cars = tram(i)
         ? frame.tramCars?.slice(4 * TRAM_CARS * i, 4 * TRAM_CARS * (i + 1))
@@ -382,6 +411,7 @@ export class Fleets {
           th: moved ? h : g.th,
           seen: stamp,
           hazard,
+          brake,
           inShed,
         });
         const pitch = measuredPitch(x - g.gx, y - g.gy, z - g.gz, g.th);
@@ -409,6 +439,7 @@ export class Fleets {
           line,
           seen: stamp,
           hazard,
+          brake,
           braking: hazard,
           inShed,
           ...(cars !== undefined && { cf: cars, ct: cars }),

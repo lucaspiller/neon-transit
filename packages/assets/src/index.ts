@@ -79,7 +79,14 @@ export { bus, busHazards, busModel } from './generators/bus.ts';
 export type { Doorway, VehicleModel } from './generators/doors.ts';
 export { doorLeafMatrix, INTERIOR_RANGE } from './generators/doors.ts';
 export { HAZARD_OFF } from './generators/hazards.ts';
-export { tram, tramCar, tramCarModel, tramHazards, tramJoint } from './generators/tram.ts';
+export {
+  tram,
+  tramCar,
+  tramCarModel,
+  tramHazards,
+  tramJoint,
+  tramTailLamps,
+} from './generators/tram.ts';
 export type { TramEnd } from './generators/tram.ts';
 export type { CarDetail, CarOptions, CarType } from './generators/car.ts';
 export { car, CAR_DETAILS, CAR_TYPES, CarLamp, carPaints } from './generators/car.ts';

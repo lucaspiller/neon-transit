@@ -14,11 +14,13 @@ import type { BusTrip, LineState } from './transit.ts';
 import { BusMode, PLANNED_DWELL, busLanes, legSeconds, pathStarts } from './transit.ts';
 import { targetHeadway } from './depots.ts';
 import {
+  BRAKE_ACCEL,
   BUS_BODY,
   DUE_CONDITION,
   LINE_COLOURS,
   TRAM_CARS,
   TRAM_CAR_LENGTH,
+  STOPPED_SPEED,
   TRAM_CAR_SPACING,
 } from './tuning.ts';
 import type { BusNetwork } from './bus-network.ts';
@@ -276,6 +278,7 @@ export class TransitOutputs {
       tramCars: new Float32Array(n * TRAM_CARS * 4),
       tramInShed: new Uint8Array(n),
       busDwelling: new Uint8Array(n),
+      busBraking: new Uint8Array(n),
       busCondition: Float32Array.from(slots, (i) => b.condition[i] ?? 1),
       busMode: Uint8Array.from(slots, (i) => b.mode[i] ?? 0),
       busDepot: Int32Array.from(slots, (i) => b.depot[i] ?? -1),
@@ -287,11 +290,25 @@ export class TransitOutputs {
       out.busZ[k] = place.z;
       out.busHeading[k] = place.heading;
       out.busDwelling[k] = (b.dwell[i] ?? 0) > 0 ? 1 : 0;
+      out.busBraking[k] = this.braking(i) ? 1 : 0;
       if (out.busTram[k] === 1) {
         this.placeCars(i, k, out);
       }
     });
     return out;
+  }
+
+  /** Whether vehicle i shows its brake lights: braking hard in traffic, or standing (at a stop, a signal, a queue). */
+  private braking(i: number): boolean {
+    const traffic = this.w.traffic;
+    const slot = this.w.slotOf.get(this.w.buses.id[i] ?? -1) ?? -1;
+    if (slot >= 0 && traffic !== undefined && (traffic.owner[slot] ?? 0) === -1 - i) {
+      return (
+        (traffic.outAccel[slot] ?? 0) < -BRAKE_ACCEL ||
+        (traffic.outSpeed[slot] ?? 0) < STOPPED_SPEED
+      );
+    }
+    return (this.w.buses.speed[i] ?? 0) < STOPPED_SPEED;
   }
 
   /**

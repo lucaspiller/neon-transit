@@ -3,7 +3,7 @@
 // at night, switched in the page, written as its own PNG and as one labelled
 // sheet. --compare serves another checkout too, shoots the same poses there at
 // the same time, and puts before (the other checkout) and after (this one)
-// side by side. poseLooking() writes a street-level pose for a script.
+// (before above, after below, a column a pose). poseLooking() writes a street-level pose for a script.
 import { readFile, writeFile } from 'node:fs/promises';
 import { loadavg } from 'node:os';
 import { join } from 'node:path';
@@ -310,6 +310,9 @@ function tile(shot: Shot, side?: string): Tile {
   };
 }
 
+/** Poses across a comparison sheet, before above and after below. */
+const SHEET_COLS = 5;
+
 /** Runs --poses (and --compare): returns the summary's lines and whether anything failed. */
 export async function runPoses(run: PosesRun): Promise<{ lines: string[]; failed: boolean }> {
   const all = parsePoses(await readFile(run.posesPath, 'utf8'));
@@ -350,6 +353,7 @@ export async function runPoses(run: PosesRun): Promise<{ lines: string[]; failed
       loads.push(`load     ${String(before.loadMs)} ms (before)`);
     }
     const tiles: Tile[] = [];
+    const beforeTiles: Tile[] = [];
     for (const [i, shot] of after.shots.entries()) {
       const old = before?.shots[i];
       for (const [side, s] of old === undefined
@@ -360,8 +364,17 @@ export async function runPoses(run: PosesRun): Promise<{ lines: string[]; failed
           await writeFile(path, s.png);
           files.push(path);
         }
-        tiles.push(tile(s, side));
+        (side === 'before' ? beforeTiles : tiles).push(tile(s, side));
       }
+    }
+    // A comparison: a column a pose, the before on top and the after below (in rows of SHEET_COLS).
+    const columns = before === undefined ? 2 : Math.min(SHEET_COLS, tiles.length);
+    if (before !== undefined) {
+      const rows: Tile[] = [];
+      for (let at = 0; at < tiles.length; at += columns) {
+        rows.push(...beforeTiles.slice(at, at + columns), ...tiles.slice(at, at + columns));
+      }
+      tiles.splice(0, tiles.length, ...rows);
     }
     const sheet = join(run.out, 'sheet.png');
     await compose(harnesses[0].browser, sheet, tiles, {
@@ -372,7 +385,7 @@ export async function runPoses(run: PosesRun): Promise<{ lines: string[]; failed
       ].join(' · '),
       width: Math.round(run.width / 2),
       height: Math.round(run.height / 2),
-      cols: 2,
+      cols: columns,
     });
     files.unshift(sheet);
     if (timed) {

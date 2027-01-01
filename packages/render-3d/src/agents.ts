@@ -482,7 +482,9 @@ export class AgentLayer {
       }
       const dx = x - (this.toX[id] ?? 0);
       const dy = y - (this.toY[id] ?? 0);
-      const moved = continuing && dx * dx + dy * dy > 0.01;
+      // Walking outputs can be less than 10 cm apart; using the car's threshold
+      // leaves a pedestrian facing their old direction after a turn.
+      const moved = continuing && dx * dx + dy * dy > (isCar(kind) ? 0.01 : 1e-8);
       // A car seen for the first time counts as moving, so it doesn't arrive braking.
       this.speedOf[id] = continuing ? Math.hypot(dx, dy) / (this.frameGap / 1000) : BRAKE_SPEED * 2;
       // Cars face the way the sim has them even when creeping (backing slowly into a space).

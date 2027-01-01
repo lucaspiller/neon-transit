@@ -20,6 +20,9 @@ export const SECTORS = [
   'pharmacy',
   'bank',
   'charging',
+  'drink',
+  'fashion',
+  'media',
 ] as const;
 
 export type Sector = (typeof SECTORS)[number];
@@ -30,7 +33,23 @@ export const SECTOR_GROUPS = {
   building: ['cement', 'construction'],
   municipal: ['water', 'power', 'lighting', 'roads', 'refuse'],
   retail: ['cafe', 'pharmacy', 'bank', 'grocery'],
-  advertiser: ['telecom', 'cafe', 'pharmacy', 'bank', 'charging', 'dairy', 'grocery', 'frozen'],
+  // Who pays for the city's ads. The couriers and food brands are there so a name on a
+  // billboard is also the name on the vans and reefers in the street below.
+  advertiser: [
+    'telecom',
+    'cafe',
+    'pharmacy',
+    'bank',
+    'charging',
+    'dairy',
+    'grocery',
+    'frozen',
+    'courier',
+    'transit',
+    'drink',
+    'fashion',
+    'media',
+  ],
 } as const satisfies Record<string, readonly Sector[]>;
 
 export type SectorGroup = keyof typeof SECTOR_GROUPS;
@@ -55,6 +74,9 @@ export const MARK_KINDS = [
   'cross',
   'pillars',
   'plug',
+  'wolf',
+  'star',
+  'bubbles',
 ] as const;
 
 export type MarkKind = (typeof MARK_KINDS)[number];
@@ -253,6 +275,31 @@ export const SPECS: readonly BrandSpec[] = [
     colors: [0x2b2f3a, 0x24e1ff, 0xb4ff2b],
     mark: 'plug',
     style: 'diagonal',
+  },
+  // Advertisers with no vehicles in the fleets: drinks, clothes, screens.
+  {
+    id: 'gaiva',
+    name: 'GAIVA',
+    sector: 'drink',
+    colors: [0xd9502a, 0xf3e3c8, 0xffe08a],
+    mark: 'bubbles',
+    style: 'stripe',
+  },
+  {
+    id: 'vilka',
+    name: 'VILKA',
+    sector: 'fashion',
+    colors: [0x2b2f3a, 0xe9e6dc, 0xff2bd6],
+    mark: 'wolf',
+    style: 'diagonal',
+  },
+  {
+    id: 'zvaiga',
+    name: 'ZVAIGA',
+    sector: 'media',
+    colors: [0x1a6b7a, 0xf0efe8, 0xff5ab0],
+    mark: 'star',
+    style: 'band',
   },
 ];
 

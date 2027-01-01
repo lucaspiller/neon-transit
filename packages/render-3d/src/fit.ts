@@ -1,5 +1,22 @@
-import type { AssetBuild, BuildingInput, Detail, Polygon, Vec2 } from '@neon-transit/assets';
-import { atDetail } from '@neon-transit/assets';
+import type {
+  AdPlan,
+  AdSite,
+  AssetBuild,
+  BuildingInput,
+  Detail,
+  Polygon,
+  SignLot,
+  SignPlan,
+  Vec2,
+} from '@neon-transit/assets';
+import {
+  atDetail,
+  backEdge,
+  neonOfQuarter,
+  coolOf,
+  planAds,
+  planSigns,
+} from '@neon-transit/assets';
 import { house, midrise, polygon, shed, tenement, terminal, tower } from '@neon-transit/assets';
 import type { City, LandUse } from '@neon-transit/core';
 import {
@@ -168,6 +185,242 @@ export function quarterSeed(city: City, x: number, y: number): number {
   return ((h ^ (h >>> 15)) >>> 0) % 1_000_000;
 }
 
+/** A place signs gather toward: a square, a market or a big junction. */
+interface DecisionPoint {
+  readonly x: number;
+  readonly y: number;
+  /** Metres from the centre that count as on it. */
+  readonly radius: number;
+  readonly weight: number;
+}
+
+/** Metres past a decision point's edge over which its pull fades out. */
+const DECISION_REACH = 110;
+/** Closer than this to its edge, a lot is as near as can be. */
+const DECISION_NEAR = 20;
+
+/**
+ * Squares and markets (their middle and size) and the junctions where a
+ * boulevard or avenue meets a third street: where a street decides to go on
+ * and where a landmark sign gets seen from furthest.
+ */
+function decisionPoints(city: City): DecisionPoint[] {
+  const points: DecisionPoint[] = [];
+  const { polygons, kind } = city.blocks;
+  for (let i = 0; i < kind.length; i++) {
+    if (kind[i] !== BlockKind.square && kind[i] !== BlockKind.market) {
+      continue;
+    }
+    const [begin, end] = polygonRange(polygons, i);
+    const ring: Vec2[] = [];
+    for (let k = begin; k < end; k++) {
+      ring.push([polygons.x[k] ?? 0, polygons.y[k] ?? 0]);
+    }
+    const [x, y] = polygon.centroid(ring);
+    points.push({
+      x,
+      y,
+      radius: Math.sqrt(Math.abs(polygon.signedArea(ring)) / Math.PI),
+      weight: 1,
+    });
+  }
+  const nodeCount = city.nodes.x.length;
+  const degree = new Uint8Array(nodeCount);
+  const biggest = new Uint8Array(nodeCount);
+  for (let e = 0; e < city.edges.from.length; e++) {
+    const k = city.edges.kind[e] ?? 0;
+    for (const n of [city.edges.from[e] ?? 0, city.edges.to[e] ?? 0]) {
+      degree[n] = (degree[n] ?? 0) + 1;
+      biggest[n] = Math.max(biggest[n] ?? 0, k);
+    }
+  }
+  for (let n = 0; n < nodeCount; n++) {
+    if ((degree[n] ?? 0) >= 3 && (biggest[n] ?? 0) >= 2) {
+      points.push({
+        x: city.nodes.x[n] ?? 0,
+        y: city.nodes.y[n] ?? 0,
+        radius: 8,
+        weight: (biggest[n] ?? 0) >= 3 ? 0.85 : 0.55,
+      });
+    }
+  }
+  return points;
+}
+
+/**
+ * 0 to 1: how near (x, y) is to a decision point and how squarely the lot's front
+ * (its outward normal `nx`, `ny`) looks at it, the pull of the strongest. A lot
+ * beside a square with its back to it counts for little: a landmark sign there
+ * would be seen by nobody looking at the square. Without a normal, nearness alone
+ * (for the ad plan, whose posters are on side walls).
+ */
+function focusAt(
+  points: readonly DecisionPoint[],
+  x: number,
+  y: number,
+  nx?: number,
+  ny?: number,
+): number {
+  let best = 0;
+  for (const p of points) {
+    const away = Math.hypot(p.x - x, p.y - y);
+    const d = away - p.radius;
+    if (d >= DECISION_REACH) {
+      continue;
+    }
+    const k = d <= DECISION_NEAR ? 1 : 1 - (d - DECISION_NEAR) / (DECISION_REACH - DECISION_NEAR);
+    const dot =
+      away < 1 || nx === undefined || ny === undefined
+        ? 1
+        : (nx * (p.x - x) + ny * (p.y - y)) / away;
+    best = Math.max(best, p.weight * k * (0.2 + 0.8 * Math.max(0, dot)));
+  }
+  return best;
+}
+
+/**
+ * The archetype a lot will get, as `fitLot` chooses it, and the outward normal
+ * of its front, for the sign plan.
+ */
+function planFrontage(
+  city: City,
+  lot: number,
+  use: LandUse,
+): { archetype: Archetype; nx: number; ny: number } {
+  const ring = polygon.ccw(polygon.simplify(lotRing(city, lot), 1));
+  const front = frontEdge(city, ring, lot);
+  const [nx, ny] = polygon.edgeNormal(ring, front);
+  const airport =
+    city.blocks.kind[city.lots.block[lot] ?? -1] === BlockKind.airport &&
+    (city.lots.uses.retail[lot] ?? 0) > 0;
+  return {
+    archetype: airport
+      ? 'terminal'
+      : chooseArchetype(
+          use,
+          city.lots.density[lot] ?? 0,
+          polygon.signedArea(ring),
+          polygon.edgeLength(ring, front),
+        ),
+    nx,
+    ny,
+  };
+}
+
+const signPlans = new WeakMap<City, readonly (SignPlan | undefined)[]>();
+
+/**
+ * Every lot's sign plan, made once per city from all its lots at once, so a
+ * block's signs have a rhythm (one blade, a few warm fronts, a shuttered one)
+ * and a street's character comes from the lots around it. See signage.ts.
+ */
+export function signPlanOf(city: City, lot: number): SignPlan | undefined {
+  let plans = signPlans.get(city);
+  if (plans === undefined) {
+    const count = city.lots.density.length;
+    const lots: (SignLot | undefined)[] = [];
+    const points = decisionPoints(city);
+    for (let i = 0; i < count; i++) {
+      const use = dominantUse(city.lots, i);
+      if (use === undefined || city.blocks.kind[city.lots.block[i] ?? -1] === BlockKind.park) {
+        lots.push(undefined);
+        continue;
+      }
+      const [x, y] = polygon.centroid(lotRing(city, i));
+      const frontage = planFrontage(city, i, use);
+      lots.push({
+        block: city.lots.block[i] ?? 0,
+        x,
+        y,
+        retail: use === 'retail' || (city.lots.uses.retail[i] ?? 0) > 0,
+        use,
+        retailCapacity: city.lots.uses.retail[i] ?? 0,
+        leisureCapacity: city.lots.uses.leisure[i] ?? 0,
+        density: city.lots.density[i] ?? 0,
+        accessibility: city.lots.accessibility[i] ?? 0,
+        focus: focusAt(points, x, y, frontage.nx, frontage.ny),
+        archetype: frontage.archetype,
+        cool: coolOf(neonOfQuarter(quarterSeed(city, x, y))) !== undefined,
+      });
+    }
+    plans = planSigns(lots, city.seed);
+    signPlans.set(city, plans);
+  }
+  return plans[lot];
+}
+
+/** The plan as a field of a building's input, or nothing. */
+function signsOf(city: City, lot: number): { signs?: SignPlan } {
+  const signs = signPlanOf(city, lot);
+  return signs === undefined ? {} : { signs };
+}
+
+const adPlans = new WeakMap<City, readonly (AdPlan | undefined)[]>();
+
+/** A wall must be at least this long, metres, to carry a poster: as the generators require. */
+const POSTER_WALL = { tenement: 7, midrise: 9 } as const;
+/** A front this long or more, metres, carries a rooftop board. */
+const BOARD_FRONT = 9;
+
+/**
+ * Every lot's ad plan, made once per city from all its lots at once, so that no two
+ * ads within a few hundred metres show the same artwork, and ads gather on high
+ * streets, nightlife and squares and are rare among homes. See ads.ts.
+ */
+export function adPlanOf(city: City, lot: number): AdPlan | undefined {
+  let plans = adPlans.get(city);
+  if (plans === undefined) {
+    const count = city.lots.density.length;
+    const sites: (AdSite | undefined)[] = [];
+    const points = decisionPoints(city);
+    for (let i = 0; i < count; i++) {
+      const shape = fitShape(city, i, false);
+      const sign = signPlanOf(city, i);
+      if (
+        shape === undefined ||
+        sign === undefined ||
+        (shape.archetype !== 'tenement' && shape.archetype !== 'midrise')
+      ) {
+        sites.push(undefined);
+        continue;
+      }
+      const { footprint, front } = shape.input;
+      const wall = POSTER_WALL[shape.archetype];
+      const back = shape.archetype === 'tenement' ? backEdge(footprint, front) : -1;
+      // A lot with a focal sign (hotel letters, cinema, club door...) is the
+      // street's one big thing: no poster or board competes with it.
+      const focal = sign.focal !== undefined;
+      const poster =
+        !focal &&
+        (shape.input.open ?? []).some(
+          (e) => e !== front && e !== back && polygon.edgeLength(footprint, e) >= wall,
+        );
+      const billboard =
+        !focal &&
+        shape.archetype === 'midrise' &&
+        polygon.edgeLength(footprint, front) >= BOARD_FRONT;
+      sites.push({
+        x: shape.x,
+        y: shape.y,
+        poster,
+        billboard,
+        character: sign.character,
+        focus: focusAt(points, shape.x, shape.y),
+        access: city.lots.accessibility[i] ?? 0,
+        neon: neonOfQuarter(shape.input.quarter ?? 0),
+      });
+    }
+    plans = planAds(sites, city.seed);
+    adPlans.set(city, plans);
+  }
+  return plans[lot];
+}
+
+/** The ad plan as a field of a building's input: always one, empty when the lot gets no ad. */
+function adsOf(city: City, lot: number): { ads: AdPlan } {
+  return { ads: adPlanOf(city, lot) ?? {} };
+}
+
 /** Smallest footprint, m², worth a building. */
 const MIN_FOOTPRINT = 20;
 
@@ -177,6 +430,11 @@ const MIN_FOOTPRINT = 20;
  * drawn over the whole block (see park-sites.ts).
  */
 export function fitLot(city: City, lot: number): FittedLot | undefined {
+  return fitShape(city, lot, true);
+}
+
+/** `fitLot`, with its sign and ad plans or without (the ad plan itself is made from the bare shapes). */
+function fitShape(city: City, lot: number, planned: boolean): FittedLot | undefined {
   const use = dominantUse(city.lots, lot);
   if (use === undefined || city.blocks.kind[city.lots.block[lot] ?? -1] === BlockKind.park) {
     return undefined;
@@ -242,6 +500,7 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
       seed: lotSeed(city, lot),
       open: openEdges(city, lot, ring, front),
       quarter: quarterSeed(city, cx, cy),
+      ...(planned ? { ...signsOf(city, lot), ...adsOf(city, lot) } : {}),
     },
   };
 }

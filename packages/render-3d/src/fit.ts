@@ -1,4 +1,6 @@
 import type {
+  AdPlan,
+  AdSite,
   AssetBuild,
   BuildingInput,
   Detail,
@@ -7,7 +9,14 @@ import type {
   SignPlan,
   Vec2,
 } from '@neon-transit/assets';
-import { atDetail, neonOfQuarter, coolOf, planSigns } from '@neon-transit/assets';
+import {
+  atDetail,
+  backEdge,
+  neonOfQuarter,
+  coolOf,
+  planAds,
+  planSigns,
+} from '@neon-transit/assets';
 import { house, midrise, polygon, shed, tenement, terminal, tower } from '@neon-transit/assets';
 import type { City, LandUse } from '@neon-transit/core';
 import {
@@ -317,6 +326,65 @@ function signsOf(city: City, lot: number): { signs?: SignPlan } {
   return signs === undefined ? {} : { signs };
 }
 
+const adPlans = new WeakMap<City, readonly (AdPlan | undefined)[]>();
+
+/** A wall must be at least this long, metres, to carry a poster: as the generators require. */
+const POSTER_WALL = { tenement: 7, midrise: 9 } as const;
+/** A front this long or more, metres, carries a rooftop board. */
+const BOARD_FRONT = 9;
+
+/**
+ * Every lot's ad plan, made once per city from all its lots at once, so that no two
+ * ads within a few hundred metres show the same artwork, and ads gather on high
+ * streets, nightlife and squares and are rare among homes. See ads.ts.
+ */
+export function adPlanOf(city: City, lot: number): AdPlan | undefined {
+  let plans = adPlans.get(city);
+  if (plans === undefined) {
+    const count = city.lots.density.length;
+    const sites: (AdSite | undefined)[] = [];
+    const points = decisionPoints(city);
+    for (let i = 0; i < count; i++) {
+      const shape = fitShape(city, i, false);
+      const sign = signPlanOf(city, i);
+      if (
+        shape === undefined ||
+        sign === undefined ||
+        (shape.archetype !== 'tenement' && shape.archetype !== 'midrise')
+      ) {
+        sites.push(undefined);
+        continue;
+      }
+      const { footprint, front } = shape.input;
+      const wall = POSTER_WALL[shape.archetype];
+      const back = shape.archetype === 'tenement' ? backEdge(footprint, front) : -1;
+      const poster = (shape.input.open ?? []).some(
+        (e) => e !== front && e !== back && polygon.edgeLength(footprint, e) >= wall,
+      );
+      const billboard =
+        shape.archetype === 'midrise' && polygon.edgeLength(footprint, front) >= BOARD_FRONT;
+      sites.push({
+        x: shape.x,
+        y: shape.y,
+        poster,
+        billboard,
+        character: sign.character,
+        focus: focusAt(points, shape.x, shape.y),
+        access: city.lots.accessibility[i] ?? 0,
+        neon: neonOfQuarter(shape.input.quarter ?? 0),
+      });
+    }
+    plans = planAds(sites, city.seed);
+    adPlans.set(city, plans);
+  }
+  return plans[lot];
+}
+
+/** The ad plan as a field of a building's input: always one, empty when the lot gets no ad. */
+function adsOf(city: City, lot: number): { ads: AdPlan } {
+  return { ads: adPlanOf(city, lot) ?? {} };
+}
+
 /** Smallest footprint, m², worth a building. */
 const MIN_FOOTPRINT = 20;
 
@@ -326,6 +394,11 @@ const MIN_FOOTPRINT = 20;
  * drawn over the whole block (see park-sites.ts).
  */
 export function fitLot(city: City, lot: number): FittedLot | undefined {
+  return fitShape(city, lot, true);
+}
+
+/** `fitLot`, with its sign and ad plans or without (the ad plan itself is made from the bare shapes). */
+function fitShape(city: City, lot: number, planned: boolean): FittedLot | undefined {
   const use = dominantUse(city.lots, lot);
   if (use === undefined || city.blocks.kind[city.lots.block[lot] ?? -1] === BlockKind.park) {
     return undefined;
@@ -391,7 +464,7 @@ export function fitLot(city: City, lot: number): FittedLot | undefined {
       seed: lotSeed(city, lot),
       open: openEdges(city, lot, ring, front),
       quarter: quarterSeed(city, cx, cy),
-      ...signsOf(city, lot),
+      ...(planned ? { ...signsOf(city, lot), ...adsOf(city, lot) } : {}),
     },
   };
 }

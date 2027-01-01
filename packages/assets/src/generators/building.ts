@@ -20,6 +20,7 @@ import { cap, walls } from '../kit/shapes.ts';
 import { usePair } from '../palette.ts';
 import { Random } from '../random.ts';
 import { QUARTER_NEON } from '../quarter-neon.ts';
+import type { AdPlan } from '../ads.ts';
 import type { SignPlan } from '../signage.ts';
 
 /**
@@ -57,6 +58,12 @@ export interface BuildingInput {
    * from its seed when unset.
    */
   readonly signs?: SignPlan;
+  /**
+   * Its wall poster and rooftop board, planned with the whole city's so that no
+   * two ads nearby show the same artwork (see ads.ts); none when the plan gave it
+   * none. A building on its own (a contact sheet) rolls its own when unset.
+   */
+  readonly ads?: AdPlan;
 }
 
 /**

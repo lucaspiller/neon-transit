@@ -203,9 +203,9 @@ export function refreshTrackGhost(): void {
   showTrackGhost(again);
 }
 
-/** The Track tool's ghost colours: the picked lane, a link that will be made, a lane laid unlinked, one that won't link, laid track to pick. */
+/** The Track tool's ghost colours: the picked lane, a link that will be made, a lane laid unlinked, one that won't link, laid track to pick. The picked lane is the gold of a lane laid. */
 export const TRACK_GHOST = {
-  picked: 0xff40d8,
+  picked: 0xffd400,
   link: 0x3dff8a,
   lay: 0xffd400,
   unlinked: 0xff7a30,
@@ -235,17 +235,24 @@ export function showTrackGhost(hit: CursorHit | undefined): void {
     const same =
       start !== undefined && hit?.track?.road === start.road && hit.track.lane === start.lane;
     if (step.kind === 'link') {
-      lines.push({ points: step.lane, colour: TRACK_GHOST.link });
-      lines.push({ points: step.curve ?? [], colour: TRACK_GHOST.link });
-      hint = 'Track · click to lay and link it through the junction';
+      for (const points of [...step.lanes, ...step.curves]) {
+        lines.push({ points, colour: TRACK_GHOST.link });
+      }
+      hint =
+        step.lanes.length > 1
+          ? `Track · click to lay and link ${String(step.lanes.length)} lanes on to here`
+          : 'Track · click to lay and link it through the junction';
     } else if (step.kind === 'lay') {
       const unlinked = step.why !== undefined;
-      lines.push({ points: step.lane, colour: unlinked ? TRACK_GHOST.unlinked : TRACK_GHOST.lay });
+      lines.push({
+        points: step.lanes[0] ?? [],
+        colour: unlinked ? TRACK_GHOST.unlinked : TRACK_GHOST.lay,
+      });
       hint = unlinked
         ? `Track · won't link: ${step.why ?? ''} · click lays it unlinked`
         : 'Track · click to lay this lane, one way';
     } else if (!same) {
-      lines.push({ points: step.lane, colour: TRACK_GHOST.pick });
+      lines.push({ points: step.lanes[0] ?? [], colour: TRACK_GHOST.pick });
       hint =
         step.why === undefined
           ? 'Track · click to pick this track and link on from it'

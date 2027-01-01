@@ -309,11 +309,10 @@ export class Tools {
       this.trackStart = undefined;
       return [{ type: 'removeTrack', road: at.road, lane: at.lane }];
     }
-    const from = this.trackStart;
     this.trackStart = at;
     switch (hit.trackStep?.kind) {
       case 'link':
-        return from === undefined ? [] : [{ type: 'linkTrack', from, to: at }];
+        return hit.trackStep.links.map((l) => ({ type: 'linkTrack', from: l.from, to: l.to }));
       case 'lay':
         return [{ type: 'layTrack', road: at.road, lane: at.lane }];
       case 'pick':

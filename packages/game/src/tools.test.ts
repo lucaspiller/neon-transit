@@ -287,22 +287,32 @@ describe('the track tool', () => {
   const onLane = (road: number, kind: 'link' | 'lay' | 'pick'): ToolHit => ({
     ...at(0),
     track: { road, lane: 3, t: 0.5 },
-    trackStep: { kind, lane: [lane, lane] },
+    trackStep: {
+      kind,
+      lanes: [[lane, lane]],
+      curves: [],
+      links:
+        kind === 'link'
+          ? [0, 1].map((k) => ({
+              from: { road: road - 2 + k, lane: 3, t: 1 },
+              to: { road: road - 1 + k, lane: 3, t: 0 },
+            }))
+          : [],
+    },
   });
 
-  test('lays a lane, then links the next one on from it, and picks laid track to link from', () => {
+  test('lays a lane, then links the lanes on to the next, and picks laid track to link from', () => {
     const tools = new Tools();
     tools.setTool('track');
     expect(tools.click(onLane(0, 'lay'), false, 10)).toEqual([
       { type: 'layTrack', road: 0, lane: 3 },
     ]);
-    expect(tools.click(onLane(1, 'link'), false, 10)).toEqual([
-      {
-        type: 'linkTrack',
-        from: { road: 0, lane: 3, t: 0.5 },
-        to: { road: 1, lane: 3, t: 0.5 },
-      },
+    // Two lanes on: one linkTrack per link, each laying the lanes it needs.
+    expect(tools.click(onLane(2, 'link'), false, 10)).toEqual([
+      { type: 'linkTrack', from: { road: 0, lane: 3, t: 1 }, to: { road: 1, lane: 3, t: 0 } },
+      { type: 'linkTrack', from: { road: 1, lane: 3, t: 1 }, to: { road: 2, lane: 3, t: 0 } },
     ]);
+    expect(tools.trackStart).toEqual({ road: 2, lane: 3, t: 0.5 });
     // Laid track picks, and costs nothing: the next click links on from it.
     expect(tools.click(onLane(4, 'pick'), false, 10)).toEqual([]);
     expect(tools.trackStart).toEqual({ road: 4, lane: 3, t: 0.5 });

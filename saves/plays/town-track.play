@@ -1,4 +1,4 @@
-# Lays tram track on the town with the one Track tool, lane by lane, and shots the ghosts:
+# Lays tram track on the town with the one Track tool and shots the ghosts:
 #   yarn shot play --map town saves/plays/town-track.play
 # East along y = 550 (roads 28, 29), left up x = 1150 (81), left again west along y = 700 (36).
 mode map
@@ -10,19 +10,18 @@ shot ghost-lay
 click 925 547
 point 1075 547
 shot ghost-straight
-click 1075 547
 point 1147 625
 shot ghost-wrong-way
-point 1153 625
-shot ghost-link
-click 1153 625
 point 1075 703
-shot ghost-link-2
+shot ghost-route
 click 1075 703
 wait 1m
 key Escape
 point 925 547
 shot ghost-pick
+click 925 547
+point 925 703
+shot ghost-round
 mode city
 look 1000,440,170 1060,625,0
 point 1075 547

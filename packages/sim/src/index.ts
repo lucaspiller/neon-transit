@@ -18,6 +18,7 @@ export * as tuning from './tuning.ts';
 export * from './transit.ts';
 export * from './zones.ts';
 export * from './tram-track.ts';
+export * from './track-route.ts';
 export { Held } from './traffic.ts';
 export * from './test-maps.ts';
 export * from './scenario-network.ts';

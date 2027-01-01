@@ -66,8 +66,6 @@ function nodeOf(made: Mergeable, slot: Slot): Node | null {
 export function mergedMaterial(parts: readonly Mergeable[]): MeshStandardNodeMaterial {
   const material = new MeshStandardNodeMaterial();
   material.name = 'merged';
-  // All of MERGED that has walls (stone and metal) shares one, and the rest have no heights.
-  material.aoNode = set.stone.material.aoNode;
   const which = attribute<'float'>('surface', 'float');
   for (const slot of SLOTS) {
     let last: (Node | null)[] = [];

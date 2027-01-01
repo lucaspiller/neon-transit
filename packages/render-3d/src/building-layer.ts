@@ -91,6 +91,9 @@ export class BuildingLayer {
     this.frontMaterials = frontMaterials;
     this.merged = mergedMaterial(MERGED.map((name) => materials[name]));
     this.frontMerged = mergedMaterial(MERGED.map((name) => frontMaterials[name]));
+    // All of MERGED that has walls (stone and metal) shares one occlusion; the rest have no heights.
+    this.merged.aoNode = materials.stone.material.aoNode;
+    this.frontMerged.aoNode = frontMaterials.stone.material.aoNode;
     this.geometryOf = geometryOf;
     this.root.name = 'buildings';
     this.cols = cols;

@@ -10,7 +10,7 @@ import { installTooltips } from './tooltip.ts';
 import type { Periods } from './service.ts';
 import { stepProfile } from './service.ts';
 import type { ToolName, TrackMode } from './tools.ts';
-import { TOOL_NAMES } from './tools.ts';
+import { TOOL_KEYS } from './tools.ts';
 export { state } from './game-state.ts';
 
 import type { Mode, NeonTransitApi } from './game-state.ts';
@@ -338,8 +338,7 @@ window.addEventListener('keydown', (event) => {
     toggleDebug();
     return;
   }
-  const digit = Number(event.key);
-  const tool = TOOL_NAMES[digit - 1];
+  const tool = TOOL_KEYS[event.key];
   if (tool !== undefined) {
     setTool(tool);
     return;

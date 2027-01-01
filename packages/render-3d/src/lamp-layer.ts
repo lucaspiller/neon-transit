@@ -10,13 +10,22 @@ import {
   streetLamp,
 } from '@neon-transit/assets';
 import type { BufferGeometry, Node } from 'three/webgpu';
-import { DynamicDrawUsage, Group, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three/webgpu';
+import {
+  DoubleSide,
+  DynamicDrawUsage,
+  Group,
+  InstancedMesh,
+  Matrix4,
+  Quaternion,
+  Vector3,
+} from 'three/webgpu';
 import { float, max, mix, positionWorld, select, uniform, vec3 } from 'three/tsl';
 import type { Lamp } from './lamps.ts';
 import type { StreetLight } from './surfaces.ts';
 import { DAY_GLOW, lightBuildings } from './surfaces.ts';
 import { lampOn, lampWarm } from './lamp-switch.ts';
 import { DETAIL_TINT } from './lod.ts';
+import { thickenShadow } from './thin-shadow.ts';
 
 const LAMP = findGenerator('lamp');
 /** The lamp's levels, nearest first: full, medium, low (boxes). */
@@ -28,6 +37,12 @@ const SODIUM_COLD = vec3(0.55, 0.12, 0.08);
 
 /** Until a camera is given, every lamp is drawn at the level the city always used. */
 const DEFAULT_LEVEL = Math.max(0, LEVELS.indexOf(LAMP?.detail ?? 'medium'));
+/**
+ * The lamps of the nearest two levels (full, medium: to 240 m, a little short of where the sun's
+ * shadow starts to fade) cast it: the post, arm and head, not the glass that glows. Each is one
+ * more draw in the shadow pass per mesh, never one per lamp.
+ */
+const CAST_LEVELS = 1;
 /** A lamp switches level only this far past the line, so one on it doesn't flicker. */
 const DETAIL_SLACK = 0.06;
 /** Lamps are only sorted again once the camera has moved this far, metres. */
@@ -170,6 +185,11 @@ export class LampLayer {
           const mesh = new InstancedMesh(geometry, material, list.length);
           mesh.name = `lamp-${key}-${detail}-${name}`;
           mesh.instanceMatrix.setUsage(DynamicDrawUsage);
+          mesh.castShadow = level <= CAST_LEVELS && name !== 'glow';
+          if (mesh.castShadow) {
+            material.shadowSide = DoubleSide;
+            thickenShadow(material);
+          }
           // Bounds over every lamp of the group, whichever level they end up in.
           (mesh.instanceMatrix.array as Float32Array).set(matrices);
           mesh.computeBoundingSphere();

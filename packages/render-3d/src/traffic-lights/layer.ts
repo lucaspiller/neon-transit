@@ -3,6 +3,7 @@ import { createMaterials, MATERIALS } from '@neon-transit/assets';
 import { lightOf, walkOf } from '@neon-transit/sim';
 import type { BufferGeometry, Material } from 'three/webgpu';
 import {
+  DoubleSide,
   DynamicDrawUsage,
   Group,
   InstancedBufferAttribute,
@@ -13,6 +14,7 @@ import {
 } from 'three/webgpu';
 import type { StreetLight } from '../surfaces.ts';
 import { lightBuildings } from '../surfaces.ts';
+import { thickenShadow } from '../thin-shadow.ts';
 import {
   beamModel,
   countdownFace,
@@ -222,6 +224,7 @@ export class TrafficLightLayer {
       count: number,
       pieces: readonly { geometry: BufferGeometry; material: Material }[],
       counted: boolean,
+      casts = false,
     ): InstancedMesh[] =>
       pieces.map(({ geometry, material }, k) => {
         this.own.push(geometry);
@@ -229,6 +232,12 @@ export class TrafficLightLayer {
         mesh.name = `traffic-light-${name}-${String(k)}${material === point ? '-point' : ''}`;
         mesh.instanceMatrix.setUsage(DynamicDrawUsage);
         mesh.frustumCulled = false;
+        // The housings and poles cast the sun's shadow, not the lenses or the lit points.
+        mesh.castShadow = casts && material !== lens && material !== point;
+        if (mesh.castShadow) {
+          material.shadowSide = DoubleSide;
+          thickenShadow(material);
+        }
         mesh.count = 0;
         mesh.visible = false;
         this.root.add(mesh);
@@ -258,11 +267,13 @@ export class TrafficLightLayer {
           heads.length,
           [...built(headModel()), { geometry: lensGeometry(true), material: lens }],
           false,
+          true,
         ),
         meshesOf(
           'head-mid',
           heads.length,
           [...built(headModelMid()), { geometry: lensGeometry(false), material: lens }],
+          true,
           true,
         ),
         [],
@@ -313,11 +324,13 @@ export class TrafficLightLayer {
           walkers.length,
           [...built(walkHeadModel(true)), { geometry: walkLensGeometry(true), material: lens }],
           false,
+          true,
         ),
         meshesOf(
           'walk-mid',
           walkers.length,
           [...built(walkHeadModel(false)), { geometry: walkLensGeometry(false), material: lens }],
+          true,
           true,
         ),
         [],
@@ -332,8 +345,8 @@ export class TrafficLightLayer {
         mastUnits,
         MAST_FROM,
         [
-          meshesOf('pole', masts.length, built(poleModel(true)), false),
-          meshesOf('pole-mid', masts.length, built(poleModel(false)), true),
+          meshesOf('pole', masts.length, built(poleModel(true)), false, true),
+          meshesOf('pole-mid', masts.length, built(poleModel(false)), true, true),
           [],
         ],
         false,
@@ -342,8 +355,8 @@ export class TrafficLightLayer {
         beamUnits,
         MAST_FROM,
         [
-          meshesOf('beam', beams.length, built(beamModel(true)), false),
-          meshesOf('beam-mid', beams.length, built(beamModel(false)), true),
+          meshesOf('beam', beams.length, built(beamModel(true)), false, true),
+          meshesOf('beam-mid', beams.length, built(beamModel(false)), true, true),
           [],
         ],
         false,

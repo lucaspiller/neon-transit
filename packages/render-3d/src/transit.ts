@@ -35,7 +35,8 @@ import {
   RingGeometry,
   Vector3,
 } from 'three/webgpu';
-import { attribute } from 'three/tsl';
+import { attribute, time } from 'three/tsl';
+import { carGlow } from './agents-paint.ts';
 import type { CarLights } from './carlight.ts';
 import type { RailTrack } from './rails.ts';
 import { VEHICLE_SHADOW_LIFT, shadowMesh } from './shadows.ts';
@@ -275,6 +276,7 @@ export class TransitLayer {
   openKey: string | undefined;
   readonly depotMaterial: MeshBasicNodeMaterial;
   readonly hazardMaterial = hazardMaterial();
+  readonly busGlow = carGlow(time);
   /** The depots' own set of the city's materials: the view lights it as it does the buildings. */
   readonly depotMaterials = createMaterials();
   readonly sheds = new Group();
@@ -654,6 +656,7 @@ export class TransitLayer {
       for (const hazard of fleet.hazards) {
         hazard.array[slot] = g.hazard ? 1 : 0;
       }
+      if (fleet.brakes !== undefined) fleet.brakes.array[slot * 3] = g.braking ? 1 : 0;
       g.open = Math.min(1, Math.max(0, g.open + ((g.hazard ? 1 : -1) * dt) / DOOR_SECONDS));
       if (g.ct !== undefined && fleet.cars !== undefined) {
         this.placeTram(g, fleet, slot, alpha, near, false);
@@ -692,6 +695,7 @@ export class TransitLayer {
         doors.end();
       }
       const count = used.get(line) ?? 0;
+      if (fleet.brakes !== undefined) fleet.brakes.needsUpdate = true;
       for (const hazard of fleet.hazards) {
         hazard.needsUpdate = true;
       }
@@ -810,7 +814,7 @@ export class TransitLayer {
     this.depotsOf.setDepotGhost(undefined);
     this.depotsOf.setDepotOpen(undefined);
     this.setTrackGhost(undefined);
-    for (const thing of [this.depotMaterial, this.hazardMaterial]) {
+    for (const thing of [this.depotMaterial, this.hazardMaterial, this.busGlow]) {
       thing.dispose();
     }
     for (const { material } of Object.values(this.depotMaterials)) {

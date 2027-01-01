@@ -1,3 +1,5 @@
+import { CarLamp } from './car.ts';
+import { signPaint } from '../components.ts';
 import type { AssetBuild } from '../kit/build.ts';
 import { AssetBuilder, place } from '../kit/build.ts';
 import type { Paint } from '../kit/mesh.ts';
@@ -95,10 +97,13 @@ export function busFar(seed: number, lineColor: number | undefined, lowest: bool
   b.add('paint', box(2.8, 1.3, 0.27, body), place(half - 3.2, 0, HEIGHT - 0.02));
   // x on the raked nose at height z, pushed out a little.
   const noseX = (z: number): number =>
-    (z <= 1.1 ? half - 0.1 * Math.max(0, (z - 0.6) / 0.5) : half - 0.1 - ((z - 1.1) * 0.52) / 1.4) +
-    0.02;
-  const onNose = (m: MeshData, y: number, z0: number, z1: number, paint: Paint): void => {
-    const [x0, x1] = [noseX(z0), noseX(z1)];
+    (z <= 1.1
+      ? half - 0.1 * Math.max(0, (z - 0.6) / 0.5)
+      : z <= 2.5
+        ? half - 0.1 - ((z - 1.1) * 0.52) / 1.4
+        : half - 0.62 - ((z - 2.5) * 0.17) / 0.55) + 0.02;
+  const onNose = (m: MeshData, y: number, z0: number, z1: number, paint: Paint, off = 0): void => {
+    const [x0, x1] = [noseX(z0) + off, noseX(z1) + off];
     m.quad([x0, -y, z0], [x0, y, z0], [x1, y, z1], [x1, -y, z1], paint);
   };
   const face = new MeshData();
@@ -129,10 +134,10 @@ export function busFar(seed: number, lineColor: number | undefined, lowest: bool
     const arches = [-half + 3.4, half - 2.7];
     const stops = lowest ? [] : arches;
     for (const x of stops) {
-      flat(side, from, x - 0.75, 0.55, 0.72, neonPaint, neon);
+      flat(side, from, x - 0.75, 0.55, 0.63, neonPaint, neon);
       from = x + 0.75;
     }
-    flat(side, from, frontEnd, 0.55, 0.72, neonPaint, neon);
+    flat(side, from, frontEnd, 0.55, 0.63, neonPaint, neon);
   }
   b.add('cabin', windows);
   if (!lowest) {
@@ -176,7 +181,16 @@ export function busFar(seed: number, lineColor: number | undefined, lowest: bool
     b.add('rubber', frames);
     const tails = new MeshData();
     for (const side of [-1, 1] as const)
-      flat(side, -half + 0.1, -half + 0.45, 0.8, 1.5, { color: light(0xff1a2a, 4) }, tails, 0.04);
+      flat(
+        side,
+        -half + 0.1,
+        -half + 0.45,
+        0.8,
+        1.5,
+        { color: light(0xff1a2a, 4), facade: [CarLamp.tail, 0, 0, 0] },
+        tails,
+        0.04,
+      );
     b.add('glow', tails);
   }
   const sideSign = new MeshData();
@@ -195,11 +209,14 @@ export function busFar(seed: number, lineColor: number | undefined, lowest: bool
   b.add('glow', ends);
   const lamps = new MeshData();
   const ledPaint: Paint = { color: light(HEX.led, 6) };
-  // The nose: a lit destination panel on the screen, the slim lamp strip, and
+  // The nose: a destination panel above the screen, the slim lamp strip, and
   // (low only) the headlamp clusters in the corners.
   const sign = new MeshData();
-  onNose(sign, 0.55, 2.1, 2.4, { color: light(destColor, 1.6) });
-  b.add('glow', sign);
+  const signPanel = new MeshData();
+  onNose(signPanel, 0.7, 2.54, 2.8, dark);
+  b.add('rubber', signPanel);
+  onNose(sign, 0.6, 2.57, 2.77, signPaint(light(destColor, 1.4), 0.18, random.seed()), 0.01);
+  b.add('sign', sign);
   onNose(lamps, 0.95, 0.93, 1.0, ledPaint);
   if (!lowest) {
     for (const y of [-0.95, 0.95]) {
@@ -208,13 +225,18 @@ export function busFar(seed: number, lineColor: number | undefined, lowest: bool
       lamps.append(lamp, place(0, y, 0));
     }
   }
-  lamps.quad(
-    [-half - 0.004, 0.9, 0.9],
-    [-half - 0.004, -0.9, 0.9],
-    [-half - 0.004, -0.9, 0.96],
-    [-half - 0.004, 0.9, 0.96],
-    { color: light(0xff1a2a, 4) },
-  );
+  for (const [y0, y1] of [
+    [-1.05, -0.85],
+    [0.85, 1.05],
+  ] as const) {
+    lamps.quad(
+      [-half - 0.004, y1, 0.7],
+      [-half - 0.004, y0, 0.7],
+      [-half - 0.004, y0, 1.7],
+      [-half - 0.004, y1, 1.7],
+      { color: light(0xff1a2a, 3), facade: [CarLamp.tail, 0, 0, 0] },
+    );
+  }
   b.add('glow', lamps);
   const tail = new MeshData();
   tail.quad(

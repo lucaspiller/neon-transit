@@ -1,5 +1,6 @@
 import type { Node } from 'three/webgpu';
 import { cameraPosition, float, mix, positionWorld, smoothstep, vec3 } from 'three/tsl';
+import { lowSun } from './low-sun.ts';
 
 /**
  * How grass is shaded, wherever it is. It goes through the scene's own lights, by day and night
@@ -23,6 +24,19 @@ const NIGHT_ALBEDO = [0.3, 0.34, 0.4] as const;
 
 /** What the day's sun and sky leave of a meadow's albedo: the lit grass reads as the old flat one did. */
 const DAY_ALBEDO = 1;
+/**
+ * A low sun is orange, and orange light on green grass reads brown-grey. As it drops (lowSun),
+ * the lawn's albedo leans to green so the lit grass stays green and the shade stays green too.
+ * Linear, per channel; 1 (no change) at the morning's height and above.
+ */
+const LOW_SUN_GRASS = [0.68, 1.1, 0.9] as const;
+
+/** What a low sun leaves of green ground's albedo, to multiply in: the grass and the bare earth beside it lean green as it drops. */
+export const lowSunGreen: Vec3Node = mix(
+  vec3(1, 1, 1),
+  vec3(LOW_SUN_GRASS[0], LOW_SUN_GRASS[1], LOW_SUN_GRASS[2]),
+  lowSun,
+);
 
 export interface GrassSurface {
   /** The material's colour: the grass, lit by the scene. */
@@ -42,6 +56,6 @@ export function grassSurface(albedo: Vec3Node, day: Float): GrassSurface {
   ).mul(FAR_SHARE);
   const blue = vec3(FAR_BLUE[0] ?? 0, FAR_BLUE[1] ?? 0, FAR_BLUE[2] ?? 0);
   const night = albedo.mul(vec3(NIGHT_ALBEDO[0], NIGHT_ALBEDO[1], NIGHT_ALBEDO[2]));
-  const bright = mix(albedo, blue, far).mul(DAY_ALBEDO);
+  const bright = mix(albedo.mul(lowSunGreen), blue, far).mul(DAY_ALBEDO);
   return { color: mix(night, bright, day), emissive: vec3(0, 0, 0) };
 }

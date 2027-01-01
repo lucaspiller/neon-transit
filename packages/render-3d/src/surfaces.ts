@@ -16,7 +16,7 @@ import {
   vec3,
 } from 'three/tsl';
 import { MATERIALS, srgb } from '@neon-transit/assets';
-import { grassSurface } from './grass-look.ts';
+import { grassSurface, lowSunGreen } from './grass-look.ts';
 import { WetRoads } from './wet.ts';
 import { lampOn } from './lamp-switch.ts';
 
@@ -129,7 +129,7 @@ export function earthSurface(day: Float): { color: Vec3Node; albedo: Vec3Node } 
   const patch = groundNoise(0.02, 1.7).mul(0.5).add(0.5);
   const grit = groundNoise(0.6, 4.1).mul(0.15).add(1);
   const earth: Vec3Node = mix(vec3(...srgb(0x141318)), vec3(...srgb(0x161a14)), patch);
-  const dayEarth = vec3(...srgb(0x6f7a5c));
+  const dayEarth = vec3(...srgb(0x6f7a5c)).mul(lowSunGreen);
   return { color: mix(earth, dayEarth, day).mul(grit), albedo: earth.mul(grit) };
 }
 

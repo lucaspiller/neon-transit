@@ -28,18 +28,17 @@ export class Junctions {
   }
 
   /**
-   * Whether lane `enter` of n has room for vehicle s behind whoever is at
-   * the back of it, and whoever else is going in this tick, with its back
-   * clear of n's crossing: so it won't stop in the junction or on the zebra.
-   */
-  /**
    * Whether s can go through the junction into lane `enter` of n and stop
-   * there clear of it. A street too short to wait on (the link between two
-   * halves of a big junction) counts as part of the junction: then it's
-   * whether there's room on the street after it, as far as the route is
-   * known (`depth` into the streets after `next`; -1 for none known).
+   * there clear of it, behind whoever is at the back of it and whoever else
+   * is going in this tick, its back clear of n's crossing. A street too short
+   * to wait on (the link between two halves of a big junction) counts as part
+   * of the junction: then it's whether there's room on the street after it,
+   * as far as the route is known (`depth` into the streets after `next`; -1
+   * for none known). A bend is no junction: no one crosses it, so s may stand
+   * in it, its back out over the bend and the street or short link (`before`
+   * metres of it clear of the junction behind) it came from.
    */
-  roomFor(s: number, n: number, enter: number, depth = 0): boolean {
+  roomFor(s: number, n: number, enter: number, depth = 0, before = 0): boolean {
     if (enter < 0) {
       return true;
     }
@@ -53,9 +52,18 @@ export class Junctions {
       (this.w.front[s] ?? 0) +
       (this.w.back[s] ?? 0) +
       (pushy ? MIN_SPACING : style.gap + JUNCTION_ROOM);
-    const clear = pushy ? 0 : Math.max(0, this.w.crossings.clearAfter(n));
-    const length = this.w.lanes.laneLength(n) + (this.w.front[s] ?? 0);
-    if (length - clear < need) {
+    const bend = this.bendInto(n);
+    const lanes = this.w.lanes;
+    const extra =
+      bend < 0
+        ? 0
+        : before + (lanes.laneFromNode[bend ^ 1] ?? 0) + (lanes.laneFromNode[n] ?? 0);
+    const clear = pushy || bend >= 0 ? 0 : Math.max(0, this.w.crossings.clearAfter(n));
+    const length = lanes.laneLength(n) + (this.w.front[s] ?? 0) + extra;
+    // Straight from its own street round a bend, its back can stay where it is: it goes when it
+    // gets its gap and a little further, and waits on n for the junction after.
+    const round = bend >= 0 && depth <= 0;
+    if (length - clear < need && !round) {
       // Too short to wait on: no one standing in it, and room beyond.
       if (touched) {
         const l = this.w.entrySlot[this.w.ahead.endOf(key) - 1] ?? 0;
@@ -76,7 +84,9 @@ export class Junctions {
       for (let k = 0; k < links.length; k += 2) {
         if (links[k] === enter) {
           any = true;
-          if (this.roomFor(s, m, links[k + 1] ?? 0, depth + 1)) {
+          if (
+            this.roomFor(s, m, links[k + 1] ?? 0, depth + 1, extra + lanes.laneLength(n) - clear)
+          ) {
             return true;
           }
         }
@@ -86,8 +96,9 @@ export class Junctions {
     if (!touched && entering === 0) {
       return true;
     }
+    const want = round ? need - (this.w.front[s] ?? 0) - (this.w.back[s] ?? 0) : need;
     // Room once everyone in it has closed up...
-    if (this.w.books.usedOf(key) + need + clear > length) {
+    if (this.w.books.usedOf(key) + want + clear > length) {
       return false;
     }
     if (!touched) {
@@ -99,8 +110,38 @@ export class Junctions {
     if ((this.w.speed[l] ?? 0) >= STOPPED_SPEED) {
       return true;
     }
-    const tail = (this.w.entryPos[last] ?? 0) - (this.w.back[l] ?? 0);
-    return Math.min(tail, length) - entering - clear >= need;
+    const tail = (this.w.entryPos[last] ?? 0) - (this.w.back[l] ?? 0) + extra;
+    return Math.min(tail, length) - entering - clear >= want;
+  }
+
+  /**
+   * The way into n through its tail node when that node is a bend: n's street
+   * and one other meet there, with no lights. -1 otherwise.
+   */
+  bendInto(n: number): number {
+    const net = this.w.net;
+    const node = net.tail[n] ?? 0;
+    if ((net.signal[node] ?? 0) !== 0) {
+      return -1;
+    }
+    let into = -1;
+    for (let i = net.inStart[node] ?? 0; i < (net.inStart[node + 1] ?? 0); i++) {
+      const e = net.inEdges[i] ?? 0;
+      if (e === (n ^ 1)) {
+        continue;
+      }
+      if (into >= 0) {
+        return -1;
+      }
+      into = e;
+    }
+    for (let i = net.outStart[node] ?? 0; i < (net.outStart[node + 1] ?? 0); i++) {
+      const e = net.outEdges[i] ?? 0;
+      if (e !== n && e !== (into ^ 1)) {
+        return -1;
+      }
+    }
+    return into;
   }
 
   /**

@@ -73,3 +73,4 @@ export {
 } from './perf-knobs.ts';
 export { debugWeather } from './weather.ts';
 export type { Weather } from './weather.ts';
+export { warmEdit } from './edit-warm.ts';

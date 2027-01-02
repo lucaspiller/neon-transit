@@ -7,6 +7,8 @@ import type { VehicleMode } from '@neon-transit/sim';
 import { SERVICE_PERIOD_NAMES } from '@neon-transit/sim';
 import { lotAt } from './building-panel.ts';
 import { installTooltips } from './tooltip.ts';
+import { runAside } from './aside.ts';
+import { warmEdit } from '@neon-transit/render-3d';
 import type { Periods } from './service.ts';
 import { stepProfile } from './service.ts';
 import type { ToolName } from './tools.ts';
@@ -277,7 +279,18 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
       state.dirty = true;
       return;
     case 'city':
-      replaceCity(message.city);
+      {
+        const city = message.city === 'coming' ? state.comingCity : message.city;
+        if (city === undefined) {
+          throw new Error('A coming city landed that never came');
+        }
+        state.comingCity = undefined;
+        replaceCity(city);
+      }
+      return;
+    case 'coming':
+      state.comingCity = message.city;
+      runAside(warmEdit(message.city, message.shed));
       return;
     case 'result':
       waiting.get(message.id)?.resolve(message.value);

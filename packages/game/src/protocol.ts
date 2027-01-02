@@ -1,5 +1,11 @@
 import type { City } from '@neon-transit/core';
-import type { BuildingDetail, CitizenDetail, Command, SimOutput } from '@neon-transit/sim';
+import type {
+  BuildingDetail,
+  CitizenDetail,
+  Command,
+  ShedRect,
+  SimOutput,
+} from '@neon-transit/sim';
 
 /**
  * Messages between the page and the simulation worker. Calls carry an id and
@@ -61,6 +67,11 @@ export type FromWorker =
    * The simulation edited its city (a depot's road cut into a street). Sent before the first
    * output that belongs to it: everything the page built from the old city is stale.
    */
-  | { type: 'city'; city: City }
+  | { type: 'city'; city: City | 'coming' }
+  /**
+   * The city a city edit being prepared will make, with its depot's shed, so the page can work
+   * out ahead what drawing it takes. A 'city' of 'coming' is this one, landed.
+   */
+  | { type: 'coming'; city: City; shed: ShedRect }
   | { type: 'result'; id: number; value: unknown }
   | { type: 'failed'; id: number; message: string };

@@ -234,27 +234,37 @@ export class Zones {
     }
     this.uses = uses;
 
-    // Daily goods: the few nearest shops to the middle of each zone.
+    // Daily goods: the few nearest shops to the middle of each zone, searched ring by ring of cells.
     const retail = city.lots.uses.retail;
-    const shops: number[] = [];
+    const shopsIn: number[][] = Array.from({ length: cols * cols }, () => []);
     for (let l = 0; l < lotCount; l++) {
       if ((retail[l] ?? 0) > 0) {
-        shops.push(l);
+        shopsIn[lotCell[l] ?? 0]?.push(l);
       }
     }
     this.nearestShops = Array.from({ length: zones }, (_, z) => {
-      const best: { lot: number; d: number }[] = [];
-      for (const lot of shops) {
-        const d =
-          ((this.lotX[lot] ?? 0) - (meanX[z] ?? 0)) ** 2 +
-          ((this.lotY[lot] ?? 0) - (meanY[z] ?? 0)) ** 2;
-        if (best.length < NEAREST_SHOPS || d < (best[best.length - 1]?.d ?? Infinity)) {
-          best.push({ lot, d });
-          best.sort((p, q) => p.d - q.d || p.lot - q.lot);
-          best.length = Math.min(best.length, NEAREST_SHOPS);
+      const [x, y] = [meanX[z] ?? 0, meanY[z] ?? 0];
+      const home = cellOf(x, y);
+      const found: { lot: number; d: number }[] = [];
+      for (let ring = 0; ring < cols; ring++) {
+        forRing(home, ring, cols, (cell) => {
+          for (const lot of shopsIn[cell] ?? []) {
+            found.push({
+              lot,
+              d: ((this.lotX[lot] ?? 0) - x) ** 2 + ((this.lotY[lot] ?? 0) - y) ** 2,
+            });
+          }
+        });
+        found.sort((p, q) => p.d - q.d || p.lot - q.lot);
+        // A shop in a further ring is more than `ring` cells away.
+        if (
+          found.length >= NEAREST_SHOPS &&
+          Math.sqrt(found[NEAREST_SHOPS - 1]?.d ?? Infinity) <= ring * ZONE_SIZE
+        ) {
+          break;
         }
       }
-      return Int32Array.from(best.map((b) => b.lot));
+      return Int32Array.from(found.slice(0, NEAREST_SHOPS).map((b) => b.lot));
     });
   }
 
@@ -473,5 +483,20 @@ class NodeFinder {
       throw new Error('The city has no drivable streets');
     }
     return best;
+  }
+}
+
+/** Calls `visit` with each cell on the square ring `ring` cells out from `home`, in a `cols` by `cols` grid. */
+function forRing(home: number, ring: number, cols: number, visit: (cell: number) => void): void {
+  const ci = home % cols;
+  const cj = Math.floor(home / cols);
+  const inside = (i: number, j: number): boolean => i >= 0 && j >= 0 && i < cols && j < cols;
+  for (let j = cj - ring; j <= cj + ring; j++) {
+    const across = j === cj - ring || j === cj + ring;
+    for (let i = ci - ring; i <= ci + ring; i += across || ring === 0 ? 1 : 2 * ring) {
+      if (inside(i, j)) {
+        visit(j * cols + i);
+      }
+    }
   }
 }

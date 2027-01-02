@@ -15,6 +15,8 @@ export type { RoutePoint } from './lane-route.ts';
 
 import type { Asphalt } from './lane-curves.ts';
 import { TURN_BUS, cubic, line, offRoad, sampled } from './lane-curves.ts';
+import { nextTurnMemo, turnKey } from './turn-memo.ts';
+import { AsphaltIndex } from './asphalt-index.ts';
 import { lerp, snap } from './lane-route.ts';
 
 /**
@@ -151,7 +153,9 @@ export class StreetLanes {
   )[] = [];
   readonly partings: (Map<number, number> | undefined)[] = [];
   /** Road Lab's asphalt (streets, junctions, bends, transitions) in city space, for keeping turns on it. */
-  private readonly asphalt: Asphalt[];
+  private readonly asphalt: AsphaltIndex;
+  /** Turns already fitted, here or in the city before an edit (see TurnMemo). */
+  private readonly memo = nextTurnMemo();
 
   constructor(city: City) {
     this.joins = new Connectors(this);
@@ -170,7 +174,17 @@ export class StreetLanes {
     this.crossFar = new Float64Array(2 * m);
     this.laneFromNode = new Float64Array(2 * m);
     this.parkingRight = new Float64Array(m);
-    const rows: { s: number; x: number; y: number; dx: number; dy: number }[] = [];
+    // Every street's rows, end to end (typed arrays filled as they come: from() with a map is slow).
+    let total = 0;
+    for (let e = 0; e < m; e++) {
+      total += layout.streets[e]?.rows.length ?? 0;
+    }
+    this.rowS = new Float64Array(total);
+    this.rowX = new Float64Array(total);
+    this.rowY = new Float64Array(total);
+    this.rowDX = new Float64Array(total);
+    this.rowDY = new Float64Array(total);
+    let rows = 0;
     const rights: number[] = [];
     // Vehicles wait behind a pedestrian crossing, not on it.
     const crossings = zebras(network, layout).byEnd;
@@ -212,9 +226,14 @@ export class StreetLanes {
           : roadLength - (this.laneEnd[e] ?? 0);
       }
       for (const row of street) {
-        rows.push({ s: row.s, x: row.p.x, y: row.p.y, dx: row.dir.x, dy: row.dir.y });
+        this.rowS[rows] = row.s;
+        this.rowX[rows] = row.p.x;
+        this.rowY[rows] = row.p.y;
+        this.rowDX[rows] = row.dir.x;
+        this.rowDY[rows] = row.dir.y;
+        rows++;
       }
-      this.rowStart[e + 1] = rows.length;
+      this.rowStart[e + 1] = rows;
       // The lanes each way, as Road Lab's lane links number them: inside first, tram slots left out.
       const type = network.roads[e]?.type ?? 'street';
       const spec = types[type];
@@ -234,38 +253,15 @@ export class StreetLanes {
       }
       this.rankStart[2 * e + 2] = rights.length;
     }
-    this.rowS = Float64Array.from(rows, (r) => r.s);
-    this.rowX = Float64Array.from(rows, (r) => r.x);
-    this.rowY = Float64Array.from(rows, (r) => r.y);
-    this.rowDX = Float64Array.from(rows, (r) => r.dx);
-    this.rowDY = Float64Array.from(rows, (r) => r.dy);
     this.rankRight = Float64Array.from(rights);
 
     // Lane links: an incoming port is a lane arriving at a node, its exits the lanes it may go on in.
-    this.asphalt = [
+    this.asphalt = new AsphaltIndex([
       ...layout.streets,
       ...layout.junctions,
       ...layout.bends,
       ...layout.transitions,
-    ].flatMap((surface) => {
-      const ring = (surface as { asphalt?: readonly { x: number; y: number }[] }).asphalt ?? [];
-      if (ring.length < 3) {
-        return [];
-      }
-      // Road Lab's y runs down; the city's up.
-      const xs = Float64Array.from(ring, (q) => q.x);
-      const ys = Float64Array.from(ring, (q) => -q.y);
-      return [
-        {
-          xs,
-          ys,
-          minX: Math.min(...xs),
-          maxX: Math.max(...xs),
-          minY: Math.min(...ys),
-          maxY: Math.max(...ys),
-        },
-      ];
-    });
+    ] as readonly { readonly asphalt?: readonly { x: number; y: number }[] }[]);
     const links = laneLinks(network, layout);
     const into = (road: number, node: number): number =>
       to[road] === node ? 2 * road : 2 * road + 1;
@@ -795,10 +791,27 @@ export class StreetLanes {
     const maxX = Math.max(a.x, b.x, mx) + pad;
     const minY = Math.min(a.y, b.y, my) - pad;
     const maxY = Math.max(a.y, b.y, my) + pad;
-    const asphalt = this.asphalt.length > 0;
-    const near = this.asphalt.filter(
-      (q) => q.maxX >= minX && q.minX <= maxX && q.maxY >= minY && q.minY <= maxY,
+    const asphalt = this.asphalt.any;
+    const { near, keys: rings } = this.asphalt.near(minX, maxX, minY, maxY);
+    return this.memo.path(turnKey(a, b, waiting, keep, rings, asphalt), () =>
+      this.fitTurn(a, b, waiting, keep, { most, near, asphalt, build }),
     );
+  }
+
+  /** The widest arc (`build` of a tangent, at most `most` metres) that keeps a bus on the asphalt. */
+  private fitTurn(
+    a: LanePlace,
+    b: LanePlace,
+    waiting: readonly LanePlace[],
+    keep: { readonly a: number; readonly b: number },
+    fit: {
+      most: number;
+      near: readonly Asphalt[];
+      asphalt: boolean;
+      build: (tangent: number) => ((f: number) => [number, number])[];
+    },
+  ): { x: Float64Array; y: Float64Array; s: Float64Array } {
+    const { most, near, asphalt, build } = fit;
     // From the widest arc, tighter until a bus keeps to the asphalt and clear of waiting cars; else the least bad.
     const step = Math.max(TURN_FIT_STEP, most / TURN_FIT_TRIES);
     let best = most;

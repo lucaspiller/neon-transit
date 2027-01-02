@@ -121,24 +121,47 @@ export class RouteBuild {
     this.zone = end;
   }
 
-  /** Builds its share of the zones when they are split into `parts`. */
-  runShare(parts: number): void {
-    this.run(Math.ceil(this.zones.count / parts));
+  /**
+   * Builds its share of the zones left over the `ticks` left for it. A build begun again part
+   * way (a save loaded, a city edited) catches up over those ticks rather than all at the end.
+   */
+  runShare(ticks: number): void {
+    this.run(Math.ceil((this.zones.count - this.zone) / Math.max(1, ticks)));
   }
 
-  /** Builds the zones left and the transit part; the table. */
-  finish(transit: TransitInputs): RouteTable {
+  /**
+   * Whether this build makes the table buildRouteTable would for these: the same walking trees,
+   * zone nodes, streets and inputs, to the bit. An edit's is begun before the edit lands.
+   */
+  matches(network: RoadNetwork, walking: WalkTrees, zones: Zones, inputs: RouteInputs): boolean {
+    const same = (a: ArrayLike<number>, b: ArrayLike<number>): boolean => {
+      if (a.length !== b.length) {
+        return false;
+      }
+      for (let i = 0; i < a.length; i++) {
+        if (!Object.is(a[i], b[i])) {
+          return false;
+        }
+      }
+      return true;
+    };
+    const mine = this.network;
+    return (
+      walking === this.walking &&
+      mine.nodeCount === network.nodeCount &&
+      same(mine.tail, network.tail) &&
+      same(mine.head, network.head) &&
+      same(this.zones.node, zones.node) &&
+      same(this.inputs.driveTime, inputs.driveTime) &&
+      same(this.inputs.parkingPenalty, inputs.parkingPenalty)
+    );
+  }
+
+  /** Builds the zones left and the transit part; the table, holding `inputs` (equal to its own). */
+  finish(transit: TransitInputs, inputs = this.inputs): RouteTable {
     const { zones, walking } = this;
     const Z = zones.count;
     this.run(Z);
-    const S = transit.stopIds.length;
-    const egress = new Float32Array(Z * S);
-    for (let dz = 0; dz < Z; dz++) {
-      const tree = walking.tree(zones.node[dz] ?? 0);
-      for (let s = 0; s < S; s++) {
-        egress[dz * S + s] = tree.dist[transit.stopNode[s] ?? 0] ?? Infinity;
-      }
-    }
     return {
       zones: Z,
       nodes: this.network.nodeCount,
@@ -147,11 +170,38 @@ export class RouteBuild {
       nextWalk: this.nextWalk,
       nextAfter: this.nextAfter,
       driveAfter: this.driveAfter,
-      driveTime: this.inputs.driveTime,
-      parkingPenalty: Float32Array.from(this.inputs.parkingPenalty),
-      transit: buildTransitTable(walking, zones, transit, egress),
+      driveTime: inputs.driveTime,
+      parkingPenalty: Float32Array.from(inputs.parkingPenalty),
+      transit: transitPart(walking, zones, transit),
     };
   }
+}
+
+/** The transit part of a route table, for `transit`: walk to a stop, ride, walk on. */
+function transitPart(walking: WalkTrees, zones: Zones, transit: TransitInputs): TransitTable {
+  const Z = zones.count;
+  const S = transit.stopIds.length;
+  const egress = new Float32Array(Z * S);
+  for (let dz = 0; dz < Z; dz++) {
+    const tree = walking.tree(zones.node[dz] ?? 0);
+    for (let s = 0; s < S; s++) {
+      egress[dz * S + s] = tree.dist[transit.stopNode[s] ?? 0] ?? Infinity;
+    }
+  }
+  return buildTransitTable(walking, zones, transit, egress);
+}
+
+/**
+ * `table` with its transit part made again for `transit`, its walking and driving as they are: a
+ * line or track changed, not the streets, so only the transit part is out of date.
+ */
+export function withTransit(
+  table: RouteTable,
+  walking: WalkTrees,
+  zones: Zones,
+  transit: TransitInputs,
+): RouteTable {
+  return { ...table, transit: transitPart(walking, zones, transit) };
 }
 
 /**

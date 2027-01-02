@@ -4,6 +4,18 @@ import type { RoadNetwork } from './network.ts';
 import { DOOR_DETOUR, NEAREST_SHOPS, WALK_SPEED, ZONE_SIZE } from './tuning.ts';
 import { walkState } from './walk-routes.ts';
 
+const sharedZones = new WeakMap<City, Zones>();
+
+/** The zones of `city`, whose network is `network`: built once and shared (they're never changed). */
+export function zonesOf(city: City, network: RoadNetwork): Zones {
+  let zones = sharedZones.get(city);
+  if (zones === undefined) {
+    zones = new Zones(city, network);
+    sharedZones.set(city, zones);
+  }
+  return zones;
+}
+
 /**
  * Route zones: a grid of ZONE_SIZE cells, kept where there are lots. Each
  * zone has one node on the drivable network where its journeys join the
@@ -222,27 +234,37 @@ export class Zones {
     }
     this.uses = uses;
 
-    // Daily goods: the few nearest shops to the middle of each zone.
+    // Daily goods: the few nearest shops to the middle of each zone, searched ring by ring of cells.
     const retail = city.lots.uses.retail;
-    const shops: number[] = [];
+    const shopsIn: number[][] = Array.from({ length: cols * cols }, () => []);
     for (let l = 0; l < lotCount; l++) {
       if ((retail[l] ?? 0) > 0) {
-        shops.push(l);
+        shopsIn[lotCell[l] ?? 0]?.push(l);
       }
     }
     this.nearestShops = Array.from({ length: zones }, (_, z) => {
-      const best: { lot: number; d: number }[] = [];
-      for (const lot of shops) {
-        const d =
-          ((this.lotX[lot] ?? 0) - (meanX[z] ?? 0)) ** 2 +
-          ((this.lotY[lot] ?? 0) - (meanY[z] ?? 0)) ** 2;
-        if (best.length < NEAREST_SHOPS || d < (best[best.length - 1]?.d ?? Infinity)) {
-          best.push({ lot, d });
-          best.sort((p, q) => p.d - q.d || p.lot - q.lot);
-          best.length = Math.min(best.length, NEAREST_SHOPS);
+      const [x, y] = [meanX[z] ?? 0, meanY[z] ?? 0];
+      const home = cellOf(x, y);
+      const found: { lot: number; d: number }[] = [];
+      for (let ring = 0; ring < cols; ring++) {
+        forRing(home, ring, cols, (cell) => {
+          for (const lot of shopsIn[cell] ?? []) {
+            found.push({
+              lot,
+              d: ((this.lotX[lot] ?? 0) - x) ** 2 + ((this.lotY[lot] ?? 0) - y) ** 2,
+            });
+          }
+        });
+        found.sort((p, q) => p.d - q.d || p.lot - q.lot);
+        // A shop in a further ring is more than `ring` cells away.
+        if (
+          found.length >= NEAREST_SHOPS &&
+          Math.sqrt(found[NEAREST_SHOPS - 1]?.d ?? Infinity) <= ring * ZONE_SIZE
+        ) {
+          break;
         }
       }
-      return Int32Array.from(best.map((b) => b.lot));
+      return Int32Array.from(found.slice(0, NEAREST_SHOPS).map((b) => b.lot));
     });
   }
 
@@ -432,26 +454,18 @@ class NodeFinder {
 
   nearest(x: number, y: number): number {
     const home = this.cellOf(x, y);
-    const ci = home % this.cols;
-    const cj = Math.floor(home / this.cols);
     let best = -1;
     let bestD = Infinity;
     for (let ring = 0; ring < this.cols; ring++) {
-      for (let j = cj - ring; j <= cj + ring; j++) {
-        for (let i = ci - ring; i <= ci + ring; i++) {
-          const onRing = Math.max(Math.abs(i - ci), Math.abs(j - cj)) === ring;
-          if (!onRing || i < 0 || j < 0 || i >= this.cols || j >= this.cols) {
-            continue;
-          }
-          for (const v of this.buckets[j * this.cols + i] ?? []) {
-            const d = (this.network.x(v) - x) ** 2 + (this.network.y(v) - y) ** 2;
-            if (d < bestD || (d === bestD && v < best)) {
-              bestD = d;
-              best = v;
-            }
+      forRing(home, ring, this.cols, (cell) => {
+        for (const v of this.buckets[cell] ?? []) {
+          const d = (this.network.x(v) - x) ** 2 + (this.network.y(v) - y) ** 2;
+          if (d < bestD || (d === bestD && v < best)) {
+            bestD = d;
+            best = v;
           }
         }
-      }
+      });
       // Anything in a further ring is at least `ring` cells away.
       if (best >= 0 && Math.sqrt(bestD) <= ring * ZONE_SIZE) {
         break;
@@ -461,5 +475,20 @@ class NodeFinder {
       throw new Error('The city has no drivable streets');
     }
     return best;
+  }
+}
+
+/** Calls `visit` with each cell on the square ring `ring` cells out from `home`, in a `cols` by `cols` grid. */
+function forRing(home: number, ring: number, cols: number, visit: (cell: number) => void): void {
+  const ci = home % cols;
+  const cj = Math.floor(home / cols);
+  const inside = (i: number, j: number): boolean => i >= 0 && j >= 0 && i < cols && j < cols;
+  for (let j = cj - ring; j <= cj + ring; j++) {
+    const across = j === cj - ring || j === cj + ring;
+    for (let i = ci - ring; i <= ci + ring; i += across || ring === 0 ? 1 : 2 * ring) {
+      if (inside(i, j)) {
+        visit(j * cols + i);
+      }
+    }
   }
 }

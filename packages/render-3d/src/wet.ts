@@ -51,6 +51,7 @@ import {
   screenCoordinate,
 } from 'three/tsl';
 import { anyLampOn, lampOn } from './lamp-switch.ts';
+import { rebinSources } from './wet-rebin.ts';
 
 /**
  * Wet roads reflecting what's lit beside them: shop signs, street lamps and
@@ -247,15 +248,23 @@ function sectorSpan(s: ReflectSource, i: number, j: number, d: number): [number,
  * list doesn't change between runs. Each list is kept at its best VIEW_SLOTS as sources come, in
  * index order, so a tie never displaces one already in.
  */
-export function binSources(sources: readonly ReflectSource[], size: number): SourceCells {
+export function binSources(
+  sources: readonly ReflectSource[],
+  size: number,
+  from?: SourceBins,
+  only?: Uint8Array,
+): SourceBins {
   const side = Math.max(1, Math.ceil(size / CELL_SIZE));
   const lists = side * side * SECTORS;
-  const scores = new Float64Array(lists * VIEW_SLOTS);
-  const slots = new Float32Array(lists * VIEW_SLOTS);
-  const counts = new Uint8Array(lists);
+  // Lists kept as sources come: the first ones' lists, binned before, are where the rest go on from.
+  const base = from?.side === side ? from : undefined;
+  const start = base?.count ?? 0;
+  const scores = base?.scores.slice() ?? new Float64Array(lists * VIEW_SLOTS);
+  const slots = base?.slots.slice() ?? new Float32Array(lists * VIEW_SLOTS);
+  const counts = base?.counts.slice() ?? new Uint8Array(lists);
   sources.forEach((s, index) => {
     const strength = luminance(s.color);
-    if (strength <= 0) {
+    if (strength <= 0 || index < start) {
       return;
     }
     const i0 = Math.max(0, Math.floor((s.x - s.reach) / CELL_SIZE));
@@ -264,6 +273,9 @@ export function binSources(sources: readonly ReflectSource[], size: number): Sou
     const j1 = Math.min(side - 1, Math.floor((s.y + s.reach) / CELL_SIZE));
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
+        if (only?.[j * side + i] === 0) {
+          continue;
+        }
         // Nearest point of the cell to the source, on the ground.
         const nx = Math.min(Math.max(s.x, i * CELL_SIZE), (i + 1) * CELL_SIZE);
         const ny = Math.min(Math.max(s.y, j * CELL_SIZE), (j + 1) * CELL_SIZE);
@@ -282,7 +294,17 @@ export function binSources(sources: readonly ReflectSource[], size: number): Sou
       }
     }
   });
-  return { side, slots };
+  return { side, slots, scores, counts, count: sources.length };
+}
+
+/**
+ * binSources' lists, to go on from (its `from`): what the first `count` sources make. With
+ * `only`, a mask of cells row by row, it bins into just those and leaves the rest as `from` has them.
+ */
+export interface SourceBins extends SourceCells {
+  readonly scores: Float64Array;
+  readonly counts: Uint8Array;
+  readonly count: number;
 }
 
 /** Into list `list`'s best VIEW_SLOTS, best first, `slot` with `score`, after any it ties. */
@@ -498,14 +520,34 @@ export class WetRoads {
   private readonly sourceB = halfPairTexture(new Uint32Array(4), 1, 1);
   /** Static sources set, for stats. */
   sources = 0;
+  /** The last fixed sources and their lists (see setSources). */
+  private fixed: { sources: readonly ReflectSource[]; size: number; bins: SourceBins } | undefined;
 
   constructor(moving = new MovingHighlights()) {
     this.moving = moving;
   }
 
   /** Sets the static sources for a city `size` metres across. */
-  setSources(sources: readonly ReflectSource[], size: number): void {
-    const { side, slots } = binSources(sources, size);
+  /**
+   * The static sources: `fixed`, then `more`. The lists `fixed` alone make are kept, so a change of
+   * only `more` (the traffic lights, when track goes down) bins just those.
+   */
+  setSources(
+    fixed: readonly ReflectSource[],
+    size: number,
+    more: readonly ReflectSource[] = [],
+  ): void {
+    if (this.fixed?.sources !== fixed || this.fixed.size !== size) {
+      // A city edit moves a few lamps: only the cells round them are binned again.
+      const bins =
+        this.fixed?.size === size
+          ? rebinSources(this.fixed.sources, this.fixed.bins, fixed, size)
+          : binSources(fixed, size);
+      this.fixed = { sources: fixed, size, bins };
+    }
+    const sources = more.length === 0 ? fixed : [...fixed, ...more];
+    const { side, slots } =
+      more.length === 0 ? this.fixed.bins : binSources(sources, size, this.fixed.bins);
     this.side.value = side;
     this.citySize.value = size;
     this.sources = sources.length;

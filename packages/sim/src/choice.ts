@@ -20,6 +20,9 @@ import {
 import { boardCost } from './transit.ts';
 import type { Zones } from './zones.ts';
 import { exp } from './exp.ts';
+import type { Parking } from './parking.ts';
+import type { Citizens } from './citizens.ts';
+import { Phase } from './citizens.ts';
 
 /** Generalised cost of each journey shape in seconds; Infinity when the shape isn't possible. */
 export interface JourneyCosts {
@@ -349,4 +352,33 @@ export function expectedSeconds(
   const access = (zones.lotDoor[originLot] ?? 0) + (zones.lotDoor[destLot] ?? 0);
   const leg = Math.min(table.walk[pair] ?? Infinity, table.drive[pair] ?? Infinity);
   return leg === Infinity ? 0 : leg + access;
+}
+
+/**
+ * Per zone: seconds a driver bound there expects to lose to finding a kerb space, from its
+ * kerbs' spaces and cars, and the drivers circling for one (none free by the door).
+ */
+export function zoneParkingPenalties(
+  zones: Zones,
+  ctz: Citizens,
+  parking: Pick<Parking, 'spacesOn' | 'takenOn'>,
+): Float32Array {
+  const searching = new Int32Array(zones.count);
+  for (let c = 0; c < ctz.count; c++) {
+    if (ctz.phase[c] === Phase.drive && (ctz.aim[c] ?? 0) > 0) {
+      const z = zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
+      searching[z] = (searching[z] ?? 0) + 1;
+    }
+  }
+  const penalties = new Float32Array(zones.count);
+  for (let z = 0; z < zones.count; z++) {
+    let spaces = 0;
+    let parked = 0;
+    for (const e of zones.kerbEdges[z] ?? []) {
+      spaces += parking.spacesOn[e] ?? 0;
+      parked += parking.takenOn[e] ?? 0;
+    }
+    penalties[z] = parkingPenalty(parked, spaces, searching[z] ?? 0);
+  }
+  return penalties;
 }

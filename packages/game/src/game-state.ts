@@ -177,6 +177,8 @@ export const state = {
   /** Set when the 3D city is rebuilt for an edited city: its next build leaves the camera alone. */
   keepPose: false,
   currentCity: undefined as City | undefined,
+  /** The city an edit being prepared will make (see the 'coming' message). */
+  comingCity: undefined as City | undefined,
   streets: undefined as StreetIndex | undefined,
   mode: 'map' as Mode,
   tick: 0,

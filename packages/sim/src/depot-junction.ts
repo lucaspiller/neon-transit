@@ -1,8 +1,5 @@
 import type { City } from '@neon-transit/core';
 import {
-  ROAD_TYPE,
-  roadType,
-  streetWidth,
   STREET_WIDTH,
   StreetFlag,
   StreetKind,
@@ -17,11 +14,11 @@ import {
 } from '@neon-transit/core';
 import { maxGrade } from '@neon-transit/roadlab/elevation.ts';
 import type { Problem } from '@neon-transit/roadlab/geometry.ts';
-import { roomBeside } from '@neon-transit/roadlab/spacing.ts';
 import { inside } from '@neon-transit/roadlab/math.ts';
 import type { Point } from '@neon-transit/roadlab/math.ts';
 import type { DepotLots, Refused } from './depot-lots.ts';
 import { depotLots, depotOpenLots } from './depot-lots.ts';
+import { streetRooms } from './depot-streets.ts';
 import type { DepotSite, ShedRect } from './depots.ts';
 import { depotCapacity, depotCost, depotMinimum } from './depots.ts';
 import { BUS_BODY, DEPOT_SHED_MARGIN, TRAM_BODY } from './tuning.ts';
@@ -343,28 +340,30 @@ function crowded(city: City, plan: Plan, depot: readonly number[]): string | und
           qy,
         );
   const ends = [edges.from[plan.edge], edges.to[plan.edge]];
-  for (let e = 0; e < edges.from.length; e++) {
+  const { rooms, near } = streetRooms(city, DEPOT_ROAD_KIND);
+  const [left, right] = [Math.min(plan.jx, ex), Math.max(plan.jx, ex)];
+  const [bottom, top] = [Math.min(plan.jy, ey), Math.max(plan.jy, ey)];
+  for (const e of near(left, bottom, right, top)) {
     if (e === plan.edge) {
       continue;
     }
-    const kind = edges.kind[e] ?? 0;
-    const flags = edges.flags[e] ?? 0;
-    const gap = Math.max(roomBeside(ROAD_TYPE[DEPOT_ROAD_KIND]), roomBeside(roadType(kind, flags)));
-    const room = HALF_WIDTH + streetWidth(kind, flags) / 2 + gap;
-    // From the split street's end when the street meets it there.
-    const flip = ends.includes(edges.to[e]);
-    const a = (flip ? edges.to[e] : edges.from[e]) ?? 0;
-    const b = (flip ? edges.from[e] : edges.to[e]) ?? 0;
-    const [ax, ay, bx, by] = [nodes.x[a] ?? 0, nodes.y[a] ?? 0, nodes.x[b] ?? 0, nodes.y[b] ?? 0];
+    const room = rooms[e] ?? 0;
+    const p = edges.from[e] ?? 0;
+    const q = edges.to[e] ?? 0;
+    const [px, py, qx, qy] = [nodes.x[p] ?? 0, nodes.y[p] ?? 0, nodes.x[q] ?? 0, nodes.y[q] ?? 0];
     // Far apart along either axis: no need to measure.
     if (
-      Math.min(ax, bx) > Math.max(plan.jx, ex) + room ||
-      Math.max(ax, bx) < Math.min(plan.jx, ex) - room ||
-      Math.min(ay, by) > Math.max(plan.jy, ey) + room ||
-      Math.max(ay, by) < Math.min(plan.jy, ey) - room
+      Math.min(px, qx) > right + room ||
+      Math.max(px, qx) < left - room ||
+      Math.min(py, qy) > top + room ||
+      Math.max(py, qy) < bottom - room
     ) {
       continue;
     }
+    // From the split street's end when the street meets it there.
+    const flip = ends.includes(q);
+    const a = flip ? q : p;
+    const [ax, ay, bx, by] = flip ? [qx, qy, px, py] : [px, py, qx, qy];
     let d = apart(0, plan.reach, ax, ay, bx, by);
     if (ends.includes(a)) {
       // Road Lab lets two roads come within their room of each other within that room of

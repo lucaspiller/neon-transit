@@ -14,6 +14,31 @@ interface Move {
   readonly use: LandUse;
 }
 
+const lastWithout = new WeakMap<City, { readonly lots: string; readonly city: City }>();
+
+/** `city` with `lots` out of use (their uses zeroed), or `city` with none; the last answer per city is kept. */
+export function withoutLots(city: City, lots: readonly number[]): City {
+  if (lots.length === 0) {
+    return city;
+  }
+  const key = lots.join(',');
+  const last = lastWithout.get(city);
+  if (last?.lots === key) {
+    return last.city;
+  }
+  const uses = {} as Record<LandUse, Float32Array>;
+  for (const use of LAND_USES) {
+    const kept = Float32Array.from(city.lots.uses[use]);
+    for (const lot of lots) {
+      kept[lot] = 0;
+    }
+    uses[use] = kept;
+  }
+  const next: City = { ...city, lots: { ...city.lots, uses } };
+  lastWithout.set(city, { lots: key, city: next });
+  return next;
+}
+
 /**
  * Takes lots out of use: they stop being homes, jobs, shops or anything else (their uses are
  * zeroed in the new city, so its zones and destinations are built without them), and everyone
@@ -34,15 +59,7 @@ export function removeLots(
     return { city, snapshot };
   }
   const taken = new Set(lots);
-  const uses = {} as Record<LandUse, Float32Array>;
-  for (const use of LAND_USES) {
-    const kept = Float32Array.from(city.lots.uses[use]);
-    for (const lot of taken) {
-      kept[lot] = 0;
-    }
-    uses[use] = kept;
-  }
-  const next: City = { ...city, lots: { ...city.lots, uses } };
+  const next = withoutLots(city, lots);
   const citizens = copyCitizens(snapshot.citizens);
   const oldHome = Int32Array.from(citizens.home);
   const oldWork = Int32Array.from(citizens.work);

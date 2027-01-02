@@ -10,10 +10,12 @@ import type { StreetLanes } from './lanes.ts';
 import type { SimSnapshot } from './simulation.ts';
 import type { TrackState } from './tram-track.ts';
 import type { BusTrip, Buses, LinePath, LineState, StopState, TransitSnapshot } from './transit.ts';
+import type { RouteInputs } from './router.ts';
 import { BusMode, copyBuses } from './transit.ts';
 import { lotDriveways } from './trips.ts';
 import { KERB_PER_CAR } from './tuning.ts';
-import { Zones } from './zones.ts';
+import type { Zones } from './zones.ts';
+import { zonesOf } from './zones.ts';
 
 /** A place on a directed edge after the split: the edge, and the metres into its lane. */
 interface Spot {
@@ -187,6 +189,14 @@ function perStreet<T extends Float32Array | Int32Array | Uint8Array>(
   return out;
 }
 
+/** Route inputs carried over to the city `edit` makes: nothing drives the depot's road yet. */
+export function editedRouteInputs(from: RouteInputs, edit: DepotJunction): RouteInputs {
+  return {
+    driveTime: perDirected(Float32Array.from(from.driveTime), edit, Infinity),
+    parkingPenalty: Float32Array.from(from.parkingPenalty),
+  };
+}
+
 /**
  * A per-directed-edge array for the new city: the rest of the street starts
  * as a copy of the street, and the depot's road (nothing drives it yet) as `fill`.
@@ -206,7 +216,7 @@ function perDirected<T extends Float32Array | Int32Array>(
 function parkingOf(
   city: City,
   network = new RoadNetwork(city),
-  zones = new Zones(city, network),
+  zones = zonesOf(city, network),
 ): { network: RoadNetwork; parking: Parking } {
   return { network, parking: new Parking(network.lanes, lotDriveways(zones, network)) };
 }
@@ -508,10 +518,8 @@ export function remapSnapshot(
       : { track: remapTrack(snapshot.transit.track, edit, oldCity) }),
   };
 
-  const inputs = (from: SimSnapshot['routeInputs']): SimSnapshot['routeInputs'] => ({
-    driveTime: perDirected(Float32Array.from(from.driveTime), edit, Infinity),
-    parkingPenalty: Float32Array.from(from.parkingPenalty),
-  });
+  const inputs = (from: SimSnapshot['routeInputs']): SimSnapshot['routeInputs'] =>
+    editedRouteInputs(from, edit);
   const {
     claims: _claims,
     load: _load,

@@ -1,4 +1,4 @@
-import { TICKS_PER_SECOND } from '@neon-transit/core';
+import { TICKS_PER_SECOND, cityRoadProblems } from '@neon-transit/core';
 import type { City } from '@neon-transit/core';
 import type { Command, SimOutput, TestMapName } from '@neon-transit/sim';
 import { generateCity } from '@neon-transit/citygen';
@@ -33,6 +33,8 @@ let scratch: SimOutput | undefined;
 let tickMs = 0;
 /** The city the page has: the one a load or populate replied with, or the last one posted. */
 let posted: City | undefined;
+/** The city an edit being prepared will make, posted to the page ahead of it. */
+let coming: City | undefined;
 /**
  * Commands held back, in order, while the first, a city edit (a depot), is prepared in the
  * frames' spare time (see Simulation.prepare), so traffic keeps moving until it lands.
@@ -63,7 +65,13 @@ function release(budgetMs: number, all = false): boolean {
   let applied = false;
   for (let command = held[0]; command !== undefined; command = held[0]) {
     if (!all && speed > 0 && command.type === 'placeDepot') {
-      preparing ??= { prep: simulation.prepare(command), until: performance.now() + HOLD_MS };
+      preparing ??= {
+        prep: simulation.prepare(command, (city, shed) => {
+          coming = city;
+          post({ type: 'coming', city, shed });
+        }),
+        until: performance.now() + HOLD_MS,
+      };
       if (!prepareFor(preparing.prep, budgetMs) && performance.now() < preparing.until) {
         return applied;
       }
@@ -98,7 +106,9 @@ function postOutput(): void {
   const simulation = current();
   if (simulation.city !== posted) {
     posted = simulation.city;
-    post({ type: 'city', city: posted });
+    // The page has the city already when it was posted as coming.
+    post({ type: 'city', city: posted === coming ? 'coming' : posted });
+    coming = undefined;
   }
   const output = simulation.output(scratch);
   scratch = output;
@@ -264,6 +274,9 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
         // every walker's way to their door, which takes a good part of a second.
         if (message.type === 'load' || message.type === 'populate') {
           postOutput();
+          // Road Lab's check of the city, which the first depot's is compared with: a quarter of a
+          // second in one piece, done now, while the city loads, not as a stall when it's placed.
+          cityRoadProblems(current().city);
         }
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
@@ -271,6 +284,9 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
       }
   }
 };
+
+/** Whether a held edit landed last frame, so this one outputs. */
+let landedBefore = false;
 
 setInterval(() => {
   const now = performance.now();
@@ -288,9 +304,10 @@ setInterval(() => {
     tickMs = performance.now() - began;
     owed--;
   }
-  // Every frame, stepped or not: a held edit is prepared in the time left.
-  const landed = held.length > 0 && release(PREPARE_MS);
-  if (stepped || landed) {
+  if (stepped || landedBefore) {
     postOutput();
   }
+  // Every frame, stepped or not: a held edit is prepared in the time left. One that lands is
+  // output next frame, so applying it and the new city's first output are two tasks, not one.
+  landedBefore = held.length > 0 && release(PREPARE_MS);
 }, INTERVAL_MS);

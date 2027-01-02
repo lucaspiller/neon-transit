@@ -43,8 +43,19 @@ export class RouteRefresh {
     if (tick === this.nextTick - ROUTE_SPREAD_TICKS) {
       this.building = this.begin(capture());
     }
-    this.building?.runShare(ROUTE_SPREAD_TICKS);
+    this.building?.runShare(this.nextTick - tick);
     return undefined;
+  }
+
+  /**
+   * The city was just edited at tick `tick`, and the refresh under way begun again from zone
+   * none. One due within ROUTE_SPREAD_TICKS is put off until ROUTE_SPREAD_TICKS from now, so it
+   * is still built a slice a tick rather than on the tick it's due.
+   */
+  edited(tick: number): void {
+    if (this.building !== undefined && this.nextTick - tick < ROUTE_SPREAD_TICKS) {
+      this.nextTick = tick + ROUTE_SPREAD_TICKS;
+    }
   }
 
   /**

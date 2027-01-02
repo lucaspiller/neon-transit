@@ -126,17 +126,58 @@ export function lotsNear(city: City, points: readonly Point[], pad: number): num
   const y0 = Math.min(...points.map((p) => p.y)) - pad;
   const x1 = Math.max(...points.map((p) => p.x)) + pad;
   const y1 = Math.max(...points.map((p) => p.y)) + pad;
-  const out: number[] = [];
-  for (let lot = 0; lot * 4 < b.length; lot++) {
-    const k = lot * 4;
-    if (
-      (b[k] ?? 0) <= x1 &&
-      (b[k + 2] ?? 0) >= x0 &&
-      (b[k + 1] ?? 0) <= y1 &&
-      (b[k + 3] ?? 0) >= y0
-    ) {
-      out.push(lot);
+  const grid = lotGrid(b);
+  const found = new Set<number>();
+  for (let cy = grid.cell(y0); cy <= grid.cell(y1); cy++) {
+    for (let cx = grid.cell(x0); cx <= grid.cell(x1); cx++) {
+      for (const lot of grid.lots[cy * grid.cols + cx] ?? []) {
+        const k = lot * 4;
+        if (
+          (b[k] ?? 0) <= x1 &&
+          (b[k + 2] ?? 0) >= x0 &&
+          (b[k + 1] ?? 0) <= y1 &&
+          (b[k + 3] ?? 0) >= y0
+        ) {
+          found.add(lot);
+        }
+      }
     }
   }
-  return out;
+  return [...found].sort((p, q) => p - q);
+}
+
+/** Side of a cell of the lots' grid, metres. */
+const LOT_CELL = 64;
+
+interface LotGrid {
+  readonly cols: number;
+  /** The cell, clamped to the grid, a coordinate falls in. */
+  readonly cell: (v: number) => number;
+  /** Per cell: the lots whose boxes reach it. */
+  readonly lots: readonly number[][];
+}
+
+const grids = new WeakMap<Float64Array, LotGrid>();
+
+/** The lots' boxes by grid cell, for lotsNear. */
+function lotGrid(b: Float64Array): LotGrid {
+  let grid = grids.get(b);
+  if (grid === undefined) {
+    let extent = 0;
+    for (const v of b) extent = Math.max(extent, v);
+    const cols = Math.max(1, Math.ceil(extent / LOT_CELL));
+    const cell = (v: number): number => Math.min(cols - 1, Math.max(0, Math.floor(v / LOT_CELL)));
+    const lots: number[][] = Array.from({ length: cols * cols }, () => []);
+    for (let lot = 0; lot * 4 < b.length; lot++) {
+      const k = lot * 4;
+      for (let cy = cell(b[k + 1] ?? 0); cy <= cell(b[k + 3] ?? 0); cy++) {
+        for (let cx = cell(b[k] ?? 0); cx <= cell(b[k + 2] ?? 0); cx++) {
+          lots[cy * cols + cx]?.push(lot);
+        }
+      }
+    }
+    grid = { cols, cell, lots };
+    grids.set(b, grid);
+  }
+  return grid;
 }

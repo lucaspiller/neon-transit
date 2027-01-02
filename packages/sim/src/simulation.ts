@@ -50,7 +50,8 @@ import {
 } from './tuning.ts';
 import type { WalkTrees } from './walk-routes.ts';
 import type { Walkways } from './walkways.ts';
-import { Zones } from './zones.ts';
+import type { Zones } from './zones.ts';
+import { zonesOf } from './zones.ts';
 import { WalkPaths } from './walk-paths.ts';
 import { Trips } from './trips.ts';
 import { Driving } from './driving.ts';
@@ -231,7 +232,7 @@ export class Simulation {
     this.pedestrians = new Pedestrians(this);
     this.city = city;
     this.network = new RoadNetwork(city);
-    this.zones = new Zones(city, this.network);
+    this.zones = zonesOf(city, this.network);
     const edges = this.network.edgeCount;
     this.load = new Int32Array(2 * edges);
     this.driveSeconds =
@@ -680,6 +681,7 @@ export class Simulation {
     const remapped = remapSnapshot(this.snapshot(), this.city, city, edit, this);
     const taken = removeLots(city, remapped, edit.takenLots);
     this.init(taken.city, taken.snapshot, {});
+    this.refresh.edited(this.tickNow);
     this.walkPaths.putBack(walkers);
   }
 

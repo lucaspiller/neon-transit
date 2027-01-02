@@ -48,6 +48,17 @@ export class RouteRefresh {
   }
 
   /**
+   * The city was just edited at tick `tick`, and the refresh under way begun again from zone
+   * none. One due within ROUTE_SPREAD_TICKS is put off until ROUTE_SPREAD_TICKS from now, so it
+   * is still built a slice a tick rather than on the tick it's due.
+   */
+  edited(tick: number): void {
+    if (this.building !== undefined && this.nextTick - tick < ROUTE_SPREAD_TICKS) {
+      this.nextTick = tick + ROUTE_SPREAD_TICKS;
+    }
+  }
+
+  /**
    * The table was just rebuilt at tick `tick` for an edit. A refresh due
    * within ROUTE_SPREAD_TICKS would be built from older streets than it, so
    * it is dropped: that refresh comes and goes with no new table.

@@ -17,6 +17,7 @@ import { edgesOf, padHeight, plane, sameTerrain } from './elevation-pads.ts';
 import type { Box, Surface } from './elevation-surfaces.ts';
 import { heightOn, nodeKey, project, roadKey, surfaces } from './elevation-surfaces.ts';
 import { PointMemo, boxOf, edgeDistance, inBox } from './elevation-layers.ts';
+import { PieceGrid } from './elevation-grid.ts';
 
 // Heights. Every node has a height, and every road a height line between its two nodes: a smooth
 // curve that leaves and arrives at the grade the road has through each node, so a climb over
@@ -459,7 +460,9 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
   // Each piece's cells, x0, x1, y0, y1, gathered into `grid` once they're all known.
   const spans: number[] = [];
   const cellKey = (x: number, y: number): number => x * 65_536 + y;
-  const sloped: Box[] = [];
+  // The sloped boxes, worked out when first asked for (only road meshes ask): what each is from, in order.
+  const slopedFrom: Surface[] = [];
+  let sloped: Box[] | undefined;
   const pads: { surface: Surface; box: Box; tight: Box; layer: number }[] = [];
   // The pads whose boxes touch each cell, so a lookup checks a few rather than every junction.
   const padGrid = new Map<number, number[]>();
@@ -480,7 +483,7 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
         }
         pads.push({ surface, box, tight: boxOf(surface.pavement, 0), layer: own });
         // A tilted junction curves near its seams; slabs follow it every couple of metres.
-        if (!surface.flat) sloped.push({ ...boxOf(surface.pavement, 1), step: 2 });
+        if (!surface.flat) slopedFrom.push(surface);
         continue;
       }
       // Pieces of at least 2 m: rail rows come every half metre, and every lookup near a road
@@ -499,35 +502,10 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
         const y1 = Math.floor((Math.max(a.p.y, b.p.y) + near) / cell);
         spans.push(x0, x1, y0, y1);
       }
-      if (!surface.flat) {
-        for (let i = 0; i < rows.length - 1; i += 8) {
-          const piece = rows.slice(i, i + 9);
-          // Flat triangles sag below a curving height line by bend times step squared over 8.
-          // Keep that under the gap between asphalt and paint, or paint sinks on steep ramps.
-          let bend = 0;
-          const [first, last] = [required(rows[0]).s + 1, required(rows.at(-1)).s - 1];
-          for (const row of piece) {
-            // Sampled inside the road: past a dead end the line stops with a kink.
-            const s = Math.max(first, Math.min(last, row.s));
-            const d = 1;
-            bend = Math.max(
-              bend,
-              Math.abs(surface.height(s + d) - 2 * surface.height(s) + surface.height(s - d)) /
-                (d * d),
-            );
-          }
-          sloped.push({
-            ...boxOf(
-              piece.map(({ p }) => p),
-              surface.limit + 1,
-            ),
-            step: Math.max(1.5, Math.min(6, Math.sqrt((8 * 0.008) / Math.max(bend, 1e-9)))),
-          });
-        }
-      }
+      if (!surface.flat) slopedFrom.push(surface);
     }
   }
-  const grid = pieceGrid(spans);
+  const grid = new PieceGrid(spans);
   // Per layer, the nearest sweep decides; across layers the top surface wins.
   // The best sweep per layer, reused by every lookup: a map per lookup cost more than the lookup.
   // Each layer keeps its winner (a piece and where along it, or a pad) and only the winners'
@@ -579,13 +557,12 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
     bestOn.fill(0);
     const [cx, cy] = [Math.floor(p.x / cell), Math.floor(p.y / cell)];
     const cellAt = cellKey(cx, cy);
-    const gx = cx - grid.x0;
-    const gy = cy - grid.y0;
-    if (gx >= 0 && gx < grid.cols && gy >= 0 && gy < grid.rows) {
+    grid.find(cx, cy);
+    {
       const { x, y } = p;
-      const c = gy * grid.cols + gx;
-      for (let k = grid.start[c] ?? 0, end = grid.start[c + 1] ?? 0; k < end; k++) {
-        const index = grid.pieces[k] ?? 0;
+      const { pieces: filed, from, to } = grid;
+      for (let k = from; k < to; k++) {
+        const index = filed[k] ?? 0;
         const at = index * 7;
         const ax = pieces[at] ?? 0;
         const ay = pieces[at + 1] ?? 0;
@@ -640,7 +617,10 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
   };
   const result: Elevation = {
     raised,
-    sloped,
+    get sloped(): Box[] {
+      sloped ??= slopedFrom.flatMap((surface) => slopedBoxes(surface));
+      return sloped;
+    },
     top: highest(terrain) + Math.max(0, ...graph.nodes.map((node) => node.h ?? 0)),
     ground: (p) => groundAt(terrain, p),
     at: (p) => {
@@ -693,51 +673,35 @@ export function elevation(graph: Network, layout: Layout, layer = -1): Elevation
   return result;
 }
 
-/** Pieces by cell, in piece order: cell (x, y)'s are pieces[start[c]] to pieces[start[c + 1]], c = (y - y0) * cols + x - x0. */
-interface PieceGrid {
-  readonly x0: number;
-  readonly y0: number;
-  readonly cols: number;
-  readonly rows: number;
-  readonly start: Int32Array;
-  readonly pieces: Int32Array;
-}
-
-/** The grid of pieces whose cell spans are `spans` (x0, x1, y0, y1 each): counted, then filled. */
-function pieceGrid(spans: readonly number[]): PieceGrid {
-  let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
-  for (let k = 0; k < spans.length; k += 4) {
-    x0 = Math.min(x0, spans[k] ?? 0);
-    x1 = Math.max(x1, spans[k + 1] ?? 0);
-    y0 = Math.min(y0, spans[k + 2] ?? 0);
-    y1 = Math.max(y1, spans[k + 3] ?? 0);
-  }
-  if (spans.length === 0) {
-    return { x0: 0, y0: 0, cols: 0, rows: 0, start: new Int32Array(1), pieces: new Int32Array(0) };
-  }
-  const cols = x1 - x0 + 1;
-  const rows = y1 - y0 + 1;
-  const start = new Int32Array(cols * rows + 1);
-  const each = (visit: (c: number, piece: number) => void): void => {
-    for (let k = 0; k < spans.length; k += 4) {
-      const [a, b, c, d] = [spans[k] ?? 0, spans[k + 1] ?? 0, spans[k + 2] ?? 0, spans[k + 3] ?? 0];
-      for (let y = c; y <= d; y++) {
-        for (let x = a; x <= b; x++) visit((y - y0) * cols + x - x0, k / 4);
-      }
+// A junction pad's sloped box, or a street's, every 8 rows, with the step its slabs are cut at.
+function slopedBoxes(surface: Surface): Box[] {
+  const rows = surface.rows;
+  if (rows === undefined) return [{ ...boxOf(surface.pavement, 1), step: 2 }];
+  const out: Box[] = [];
+  for (let i = 0; i < rows.length - 1; i += 8) {
+    const piece = rows.slice(i, i + 9);
+    // Flat triangles sag below a curving height line by bend times step squared over 8.
+    // Keep that under the gap between asphalt and paint, or paint sinks on steep ramps.
+    let bend = 0;
+    const [first, last] = [required(rows[0]).s + 1, required(rows.at(-1)).s - 1];
+    for (const row of piece) {
+      // Sampled inside the road: past a dead end the line stops with a kink.
+      const s = Math.max(first, Math.min(last, row.s));
+      const d = 1;
+      bend = Math.max(
+        bend,
+        Math.abs(surface.height(s + d) - 2 * surface.height(s) + surface.height(s - d)) / (d * d),
+      );
     }
-  };
-  each((c) => {
-    start[c + 1] = (start[c + 1] ?? 0) + 1;
-  });
-  for (let c = 0; c < cols * rows; c++) start[c + 1] = (start[c + 1] ?? 0) + (start[c] ?? 0);
-  const pieces = new Int32Array(start[cols * rows] ?? 0);
-  const fill = start.slice(0, cols * rows);
-  each((c, piece) => {
-    const at = fill[c] ?? 0;
-    pieces[at] = piece;
-    fill[c] = at + 1;
-  });
-  return { x0, y0, cols, rows, start, pieces };
+    out.push({
+      ...boxOf(
+        piece.map(({ p }) => p),
+        surface.limit + 1,
+      ),
+      step: Math.max(1.5, Math.min(6, Math.sqrt((8 * 0.008) / Math.max(bend, 1e-9)))),
+    });
+  }
+  return out;
 }
 
 // The height field a road and its marks follow: its own layer's, so a road under a bridge keeps

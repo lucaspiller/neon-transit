@@ -15,7 +15,8 @@ export type { RoutePoint } from './lane-route.ts';
 
 import type { Asphalt } from './lane-curves.ts';
 import { TURN_BUS, cubic, line, offRoad, sampled } from './lane-curves.ts';
-import { nextTurnMemo, ringKey, turnKey } from './turn-memo.ts';
+import { nextTurnMemo, turnKey } from './turn-memo.ts';
+import { AsphaltIndex } from './asphalt-index.ts';
 import { lerp, snap } from './lane-route.ts';
 
 /**
@@ -152,9 +153,7 @@ export class StreetLanes {
   )[] = [];
   readonly partings: (Map<number, number> | undefined)[] = [];
   /** Road Lab's asphalt (streets, junctions, bends, transitions) in city space, for keeping turns on it. */
-  private readonly asphalt: Asphalt[];
-  /** Per asphalt ring, its part of a turn's key, worked out when first wanted. */
-  private readonly ringKeys: (string | undefined)[] = [];
+  private readonly asphalt: AsphaltIndex;
   /** Turns already fitted, here or in the city before an edit (see TurnMemo). */
   private readonly memo = nextTurnMemo();
 
@@ -257,30 +256,12 @@ export class StreetLanes {
     this.rankRight = Float64Array.from(rights);
 
     // Lane links: an incoming port is a lane arriving at a node, its exits the lanes it may go on in.
-    this.asphalt = [
+    this.asphalt = new AsphaltIndex([
       ...layout.streets,
       ...layout.junctions,
       ...layout.bends,
       ...layout.transitions,
-    ].flatMap((surface) => {
-      const ring = (surface as { asphalt?: readonly { x: number; y: number }[] }).asphalt ?? [];
-      if (ring.length < 3) {
-        return [];
-      }
-      // Road Lab's y runs down; the city's up.
-      const xs = new Float64Array(ring.length);
-      const ys = new Float64Array(ring.length);
-      let [minX, maxX, minY, maxY] = [Infinity, -Infinity, Infinity, -Infinity];
-      ring.forEach((q, i) => {
-        xs[i] = q.x;
-        ys[i] = -q.y;
-        minX = Math.min(minX, q.x);
-        maxX = Math.max(maxX, q.x);
-        minY = Math.min(minY, -q.y);
-        maxY = Math.max(maxY, -q.y);
-      });
-      return [{ xs, ys, minX, maxX, minY, maxY }];
-    });
+    ] as readonly { readonly asphalt?: readonly { x: number; y: number }[] }[]);
     const links = laneLinks(network, layout);
     const into = (road: number, node: number): number =>
       to[road] === node ? 2 * road : 2 * road + 1;
@@ -810,18 +791,8 @@ export class StreetLanes {
     const maxX = Math.max(a.x, b.x, mx) + pad;
     const minY = Math.min(a.y, b.y, my) - pad;
     const maxY = Math.max(a.y, b.y, my) + pad;
-    const asphalt = this.asphalt.length > 0;
-    const near: Asphalt[] = [];
-    const rings: string[] = [];
-    for (let i = 0; i < this.asphalt.length; i++) {
-      const q = this.asphalt[i];
-      if (q !== undefined && q.maxX >= minX && q.minX <= maxX && q.maxY >= minY && q.minY <= maxY) {
-        near.push(q);
-        const key = this.ringKeys[i] ?? ringKey(q.xs, q.ys);
-        this.ringKeys[i] = key;
-        rings.push(key);
-      }
-    }
+    const asphalt = this.asphalt.any;
+    const { near, keys: rings } = this.asphalt.near(minX, maxX, minY, maxY);
     return this.memo.path(turnKey(a, b, waiting, keep, rings, asphalt), () =>
       this.fitTurn(a, b, waiting, keep, { most, near, asphalt, build }),
     );

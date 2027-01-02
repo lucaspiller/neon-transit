@@ -1,9 +1,14 @@
-import { cityRoadProblems } from '@neon-transit/core';
+import { cityRoadProblems, cityRoads } from '@neon-transit/core';
+import { layers } from '@neon-transit/roadlab/draw.ts';
+import { elevation } from '@neon-transit/roadlab/elevation.ts';
 import type { City } from '@neon-transit/core';
 import type { Command } from './commands.ts';
+import { editedRouteInputs } from './city-edit.ts';
 import { depotJunction } from './depot-junction.ts';
 import type { StreetLanes } from './lanes.ts';
 import { RoadNetwork } from './network.ts';
+import type { RouteInputs } from './router.ts';
+import { RouteBuild } from './router.ts';
 import { walkingFor } from './walk-paths.ts';
 import { Zones } from './zones.ts';
 
@@ -22,12 +27,14 @@ export interface Vehicles {
 
 /**
  * Does ahead, a piece per step, the slow work of the city edit `command` would make on `city`
- * (a depot's road): Road Lab's checks, the new street network, the walking trees to every
+ * (a depot's road): Road Lab's checks, the new street network and height fields, the walking trees to every
  * zone of the new city, and the paths through junctions `lanes` (the city's now) has made, which
  * traffic asks for again as soon as the edit lands. Each piece is kept where the edit
  * looks it up (depotJunction's last answer, the lane and walking caches), so the edit is the
- * same, only quicker. A command that edits nothing has nothing to prepare. `taken` is the lots
- * depots have already.
+ * same, only quicker. Last, the new city's route table from `routes.inputs`, a zone a piece,
+ * handed to `routes.keep` at the start: the edit takes it if nothing it's built from has changed
+ * by then (see RouteBuild.matches). A command that edits nothing has nothing to prepare. `taken`
+ * is the lots depots have already.
  */
 export function* prepareEdit(
   city: City,
@@ -35,6 +42,7 @@ export function* prepareEdit(
   taken: ReadonlySet<number>,
   lanes: StreetLanes,
   traffic: Vehicles,
+  routes?: { readonly inputs: RouteInputs; readonly keep: (build: RouteBuild) => void },
 ): Generator<void, void, void> {
   if (command.type !== 'placeDepot') {
     return;
@@ -48,6 +56,12 @@ export function* prepareEdit(
   }
   yield;
   const network = new RoadNetwork(edited.city);
+  // The height fields walkers and vehicles are drawn on, a layer a piece.
+  const roads = cityRoads(edited.city);
+  for (const level of layers(roads.layout)) {
+    yield;
+    elevation(roads.network, roads.layout, roads.layout.layers.size > 0 ? level : -1);
+  }
   yield;
   const { trees } = walkingFor(edited.city, network);
   yield;
@@ -93,5 +107,19 @@ export function* prepareEdit(
         }
       }
     }
+  }
+  if (routes === undefined) {
+    return;
+  }
+  const build = new RouteBuild(
+    network,
+    trees,
+    zones,
+    editedRouteInputs(routes.inputs, edited.junction),
+  );
+  routes.keep(build);
+  for (let z = 0; z < zones.count; z++) {
+    yield;
+    build.run(1);
   }
 }

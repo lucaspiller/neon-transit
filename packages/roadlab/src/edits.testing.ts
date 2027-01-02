@@ -2,6 +2,8 @@ import { expect } from 'vitest';
 import { layout } from './geometry.ts';
 import type { Layout, Problem } from './geometry.ts';
 import { frame, length, required, sub } from './math.ts';
+import { findLaneLinks } from './lanes.ts';
+import type { LaneLinks } from './lanes.ts';
 import { layoutMemo } from './memo.ts';
 import { addRoad, moveNode, removeRoad, sameNetwork, setNodeHeight, types } from './network.ts';
 import type { Network, RoadType, Target } from './network.ts';
@@ -149,6 +151,10 @@ function laidOut(graph: Network, memo?: ReturnType<typeof layoutMemo>): Outcome 
   }
 }
 
+/** Lane links as text, for comparing two. */
+const linksText = (links: LaneLinks): string =>
+  JSON.stringify([links.incoming, links.outgoing, [...links.exits]]);
+
 /**
  * Edits the network at random `steps` times, laying it out after each edit with one memo, and
  * checks every `every`-th layout and the last against one made from scratch. Edits the editor
@@ -168,12 +174,21 @@ export function checkEdits(start: Network, steps: number, seed: number, every = 
       }
     }
     const kept = laidOut(graph, memo);
+    const keptLinks = 'layout' in kept ? findLaneLinks(graph, kept.layout) : undefined;
     done++;
     if (done % every !== 0 && done < steps) continue;
     const fresh = laidOut(graph);
     // toEqual is slow on a whole city: it only runs to show what differs.
     if (!same(kept, fresh)) {
       expect(kept, `edit ${String(done - 1)} of seed ${String(seed)}`).toEqual(fresh);
+    }
+    if (keptLinks !== undefined && 'layout' in fresh) {
+      const freshLinks = findLaneLinks(graph, fresh.layout, false);
+      if (linksText(keptLinks) !== linksText(freshLinks)) {
+        expect(keptLinks, `links after edit ${String(done - 1)} of seed ${String(seed)}`).toEqual(
+          freshLinks,
+        );
+      }
     }
   }
   return done;

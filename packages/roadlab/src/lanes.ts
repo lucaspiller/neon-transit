@@ -55,10 +55,47 @@ export function laneLinks(graph: Network, layout: Layout): LaneLinks {
   return links;
 }
 
-function findLaneLinks(graph: Network, layout: Layout): LaneLinks {
-  const atNode = graph.nodes.map((): Approach[] => []);
+/** A node's links: what findLaneLinks adds for it, in order. */
+interface NodeLinks {
+  incoming: LanePort[];
+  outgoing: LanePort[];
+  exits: [string, LaneMovement[]][];
+}
+
+/**
+ * What a node's links are made from: per arm, in order, its road, which end, and the road's
+ * samples and street rows. The layout memo hands back the same samples and rows for a road it
+ * kept, so the same objects mean the same links.
+ */
+type NodeKey = unknown[];
+
+/** The last links worked out, per node, and what each was made from. */
+let last: { keys: NodeKey[]; links: NodeLinks[] } | undefined;
+
+function sameKey(a: NodeKey | undefined, b: NodeKey): boolean {
+  return a?.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** The links of a layout, reusing the last links' nodes whose arms are the same (not when `reuse` is false, for tests). */
+export function findLaneLinks(graph: Network, layout: Layout, reuse = true): LaneLinks {
+  const keys = graph.nodes.map((): NodeKey => []);
   graph.roads.forEach((road, id) => {
     if (!carries(road.type)) {
+      return;
+    }
+    const rows = required(layout.streets[id]).rows;
+    const samples = required(layout.samples[id]);
+    required(keys[road.a]).push(id, true, road.type, samples, rows);
+    required(keys[road.b]).push(id, false, road.type, samples, rows);
+  });
+  // Only nodes whose arms changed since the last links are worked out again.
+  const previous = reuse ? last : undefined;
+  const kept = keys.map((key, node) =>
+    previous !== undefined && sameKey(previous.keys[node], key) ? previous.links[node] : undefined,
+  );
+  const atNode = graph.nodes.map((): Approach[] => []);
+  graph.roads.forEach((road, id) => {
+    if (!carries(road.type) || (kept[road.a] !== undefined && kept[road.b] !== undefined)) {
       return;
     }
     const type = types[road.type];
@@ -71,6 +108,9 @@ function findLaneLinks(graph: Network, layout: Layout): LaneLinks {
       [road.a, true],
       [road.b, false],
     ] as const) {
+      if (kept[node] !== undefined) {
+        continue;
+      }
       const station = atDistance(
         road.curve,
         required(layout.samples[id]),
@@ -105,16 +145,18 @@ function findLaneLinks(graph: Network, layout: Layout): LaneLinks {
     }
   });
 
-  const incoming: LanePort[] = [];
-  const outgoing: LanePort[] = [];
-  const exits = new Map<string, LaneMovement[]>();
-  for (const arms of atNode) {
+  const links = atNode.map((arms, node): NodeLinks => {
+    const known = kept[node];
+    if (known !== undefined) {
+      return known;
+    }
+    const own: NodeLinks = { incoming: [], outgoing: [], exits: [] };
     if (arms.length < 2) {
-      continue;
+      return own;
     }
     for (const arm of arms) {
-      incoming.push(...arm.incoming);
-      outgoing.push(...arm.outgoing);
+      own.incoming.push(...arm.incoming);
+      own.outgoing.push(...arm.outgoing);
       if (arm.incoming.length === 0) {
         continue;
       }
@@ -158,9 +200,19 @@ function findLaneLinks(graph: Network, layout: Layout): LaneLinks {
               (port.rank < lastIn && ranks(port.rank + 1).includes(rank)),
           }));
         });
-        exits.set(port.id, moves);
+        own.exits.push([port.id, moves]);
       }
     }
+    return own;
+  });
+  if (reuse) last = { keys, links };
+  const incoming: LanePort[] = [];
+  const outgoing: LanePort[] = [];
+  const exits = new Map<string, LaneMovement[]>();
+  for (const own of links) {
+    for (const port of own.incoming) incoming.push(port);
+    for (const port of own.outgoing) outgoing.push(port);
+    for (const [id, moves] of own.exits) exits.set(id, moves);
   }
   return { incoming, outgoing, exits };
 }

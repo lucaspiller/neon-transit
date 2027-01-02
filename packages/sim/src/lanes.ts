@@ -175,7 +175,17 @@ export class StreetLanes {
     this.crossFar = new Float64Array(2 * m);
     this.laneFromNode = new Float64Array(2 * m);
     this.parkingRight = new Float64Array(m);
-    const rows: { s: number; x: number; y: number; dx: number; dy: number }[] = [];
+    // Every street's rows, end to end (typed arrays filled as they come: from() with a map is slow).
+    let total = 0;
+    for (let e = 0; e < m; e++) {
+      total += layout.streets[e]?.rows.length ?? 0;
+    }
+    this.rowS = new Float64Array(total);
+    this.rowX = new Float64Array(total);
+    this.rowY = new Float64Array(total);
+    this.rowDX = new Float64Array(total);
+    this.rowDY = new Float64Array(total);
+    let rows = 0;
     const rights: number[] = [];
     // Vehicles wait behind a pedestrian crossing, not on it.
     const crossings = zebras(network, layout).byEnd;
@@ -217,9 +227,14 @@ export class StreetLanes {
           : roadLength - (this.laneEnd[e] ?? 0);
       }
       for (const row of street) {
-        rows.push({ s: row.s, x: row.p.x, y: row.p.y, dx: row.dir.x, dy: row.dir.y });
+        this.rowS[rows] = row.s;
+        this.rowX[rows] = row.p.x;
+        this.rowY[rows] = row.p.y;
+        this.rowDX[rows] = row.dir.x;
+        this.rowDY[rows] = row.dir.y;
+        rows++;
       }
-      this.rowStart[e + 1] = rows.length;
+      this.rowStart[e + 1] = rows;
       // The lanes each way, as Road Lab's lane links number them: inside first, tram slots left out.
       const type = network.roads[e]?.type ?? 'street';
       const spec = types[type];
@@ -239,11 +254,6 @@ export class StreetLanes {
       }
       this.rankStart[2 * e + 2] = rights.length;
     }
-    this.rowS = Float64Array.from(rows, (r) => r.s);
-    this.rowX = Float64Array.from(rows, (r) => r.x);
-    this.rowY = Float64Array.from(rows, (r) => r.y);
-    this.rowDX = Float64Array.from(rows, (r) => r.dx);
-    this.rowDY = Float64Array.from(rows, (r) => r.dy);
     this.rankRight = Float64Array.from(rights);
 
     // Lane links: an incoming port is a lane arriving at a node, its exits the lanes it may go on in.
@@ -258,18 +268,18 @@ export class StreetLanes {
         return [];
       }
       // Road Lab's y runs down; the city's up.
-      const xs = Float64Array.from(ring, (q) => q.x);
-      const ys = Float64Array.from(ring, (q) => -q.y);
-      return [
-        {
-          xs,
-          ys,
-          minX: Math.min(...xs),
-          maxX: Math.max(...xs),
-          minY: Math.min(...ys),
-          maxY: Math.max(...ys),
-        },
-      ];
+      const xs = new Float64Array(ring.length);
+      const ys = new Float64Array(ring.length);
+      let [minX, maxX, minY, maxY] = [Infinity, -Infinity, Infinity, -Infinity];
+      ring.forEach((q, i) => {
+        xs[i] = q.x;
+        ys[i] = -q.y;
+        minX = Math.min(minX, q.x);
+        maxX = Math.max(maxX, q.x);
+        minY = Math.min(minY, -q.y);
+        maxY = Math.max(maxY, -q.y);
+      });
+      return [{ xs, ys, minX, maxX, minY, maxY }];
     });
     const links = laneLinks(network, layout);
     const into = (road: number, node: number): number =>

@@ -10,16 +10,16 @@ Routing (the walking trees and the route table) grows with the square of the map
 
 Measured on seed 42 (3 km, 2,469 nodes, 3,119 streets, 334 zones), placing a depot, each piece worked out cold for the new city. `packages/cli/src/tmp-parts.ts` did the timing; it isn't kept.
 
-| Piece | ms | Grows with |
-|---|---|---|
-| Depot check (`depotJunction`: layout, problems compared) | 16 to 24 | the map |
-| `RoadNetwork` (with `StreetLanes`) | 18 to 28 | the map |
-| Height fields, every layer | 23 to 28 | the map |
-| Walking graph (`walkingFor`) | 25 to 30 | the map |
-| Zones (`zonesOf`) | 15 to 18 | the map |
-| Lane links, crossings, priorities | 20 | the map |
-| Walking trees to every zone | 420 | the map squared |
-| Route table | 90 | the map squared |
+| Piece                                                    | ms       | Grows with      |
+| -------------------------------------------------------- | -------- | --------------- |
+| Depot check (`depotJunction`: layout, problems compared) | 16 to 24 | the map         |
+| `RoadNetwork` (with `StreetLanes`)                       | 18 to 28 | the map         |
+| Height fields, every layer                               | 23 to 28 | the map         |
+| Walking graph (`walkingFor`)                             | 25 to 30 | the map         |
+| Zones (`zonesOf`)                                        | 15 to 18 | the map         |
+| Lane links, crossings, priorities                        | 20       | the map         |
+| Walking trees to every zone                              | 420      | the map squared |
+| Route table                                              | 90       | the map squared |
 
 Pass 2 of the edit-cost work hid all of this by doing it ahead, a piece per frame. That works while the total is under a second or so. At 36 times the area it isn't, and a player dragging roads won't wait.
 

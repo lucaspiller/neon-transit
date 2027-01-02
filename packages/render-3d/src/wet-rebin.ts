@@ -4,9 +4,37 @@ import { CELL_SIZE, SECTORS, VIEW_SLOTS, binSources } from './wet.ts';
 /** Past this share of the sources changed, binning them all again is as quick. */
 const REBIN_MOST = 0.2;
 
-/** Everything about a source binning reads. */
-function fields(s: ReflectSource): number[] {
-  return [s.x, s.y, s.z, ...s.normal, s.halfWidth, s.halfHeight, ...s.color, s.reach];
+/** How many numbers binning reads of a source. */
+const FIELDS = 12;
+
+/** The `i`th number binning reads of a source (made up nothing: sources are many). */
+function field(s: ReflectSource, i: number): number {
+  switch (i) {
+    case 0:
+      return s.x;
+    case 1:
+      return s.y;
+    case 2:
+      return s.z;
+    case 3:
+      return s.normal[0];
+    case 4:
+      return s.normal[1];
+    case 5:
+      return s.normal[2];
+    case 6:
+      return s.halfWidth;
+    case 7:
+      return s.halfHeight;
+    case 8:
+      return s.color[0];
+    case 9:
+      return s.color[1];
+    case 10:
+      return s.color[2];
+    default:
+      return s.reach;
+  }
 }
 
 const bits = new Float64Array(1);
@@ -15,8 +43,8 @@ const words = new Uint32Array(bits.buffer);
 /** A hash of a source's fields, bit for bit: equal sources hash the same. */
 function sourceHash(s: ReflectSource): number {
   let h = 0x811c9dc5;
-  for (const v of fields(s)) {
-    bits[0] = v;
+  for (let i = 0; i < FIELDS; i++) {
+    bits[0] = field(s, i);
     h = Math.imul(Math.imul(h ^ (words[0] ?? 0), 0x01000193) ^ (words[1] ?? 0), 0x01000193);
   }
   return h;
@@ -24,9 +52,12 @@ function sourceHash(s: ReflectSource): number {
 
 /** Whether two sources are the same to binning. */
 function same(a: ReflectSource, b: ReflectSource): boolean {
-  const fa = fields(a);
-  const fb = fields(b);
-  return fa.every((v, i) => Object.is(v, fb[i]));
+  for (let i = 0; i < FIELDS; i++) {
+    if (!Object.is(field(a, i), field(b, i))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

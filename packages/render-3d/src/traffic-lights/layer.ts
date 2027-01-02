@@ -1,19 +1,18 @@
 import type { AssetBuild, AssetMaterial, MaterialName } from '@neon-transit/assets';
 import { createMaterials, MATERIALS } from '@neon-transit/assets';
 import { lightOf, walkOf } from '@neon-transit/sim';
-import type { BufferGeometry, Material } from 'three/webgpu';
+import type { BufferGeometry, InstancedMesh, Material } from 'three/webgpu';
 import {
   DoubleSide,
-  DynamicDrawUsage,
   Group,
   InstancedBufferAttribute,
-  InstancedMesh,
   Matrix4,
   Quaternion,
   Vector3,
 } from 'three/webgpu';
 import type { StreetLight } from '../surfaces.ts';
 import { lightBuildings } from '../surfaces.ts';
+import { instancedMesh } from '../instanced.ts';
 import { thickenShadow } from '../thin-shadow.ts';
 import {
   beamModel,
@@ -109,7 +108,8 @@ class Part {
         return undefined;
       }
       const state = new InstancedBufferAttribute(new Float32Array(units.length * 2), 2);
-      state.setUsage(DynamicDrawUsage);
+      // Static usage: a DynamicDrawUsage buffer is uploaded whole in every pass that draws
+      // it (the shadow pass too). paint() sets needsUpdate when the states change.
       for (const mesh of list) {
         if ('lens' in mesh.geometry.attributes || mesh.name.endsWith('point')) {
           mesh.geometry.setAttribute('signalState', state);
@@ -228,9 +228,10 @@ export class TrafficLightLayer {
     ): InstancedMesh[] =>
       pieces.map(({ geometry, material }, k) => {
         this.own.push(geometry);
-        const mesh = new InstancedMesh(geometry, material, Math.max(1, count));
+        const mesh = instancedMesh(geometry, material, Math.max(1, count));
         mesh.name = `traffic-light-${name}-${String(k)}${material === point ? '-point' : ''}`;
-        mesh.instanceMatrix.setUsage(DynamicDrawUsage);
+        // Static usage: place() sets needsUpdate when the lights are re-sorted, and three
+        // then uploads once, where a dynamic buffer goes up again in every pass.
         mesh.frustumCulled = false;
         // The housings and poles cast the sun's shadow, not the lenses or the lit points.
         mesh.castShadow = casts && material !== lens && material !== point;

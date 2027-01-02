@@ -5,13 +5,13 @@ import {
   BufferAttribute,
   BufferGeometry,
   Group,
-  InstancedMesh,
   Matrix4,
   Object3D,
 } from 'three/webgpu';
 import { woodsAt } from './surroundings-cover.ts';
 import type { Landscape } from './surroundings-field.ts';
 import { hash2, smoothstep } from './surroundings-noise.ts';
+import { instancedMesh } from './instanced.ts';
 import { markCaster } from './perf-knobs.ts';
 
 /**
@@ -178,7 +178,7 @@ export function createForest(
       new BufferAttribute(new Uint16Array((proto.positions.length / 3) * 2), 2, true),
     );
     const count = list.length / 5;
-    const mesh = new InstancedMesh(geometry, material, count);
+    const mesh = instancedMesh(geometry, material, count);
     const matrix = new Matrix4();
     for (let n = 0; n < count; n++) {
       const s = list[n * 5 + 3] ?? 1;

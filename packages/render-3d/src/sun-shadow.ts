@@ -17,8 +17,8 @@ import { fitShadow } from './sun.ts';
  * 0, which multiplies nothing.
  */
 
-/** Shadow map texels a side, as shipped (the debug panel can halve it). */
-export const SHADOW_MAP_SIZE = 4096;
+/** Shadow map texels a side, as shipped (the debug panel can double it). */
+export const SHADOW_MAP_SIZE = 2048;
 /** Metres from the camera to where the shadow has faded out, and where it starts to. */
 export const SHADOW_REACH = 400;
 export const SHADOW_FADE_FROM = 290;

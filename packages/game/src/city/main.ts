@@ -14,6 +14,8 @@ import { CityView, ground } from './view.ts';
 import { DebugPanel } from './debug-panel.ts';
 import type { AbTiming } from './measure-ab.ts';
 import { measureAB as measureAb } from './measure-ab.ts';
+import type { PipelinedTiming } from './measure-pipelined.ts';
+import { measurePipelined as measureFrames } from './measure-pipelined.ts';
 import '../style.css';
 
 /** Named camera positions, so shots of different cities frame the same way. */
@@ -103,9 +105,15 @@ interface CityPageApi {
   eye(): readonly [number, number, number];
   measure(frames: number): Promise<FrameTiming>;
   /**
-   * Draws `frames` frames back to back (after `warmup` unrecorded ones), each
-   * waiting for the GPU to finish (queue.onSubmittedWorkDone), so the time
-   * is CPU plus GPU per frame and moves with load. measure() is pinned to vsync.
+   * The number to quote: `frames` frames on requestAnimationFrame as the game's loop draws them,
+   * the CPU not waiting for the GPU, the queue drained at the end (measure-pipelined.ts).
+   */
+  measurePipelined(frames: number, warmup?: number): Promise<PipelinedTiming>;
+  /**
+   * The per-frame breakdown: `frames` frames back to back (after `warmup` unrecorded ones), each
+   * waiting for the GPU to finish (queue.onSubmittedWorkDone), so the time is CPU plus GPU per
+   * frame, with the GPU idle between frames; it reads well above what the game pays. measure()
+   * is pinned to vsync.
    */
   measureSync(frames: number, warmup?: number): Promise<SyncTiming>;
   /** Debug: flips one setting of the debug panel block by block, in one page (measure-ab.ts). */
@@ -626,6 +634,20 @@ async function measureSync(frames: number, warmup = 10): Promise<SyncTiming> {
   };
 }
 
+async function measurePipelined(frames: number, warmup = 30): Promise<PipelinedTiming> {
+  return measureFrames(
+    frames,
+    warmup,
+    () => {
+      camera.rotation.y += frameCount++ % 2 === 0 ? 1e-4 : -1e-4;
+      moveTraffic(performance.now());
+      view3d.render();
+    },
+    gpuIdle,
+    nextFrame,
+  );
+}
+
 async function step(
   eye: readonly [number, number, number],
   target: readonly [number, number, number],
@@ -742,6 +764,7 @@ async function start(): Promise<void> {
     },
     eye: () => view3d.eye(),
     measure,
+    measurePipelined,
     measureSync,
     measureAB,
     step,

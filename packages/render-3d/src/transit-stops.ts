@@ -4,7 +4,6 @@ import {
   BoxGeometry,
   CanvasTexture,
   Color,
-  DynamicDrawUsage,
   Group,
   InstancedMesh,
   Matrix4,
@@ -163,7 +162,6 @@ export class StopPieces {
     this.tracks.name = 'stop-tracks';
     this.w.root.add(this.tracks);
     this.strips = new InstancedMesh(this.stripGeometry, this.stripMaterial, stops.length);
-    this.strips.instanceMatrix.setUsage(DynamicDrawUsage);
     this.strips.frustumCulled = false;
     this.strips.name = 'stop-strips';
     this.w.root.add(this.strips);

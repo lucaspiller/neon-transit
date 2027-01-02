@@ -31,6 +31,25 @@ yarn shot play --map town saves/plays/town-line.play --out shots/my-check
 - **Don't add `sleep` before shots.** Each shot waits for the page and for detail. Use `until 08:00` or `wait 30m` to move game time on; on the town that takes about a second.
 - **Start on `townLines`** to skip building the network first (it has a bus line and a tram loop). Use a save or `--seed 42` only when the check needs a particular place in the full city. It takes 4 to 5 times as long.
 
+## Measuring frame cost
+
+`yarn shot city --seed 42 --poses poses.json --size 1600x1000 --measure 600 --out DIR` times each pose two ways, and
+`timings.json` and the printed table give both:
+
+- **Pipelined is the number to quote** (`PIPELINED` in the table, `pipelined.throughputMs` in `timings.json`). It
+  draws on `requestAnimationFrame` the way the game's loop does, the CPU never waiting for the GPU, then waits for the
+  queue to drain; the ms per frame is whichever of CPU and GPU is slower. Its `cpuMs` and `gapMs` are the breakdown.
+- **Synced is a breakdown, never the frame cost.** It waits for the GPU after every frame, so it adds CPU and GPU time
+  and lets the GPU clock down between frames. It read +8 ms for the daytime shadows where the game paid about +1 ms.
+  Use it for the CPU-to-GPU split and the draw counts, not for a verdict.
+- The game's own debug panel ("frame") is the third check: open the page without `hud=0`, untick "Limit to 60 fps",
+  and read it; it agrees with the pipelined number.
+- Count the CPU→GPU traffic when frame time moves and GPU time doesn't: a `GPUQueue.writeBuffer` wrapper showed
+  three re-uploading whole uniform and dynamic buffers in every pass. Three keeps an `InstancedMesh` of up to 1024
+  instances in a uniform buffer and writes all of it on every draw; use `instancedMesh()` (`render-3d/src/instanced.ts`)
+  for groups that rarely change. `DynamicDrawUsage` buffers are also uploaded whole in every pass that draws them:
+  leave them static and set `needsUpdate` when they change.
+
 ## Generated cities are not fixed
 
 The pinned city hashes (`packages/citygen/src/pinned-cities.ts`) and the goldens are there to catch

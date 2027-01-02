@@ -80,7 +80,8 @@ export interface HarnessOptions {
   /**
    * Turns off Chromium's vsync and frame-rate limit, so requestAnimationFrame
    * is not pinned to 60 fps while timing. Frame cost itself is read with
-   * cityPage.measureSync, which does not wait for vsync at all.
+   * cityPage.measurePipelined (the number to quote) and cityPage.measureSync
+   * (the breakdown), neither of which waits for vsync.
    */
   readonly unthrottled?: boolean;
 }

@@ -60,7 +60,7 @@ export const PERF_CHOICES: readonly Choice[] = [
     options: SHADOW_MAPS.map(String),
     get: () => SHADOW_MAPS.indexOf(knobs.map),
     set: (_view, i) => {
-      SunShadow.current?.setMapSize(SHADOW_MAPS[i] ?? 4096);
+      SunShadow.current?.setMapSize(SHADOW_MAPS[i] ?? 2048);
     },
   },
   {

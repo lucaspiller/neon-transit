@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { CASTER_KINDS, knobs, markCaster, setCaster } from './perf-knobs.ts';
 
 describe('perf knobs', () => {
-  it('start as shipped: everything on, 4096, three PCF, every caster', () => {
+  it('start as shipped: everything on, 2048, three PCF, every caster', () => {
     expect(knobs.shadows).toBe('on');
-    expect(knobs.map).toBe(4096);
+    expect(knobs.map).toBe(2048);
     expect(knobs.taps).toBe(5);
     expect(knobs.ao).toBe(true);
     expect([...knobs.casters]).toEqual([...CASTER_KINDS]);

@@ -18,7 +18,7 @@ import {
  * with none given every value is the shipped one.
  *   ?shadows=pass  no shadow pass (the map isn't drawn; receivers still sample it)
  *   ?shadows=off   no shadow at all: the light doesn't cast, so the shaders have no shadow code
- *   ?shadowmap=N   the shadow map's side in texels: 4096 (default) or 2048
+ *   ?shadowmap=N   the shadow map's side in texels: 2048 (default) or 4096
  *   ?casters=a,b   only these cast: buildings (facade, roof, stone), merged, lamps, forest, fleets
  *   ?pcf=N         shadow filter taps: 5 is three's PCF (default), else N Vogel taps
  *   ?ao=off        no AO node on the buildings
@@ -26,7 +26,7 @@ import {
 
 export type ShadowMode = 'on' | 'pass' | 'off';
 export const SHADOW_MODES: readonly ShadowMode[] = ['on', 'pass', 'off'];
-export const SHADOW_MAPS: readonly number[] = [4096, 2048];
+export const SHADOW_MAPS: readonly number[] = [2048, 4096];
 export const PCF_TAPS: readonly number[] = [5, 3, 1];
 export type CasterKind = 'buildings' | 'merged' | 'lamps' | 'forest' | 'fleets';
 export const CASTER_KINDS: readonly CasterKind[] = [

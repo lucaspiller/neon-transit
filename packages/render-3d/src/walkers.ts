@@ -2,7 +2,7 @@ import type { AssetMaterial } from '@neon-transit/assets';
 import { Random, toGeometry } from '@neon-transit/assets';
 import type { InstancedBufferGeometry, InstancedInterleavedBuffer } from 'three/webgpu';
 import type { Node } from 'three/webgpu';
-import { DynamicDrawUsage, Group, Mesh } from 'three/webgpu';
+import { Group, Mesh } from 'three/webgpu';
 import { crowdGeometry, crowdMaterial, PERSON_FLOATS } from './crowd-material.ts';
 import { writePerson } from './crowd.ts';
 import type { Dress, PersonType } from './person.ts';
@@ -124,7 +124,7 @@ export class Walkers {
       for (let level = 0; level < LEVELS; level++) {
         const base = toGeometry(personLevelMesh(type, level));
         const { geometry, data, buffer } = crowdGeometry(base, room);
-        buffer.setUsage(DynamicDrawUsage);
+        // Static usage: the update range and needsUpdate upload it once a frame, not once a pass.
         const mesh = new Mesh(geometry, material);
         mesh.name = `walkers-${type}-${String(level)}`;
         mesh.frustumCulled = false;

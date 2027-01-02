@@ -1,7 +1,13 @@
 // Timing and environment for `yarn shot city --poses ... --measure N`.
-// Frame cost comes from cityPage.measureSync: frames drawn back to back, each
-// waiting for the GPU (queue.onSubmittedWorkDone), so it is CPU plus GPU per
-// frame, not pinned to vsync and not the (headless-broken) timestamp queries.
+// The number to quote is the pipelined one (cityPage.measurePipelined): frames on
+// requestAnimationFrame as the game draws them, the CPU not waiting for the GPU, the
+// queue drained at the end; its throughput is what a player's frame costs.
+// Beside it, as the per-frame breakdown, cityPage.measureSync: frames drawn back to
+// back, each waiting for the GPU (queue.onSubmittedWorkDone), so CPU plus GPU per
+// frame with the GPU idle between frames. It reads well above the game (the daytime
+// shadows read +8 ms synced and cost +1 ms pipelined), so never quote it as the frame
+// cost. Neither is pinned to vsync (the harness's unthrottled flags) or uses the
+// (headless-broken) timestamp queries.
 import { execFile } from 'node:child_process';
 import { cpus, loadavg, totalmem } from 'node:os';
 import { promisify } from 'node:util';
@@ -9,6 +15,14 @@ import type { Browser, Page } from 'playwright';
 import { REPO_ROOT } from './args.ts';
 
 const run = promisify(execFile);
+
+/** What cityPage.measurePipelined returns (packages/game/src/city/measure-pipelined.ts). */
+export interface PipelinedRun {
+  readonly frames: number;
+  readonly throughputMs: number;
+  readonly gapMs: readonly number[];
+  readonly cpuMs: readonly number[];
+}
 
 /** What cityPage.measureSync returns (packages/game/src/city/main.ts). */
 export interface SyncTiming {
@@ -53,12 +67,24 @@ export function stats(values: readonly number[]): Stats {
   };
 }
 
+/** The frame cost a player gets: the one to quote. */
+export interface PipelinedStats {
+  /** Milliseconds per frame over the whole run with the GPU queue drained: the headline. */
+  readonly throughputMs: number;
+  /** rAF to rAF per frame; under the throughput when the GPU is the slower side. */
+  readonly gapMs: Stats;
+  /** The CPU drawing and submitting the frame. */
+  readonly cpuMs: Stats;
+}
+
 /** One pose's measured frame cost. */
 export interface PoseTiming {
   readonly frames: number;
-  /** CPU plus GPU per frame, ms. */
+  /** Pipelined, as the game draws: quote this. */
+  readonly pipelined: PipelinedStats;
+  /** Synced breakdown: CPU plus GPU per frame, the GPU waited for each frame, ms. */
   readonly totalMs: Stats;
-  /** CPU submitting the frame, ms. */
+  /** Synced: CPU submitting the frame, ms. */
   readonly cpuMs: Stats;
   /**
    * Draw calls and triangles the camera sees, counted from the scene graph
@@ -78,11 +104,21 @@ export interface PoseTiming {
 }
 
 export async function measurePose(page: Page, frames: number, warmup: number): Promise<PoseTiming> {
+  // The pipelined run first: it is the headline, and the synced one's idle waits would
+  // leave the GPU clocked down for it.
+  const run = await page.evaluate<PipelinedRun>(
+    `cityPage.measurePipelined(${String(frames)}, ${String(Math.max(30, warmup))})`,
+  );
   const t = await page.evaluate<SyncTiming>(
     `cityPage.measureSync(${String(frames)}, ${String(warmup)})`,
   );
   return {
     frames: t.frames,
+    pipelined: {
+      throughputMs: round(run.throughputMs),
+      gapMs: stats(run.gapMs),
+      cpuMs: stats(run.cpuMs),
+    },
     totalMs: stats(t.totalMs),
     cpuMs: stats(t.cpuMs),
     drawCalls: t.drawCalls,
@@ -99,7 +135,8 @@ export function timingLine(name: string, t: PoseTiming): string {
   const n = (v: number, width: number): string => v.toFixed(2).padStart(width);
   return [
     `time     ${name.padEnd(18)}`,
-    `mean ${n(t.totalMs.mean, 6)} ms`,
+    `PIPELINED ${n(t.pipelined.throughputMs, 6)} ms (cpu ${n(t.pipelined.cpuMs.mean, 5)}, gap p95 ${n(t.pipelined.gapMs.p95, 5)})`,
+    `synced mean ${n(t.totalMs.mean, 6)}`,
     `p50 ${n(t.totalMs.p50, 6)}`,
     `p95 ${n(t.totalMs.p95, 6)}`,
     `max ${n(t.totalMs.max, 6)}`,

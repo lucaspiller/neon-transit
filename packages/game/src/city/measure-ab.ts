@@ -51,7 +51,7 @@ function switchFor(setting: string, view: CityView): (on: boolean) => void {
       };
     case 'map':
       return (on) => {
-        sun().setMapSize(on ? (SHADOW_MAPS[0] ?? 4096) : Number(arg));
+        sun().setMapSize(on ? (SHADOW_MAPS[0] ?? 2048) : Number(arg));
       };
     case 'taps':
       return (on) => {

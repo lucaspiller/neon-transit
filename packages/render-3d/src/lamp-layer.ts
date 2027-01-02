@@ -9,12 +9,10 @@ import {
   MATERIALS,
   streetLamp,
 } from '@neon-transit/assets';
-import type { BufferGeometry, Node } from 'three/webgpu';
+import type { BufferGeometry, InstancedMesh, Node } from 'three/webgpu';
 import {
   DoubleSide,
-  DynamicDrawUsage,
   Group,
-  InstancedMesh,
   Matrix4,
   Quaternion,
   Vector3,
@@ -26,6 +24,7 @@ import { DAY_GLOW, lightBuildings } from './surfaces.ts';
 import { lampOn, lampWarm } from './lamp-switch.ts';
 import { DETAIL_TINT } from './lod.ts';
 import { thickenShadow } from './thin-shadow.ts';
+import { instancedMesh } from './instanced.ts';
 import { markCaster } from './perf-knobs.ts';
 
 const LAMP = findGenerator('lamp');
@@ -183,9 +182,9 @@ export class LampLayer {
             continue;
           }
           this.geometries.push(geometry);
-          const mesh = new InstancedMesh(geometry, material, list.length);
+          const mesh = instancedMesh(geometry, material, list.length);
           mesh.name = `lamp-${key}-${detail}-${name}`;
-          mesh.instanceMatrix.setUsage(DynamicDrawUsage);
+          // Static usage: the re-sort sets needsUpdate; a dynamic buffer would go up whole in every pass.
           mesh.castShadow = level <= CAST_LEVELS && name !== 'glow';
           if (mesh.castShadow) {
             material.shadowSide = DoubleSide;

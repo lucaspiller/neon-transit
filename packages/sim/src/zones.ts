@@ -4,6 +4,18 @@ import type { RoadNetwork } from './network.ts';
 import { DOOR_DETOUR, NEAREST_SHOPS, WALK_SPEED, ZONE_SIZE } from './tuning.ts';
 import { walkState } from './walk-routes.ts';
 
+const sharedZones = new WeakMap<City, Zones>();
+
+/** The zones of `city`, whose network is `network`: built once and shared (they're never changed). */
+export function zonesOf(city: City, network: RoadNetwork): Zones {
+  let zones = sharedZones.get(city);
+  if (zones === undefined) {
+    zones = new Zones(city, network);
+    sharedZones.set(city, zones);
+  }
+  return zones;
+}
+
 /**
  * Route zones: a grid of ZONE_SIZE cells, kept where there are lots. Each
  * zone has one node on the drivable network where its journeys join the

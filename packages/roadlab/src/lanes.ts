@@ -44,7 +44,18 @@ interface Approach {
   outgoing: LanePort[];
 }
 
+const linksCache = new WeakMap<Layout, { readonly graph: Network; readonly links: LaneLinks }>();
+
+/** How each lane arriving at a junction may leave it; worked out once per layout. */
 export function laneLinks(graph: Network, layout: Layout): LaneLinks {
+  const cached = linksCache.get(layout);
+  if (cached?.graph === graph) return cached.links;
+  const links = findLaneLinks(graph, layout);
+  linksCache.set(layout, { graph, links });
+  return links;
+}
+
+function findLaneLinks(graph: Network, layout: Layout): LaneLinks {
   const atNode = graph.nodes.map((): Approach[] => []);
   graph.roads.forEach((road, id) => {
     if (!carries(road.type)) {

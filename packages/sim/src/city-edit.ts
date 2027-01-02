@@ -14,7 +14,8 @@ import type { RouteInputs } from './router.ts';
 import { BusMode, copyBuses } from './transit.ts';
 import { lotDriveways } from './trips.ts';
 import { KERB_PER_CAR } from './tuning.ts';
-import { Zones } from './zones.ts';
+import type { Zones } from './zones.ts';
+import { zonesOf } from './zones.ts';
 
 /** A place on a directed edge after the split: the edge, and the metres into its lane. */
 interface Spot {
@@ -215,7 +216,7 @@ function perDirected<T extends Float32Array | Int32Array>(
 function parkingOf(
   city: City,
   network = new RoadNetwork(city),
-  zones = new Zones(city, network),
+  zones = zonesOf(city, network),
 ): { network: RoadNetwork; parking: Parking } {
   return { network, parking: new Parking(network.lanes, lotDriveways(zones, network)) };
 }

@@ -1,6 +1,9 @@
 import { cityRoadProblems, cityRoads } from '@neon-transit/core';
 import { layers } from '@neon-transit/roadlab/draw.ts';
 import { elevation } from '@neon-transit/roadlab/elevation.ts';
+import { laneLinks } from '@neon-transit/roadlab/lanes.ts';
+import { priorities } from '@neon-transit/roadlab/priority.ts';
+import { zebras } from '@neon-transit/roadlab/zebras.ts';
 import type { City } from '@neon-transit/core';
 import type { Command } from './commands.ts';
 import { editedRouteInputs } from './city-edit.ts';
@@ -10,7 +13,8 @@ import { RoadNetwork } from './network.ts';
 import type { RouteInputs } from './router.ts';
 import { RouteBuild } from './router.ts';
 import { walkingFor } from './walk-paths.ts';
-import { Zones } from './zones.ts';
+import { zonesOf } from './zones.ts';
+import { withoutLots } from './lot-removal.ts';
 
 /** Metres from a junction a vehicle is near it (see prepareEdit). */
 const NEAR_JUNCTION = 30;
@@ -54,10 +58,17 @@ export function* prepareEdit(
   if ('reason' in edited) {
     return;
   }
+  // The street network, its crossings, who gives way first and the lane links (kept by layout).
+  const roads = cityRoads(edited.city);
+  yield;
+  zebras(roads.network, roads.layout);
+  yield;
+  priorities(roads.network, roads.layout);
+  yield;
+  laneLinks(roads.network, roads.layout);
   yield;
   const network = new RoadNetwork(edited.city);
   // The height fields walkers and vehicles are drawn on, a layer a piece.
-  const roads = cityRoads(edited.city);
   for (const level of layers(roads.layout)) {
     yield;
     elevation(roads.network, roads.layout, roads.layout.layers.size > 0 ? level : -1);
@@ -65,7 +76,10 @@ export function* prepareEdit(
   yield;
   const { trees } = walkingFor(edited.city, network);
   yield;
-  const zones = new Zones(edited.city, network);
+  // The zones the old snapshot is carried over with, then the new city's, without the lots taken.
+  zonesOf(edited.city, network);
+  yield;
+  const zones = zonesOf(withoutLots(edited.city, edited.junction.takenLots), network);
   for (const node of zones.node) {
     yield;
     trees.tree(node);

@@ -454,26 +454,18 @@ class NodeFinder {
 
   nearest(x: number, y: number): number {
     const home = this.cellOf(x, y);
-    const ci = home % this.cols;
-    const cj = Math.floor(home / this.cols);
     let best = -1;
     let bestD = Infinity;
     for (let ring = 0; ring < this.cols; ring++) {
-      for (let j = cj - ring; j <= cj + ring; j++) {
-        for (let i = ci - ring; i <= ci + ring; i++) {
-          const onRing = Math.max(Math.abs(i - ci), Math.abs(j - cj)) === ring;
-          if (!onRing || i < 0 || j < 0 || i >= this.cols || j >= this.cols) {
-            continue;
-          }
-          for (const v of this.buckets[j * this.cols + i] ?? []) {
-            const d = (this.network.x(v) - x) ** 2 + (this.network.y(v) - y) ** 2;
-            if (d < bestD || (d === bestD && v < best)) {
-              bestD = d;
-              best = v;
-            }
+      forRing(home, ring, this.cols, (cell) => {
+        for (const v of this.buckets[cell] ?? []) {
+          const d = (this.network.x(v) - x) ** 2 + (this.network.y(v) - y) ** 2;
+          if (d < bestD || (d === bestD && v < best)) {
+            bestD = d;
+            best = v;
           }
         }
-      }
+      });
       // Anything in a further ring is at least `ring` cells away.
       if (best >= 0 && Math.sqrt(bestD) <= ring * ZONE_SIZE) {
         break;

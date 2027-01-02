@@ -13,6 +13,28 @@ interface TurnShape {
   readonly s: Float64Array;
 }
 
+/**
+ * Where two turn paths conflict (see Connectors.conflict), by their sample arrays: a city edit
+ * makes new connectors, but those of junctions it didn't touch keep their paths (see TurnMemo),
+ * so their conflicts carry over. The answer reads nothing else, so it is the same.
+ */
+const pathConflicts = new WeakMap<Float64Array, WeakMap<Float64Array, Float64Array | null>>();
+
+/** The conflict of paths `a` and `b` known already (see pathConflicts); undefined when not. */
+function knownConflict(a: Float64Array, b: Float64Array): Float64Array | null | undefined {
+  return pathConflicts.get(a)?.get(b);
+}
+
+/** Keeps the conflict `z` of paths `a` and `b`. */
+function keepConflict(a: Float64Array, b: Float64Array, z: Float64Array | null): void {
+  let byB = pathConflicts.get(a);
+  if (byB === undefined) {
+    byB = new WeakMap();
+    pathConflicts.set(a, byB);
+  }
+  byB.set(b, z);
+}
+
 /** The paths vehicles follow through a junction: building them, where two of them part or cross, and a point along one. */
 export class Connectors {
   private readonly w: StreetLanes;
@@ -200,11 +222,13 @@ export class Connectors {
         return cached;
       }
     }
-    let result: Float64Array | null = null;
+    const carried = knownConflict(a.x, b.x);
+    const known = carried !== undefined;
+    let result = carried ?? null;
     const n = a.x.length;
     const m = b.x.length;
     const startGap = Math.hypot((a.x[0] ?? 0) - (b.x[0] ?? 0), (a.y[0] ?? 0) - (b.y[0] ?? 0));
-    if (startGap > SAME_LANE) {
+    if (!known && startGap > SAME_LANE) {
       let aIn = Infinity;
       let aOut = -Infinity;
       let bIn = Infinity;
@@ -234,6 +258,10 @@ export class Connectors {
       result === null
         ? null
         : Float64Array.of(result[2] ?? 0, result[3] ?? 0, result[0] ?? 0, result[1] ?? 0);
+    if (!known) {
+      keepConflict(a.x, b.x, result);
+      keepConflict(b.x, a.x, reverse);
+    }
     if (same) {
       const z = this.w.conflictTable(a.junction, Math.max(a.slot, b.slot) + 1);
       z.z[a.slot * z.size + b.slot] = result;

@@ -71,10 +71,7 @@ export class PieceGrid {
       return;
     }
     const t = ty * this.cols + tx;
-    let start = this.starts[t];
-    if (start === undefined) {
-      start = this.file(t, tx * TILE + this.x0, ty * TILE + this.y0);
-    }
+    const start = this.starts[t] ?? this.file(t, tx * TILE + this.x0, ty * TILE + this.y0);
     const c = (gy - ty * TILE) * TILE + gx - tx * TILE;
     this.pieces = this.filed[t] ?? NONE;
     this.from = start[c] ?? 0;

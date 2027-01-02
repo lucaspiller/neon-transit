@@ -162,14 +162,6 @@ export class RouteBuild {
     const { zones, walking } = this;
     const Z = zones.count;
     this.run(Z);
-    const S = transit.stopIds.length;
-    const egress = new Float32Array(Z * S);
-    for (let dz = 0; dz < Z; dz++) {
-      const tree = walking.tree(zones.node[dz] ?? 0);
-      for (let s = 0; s < S; s++) {
-        egress[dz * S + s] = tree.dist[transit.stopNode[s] ?? 0] ?? Infinity;
-      }
-    }
     return {
       zones: Z,
       nodes: this.network.nodeCount,
@@ -180,9 +172,36 @@ export class RouteBuild {
       driveAfter: this.driveAfter,
       driveTime: inputs.driveTime,
       parkingPenalty: Float32Array.from(inputs.parkingPenalty),
-      transit: buildTransitTable(walking, zones, transit, egress),
+      transit: transitPart(walking, zones, transit),
     };
   }
+}
+
+/** The transit part of a route table, for `transit`: walk to a stop, ride, walk on. */
+function transitPart(walking: WalkTrees, zones: Zones, transit: TransitInputs): TransitTable {
+  const Z = zones.count;
+  const S = transit.stopIds.length;
+  const egress = new Float32Array(Z * S);
+  for (let dz = 0; dz < Z; dz++) {
+    const tree = walking.tree(zones.node[dz] ?? 0);
+    for (let s = 0; s < S; s++) {
+      egress[dz * S + s] = tree.dist[transit.stopNode[s] ?? 0] ?? Infinity;
+    }
+  }
+  return buildTransitTable(walking, zones, transit, egress);
+}
+
+/**
+ * `table` with its transit part made again for `transit`, its walking and driving as they are: a
+ * line or track changed, not the streets, so only the transit part is out of date.
+ */
+export function withTransit(
+  table: RouteTable,
+  walking: WalkTrees,
+  zones: Zones,
+  transit: TransitInputs,
+): RouteTable {
+  return { ...table, transit: transitPart(walking, zones, transit) };
 }
 
 /**

@@ -8,7 +8,7 @@ import {
 } from '@neon-transit/core';
 import type { TransitHost } from './bus-network.ts';
 import { BusNetwork } from './bus-network.ts';
-import { parkingPenalty } from './choice.ts';
+import { zoneParkingPenalties } from './choice.ts';
 import type { CitizenDetail } from './citizen-detail.ts';
 import type { BuildingDetail } from './building-detail.ts';
 import { buildingDetail } from './building-detail.ts';
@@ -30,7 +30,7 @@ import { Planner } from './planner.ts';
 import { CarPlans, type CarPlansSnapshot } from './car-plans.ts';
 import { RouteRefresh } from './route-refresh.ts';
 import type { RouteInputs, RouteTable } from './router.ts';
-import { RouteBuild, buildRouteTable } from './router.ts';
+import { RouteBuild, buildRouteTable, withTransit } from './router.ts';
 import { Traffic } from './traffic.ts';
 import type { SavedTransitInputs, TransitInputs, TransitSnapshot } from './transit.ts';
 import { emptyTransit } from './transit.ts';
@@ -171,7 +171,8 @@ export class Simulation {
   /** The transit part of what `routes` was built from, kept for saves. */
   private transitInputs!: TransitInputs;
   private refresh!: RouteRefresh;
-  private rebuildNow = false;
+  /** The routes to make again before the next step: all, only the transit part, or none. */
+  private rebuildNow: boolean | 'transit' = false;
   /** City edits the bus network asked for while a command applied; made once it has (see apply). */
   private readonly cityEdits: { city: City; edit: DepotJunction }[] = [];
   /** The route table an edit being prepared has begun, for the edit to take (see prepareEdit). */
@@ -414,7 +415,13 @@ export class Simulation {
     this.applyDue();
     // After the commands: one may have edited the city, which rebuilds the citizens (see editCity).
     const ctz = this.citizens;
-    if (this.rebuildNow) {
+    if (this.rebuildNow === 'transit') {
+      // On the streets as they are now: an edit's new road has no time in the table's inputs yet.
+      this.transitInputs = this.transit.inputs(this.captureRouteInputs().driveTime);
+      this.routes = withTransit(this.routes, this.walkTrees(), this.zones, this.transitInputs);
+      this.routesBuilt++;
+      this.rebuildNow = false;
+    } else if (this.rebuildNow) {
       this.routeInputs = this.captureRouteInputs();
       this.routes = this.build(this.routeInputs);
       this.routesBuilt++;
@@ -666,9 +673,9 @@ export class Simulation {
       this.editCity(city, edit);
       this.transit.cityEdited(edit);
     }
-    // A new city has its routes built already.
-    if (changed && edits.length === 0) {
-      this.rebuildNow = true;
+    // A new city has its routes built already; a transit change, only the transit part's stale.
+    if (changed && edits.length === 0 && this.rebuildNow === false) {
+      this.rebuildNow = 'transit';
     }
   }
 
@@ -815,25 +822,7 @@ export class Simulation {
               PortableMath.exp(-(this.tickNow - left) / memory);
       driveTime[d] = Math.max(formula, seen, longest[d] ?? 0);
     }
-    // Drivers circling for a space (none free by the door), by the zone they're bound for.
-    const searching = new Int32Array(this.zones.count);
-    for (let c = 0; c < ctz.count; c++) {
-      if (ctz.phase[c] === Phase.drive && (ctz.aim[c] ?? 0) > 0) {
-        const z = this.zones.lotZone[ctz.dest[c] ?? 0] ?? 0;
-        searching[z] = (searching[z] ?? 0) + 1;
-      }
-    }
-    const parkingPenaltyByZone = new Float32Array(this.zones.count);
-    for (let z = 0; z < this.zones.count; z++) {
-      let spaces = 0;
-      let parked = 0;
-      for (const e of this.zones.kerbEdges[z] ?? []) {
-        spaces += this.parking.spacesOn[e] ?? 0;
-        parked += this.parking.takenOn[e] ?? 0;
-      }
-      parkingPenaltyByZone[z] = parkingPenalty(parked, spaces, searching[z] ?? 0);
-    }
-    return { driveTime, parkingPenalty: parkingPenaltyByZone };
+    return { driveTime, parkingPenalty: zoneParkingPenalties(this.zones, ctz, this.parking) };
   }
 
   /** The route table from `inputs`, with `transit` or the network's transit as it is now. */

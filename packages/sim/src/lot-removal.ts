@@ -16,8 +16,11 @@ interface Move {
 
 const lastWithout = new WeakMap<City, { readonly lots: string; readonly city: City }>();
 
-/** `city` with `lots` out of use (their uses zeroed); the last answer for each city is kept. */
+/** `city` with `lots` out of use (their uses zeroed), or `city` with none; the last answer per city is kept. */
 export function withoutLots(city: City, lots: readonly number[]): City {
+  if (lots.length === 0) {
+    return city;
+  }
   const key = lots.join(',');
   const last = lastWithout.get(city);
   if (last?.lots === key) {

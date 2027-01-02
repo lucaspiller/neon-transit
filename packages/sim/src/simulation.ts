@@ -17,6 +17,7 @@ import type { Citizens } from './citizens.ts';
 import { CITIZEN_FIELD_NAMES, CitizenFlag, Phase, copyCitizens, populate } from './citizens.ts';
 import type { Command, StampedCommand } from './commands.ts';
 import { commandNumbers } from './commands.ts';
+import type { Coming } from './edit-prep.ts';
 import { prepareEdit } from './edit-prep.ts';
 import { remapSnapshot } from './city-edit.ts';
 import { removeLots } from './lot-removal.ts';
@@ -458,12 +459,14 @@ export class Simulation {
   /**
    * The slow work `command` would do on the city as it is (see prepareEdit), a piece per
    * step: run it ahead, while the simulation goes on, and applying the command takes less.
+   * `coming` hears the city the command will make, with its depot's shed, as soon as it's known.
    */
-  prepare(command: Command): Generator<void, void, void> {
+  prepare(command: Command, coming?: Coming): Generator<void, void, void> {
     const taken = new Set(this.transit.depots.flatMap((d) => d.lots));
-    return prepareEdit(this.city, command, taken, this.network.lanes, this.traffic, {
+    return prepareEdit(this.city, command, taken, this.network.lanes, this, {
       inputs: this.routeInputs,
       keep: (build) => (this.preparedRoutes = build),
+      coming,
     });
   }
 

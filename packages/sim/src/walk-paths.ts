@@ -16,6 +16,7 @@ import { WalkTrees, nearDist, nearNext, walkState } from './walk-routes.ts';
 import { Walkways } from './walkways.ts';
 import type { Simulation } from './simulation.ts';
 import type { RoadNetwork } from './network.ts';
+import type { Zones } from './zones.ts';
 
 /**
  * Pavements, crossings and walking trees by the city's streets: a city with only its lots
@@ -41,6 +42,46 @@ export function walkingFor(city: City, network: RoadNetwork): Walking {
     sharedWalking.set(city, walking);
   }
   return walking;
+}
+
+/**
+ * The walking tree to lot's front pavement in a city whose network, zones and walking are
+ * those given, over what is near it; none where it has none. Kept in `walking`.
+ */
+export function nearLotTree(
+  net: RoadNetwork,
+  zones: Zones,
+  walking: Walking,
+  lot: number,
+): NearTree | undefined {
+  const front = zones.frontState[lot] ?? -1;
+  if (front < 0) {
+    return undefined;
+  }
+  let tree = walking.nearLots.get(lot);
+  if (tree === undefined) {
+    // Along either way of the pavement, to the lot.
+    const d = front >> 1;
+    const walk = net.walkTime[d] ?? 0;
+    const share = (zones.frontAlong[lot] ?? 0) / Math.max(net.lengthOf(d), 1e-9);
+    const ends = [front, front ^ 3];
+    const costs = [walk * share, walk * (1 - share)];
+    // Far enough to take in every pavement into its zone's nodes, where walkers would otherwise stop.
+    const zone = zones.lotZone[lot] ?? 0;
+    const into: number[] = [];
+    for (const v of zones.zoneNodes[zone] ?? []) {
+      into.push(v);
+      for (let i = net.inStart[v] ?? 0; i < (net.inStart[v + 1] ?? 0); i++) {
+        const p = net.inEdges[i] ?? 0;
+        if ((net.walkTime[p] ?? Infinity) !== Infinity) {
+          into.push(net.nodeCount + 2 * p, net.nodeCount + 2 * p + 1);
+        }
+      }
+    }
+    tree = walking.trees.near(ends, costs, NEAR_WALK, into, 1e5);
+    walking.nearLots.set(lot, tree);
+  }
+  return tree;
 }
 
 /** Where walkers are drawn on the pavements, and where they step on and off the kerb and the buses: the path geometry movement and drawing share. */
@@ -249,36 +290,7 @@ export class WalkPaths {
 
   /** The walking tree to lot's front pavement, over what is near it; none where it has none. */
   nearLot(lot: number): NearTree | undefined {
-    const front = this.w.zones.frontState[lot] ?? -1;
-    if (front < 0) {
-      return undefined;
-    }
-    let tree = this.walking().nearLots.get(lot);
-    if (tree === undefined) {
-      // Along either way of the pavement, to the lot.
-      const d = front >> 1;
-      const walk = this.w.network.walkTime[d] ?? 0;
-      const share =
-        (this.w.zones.frontAlong[lot] ?? 0) / Math.max(this.w.network.lengthOf(d), 1e-9);
-      const ends = [front, front ^ 3];
-      const costs = [walk * share, walk * (1 - share)];
-      // Far enough to take in every pavement into its zone's nodes, where walkers would otherwise stop.
-      const zone = this.w.zones.lotZone[lot] ?? 0;
-      const net = this.w.network;
-      const into: number[] = [];
-      for (const v of this.w.zones.zoneNodes[zone] ?? []) {
-        into.push(v);
-        for (let i = net.inStart[v] ?? 0; i < (net.inStart[v + 1] ?? 0); i++) {
-          const p = net.inEdges[i] ?? 0;
-          if ((net.walkTime[p] ?? Infinity) !== Infinity) {
-            into.push(net.nodeCount + 2 * p, net.nodeCount + 2 * p + 1);
-          }
-        }
-      }
-      tree = this.w.walkTrees().near(ends, costs, NEAR_WALK, into, 1e5);
-      this.walking().nearLots.set(lot, tree);
-    }
-    return tree;
+    return nearLotTree(this.w.network, this.w.zones, this.walking(), lot);
   }
 
   /**

@@ -10,6 +10,7 @@ import type { StreetLanes } from './lanes.ts';
 import type { SimSnapshot } from './simulation.ts';
 import type { TrackState } from './tram-track.ts';
 import type { BusTrip, Buses, LinePath, LineState, StopState, TransitSnapshot } from './transit.ts';
+import type { RouteInputs } from './router.ts';
 import { BusMode, copyBuses } from './transit.ts';
 import { lotDriveways } from './trips.ts';
 import { KERB_PER_CAR } from './tuning.ts';
@@ -185,6 +186,14 @@ function perStreet<T extends Float32Array | Int32Array | Uint8Array>(
   const out = extend(array, edit.road + 1);
   out[edit.rest] = array[edit.split] ?? 0;
   return out;
+}
+
+/** Route inputs carried over to the city `edit` makes: nothing drives the depot's road yet. */
+export function editedRouteInputs(from: RouteInputs, edit: DepotJunction): RouteInputs {
+  return {
+    driveTime: perDirected(Float32Array.from(from.driveTime), edit, Infinity),
+    parkingPenalty: Float32Array.from(from.parkingPenalty),
+  };
 }
 
 /**
@@ -508,10 +517,8 @@ export function remapSnapshot(
       : { track: remapTrack(snapshot.transit.track, edit, oldCity) }),
   };
 
-  const inputs = (from: SimSnapshot['routeInputs']): SimSnapshot['routeInputs'] => ({
-    driveTime: perDirected(Float32Array.from(from.driveTime), edit, Infinity),
-    parkingPenalty: Float32Array.from(from.parkingPenalty),
-  });
+  const inputs = (from: SimSnapshot['routeInputs']): SimSnapshot['routeInputs'] =>
+    editedRouteInputs(from, edit);
   const {
     claims: _claims,
     load: _load,

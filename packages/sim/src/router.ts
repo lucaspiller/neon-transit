@@ -129,8 +129,36 @@ export class RouteBuild {
     this.run(Math.ceil((this.zones.count - this.zone) / Math.max(1, ticks)));
   }
 
-  /** Builds the zones left and the transit part; the table. */
-  finish(transit: TransitInputs): RouteTable {
+  /**
+   * Whether this build makes the table buildRouteTable would for these: the same walking trees,
+   * zone nodes, streets and inputs, to the bit. An edit's is begun before the edit lands.
+   */
+  matches(network: RoadNetwork, walking: WalkTrees, zones: Zones, inputs: RouteInputs): boolean {
+    const same = (a: ArrayLike<number>, b: ArrayLike<number>): boolean => {
+      if (a.length !== b.length) {
+        return false;
+      }
+      for (let i = 0; i < a.length; i++) {
+        if (!Object.is(a[i], b[i])) {
+          return false;
+        }
+      }
+      return true;
+    };
+    const mine = this.network;
+    return (
+      walking === this.walking &&
+      mine.nodeCount === network.nodeCount &&
+      same(mine.tail, network.tail) &&
+      same(mine.head, network.head) &&
+      same(this.zones.node, zones.node) &&
+      same(this.inputs.driveTime, inputs.driveTime) &&
+      same(this.inputs.parkingPenalty, inputs.parkingPenalty)
+    );
+  }
+
+  /** Builds the zones left and the transit part; the table, holding `inputs` (equal to its own). */
+  finish(transit: TransitInputs, inputs = this.inputs): RouteTable {
     const { zones, walking } = this;
     const Z = zones.count;
     this.run(Z);
@@ -150,8 +178,8 @@ export class RouteBuild {
       nextWalk: this.nextWalk,
       nextAfter: this.nextAfter,
       driveAfter: this.driveAfter,
-      driveTime: this.inputs.driveTime,
-      parkingPenalty: Float32Array.from(this.inputs.parkingPenalty),
+      driveTime: inputs.driveTime,
+      parkingPenalty: Float32Array.from(inputs.parkingPenalty),
       transit: buildTransitTable(walking, zones, transit, egress),
     };
   }

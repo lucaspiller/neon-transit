@@ -172,6 +172,8 @@ export class Simulation {
   private rebuildNow = false;
   /** City edits the bus network asked for while a command applied; made once it has (see apply). */
   private readonly cityEdits: { city: City; edit: DepotJunction }[] = [];
+  /** The route table an edit being prepared has begun, for the edit to take (see prepareEdit). */
+  private preparedRoutes: RouteBuild | undefined;
   /** The transit network version the kerb parking was last closed for (see closeStopKerbs). */
   private kerbsFor = -1;
   stats!: SimStats;
@@ -458,7 +460,10 @@ export class Simulation {
    */
   prepare(command: Command): Generator<void, void, void> {
     const taken = new Set(this.transit.depots.flatMap((d) => d.lots));
-    return prepareEdit(this.city, command, taken, this.network.lanes, this.traffic);
+    return prepareEdit(this.city, command, taken, this.network.lanes, this.traffic, {
+      inputs: this.routeInputs,
+      keep: (build) => (this.preparedRoutes = build),
+    });
   }
 
   /**
@@ -829,6 +834,11 @@ export class Simulation {
   /** The route table from `inputs`, with `transit` or the network's transit as it is now. */
   private build(inputs: RouteInputs, transit = this.transit.inputs(inputs.driveTime)): RouteTable {
     this.transitInputs = transit;
+    const ready = this.preparedRoutes;
+    this.preparedRoutes = undefined;
+    if (ready?.matches(this.network, this.walkTrees(), this.zones, inputs) === true) {
+      return ready.finish(transit, inputs);
+    }
     return buildRouteTable(this.network, this.walkTrees(), this.zones, inputs, transit);
   }
 

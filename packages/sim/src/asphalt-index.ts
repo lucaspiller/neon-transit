@@ -36,6 +36,8 @@ export class AsphaltIndex {
   private readonly rings: Asphalt[] = [];
   /** Ring indices by grid cell, made the first time a box is asked for. */
   private grid: Map<number, number[]> | undefined;
+  /** The grid's cells cover columns [0] to [1] and rows [2] to [3]. */
+  private cells: [number, number, number, number] = [0, -1, 0, -1];
 
   constructor(surfaces: readonly { readonly asphalt?: readonly { x: number; y: number }[] }[]) {
     for (const surface of surfaces) {
@@ -65,8 +67,17 @@ export class AsphaltIndex {
   ): { near: Asphalt[]; keys: string[] } {
     const grid = (this.grid ??= this.index());
     const found = new Set<number>();
-    for (let j = Math.floor(minY / CELL); j <= Math.floor(maxY / CELL); j++) {
-      for (let i = Math.floor(minX / CELL); i <= Math.floor(maxX / CELL); i++) {
+    const [i0, i1, j0, j1] = this.cells;
+    for (
+      let j = Math.max(Math.floor(minY / CELL), j0);
+      j <= Math.min(Math.floor(maxY / CELL), j1);
+      j++
+    ) {
+      for (
+        let i = Math.max(Math.floor(minX / CELL), i0);
+        i <= Math.min(Math.floor(maxX / CELL), i1);
+        i++
+      ) {
         for (const r of grid.get(cellKey(i, j)) ?? []) {
           found.add(r);
         }
@@ -91,7 +102,12 @@ export class AsphaltIndex {
 
   private index(): Map<number, number[]> {
     const grid = new Map<number, number[]>();
+    let [i0, i1, j0, j1] = [Infinity, -Infinity, Infinity, -Infinity];
     this.rings.forEach((q, r) => {
+      i0 = Math.min(i0, Math.floor(q.minX / CELL));
+      i1 = Math.max(i1, Math.floor(q.maxX / CELL));
+      j0 = Math.min(j0, Math.floor(q.minY / CELL));
+      j1 = Math.max(j1, Math.floor(q.maxY / CELL));
       for (let j = Math.floor(q.minY / CELL); j <= Math.floor(q.maxY / CELL); j++) {
         for (let i = Math.floor(q.minX / CELL); i <= Math.floor(q.maxX / CELL); i++) {
           const key = cellKey(i, j);
@@ -104,6 +120,7 @@ export class AsphaltIndex {
         }
       }
     });
+    this.cells = [i0, i1, j0, j1];
     return grid;
   }
 }
